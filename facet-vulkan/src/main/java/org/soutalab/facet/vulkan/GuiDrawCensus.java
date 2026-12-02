@@ -65,6 +65,24 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
  * {@code -Dfacet.debug.guiDrawCensusRect=x0,y0,x1,y1} in screenshot pixels (default
  * {@code 520,5,585,205}), {@code -Dfacet.debug.guiDrawCensusMaxPerFrame=<n>} (default 64).
  * <p>
+ * The parts dump ({@code -Dfacet.debug.guiDrawCensusParts=true}, default off) answers the
+ * one question the group line cannot: a group is an aggregate over every offer the accept
+ * path merged, so its bounds can name a caller but not the individual primitive inside it.
+ * For a group whose bounds cross the rectangle and whose mode assembles independent
+ * primitives ({@code QUADS} in fours, {@code TRIANGLES} in threes), the dump re-projects
+ * each primitive on its own and prints one {@code FACET_GUI_DRAW_CENSUS_PART} line per
+ * primitive that crosses the rectangle, carrying the corners in submission order (pixel
+ * position and, when the vertex layout carries one, the UV). A clean textured rectangle
+ * reads as four axis-aligned corners; a skewed, bowtied or displaced primitive - the
+ * candidate-C shape - reads directly off its corner list. At most
+ * {@code facet.debug.guiDrawCensusMaxParts} part lines print per group (default 32); a
+ * group with more crossing primitives states the truncation on its own line rather than
+ * dropping them silently. {@code TRIANGLE_STRIP} and {@code TRIANGLE_FAN} groups have no
+ * independent primitives to name, so the dump instead lists the group's vertices in
+ * submission order on one {@code FACET_GUI_DRAW_CENSUS_STRIP} line: a strip whose
+ * vertices are all clean glyph corners reads as itself, and a displaced vertex - or two
+ * distant clusters the assembly could bridge - is visible directly.
+ * <p>
  * While disabled, the only cost at every seat is one read of the static-final
  * {@link #ENABLED}: the hooks are {@code if (ENABLED)} guards, the stack capture sits inside
  * the same guard at group creation, and no bounds are computed, no string is built and
@@ -81,6 +99,14 @@ public final class GuiDrawCensus {
     /** Most census lines printed per frame, all lanes and unknown-bounds records together. */
     static final int MAX_PER_FRAME =
             Math.max(1, org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.guiDrawCensusMaxPerFrame", 64).intValue());
+
+    /** Whether crossing groups also dump their individual primitives (quads / triangles). */
+    static final boolean PARTS_DUMP =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.guiDrawCensusParts", false);
+
+    /** Most part lines printed per group by the parts dump. */
+    static final int MAX_PARTS_PER_GROUP =
+            Math.max(1, org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.guiDrawCensusMaxParts", 32).intValue());
 
     /** Caller-stack frames kept per record, after the instrument's own plumbing is trimmed. */
     private static final int STACK_FRAMES = 6;
@@ -165,8 +191,9 @@ public final class GuiDrawCensus {
         float[] ndc = BOUNDS.ndcBounds();
         LEDGER.noteHit();
         if (LEDGER.admit(MAX_PER_FRAME)) {
+            int seq = LEDGER.hits();
             System.out.println("[Facet] FACET_GUI_DRAW_CENSUS frame=" + frameId
-                    + " seq=" + LEDGER.hits()
+                    + " seq=" + seq
                     + head
                     + " bboxPx=[" + Math.round(px[0]) + "," + Math.round(px[1]) + ".."
                     + Math.round(px[2]) + "," + Math.round(px[3]) + "]"
@@ -174,7 +201,182 @@ public final class GuiDrawCensus {
                     + round2(ndc[2]) + "," + round2(ndc[3]) + "]"
                     + " vp=" + viewport[0] + "," + viewport[1] + " " + viewport[2] + "x" + viewport[3]
                     + " stack=" + (stack != null ? stack : callerStack()));
+            if (PARTS_DUMP) {
+                dumpParts(frameId, seq, group, mesh, mvp, viewport);
+            }
         }
+    }
+
+    /**
+     * The parts dump: re-projects one crossing group's vertices primitive by primitive
+     * (fours for {@code QUADS}, threes for {@code TRIANGLES}; strips and fans, whose
+     * primitives share vertices, list their vertices in order instead) and
+     * prints each primitive whose own bounds cross the rectangle. Corners print in
+     * submission order, so a displaced or reordered corner is visible as itself, not
+     * averaged into the group's bounds. A primitive with a corner at or behind the camera
+     * is skipped - the GUI pass has no such primitive in practice, and a clipped shape
+     * cannot be named from its unclipped corners.
+     */
+    private static void dumpParts(long frameId, int seq, ImmediateGroup group, VulkanDynamicMesh mesh,
+            float[] mvp, int[] viewport) {
+        int chunk;
+        if (group.drawMode == org.lwjgl.opengl.GL11.GL_QUADS) {
+            chunk = 4;
+        } else if (group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLES) {
+            chunk = 3;
+        } else if (group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP
+                || group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_FAN) {
+            dumpStripVertices(frameId, seq, group, mesh, mvp, viewport);
+            return;
+        } else {
+            return;
+        }
+        int vertices = mesh.vertexCount();
+        VulkanDynamicMesh.Layout layout = mesh.layout();
+        int stride = layout != null ? layout.stride : VulkanImmediateColourRecordsPipeline.VERTEX_BYTES;
+        int position = layout != null ? layout.position : 0;
+        int uv = layout != null ? layout.uv : -1;
+        long base = mesh.vertexAddress();
+        Bounds proj = new Bounds();
+        proj.reset(mvp);
+        int parts = vertices / chunk;
+        int intersecting = 0;
+        int printed = 0;
+        for (int part = 0; part < parts; part++) {
+            float[][] cornersPx = new float[chunk][];
+            float[][] cornersUv = uv >= 0 ? new float[chunk][] : null;
+            boolean behind = false;
+            for (int corner = 0; corner < chunk; corner++) {
+                int vertex = part * chunk + corner;
+                long offset = base + (long) vertex * stride + position;
+                float[] ndc = proj.projectNdc(MemoryUtil.memGetFloat(offset),
+                        MemoryUtil.memGetFloat(offset + 4), MemoryUtil.memGetFloat(offset + 8));
+                if (ndc == null) {
+                    behind = true;
+                    break;
+                }
+                cornersPx[corner] = Bounds.ndcToPx(ndc[0], ndc[1], viewport);
+                if (cornersUv != null) {
+                    long uvOffset = base + (long) vertex * stride + uv;
+                    cornersUv[corner] = new float[] {MemoryUtil.memGetFloat(uvOffset),
+                            MemoryUtil.memGetFloat(uvOffset + 4)};
+                }
+            }
+            if (behind) {
+                continue;
+            }
+            float[] partBounds = partBoundsPx(cornersPx);
+            if (!partIntersects(partBounds, RECT)) {
+                continue;
+            }
+            intersecting++;
+            if (printed >= MAX_PARTS_PER_GROUP) {
+                continue;
+            }
+            printed++;
+            StringBuilder line = new StringBuilder(192);
+            line.append("[Facet] FACET_GUI_DRAW_CENSUS_PART frame=").append(frameId)
+                    .append(" seq=").append(seq)
+                    .append(" part=").append(part)
+                    .append(" verts=").append(part * chunk).append("..").append(part * chunk + chunk - 1)
+                    .append(" cornersPx=");
+            for (int corner = 0; corner < chunk; corner++) {
+                if (corner > 0) {
+                    line.append(';');
+                }
+                line.append('(').append(Math.round(cornersPx[corner][0])).append(',')
+                        .append(Math.round(cornersPx[corner][1])).append(')');
+            }
+            if (cornersUv != null) {
+                line.append(" uv=");
+                for (int corner = 0; corner < chunk; corner++) {
+                    if (corner > 0) {
+                        line.append(';');
+                    }
+                    line.append('(').append(round3(cornersUv[corner][0])).append(',')
+                            .append(round3(cornersUv[corner][1])).append(')');
+                }
+            } else {
+                line.append(" uv=none");
+            }
+            line.append(" bboxPx=[").append(Math.round(partBounds[0])).append(',')
+                    .append(Math.round(partBounds[1])).append("..")
+                    .append(Math.round(partBounds[2])).append(',')
+                    .append(Math.round(partBounds[3])).append(']');
+            System.out.println(line);
+        }
+        if (intersecting > printed) {
+            System.out.println("[Facet] FACET_GUI_DRAW_CENSUS_PART frame=" + frameId
+                    + " seq=" + seq
+                    + " partsTruncated intersecting=" + intersecting + " printed=" + printed);
+        }
+    }
+
+    /** Most vertices listed on one strip line by the parts dump. */
+    private static final int MAX_STRIP_VERTICES = 128;
+
+    /**
+     * The strip/fan form of the parts dump: every vertex of the group in submission
+     * order, projected. A strip's fault, if it has one, lives either in a vertex that
+     * sits away from its neighbours or in the assembly bridging two distant runs of
+     * vertices; the ordered point list separates the two - clean clusters with a long
+     * empty hop between them indict the assembly, a stray point indicts the vertex.
+     */
+    private static void dumpStripVertices(long frameId, int seq, ImmediateGroup group, VulkanDynamicMesh mesh,
+            float[] mvp, int[] viewport) {
+        int vertices = mesh.vertexCount();
+        VulkanDynamicMesh.Layout layout = mesh.layout();
+        int stride = layout != null ? layout.stride : VulkanImmediateColourRecordsPipeline.VERTEX_BYTES;
+        int position = layout != null ? layout.position : 0;
+        long base = mesh.vertexAddress();
+        Bounds proj = new Bounds();
+        proj.reset(mvp);
+        int listed = Math.min(vertices, MAX_STRIP_VERTICES);
+        StringBuilder line = new StringBuilder(1024);
+        line.append("[Facet] FACET_GUI_DRAW_CENSUS_STRIP frame=").append(frameId)
+                .append(" seq=").append(seq)
+                .append(" mode=").append(group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP ? "STRIP" : "FAN")
+                .append(" verts=").append(vertices)
+                .append(" pointsPx=");
+        for (int vertex = 0; vertex < listed; vertex++) {
+            long offset = base + (long) vertex * stride + position;
+            float[] ndc = proj.projectNdc(MemoryUtil.memGetFloat(offset),
+                    MemoryUtil.memGetFloat(offset + 4), MemoryUtil.memGetFloat(offset + 8));
+            if (vertex > 0) {
+                line.append(';');
+            }
+            if (ndc == null) {
+                line.append("(behind)");
+            } else {
+                float[] px = Bounds.ndcToPx(ndc[0], ndc[1], viewport);
+                line.append('(').append(Math.round(px[0])).append(',').append(Math.round(px[1])).append(')');
+            }
+        }
+        if (vertices > listed) {
+            line.append(" stripTruncated listed=").append(listed);
+        }
+        System.out.println(line);
+    }
+
+    /** {minPxX, minPxY, maxPxX, maxPxY} over one primitive's projected corners. */
+    static float[] partBoundsPx(float[][] cornersPx) {
+        float minX = Float.MAX_VALUE;
+        float minY = Float.MAX_VALUE;
+        float maxX = -Float.MAX_VALUE;
+        float maxY = -Float.MAX_VALUE;
+        for (float[] corner : cornersPx) {
+            minX = Math.min(minX, corner[0]);
+            minY = Math.min(minY, corner[1]);
+            maxX = Math.max(maxX, corner[0]);
+            maxY = Math.max(maxY, corner[1]);
+        }
+        return new float[] {minX, minY, maxX, maxY};
+    }
+
+    /** Whether one primitive's pixel bounds ({minX, minY, maxX, maxY}) overlap {@code rect}. */
+    static boolean partIntersects(float[] partBounds, int[] rect) {
+        return partBounds[0] <= rect[2] && partBounds[2] >= rect[0]
+                && partBounds[1] <= rect[3] && partBounds[3] >= rect[1];
     }
 
     /**
@@ -230,6 +432,10 @@ public final class GuiDrawCensus {
 
     private static String round2(float value) {
         return Float.toString(Math.round(value * 100.0f) / 100.0f);
+    }
+
+    private static String round3(float value) {
+        return Float.toString(Math.round(value * 1000.0f) / 1000.0f);
     }
 
     static String modeName(int glMode) {
@@ -362,20 +568,40 @@ public final class GuiDrawCensus {
         }
 
         void add(float x, float y, float z) {
-            float cx = (this.mvp[0] * x) + (this.mvp[4] * y) + (this.mvp[8] * z) + this.mvp[12];
-            float cy = (this.mvp[1] * x) + (this.mvp[5] * y) + (this.mvp[9] * z) + this.mvp[13];
-            float cw = (this.mvp[3] * x) + (this.mvp[7] * y) + (this.mvp[11] * z) + this.mvp[15];
-            if (cw <= 0.0f) {
+            float[] ndc = projectNdc(x, y, z);
+            if (ndc == null) {
                 this.behind++;
                 return;
             }
             this.inFront++;
-            float ndcX = cx / cw;
-            float ndcY = cy / cw;
-            this.minX = Math.min(this.minX, ndcX);
-            this.maxX = Math.max(this.maxX, ndcX);
-            this.minY = Math.min(this.minY, ndcY);
-            this.maxY = Math.max(this.maxY, ndcY);
+            this.minX = Math.min(this.minX, ndc[0]);
+            this.maxX = Math.max(this.maxX, ndc[0]);
+            this.minY = Math.min(this.minY, ndc[1]);
+            this.maxY = Math.max(this.maxY, ndc[1]);
+        }
+
+        /**
+         * {ndcX, ndcY} of one vertex under the stored MVP, or null when the vertex sits
+         * at or behind the camera ({@code w <= 0}), the accumulator's own exclusion rule.
+         */
+        float[] projectNdc(float x, float y, float z) {
+            float cx = (this.mvp[0] * x) + (this.mvp[4] * y) + (this.mvp[8] * z) + this.mvp[12];
+            float cy = (this.mvp[1] * x) + (this.mvp[5] * y) + (this.mvp[9] * z) + this.mvp[13];
+            float cw = (this.mvp[3] * x) + (this.mvp[7] * y) + (this.mvp[11] * z) + this.mvp[15];
+            if (cw <= 0.0f) {
+                return null;
+            }
+            return new float[] {cx / cw, cy / cw};
+        }
+
+        /**
+         * One NDC point in screenshot pixels under {@code viewport}: x maps straight,
+         * y flips, the {@link #pixelBounds} convention for a single point.
+         */
+        static float[] ndcToPx(float ndcX, float ndcY, int[] viewport) {
+            return new float[] {
+                    viewport[0] + (ndcX + 1.0f) * 0.5f * viewport[2],
+                    viewport[1] + (1.0f - ndcY) * 0.5f * viewport[3]};
         }
 
         boolean anyInFront() {

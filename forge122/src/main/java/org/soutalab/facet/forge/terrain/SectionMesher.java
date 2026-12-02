@@ -112,6 +112,8 @@ public final class SectionMesher {
     private long[] pathCensusAxis = new long[0];
     /** General-path emissions per watched state, parallel to {@link #pathCensusStates}. */
     private long[] pathCensusGeneral = new long[0];
+    /** R-143 attribution: (state &lt;&lt; 32 | textureIndex) -&gt; {emitted, culled} for this build. */
+    private final java.util.Map<Long, int[]> emittedGeneralCounts = new java.util.HashMap<>();
 
     private void beginPathCensus(WorldSectionSnapshot snapshot) {
         pathCensusStates = org.soutalab.facet.vulkan.SectionQuadCensus.watchedStates();
@@ -124,6 +126,17 @@ public final class SectionMesher {
         }
         java.util.Arrays.fill(pathCensusAxis, 0L);
         java.util.Arrays.fill(pathCensusGeneral, 0L);
+        emittedGeneralCounts.clear();
+    }
+
+    /** One general quad's attribution for the R-143 census (emitted or facing-culled). */
+    private void noteEmittedGeneral(int state, int textureIndex, boolean emitted) {
+        if (!pathCensusActive) {
+            return;
+        }
+        long key = ((long) state << 32) | (textureIndex & 0xFFFF_FFFFL);
+        int[] counts = emittedGeneralCounts.computeIfAbsent(key, k -> new int[2]);
+        counts[emitted ? 0 : 1]++;
     }
 
     private void countPath(int state, boolean axis) {
@@ -152,6 +165,9 @@ public final class SectionMesher {
         }
         org.soutalab.facet.vulkan.SectionQuadCensus.notePathCounts(
                 snapshot.sectionX(), snapshot.sectionY(), snapshot.sectionZ(), counts);
+        org.soutalab.facet.vulkan.SectionQuadCensus.noteEmittedGeneral(
+                snapshot.sectionX(), snapshot.sectionY(), snapshot.sectionZ(),
+                emittedGeneralCounts);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -919,6 +935,7 @@ public final class SectionMesher {
                     && generalQuadCulled(data, state,
                             snapshot.stateAt(i + WorldSectionSnapshot.offset(cullFace)),
                             cullFace)) {
+                noteEmittedGeneral(state, quadView.textureIndex, false);
                 continue;
             }
             // Light sampling (L-1a; synthesis ruling 2026-11-29, form (b)):
@@ -989,6 +1006,7 @@ public final class SectionMesher {
                     cornerFields[0] | (cornerFields[1] << 16),
                     cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                     aux, midBlockFields);
+            noteEmittedGeneral(state, quadView.textureIndex, true);
             countPath(state, false);
         }
     }

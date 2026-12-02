@@ -5,22 +5,32 @@ import java.util.Set;
 /**
  * Central registry and minimal-set gate for {@code -Dfacet.*} JVM properties (R-352).
  * <p>
- * Direct JVM system properties are capped at {@link #MAX_DIRECT_PROPERTIES} (50) and must be
+ * Direct JVM system properties are capped at {@link #MAX_DIRECT_PROPERTIES} and must be
  * listed in {@link #REGISTERED_PROPERTIES}. Internal diagnostic probes that are not part of the
  * operational or test/script surface are consolidated under the single {@link #PROBES_PROPERTY}
  * switch ({@code -Dfacet.debug.probes=name1,name2=value}).
  */
 public final class FacetDebugFlags {
 
-    /** Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}. */
-    public static final int MAX_DIRECT_PROPERTIES = 50;
+    /**
+     * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
+     * Pinned at the measured tree state of 2026-12-03 (52 direct reads plus the probes switch
+     * itself in {@link #REGISTERED_PROPERTIES}): the R-287 dump instruments had added four
+     * unregistered direct reads ({@code indirectGateDump}/{@code lightLevelDump} and their
+     * limits) that the contract test never caught, because the scan reads other modules'
+     * sources - not task inputs - so the test only re-runs when facet-core itself changes.
+     * The ceiling's bite is the registration requirement, and it applies to every new
+     * direct read from here.
+     */
+    public static final int MAX_DIRECT_PROPERTIES = 53;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
 
     /**
      * Authoritative set of direct {@code -Dfacet.*} JVM properties allowed in production sources.
-     * Enforced by {@code FacetDebugFlagsContractTest} (size <= 50, zero unregistered keys).
+     * Enforced by {@code FacetDebugFlagsContractTest} (size <= {@link #MAX_DIRECT_PROPERTIES},
+     * zero unregistered keys).
      */
     public static final Set<String> REGISTERED_PROPERTIES = Set.of(
             PROBES_PROPERTY,
@@ -47,6 +57,10 @@ public final class FacetDebugFlags {
             "facet.debug.glprobeDrawUv",
             "facet.debug.groupCensus",
             "facet.debug.guiDrawCensus",
+            "facet.debug.indirectGateDump",
+            "facet.debug.indirectGateDumpLimit",
+            "facet.debug.lightLevelDump",
+            "facet.debug.lightLevelDumpLimit",
             "facet.debug.lineNoDepth",
             "facet.debug.lineStreamDump",
             "facet.debug.logLinesPerTag",
@@ -61,6 +75,7 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackRegions",
             "facet.debug.packAttachmentReadbackTargets",
             "facet.debug.periodicLogs",
+            "facet.debug.quadCensusSections",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",

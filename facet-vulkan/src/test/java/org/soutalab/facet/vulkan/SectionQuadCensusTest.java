@@ -45,6 +45,8 @@ class SectionQuadCensusTest {
             SectionQuadCensus.noteSlab(14, 3, 12, aggregation, 1036);
             SectionQuadCensus.noteBuildStamp(14, 3, 12, 2, 123456L);
             SectionQuadCensus.notePathCounts(14, 3, 12, Map.of(1234, new long[]{980, 0}));
+            SectionQuadCensus.noteEmittedGeneral(14, 3, 12,
+                    Map.of((1234L << 32) | 30L, new int[]{164, 7}));
 
             String summary = SectionQuadCensus.summary();
             assertTrue(summary.contains("sectionCensus[14,3,12]=[slab=[quads=1036 distinct=3"), summary);
@@ -55,13 +57,15 @@ class SectionQuadCensusTest {
             assertTrue(first >= 0 && second > first && third > second, summary);
             assertTrue(summary.contains("stamp=[gen=2 tick=123456]"), summary);
             assertTrue(summary.contains("path=[state=1234 axis=980 general=0]"), summary);
+            assertTrue(summary.contains(
+                    "emittedGeneral=[state=1234 tex=30 out=164 culled=7]"), summary);
             // The neighbour section was never noted: its readings are absent, not stale.
-            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
+            assertTrue(summary.contains("sectionCensus[13,2,13]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] emittedGeneral=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                     summary);
 
             SectionQuadCensus.clearSection(14, 3, 12);
             String cleared = SectionQuadCensus.summary();
-            assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
+            assertTrue(cleared.contains("sectionCensus[14,3,12]=[slab=[absent] shape=[absent] stamp=[absent] path=[absent] emittedGeneral=[absent] presented=[absent] cmds=[absent] presentedGeneral=[absent] gens=[absent]]"),
                     cleared);
         } finally {
             SectionQuadCensus.clearSection(14, 3, 12);
