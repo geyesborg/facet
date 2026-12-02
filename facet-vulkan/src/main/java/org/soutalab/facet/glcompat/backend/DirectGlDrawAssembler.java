@@ -92,6 +92,12 @@ final class DirectGlDrawAssembler {
     private int lastRepackShadowCapacity = -1;
     private int lastRepackRangeStart = -1;
     private int lastRepackRangeCount = -1;
+    // Scratch for the indirect-skip context (F2): the shadow capacities of the
+    // draw's resolved attributes, filled at the skip note and copied into the
+    // census ring there - reused across notes so recording a skip allocates
+    // nothing, exactly like the lastRepack* fields above.
+    private final int[] skipAttribCapsScratch =
+            new int[DirectGlDropCensus.MAX_RECORDED_ATTRIB_CAPS];
 
     /** Every assembler drop counts in the total and in the reason census together. */
     private void noteDrop(DirectGlDropCensus.Reason reason) {
@@ -130,15 +136,36 @@ final class DirectGlDrawAssembler {
      * not-yet-baked slot the guest's GPU culling pass gates off in real GL
      * (FP2-MIRROR-LAG-DERIVATION-2026-12-01 §5.1). The extent fields ride along
      * exactly as a repack_failed note's do, so the skip stays attributable.
+     * <p>
+     * The note also carries the F2 discrimination context (DIAG-FP2-3B-2026-12-02
+     * §6.3): the refused command's own {@code instanceCount} and every resolved
+     * attribute's shadow capacity, snapshotted here from the draw's resolved list
+     * (a generic column or a buffer without a shadow records -1). Whether the
+     * command was itself a reservation and whether the arena was bound on another
+     * attribute is what splits the skip stream's remaining mechanisms.
      */
-    private void noteIndirectExtentSkip() {
+    private void noteIndirectExtentSkip(int instanceCount,
+                                        java.util.List<ResolvedAttrib> attribs) {
         this.droppedDraws++;
+        int recorded = Math.min(attribs.size(), this.skipAttribCapsScratch.length);
+        for (int i = 0; i < recorded; i++) {
+            ResolvedAttrib attrib = attribs.get(i);
+            int capacity = -1;
+            if (!attrib.generic()) {
+                DirectGlRecords.Buffer rec = this.shell.resourceStore.buffers.get(attrib.buffer());
+                if (rec != null && rec.shadow != null) {
+                    capacity = rec.shadow.capacity();
+                }
+            }
+            this.skipAttribCapsScratch[i] = capacity;
+        }
         DirectGlDropCensus.noteIndirectExtentSkip(this.boundVertexArray,
                 this.shell.programStore.currentProgram,
                 this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
                 this.lastRepackOffset, this.lastRepackStride,
                 this.lastRepackShadowCapacity, this.lastRepackRangeStart,
-                this.lastRepackRangeCount);
+                this.lastRepackRangeCount,
+                instanceCount, this.skipAttribCapsScratch, attribs.size());
     }
 
     /**
@@ -987,6 +1014,19 @@ final class DirectGlDrawAssembler {
                 continue;
             }
             int instances = buffer.shadow.getInt((int) at + 4);
+            if (instances == 0) {
+                // Symmetric with count == 0 (F3, DIAG-FP2-3B-2026-12-02 §6.2): a
+                // zero-instance indirect command is a defined no-op in GL and in
+                // Vulkan - the guest's reservation slots, including the ones its
+                // GPU culling pass zeroed, carry exactly this shape. Assembling it
+                // could only submit a draw that renders nothing (in extent) or
+                // charge an extent skip for a command that was never a draw (past
+                // the frontier), so it is skipped here, silently, before either.
+                // The rendered result is unchanged: a 0-instance draw draws
+                // nothing on every path. A negative read is corrupt data, not a
+                // no-op, and keeps the assembleDraw path like a negative count.
+                continue;
+            }
             int first = buffer.shadow.getInt((int) at + 8);
             int firstInstance = buffer.shadow.getInt((int) at + 12);
             assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance, true);
@@ -1013,6 +1053,11 @@ final class DirectGlDrawAssembler {
                 continue;
             }
             int instances = buffer.shadow.getInt((int) at + 4);
+            if (instances == 0) {
+                // Zero-instance command: the same defined no-op, skipped
+                // symmetrically (see multiDrawArraysIndirect).
+                continue;
+            }
             int firstIndex = buffer.shadow.getInt((int) at + 8);
             int baseVertex = buffer.shadow.getInt((int) at + 12);
             int firstInstance = buffer.shadow.getInt((int) at + 16);
@@ -1081,7 +1126,7 @@ final class DirectGlDrawAssembler {
      * (the two {@code multiDraw*Indirect} decoders). It changes exactly one verdict:
      * a repack bounds-check refusal on extent is an indirect extent skip, not a
      * {@code repack_failed} Breach - the command names a not-yet-baked arena slot
-     * that real GL's GPU culling gates off (see {@link #noteIndirectExtentSkip()}).
+     * that real GL's GPU culling gates off (see {@link #noteIndirectExtentSkip(int, java.util.List)}).
      * Every other refusal keeps its reason regardless of origin.
      */
     private void assembleDraw(int mode, int first, int count, boolean indexed, int indexType,
@@ -1269,7 +1314,7 @@ final class DirectGlDrawAssembler {
                     // refused, never read. Only the classification differs: an
                     // indirect command past the shadow's extent is a pending
                     // arena slot, not a guest defect (derivation §5.1).
-                    noteIndirectExtentSkip();
+                    noteIndirectExtentSkip(instanceCount, attribs);
                 } else {
                     noteDrop(DirectGlDropCensus.Reason.REPACK_FAILED,
                             this.lastRepackAttribIndex, this.lastRepackAttribBuffer,
