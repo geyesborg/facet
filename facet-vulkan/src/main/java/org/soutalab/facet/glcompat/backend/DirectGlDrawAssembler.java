@@ -799,9 +799,10 @@ final class DirectGlDrawAssembler {
         };
     }
 
-    /** One enabled per-vertex attribute, resolved against its binding. */
+    /** One enabled attribute, resolved against its binding; divisor &gt; 0 marks a per-instance attribute. */
     private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
-                                  boolean integer, int stride, long offset, boolean generic) {
+                                  boolean integer, int stride, long offset, boolean generic,
+                                  int divisor) {
         int byteSize() {
             return size * typeSize(type);
         }
@@ -818,7 +819,7 @@ final class DirectGlDrawAssembler {
          * finds at an undescribed location (BH11-6).
          */
         static ResolvedAttrib genericColumn(int index, int size) {
-            return new ResolvedAttrib(index, 0, size, GL_FLOAT, false, false, 0, 0L, true);
+            return new ResolvedAttrib(index, 0, size, GL_FLOAT, false, false, 0, 0L, true, 0);
         }
     }
 
@@ -855,9 +856,8 @@ final class DirectGlDrawAssembler {
         java.util.Collections.sort(indices);
         for (int index : indices) {
             DirectGlRecords.Attrib attrib = vao.attribs.get(index);
-            if (!attrib.enabled || attrib.divisor > 0) {
-                continue; // divisor attributes fall out of the layout; an instanced draw
-                // carrying one is refused at the head gate in assembleDraw
+            if (!attrib.enabled) {
+                continue;
             }
             int buffer = attrib.buffer;
             long offset = attrib.offset;
@@ -873,7 +873,7 @@ final class DirectGlDrawAssembler {
                 }
             }
             out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
-                    attrib.integer, stride, offset, false));
+                    attrib.integer, stride, offset, false, attrib.divisor));
         }
         this.cachedAttribsVao = vao;
         this.cachedAttribsVersion = vao.attribsVersion;
@@ -1179,13 +1179,15 @@ final class DirectGlDrawAssembler {
             return;
         }
         if (instanceCount > 1 && hasDivisorAttrib()) {
-            // The sink's vertex input is per-vertex only, so an enabled divisor
-            // attribute falls out of the layout resolvedAttribs builds and the shader
-            // would read an undefined value for it on every instance - silent
+            // The sink's vertex input is per-vertex only, so a divisor attribute's
+            // per-instance stepping cannot be expressed once more than one instance
+            // is in flight: the repack can materialize the single element one
+            // instance selects (the instanceCount == 1 broadcast below), but a
+            // second instance would read the first instance's value - silent
             // corruption, not a degraded draw. The arrays side refuses instanced
             // draws wholesale for the same root cause (DirectGlExecutor); here the
-            // servable subset (no divisor attributes) still draws, and only the
-            // corrupting shape is refused - counted under the same reason.
+            // servable subset (no divisor attributes, or one instance) still draws,
+            // and only the corrupting shape is refused - counted under the same reason.
             noteDrop(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
             return;
         }
@@ -1195,8 +1197,10 @@ final class DirectGlDrawAssembler {
             return;
         }
         boolean anyGeneric = false;
+        boolean anyDivisor = false;
         for (ResolvedAttrib attrib : attribs) {
             anyGeneric |= attrib.generic();
+            anyDivisor |= attrib.divisor() > 0;
         }
         if (GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)) {
             // The glprobe seat-A discriminator's playback observation, read before the
@@ -1243,9 +1247,11 @@ final class DirectGlDrawAssembler {
             canonicalStride += attrib.byteSize();
         }
         // A generic column exists only in the repack arrangement (it is synthesized
-        // per draw from the current generic values), so its presence settles the
-        // arrangement question before the canonical test runs.
-        boolean canonical = !anyGeneric && isCanonical(attribs, canonicalStride);
+        // per draw from the current generic values), and a divisor column likewise
+        // (it is broadcast per draw from the one element the instance selects), so
+        // either one's presence settles the arrangement question before the
+        // canonical test runs.
+        boolean canonical = !anyGeneric && !anyDivisor && isCanonical(attribs, canonicalStride);
         if (canonical && !this.shell.resourceStore.ensureBufferInSink(attribs.get(0).buffer())) {
             noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY,
                     attribs.get(0).index(), attribs.get(0).buffer());
@@ -1307,7 +1313,7 @@ final class DirectGlDrawAssembler {
             // baseVertex != 0 draw (every live fp2 indirect command carries its
             // slot's vertex base) the GPU addressed span positions the copy had
             // never written. Unindexed draws have baseVertex 0 and are unchanged.
-            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes);
+            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes, firstInstance);
             if (span == null) {
                 if (indirectOriginated) {
                     // The bounds check itself is unchanged - the range is still
@@ -1617,7 +1623,8 @@ final class DirectGlDrawAssembler {
      */
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs,
                                      int rangeStart, int rangeCount,
-                                     java.util.Map<Integer, String> declaredTypes) {
+                                     java.util.Map<Integer, String> declaredTypes,
+                                     int firstInstance) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -1634,11 +1641,46 @@ final class DirectGlDrawAssembler {
         if (stream == null) {
             return null;
         }
+        // Per-instance (divisor) attributes reach the repack only under the head
+        // gate's instanceCount == 1 guarantee, so every vertex of the draw reads
+        // the one element the single instance selects: element
+        // firstInstance / divisor, the GL fetch index for that instance (the
+        // indirect field is unsigned, so the index is read unsigned). The repack
+        // materializes that element as a constant column - the generic column's
+        // shape, with a buffer behind it - bounds-checked once here: an element
+        // past the shadow is the same refusal the per-vertex range earns below,
+        // counted the same way. Checking the attribute against the draw's vertex
+        // range instead was fp2's (B2): its position attribute rides a small
+        // per-level table while the range names bake-arena slots, so every far
+        // tile was refused on an extent its attribute never spans.
+        long[] broadcastSrc = new long[attribs.size()];
+        java.util.Arrays.fill(broadcastSrc, -1L);
+        for (int a = 0; a < attribs.size(); a++) {
+            ResolvedAttrib attrib = attribs.get(a);
+            if (attrib.generic() || attrib.divisor() <= 0) {
+                continue;
+            }
+            DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
+            long element = (firstInstance & 0xFFFFFFFFL) / attrib.divisor();
+            long src = attrib.offset() + element * attrib.effectiveStride();
+            if (src < 0 || src + attrib.byteSize() > buffer.shadow.capacity()) {
+                this.lastRepackAttribIndex = attrib.index();
+                this.lastRepackAttribBuffer = attrib.buffer();
+                this.lastRepackOffset = attrib.offset();
+                this.lastRepackStride = attrib.effectiveStride();
+                this.lastRepackShadowCapacity = buffer.shadow.capacity();
+                this.lastRepackRangeStart = rangeStart;
+                this.lastRepackRangeCount = rangeCount;
+                return null;
+            }
+            broadcastSrc[a] = src;
+        }
         for (int v = 0; v < rangeCount; v++) {
             int srcVertex = rangeStart + v;
             int dstBase = v * packedStride;
             int cursor = dstBase;
-            for (ResolvedAttrib attrib : attribs) {
+            for (int a = 0; a < attribs.size(); a++) {
+                ResolvedAttrib attrib = attribs.get(a);
                 if (attrib.generic()) {
                     // The constant column: every vertex of the draw reads the
                     // location's generic value, written in the stream's own
@@ -1652,7 +1694,8 @@ final class DirectGlDrawAssembler {
                 }
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
-                long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
+                long src = broadcastSrc[a] >= 0 ? broadcastSrc[a]
+                        : attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 // src < 0 is the same refusal as an overrun: the range start now
                 // carries baseVertex, which a guest may legally make negative
                 // (indices compensating), and a negative source is never readable.

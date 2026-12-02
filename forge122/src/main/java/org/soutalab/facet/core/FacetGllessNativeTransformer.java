@@ -2337,6 +2337,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(II)V".equals(descriptor) && name.endsWith("glVertexAttribDivisor")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glVertexAttribDivisor", "(II)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(I)V".equals(descriptor)
                     && (name.endsWith("glEnableVertexAttribArray") || name.endsWith("glDisableVertexAttribArray"))) {
                 boolean enabled = name.contains("Enable");

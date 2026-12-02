@@ -2081,6 +2081,19 @@ public final class FacetGllessHint {
         }
     }
 
+    /** The instancing divisor of a generic attribute, recorded with the bound VAO's attribute. */
+    public static void glVertexAttribDivisor(int index, int divisor) {
+        if (index >= 0 && index < org.soutalab.facet.vulkan.GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
+            org.soutalab.facet.vulkan.GlsmClientArrayState.current().boundAttribs()[index].divisor = divisor;
+        }
+        org.soutalab.facet.glcompat.DirectGlDispatcher.enterLane3();
+        try {
+            org.soutalab.facet.glcompat.GLSMVertexInput.glVertexAttribDivisor(index, divisor);
+        } finally {
+            org.soutalab.facet.glcompat.DirectGlDispatcher.exitLane3();
+        }
+    }
+
     /** Attribute-array enables, recorded per attribute in the bound VAO; index 0 also feeds the position enable. */
     public static void glEnableVertexAttribArray(int index, boolean enabled) {
         if (index >= 0 && index < org.soutalab.facet.vulkan.GlsmClientArrayState.MAX_VERTEX_ATTRIBS) {
