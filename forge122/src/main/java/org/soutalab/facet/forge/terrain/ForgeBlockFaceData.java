@@ -2088,6 +2088,44 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 }
                 facingInfo = fi.toString();
             }
+            if (state.getBlock().getRegistryName() != null
+                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
+                // Declared face vs corner-0 vertex normal for the missingno quads
+                // of the null list, straight off the BakedQuads.
+                StringBuilder fn = new StringBuilder();
+                java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> raw =
+                        model.getQuads(extended, null, 0L);
+                for (net.minecraft.client.renderer.block.model.BakedQuad bq : raw) {
+                    if (bq.getSprite() == null || !String.valueOf(
+                            bq.getSprite().getIconName()).contains("missingno")) {
+                        continue;
+                    }
+                    int[] vd = bq.getVertexData();
+                    net.minecraft.client.renderer.vertex.VertexFormat fmt = bq.getFormat();
+                    int stride = fmt.getIntegerSize();
+                    int noff = -1;
+                    int boff = 0;
+                    for (net.minecraft.client.renderer.vertex.VertexFormatElement el
+                            : fmt.getElements()) {
+                        if (el.getUsage() == net.minecraft.client.renderer.vertex
+                                .VertexFormatElement.EnumUsage.NORMAL) {
+                            noff = boff / 4;
+                            break;
+                        }
+                        boff += el.getSize();
+                    }
+                    String nrm = "?";
+                    if (noff >= 0 && vd.length >= noff + 1) {
+                        int p = vd[noff];
+                        nrm = String.format("(%.2f,%.2f,%.2f)",
+                                ((byte) (p & 0xFF)) / 127f, ((byte) ((p >> 8) & 0xFF)) / 127f,
+                                ((byte) ((p >> 16) & 0xFF)) / 127f);
+                    }
+                    fn.append(String.format("%n    rawquad face=%s diffuse=%s n0=%s stride=%d",
+                            bq.getFace(), bq.shouldApplyDiffuseLighting(), nrm, stride));
+                }
+                System.out.println("[Facet] FACET_DYN_FACE" + fn);
+            }
             StringBuilder spans = new StringBuilder();
             for (int q = 0; q < written && q < 4; q++) {
                 spans.append(String.format(" [%.2f,%.2f,%.2f|%.2f,%.2f,%.2f]",
