@@ -48,6 +48,8 @@ public final class SectionMesher {
     private static final int WORDS = (WorldSectionSnapshot.VOLUME + 63) / 64;
     /** The rendered surface height of a resting full fluid cell (vanilla water/lava). */
     private static final float FLUID_SURFACE = 0.875f;
+    /** Top-surface inset matching vanilla {@code BlockFluidRenderer} (avoids Z-fighting under ceilings). */
+    private static final float FLUID_TOP_EPSILON = 0.001f;
 
     private final long[][] occl = new long[TerrainDirs.COUNT][WORDS];
     private final long[][] layerFull = new long[TerrainLayer.COUNT][WORDS];
@@ -67,6 +69,8 @@ public final class SectionMesher {
 
     private final BlockFaceData.ModelQuadView quadView = new BlockFaceData.ModelQuadView();
     private final float[] generalPositions = new float[12];
+    /** Scratch per-corner packed UVs for synthesised liquid side faces. */
+    private final int[] fluidUvs = new int[4];
     /** Scratch for the quad currently being emitted: its four packed corner-light fields. */
     private final int[] cornerFields = new int[4];
     /** Scratch for the quad currently being emitted: its four packed mid-block values. */
@@ -191,7 +195,7 @@ public final class SectionMesher {
             if (data.noGreedyWhenPack(state)) {
                 noGreedy[word] |= bit;
             }
-            if (data.generalQuadCount(state) > 0) {
+            if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f) {
                 generalCells[word] |= bit;
             }
         }
@@ -884,11 +888,15 @@ public final class SectionMesher {
         }
     }
 
-    /** Emits every baked-model quad of one inner cell; the body of the pre-gate loop, unchanged. */
+    /** Emits every baked-model quad (or synthesised fluid surface) of one inner cell. */
     private void emitGeneralCell(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
                                  int x, int y, int z, int i) {
         int state = snapshot.stateAt(i);
         if (state == BlockFaceData.AIR || data.isAir(state)) {
+            return;
+        }
+        if (data.fluidHeight(state) > 0.0f) {
+            emitLiquidBlock(snapshot, data, out, x, y, z, i, state);
             return;
         }
         int count = data.generalQuadCount(state);
@@ -1012,6 +1020,209 @@ public final class SectionMesher {
             return true;
         }
         return data.occludes(neighbor, TerrainDirs.opposite(cullFace));
+    }
+
+    /**
+     * Synthesises the visible faces of one liquid block cell ({@code BlockLiquid} or Forge
+     * {@code BlockFluidBase}), computing the four top-corner heights from the surrounding
+     * 3&times;3 neighbourhood (and the cells directly above them) exactly as vanilla
+     * {@code BlockFluidRenderer.renderFluid} does. Vanilla liquids carry no real baked model
+     * (their lookup answers the 1&times;1&times;1 missing model) and Forge's {@code ModelFluid}
+     * falls back to a 1&times;1&times;1 cube without an {@code IExtendedBlockState}, so emitting
+     * baked quads rendered every water/lava block at full block height.
+     */
+    private void emitLiquidBlock(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
+                                 int x, int y, int z, int i, int state) {
+        int visibleMask = 0;
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            int neighbor = snapshot.stateAt(i + WorldSectionSnapshot.offset(dir));
+            if (!generalQuadCulled(data, state, neighbor, dir)) {
+                visibleMask |= 1 << dir;
+            }
+        }
+        if (visibleMask == 0) {
+            return;
+        }
+        int group = data.liquidMaterialGroup(state);
+        float h00 = 1.0f;
+        float h01 = 1.0f;
+        float h11 = 1.0f;
+        float h10 = 1.0f;
+        if ((visibleMask & ~(1 << TerrainDirs.DOWN)) != 0) {
+            h00 = fluidCornerHeight(snapshot, data, x, y, z, group, state);
+            h01 = fluidCornerHeight(snapshot, data, x, y, z + 1, group, state);
+            h11 = fluidCornerHeight(snapshot, data, x + 1, y, z + 1, group, state);
+            h10 = fluidCornerHeight(snapshot, data, x + 1, y, z, group, state);
+        }
+        int bx = x - 1;
+        int by = y - 1;
+        int bz = z - 1;
+        int layer = data.layer(state);
+        int tint = snapshot.tintAt(i, 0);
+        int flags = tint == WorldSectionSnapshot.NO_TINT ? 0 : tintFlags(tint);
+        int alpha = data.fluidAlpha(state);
+        int emission = data.lightValue(state);
+        short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
+
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            if ((visibleMask & (1 << dir)) == 0) {
+                continue;
+            }
+            int ni = i + WorldSectionSnapshot.offset(dir);
+            int neighbor = snapshot.stateAt(ni);
+            int lightIndex = (dir == TerrainDirs.UP && data.occludes(neighbor, TerrainDirs.DOWN))
+                    ? i : ni;
+            int sky = snapshot.skyLightAt(lightIndex);
+            int block = snapshot.blockLightAt(lightIndex);
+            int lightWord = (sky * 17) | ((block * 17) << 8);
+            int[] uvs = writeLiquidFace(bx, by, bz, dir, h00, h01, h11, h10);
+            generalCornerFields(snapshot, data, lightIndex, dir, emission,
+                    generalPositions, bx, by, bz);
+            int tex = data.faceTexture(state, dir);
+            float midU = 0.0f;
+            float midV = 0.0f;
+            if (out.midEnabled()) {
+                data.spriteRect(tex, spriteRect);
+                float localU = 0.0f;
+                float localV = 0.0f;
+                for (int c = 0; c < 4; c++) {
+                    localU += GeneralQuad.unpackUvU(uvs[c]);
+                    localV += GeneralQuad.unpackUvV(uvs[c]);
+                }
+                midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+            }
+            if (out.midBlockEnabled()) {
+                for (int c = 0; c < 4; c++) {
+                    midBlockFields[c] = packMidBlockLocal(
+                            generalPositions[c * 3] - bx,
+                            generalPositions[c * 3 + 1] - by,
+                            generalPositions[c * 3 + 2] - bz, emission);
+                }
+            }
+            out.addGeneralQuad(layer, generalPositions, tex, lightWord,
+                    GeneralQuad.packNormal(
+                            TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]),
+                    flags, uvs, TerrainDirs.SHADE[dir], alpha,
+                    cornerFields[0] | (cornerFields[1] << 16),
+                    cornerFields[2] | (cornerFields[3] << 16),
+                    midU, midV, aux, midBlockFields);
+            countPath(state, false);
+        }
+    }
+
+    /**
+     * Vanilla {@code BlockFluidRenderer.getFluidHeight} over the 18&sup3; snapshot: averages
+     * the four horizontal cells sharing corner {@code (cx, cy, cz)} (at {@code cx - {0,1}},
+     * {@code cz - {0,1}}). Any matching liquid directly above one of those four cells pins the
+     * corner to 1.0; non-solid non-matching neighbours pull the corner down (air = 1.0, weight 1),
+     * while solid-material neighbours are ignored. Full-level (source/falling) cells carry
+     * weight 11 (10 + 1) and flowing levels carry weight 1.
+     */
+    private static float fluidCornerHeight(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                           int cx, int cy, int cz, int group, int selfState) {
+        int weightSum = 0;
+        float airSum = 0.0f;
+        for (int j = 0; j < 4; j++) {
+            int bx = cx - (j & 1);
+            int bz = cz - ((j >> 1) & 1);
+            int above = snapshot.stateAt(WorldSectionSnapshot.index(bx, cy + 1, bz));
+            if (sameLiquid(data, selfState, group, above)) {
+                return 1.0f;
+            }
+            int cell = snapshot.stateAt(WorldSectionSnapshot.index(bx, cy, bz));
+            if (!sameLiquid(data, selfState, group, cell)) {
+                if (!data.isSolidMaterial(cell)) {
+                    airSum += 1.0f;
+                    weightSum += 1;
+                }
+            } else {
+                float h = data.fluidHeight(cell);
+                float air = h > 0.0f ? (1.0f - h) : (1.0f / 9.0f);
+                if (data.isFluidFullLevel(cell)) {
+                    airSum += air * 10.0f;
+                    weightSum += 10;
+                }
+                airSum += air;
+                weightSum += 1;
+            }
+        }
+        return weightSum == 0 ? 1.0f : Math.max(0.0f, Math.min(1.0f, 1.0f - airSum / (float) weightSum));
+    }
+
+    private static boolean sameLiquid(BlockFaceData data, int selfState, int group, int other) {
+        if (other == BlockFaceData.AIR || data.isAir(other)) {
+            return false;
+        }
+        return group != 0 ? data.liquidMaterialGroup(other) == group : other == selfState;
+    }
+
+    /**
+     * Writes one liquid-block face's corners into {@link #generalPositions} using the four
+     * top-corner heights and returns the per-corner packed UVs to emit.
+     */
+    private int[] writeLiquidFace(int x, int y, int z, int dir,
+                                  float h00, float h01, float h11, float h10) {
+        float x0 = x;
+        float x1 = x + 1.0f;
+        float y0 = y;
+        float z0 = z;
+        float z1 = z + 1.0f;
+        float[] p = generalPositions;
+        switch (dir) {
+            case TerrainDirs.UP -> {
+                setCorner(p, 0, x0, y + Math.max(0.0f, h00 - FLUID_TOP_EPSILON), z0);
+                setCorner(p, 1, x0, y + Math.max(0.0f, h01 - FLUID_TOP_EPSILON), z1);
+                setCorner(p, 2, x1, y + Math.max(0.0f, h11 - FLUID_TOP_EPSILON), z1);
+                setCorner(p, 3, x1, y + Math.max(0.0f, h10 - FLUID_TOP_EPSILON), z0);
+                return GeneralQuad.FULL_SPRITE_UV_PACKED;
+            }
+            case TerrainDirs.DOWN -> {
+                setCorner(p, 0, x0, y0, z0);
+                setCorner(p, 1, x1, y0, z0);
+                setCorner(p, 2, x1, y0, z1);
+                setCorner(p, 3, x0, y0, z1);
+                return GeneralQuad.FULL_SPRITE_UV_PACKED;
+            }
+            case TerrainDirs.NORTH -> {
+                setCorner(p, 0, x1, y0, z0);
+                setCorner(p, 1, x0, y0, z0);
+                setCorner(p, 2, x0, y + h00, z0);
+                setCorner(p, 3, x1, y + h10, z0);
+                return packFluidSideUvs(h10, h00);
+            }
+            case TerrainDirs.SOUTH -> {
+                setCorner(p, 0, x0, y0, z1);
+                setCorner(p, 1, x1, y0, z1);
+                setCorner(p, 2, x1, y + h11, z1);
+                setCorner(p, 3, x0, y + h01, z1);
+                return packFluidSideUvs(h01, h11);
+            }
+            case TerrainDirs.WEST -> {
+                setCorner(p, 0, x0, y0, z0);
+                setCorner(p, 1, x0, y0, z1);
+                setCorner(p, 2, x0, y + h01, z1);
+                setCorner(p, 3, x0, y + h00, z0);
+                return packFluidSideUvs(h00, h01);
+            }
+            case TerrainDirs.EAST -> {
+                setCorner(p, 0, x1, y0, z1);
+                setCorner(p, 1, x1, y0, z0);
+                setCorner(p, 2, x1, y + h10, z0);
+                setCorner(p, 3, x1, y + h11, z1);
+                return packFluidSideUvs(h11, h10);
+            }
+            default -> throw new IllegalArgumentException("dir " + dir);
+        }
+    }
+
+    /** Packs vanilla's 0..0.5 flowing-sprite UV crop for a side face whose top corners sit at hLeft / hRight. */
+    private int[] packFluidSideUvs(float hLeft, float hRight) {
+        fluidUvs[0] = GeneralQuad.packUv(0.0f, 0.5f);
+        fluidUvs[1] = GeneralQuad.packUv(0.5f, 0.5f);
+        fluidUvs[2] = GeneralQuad.packUv(0.5f, (1.0f - hRight) * 0.5f);
+        fluidUvs[3] = GeneralQuad.packUv(0.0f, (1.0f - hLeft) * 0.5f);
+        return fluidUvs;
     }
 
     /**

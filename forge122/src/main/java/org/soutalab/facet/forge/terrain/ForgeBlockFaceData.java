@@ -112,6 +112,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final byte[] layer;
     private final boolean[] leaves;
     private final boolean[] liquid;
+    private final float[] fluidHeight;
+    private final boolean[] fluidFullLevel;
+    private final boolean[] solidMaterial;
+    private final byte[] fluidAlpha;
     private final boolean[] noGreedy;
     private final short[] mcEntity;
     private final float[] aoValue;
@@ -151,6 +155,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.layer = tables.layer;
         this.leaves = tables.leaves;
         this.liquid = tables.liquid;
+        this.fluidHeight = tables.fluidHeight;
+        this.fluidFullLevel = tables.fluidFullLevel;
+        this.solidMaterial = tables.solidMaterial;
+        this.fluidAlpha = tables.fluidAlpha;
         this.noGreedy = tables.noGreedy;
         this.mcEntity = tables.mcEntity;
         this.aoValue = tables.aoValue;
@@ -838,17 +846,21 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             t.lightEmission[id] = 0;
         }
         t.liquid[id] = material.isLiquid();
+        t.solidMaterial[id] = material.isSolid();
         if (t.air[id]) {
             return;
         }
         t.leaves[id] = block instanceof BlockLeaves;
         t.mcEntity[id] = packMcEntity(block, state, t.liquid[id], packSettings);
         t.layer[id] = (byte) layerOf(state);
-        t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid;
+        t.cullsSame[id] = block instanceof BlockBreakable || block instanceof BlockLiquid
+                || block instanceof net.minecraftforge.fluids.BlockFluidBase;
         t.sameBlockGroup[id] = sameBlockGroupOf(t, block);
         t.liquidGroup[id] = (byte) liquidGroupOf(t, material);
         t.noGreedy[id] = material == Material.LEAVES || material == Material.PLANTS
-                || material == Material.VINE || block instanceof BlockLiquid;
+                || material == Material.VINE || block instanceof BlockLiquid
+                || block instanceof net.minecraftforge.fluids.BlockFluidBase;
+        recordFluidHeight(t, id, block, state);
 
         boolean opaque = false;
         boolean fullBox = false;
@@ -995,7 +1007,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (written == 0) {
             t.generalOffset[id] = 0;
         }
-        if (state.getMaterial().isLiquid()) {
+        if (state.getMaterial().isLiquid() || t.fluidHeight[id] > 0.0f) {
             // Vanilla never renders fluids through baked models (BlockFluidRenderer
             // tessellates them from texture-map sprites fetched by name); a liquid
             // state's model only offers the missing sprite (measured in the Gate G1
@@ -1005,6 +1017,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // have the final word as the face textures: still on the horizontal
             // faces, flowing on the sides. (Liquids are never full cubes, so this
             // seat - the end of the general path - is the only one they reach.)
+            if (t.fluidHeight[id] > 0.0f) {
+                for (BakedQuad quad : all) {
+                    if (quad.getSprite() != null && !"missingno".equals(quad.getSprite().getIconName())) {
+                        t.fluidAlpha[id] = (byte) bakedAlphaByte(quad);
+                        break;
+                    }
+                }
+            }
             TextureAtlasSprite still = fluidSprite(state, true);
             TextureAtlasSprite flow = fluidSprite(state, false);
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
@@ -1355,6 +1375,59 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return uEdges && vEdges;
     }
 
+    /**
+     * Resting surface height of a vanilla {@code BlockLiquid} or Forge
+     * {@code BlockFluidClassic} level (0..15): {@code 1 - BlockLiquid.getLiquidHeightPercent(level)}.
+     * Level 0 (source) and 8..15 (falling) rest at {@code 8/9}; flowing levels 1..7 step down
+     * from {@code 7/9} to {@code 1/9}. Package-private for unit tests.
+     */
+    static float fluidHeightForClassicLevel(int level) {
+        int effective = (level < 0 || level >= 8) ? 0 : level;
+        return (8 - effective) / 9.0f;
+    }
+
+    /** Whether a classic fluid level (0 or 8..15) takes the 10&times; corner-height weight. */
+    static boolean isClassicFullLevel(int level) {
+        return level == 0 || level >= 8;
+    }
+
+    /**
+     * Resting surface height of a Forge {@code BlockFluidFinite} state: quanta {@code level + 1}
+     * out of {@code maxRenderHeightMeta + 1}, scaled to vanilla's {@code 8/9} surface ceiling.
+     * Package-private for unit tests.
+     */
+    static float fluidHeightForFiniteLevel(int level, int maxRenderHeightMeta) {
+        int quantaPerBlock = Math.max(1, maxRenderHeightMeta + 1);
+        int quanta = Math.max(1, Math.min(quantaPerBlock, level + 1));
+        return (quanta / (float) quantaPerBlock) * (8.0f / 9.0f);
+    }
+
+    private static void recordFluidHeight(Tables t, int id, Block block, IBlockState state) {
+        try {
+            if (block instanceof BlockLiquid) {
+                int level = state.getValue(BlockLiquid.LEVEL);
+                t.fluidHeight[id] = fluidHeightForClassicLevel(level);
+                t.fluidFullLevel[id] = isClassicFullLevel(level);
+            } else if (block instanceof net.minecraftforge.fluids.BlockFluidBase fluidBase) {
+                net.minecraftforge.fluids.Fluid fluid = fluidBase.getFluid();
+                if (fluid != null && fluid.isLighterThanAir()) {
+                    return;
+                }
+                int level = state.getValue(net.minecraftforge.fluids.BlockFluidBase.LEVEL);
+                if (fluidBase instanceof net.minecraftforge.fluids.BlockFluidFinite) {
+                    int maxMeta = Math.max(0, fluidBase.getMaxRenderHeightMeta());
+                    t.fluidHeight[id] = fluidHeightForFiniteLevel(level, maxMeta);
+                    t.fluidFullLevel[id] = level >= maxMeta;
+                } else {
+                    t.fluidHeight[id] = fluidHeightForClassicLevel(level);
+                    t.fluidFullLevel[id] = isClassicFullLevel(level);
+                }
+            }
+        } catch (Throwable ignored) {
+            // A modded liquid that omits LEVEL falls back to its baked model quads.
+        }
+    }
+
     /** The atlas sprite vanilla's fluid renderer would use for this liquid state. */
     private static TextureAtlasSprite fluidSprite(IBlockState state, boolean still) {
         String name = null;
@@ -1698,6 +1771,26 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public float fluidHeight(int state) {
+        return state >= 0 && state < stateCount ? fluidHeight[state] : 0.0f;
+    }
+
+    @Override
+    public boolean isFluidFullLevel(int state) {
+        return state >= 0 && state < stateCount && fluidFullLevel[state];
+    }
+
+    @Override
+    public boolean isSolidMaterial(int state) {
+        return state >= 0 && state < stateCount && solidMaterial[state];
+    }
+
+    @Override
+    public int fluidAlpha(int state) {
+        return state >= 0 && state < stateCount ? fluidAlpha[state] & 0xFF : 255;
+    }
+
+    @Override
     public boolean isSideSolid(int state, int dir) {
         return state >= 0 && state < stateCount && sideSolid[state * 6 + dir];
     }
@@ -1816,6 +1909,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         byte[] layer;
         boolean[] leaves;
         boolean[] liquid;
+        float[] fluidHeight;
+        boolean[] fluidFullLevel;
+        boolean[] solidMaterial;
+        byte[] fluidAlpha;
         boolean[] noGreedy;
         short[] mcEntity;
         float[] aoValue;
@@ -1850,6 +1947,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             layer = new byte[size];
             leaves = new boolean[size];
             liquid = new boolean[size];
+            fluidHeight = new float[size];
+            fluidFullLevel = new boolean[size];
+            solidMaterial = new boolean[size];
+            fluidAlpha = new byte[size];
+            java.util.Arrays.fill(fluidAlpha, (byte) 0xFF);
             noGreedy = new boolean[size];
             mcEntity = new short[size];
             aoValue = new float[size];
