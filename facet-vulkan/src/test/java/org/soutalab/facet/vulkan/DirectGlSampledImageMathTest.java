@@ -54,10 +54,12 @@ final class DirectGlSampledImageMathTest {
         // A whole 8x8 level of BC1: 2x2 blocks, 32 bytes.
         assertNull(DirectGlSampledImage.bcRegionRefusal(BC1_RGBA, 8, 8, 1,
                 new TextureRegion(0, 0, 0, 0, 8, 8, 1), 32));
-        // The mip tail: level 2 of a 16x16 image is 4x4; a 2x2 patch at (2,2) is a
-        // partial block that reaches the mip's own edge - legal (VUID-…-06219).
-        assertNull(DirectGlSampledImage.bcRegionRefusal(BC3, 16, 16, 3,
-                new TextureRegion(2, 2, 2, 0, 2, 2, 1), 16));
+        // The mip tail: level 3 of a 16x16 image is 2x2 - one partial block whose
+        // extent is not a multiple of 4 but reaches the mip's own edge on both axes,
+        // which the extent rule allows (VUID-…-06219). (An offset of (2,2) would
+        // not be: offsets carry no edge exception, VUID-…-06218.)
+        assertNull(DirectGlSampledImage.bcRegionRefusal(BC3, 16, 16, 5,
+                new TextureRegion(3, 0, 0, 0, 2, 2, 1), 16));
         // A 1x1 final mip is one whole block.
         assertNull(DirectGlSampledImage.bcRegionRefusal(BC7, 16, 16, 5,
                 new TextureRegion(4, 0, 0, 0, 1, 1, 1), 16));

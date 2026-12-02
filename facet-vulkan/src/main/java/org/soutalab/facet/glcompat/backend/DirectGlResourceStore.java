@@ -803,7 +803,12 @@ final class DirectGlResourceStore {
     private void uploadSampledLevel(DirectGlRecords.Texture rec, int textureId, int level,
                                     int width, int height, int depth, int format, int type,
                                     ByteBuffer pixels) {
-        if (rec == null || pixels == null || this.shell.sink() == null) {
+        if (pixels == null) {
+            return;
+        }
+        if (rec == null || this.shell.sink() == null) {
+            noteUnservedTextureContent("texture content with no sampled-image seat"
+                    + " (no texture bound, or no sink attached) is dropped");
             return;
         }
         if (level == 0) {
@@ -826,7 +831,12 @@ final class DirectGlResourceStore {
     private void uploadSampledRegion(DirectGlRecords.Texture rec, int level, int x, int y, int z,
                                      int width, int height, int depth, int format, int type,
                                      ByteBuffer pixels) {
-        if (rec == null || pixels == null || this.shell.sink() == null) {
+        if (pixels == null) {
+            return;
+        }
+        if (rec == null || this.shell.sink() == null) {
+            noteUnservedTextureContent("texture sub-image content with no sampled-image"
+                    + " seat (no texture bound, or no sink attached) is dropped");
             return;
         }
         if (!rec.sinkCreated || rec.sinkDim == null) {
@@ -991,7 +1001,12 @@ final class DirectGlResourceStore {
             }
             return;
         }
-        if (rec == null || pixels == null || this.shell.sink() == null) {
+        if (pixels == null) {
+            return;
+        }
+        if (rec == null || this.shell.sink() == null) {
+            noteUnservedTextureContent("compressed texture content with no sampled-image"
+                    + " seat (no texture bound, or no sink attached) is dropped");
             return;
         }
         if (level == 0) {

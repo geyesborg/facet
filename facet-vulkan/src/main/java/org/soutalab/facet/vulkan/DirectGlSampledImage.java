@@ -432,6 +432,7 @@ public final class DirectGlSampledImage {
                 .image(this.image)
                 .srcAccessMask(accessMaskOf(oldLayout)).dstAccessMask(accessMaskOf(newLayout));
         barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, level, 1, 0, 1);
+        BackendCallCounters.noteBarrier();
         VK10.vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
         this.levelLayouts[level] = newLayout;
