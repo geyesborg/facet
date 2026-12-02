@@ -15,7 +15,9 @@ import java.util.regex.Pattern;
 
 import org.jetbrains.annotations.Nullable;
 import org.soutalab.facet.core.DebugProps;
+import org.soutalab.facet.core.shader.PackDrawData;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.facet.core.shader.PackImageNames;
 
 /**
  * Lowers a mod's own legacy GLSL program (a vertex and a fragment source handed to {@code glShaderSource}) to Vulkan
@@ -337,12 +339,12 @@ public final class ModGlslTranslator {
      * one. Never throws: a source outside the subset comes back with {@link Result#failure}.
      */
     public static Result translate(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, false, true, null, false, false);
+        return translate(vertexSource, fragmentSource, null, false, true, null, false, false, false);
     }
 
     /** Lane 3 always declares the std140 block at set 0, binding 0. */
     public static Result translateDirect(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, true, false, null, false, true);
+        return translate(vertexSource, fragmentSource, null, true, false, null, false, true, false);
     }
 
     /**
@@ -356,7 +358,7 @@ public final class ModGlslTranslator {
      */
     public static Result translateDirect(String vertexSource, String fragmentSource,
                                          @Nullable String geometrySource) {
-        return translate(vertexSource, fragmentSource, geometrySource, true, false, null, false, true);
+        return translate(vertexSource, fragmentSource, geometrySource, true, false, null, false, true, false);
     }
 
     /**
@@ -374,13 +376,13 @@ public final class ModGlslTranslator {
      * block the executor does supply.
      */
     public static Result translatePack(String vertexSource, String fragmentSource) {
-        return translate(vertexSource, fragmentSource, null, false, false, null, true, false);
+        return translate(vertexSource, fragmentSource, null, false, false, null, true, false, false);
     }
 
     /** As {@link #translatePack(String, String)}, with the program's geometry stage. */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        @Nullable String geometrySource) {
-        return translate(vertexSource, fragmentSource, geometrySource, false, false, null, true, false);
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, null, true, false, false);
     }
 
     /**
@@ -394,7 +396,7 @@ public final class ModGlslTranslator {
     public static Result translatePackFinalPass(String vertexSource, String fragmentSource,
                                                 @Nullable String geometrySource,
                                                 @Nullable PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, true);
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, true, false);
     }
 
     /**
@@ -417,7 +419,7 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, null, false, false, packLayout, true, false);
+        return translate(vertexSource, fragmentSource, null, false, false, packLayout, true, false, false);
     }
 
     /**
@@ -429,7 +431,29 @@ public final class ModGlslTranslator {
      */
     public static Result translatePack(String vertexSource, String fragmentSource,
                                        @Nullable String geometrySource, PackUniformLayout packLayout) {
-        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, false);
+        return translate(vertexSource, fragmentSource, geometrySource, false, false, packLayout, true, false, false);
+    }
+
+    /**
+     * The pack entry for the Lane 2 catalog programs - the ones the frame's
+     * windows draw per captured draw (pack conversion audit P0-4). On top of
+     * the plain pack lowering, the per-draw supply takes its native form: the
+     * eight {@link org.soutalab.facet.core.shader.PackDrawData} fields leave
+     * the frame block (the block keeps the frame's values and the plan's
+     * size; the fields' references are redirected at the draw's own record
+     * by the defines in {@code PackDrawData.headerGlsl()}), the draw record
+     * array's seat (set 0, binding 47) is reserved against pack-declared
+     * blocks, and the atlas sampler - the one descriptor whose value is the
+     * draw's own texture - is declared in set 1, the material set the
+     * executor binds per texture. Every other pack program (terrain, the
+     * fullscreen passes, the final) keeps the plain lowering: their values
+     * are the frame's, and a draw record would be a lie there.
+     */
+    public static Result translatePackWindow(String vertexSource, String fragmentSource,
+                                             @Nullable String geometrySource,
+                                             PackUniformLayout packLayout) {
+        return translate(vertexSource, fragmentSource, geometrySource, false, false,
+                packLayout, true, false, true);
     }
 
     /**
@@ -550,7 +574,7 @@ public final class ModGlslTranslator {
 
         List<BlockBinding> blocks = new ArrayList<>();
         String[] blockStages = assignBlockBindings(body, "", true, samplers.size(), images.size(),
-                true, false, false, false, blocks);
+                true, false, false, false, false, blocks);
         body = blockStages[0];
 
         java.util.Set<String> shadowSamplers = new java.util.HashSet<>();
@@ -597,10 +621,10 @@ public final class ModGlslTranslator {
     private static Result translate(String vertexSource, String fragmentSource,
                                     @Nullable String geometrySource, boolean direct,
                                     boolean extractShared, PackUniformLayout packLayout, boolean packRoute,
-                                    boolean injectFragCoordYFlip) {
+                                    boolean injectFragCoordYFlip, boolean windowSupply) {
         try {
             return translateOrThrow(vertexSource, fragmentSource, geometrySource, direct, extractShared,
-                    packLayout, packRoute, injectFragCoordYFlip);
+                    packLayout, packRoute, injectFragCoordYFlip, windowSupply);
         } catch (IllegalArgumentException outside) {
             return new Result(null, null, List.of(), List.of(), 0, List.of(), List.of(), List.of(), 0, false,
                     Map.of(), outside.getMessage(), null, List.of(), List.of(), List.of(), null);
@@ -647,7 +671,7 @@ public final class ModGlslTranslator {
     private static Result translateOrThrow(String vertexSource, String fragmentSource,
                                            @Nullable String geometrySource, boolean direct,
                                            boolean extractShared, PackUniformLayout packLayout, boolean packRoute,
-                                           boolean injectFragCoordYFlip) {
+                                           boolean injectFragCoordYFlip, boolean windowSupply) {
         if (vertexSource == null) {
             vertexSource = FIXED_FUNCTION_VERTEX;
         }
@@ -979,6 +1003,29 @@ public final class ModGlslTranslator {
             laidOut.sort(Comparator.comparingInt(member -> member.offset));
             members = laidOut;
         }
+        // The window supply's partition (pack conversion audit P0-4): on the
+        // window route the per-draw fields leave the block. The block keeps
+        // the plan's size and every kept member keeps its plan offset - the
+        // frame supply writes the whole block exactly as before - but the
+        // lowered program declares only the frame members, and the header's
+        // defines (below) redirect the per-draw references at the draw's own
+        // record in the draw SSBO. The partition needs the plan agreement
+        // above (the members must already carry their plan identity), so the
+        // window route refuses a layout-free lowering outright.
+        if (windowSupply && packLayout == null) {
+            throw new IllegalArgumentException(
+                    "the window supply lowering requires the pack plan layout");
+        }
+        boolean drawSupply = windowSupply && packLayout != null;
+        if (drawSupply) {
+            List<UniformMember> kept = new ArrayList<>(members.size());
+            for (UniformMember member : members) {
+                if (!PackDrawData.isDrawField(member.name())) {
+                    kept.add(member);
+                }
+            }
+            members = kept;
+        }
         int blockSize = packLayout != null ? packLayout.blockSizeBytes() : align(offset, 16);
         // The block travels as push constants while it fits, and as a uniform buffer when it does not: the limit
         // is a property of the push route, not of the block, so a program above it (Demonica's deferred passes
@@ -1205,7 +1252,7 @@ public final class ModGlslTranslator {
         boolean stage1Headers = glsmRegionMember != null || !glsmSharedPerFrame.isEmpty();
         String[] blockStages = assignBlockBindings(vertex, fragment, direct, samplers.size(), images.size(),
                 uniformsViaBuffer && (!members.isEmpty() || stage1Headers),
-                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), packRoute, blocks);
+                glsmRegionMember != null, !glsmSharedPerFrame.isEmpty(), drawSupply, packRoute, blocks);
         vertex = blockStages[0];
         fragment = blockStages[1];
 
@@ -1242,7 +1289,14 @@ public final class ModGlslTranslator {
             common.append("};\n");
         }
         for (SamplerBinding s : samplers) {
-            common.append(direct ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(s.binding).append(") uniform ").append(s.type)
+            // The window supply's material split (P0-4): the atlas sampler's
+            // value is the draw's own captured texture, so on the window
+            // route it is declared in set 1 - the material set the executor
+            // binds per texture - while every other descriptor keeps the
+            // frame's set 0. The direct route's set 1 is its own convention
+            // and is untouched.
+            boolean material = drawSupply && PackImageNames.isAtlasName(s.name());
+            common.append(direct || material ? "layout(set = 1, binding = " : "layout(set = 0, binding = ").append(s.binding).append(") uniform ").append(s.type)
                     .append(' ').append(glslName(s.name)).append(";\n");
         }
         for (ImageBinding image : images) {
@@ -1255,6 +1309,24 @@ public final class ModGlslTranslator {
                 common.append(image.memoryQualifiers).append(' ');
             }
             common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
+        }
+
+        if (drawSupply) {
+            // The draw supply's header (P0-4): the record struct, the push
+            // draw index and the record array, then the defines that turn
+            // every per-draw field reference into a record read. A field the
+            // block-rename pass claimed (its name collided with an in/out)
+            // has all its references under the renamed spelling, so that
+            // spelling gets a define of its own.
+            common.append(PackDrawData.headerGlsl());
+            for (PackDrawData.Field field : PackDrawData.FIELDS) {
+                String renamed = uniformBlockRenames.get(field.planName());
+                if (renamed != null) {
+                    common.append("#define ").append(renamed)
+                            .append(" facetDrawData[facetDrawIndex].").append(field.member())
+                            .append('\n');
+                }
+            }
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages
@@ -1849,6 +1921,7 @@ public final class ModGlslTranslator {
     private static String[] assignBlockBindings(String vertex, String fragment, boolean direct,
                                                 int samplerCount, int imageCount, boolean packedBlockReserved,
                                                 boolean regionReserved, boolean perFrameReserved,
+                                                boolean drawDataReserved,
                                                 boolean spelledPairsAreClaims,
                                                 List<BlockBinding> out) {
         List<BlockDecl> vertexBlocks = scanBlocks(vertex, "vertex");
@@ -1895,6 +1968,13 @@ public final class ModGlslTranslator {
             }
             if (perFrameReserved) {
                 used.add(descriptorPair(0, samplerCount + imageCount + 2));
+            }
+            if (drawDataReserved) {
+                // The window supply's draw record array (P0-4): its seat is
+                // fixed by PackDrawData, not by the sampler arithmetic, so a
+                // pack block claiming it refuses as a claim on an owned seat
+                // and the free-seat assignment below never lands on it.
+                used.add(descriptorPair(0, PackDrawData.BINDING));
             }
         }
         if (spelledPairsAreClaims) {

@@ -37,8 +37,7 @@ public interface PackFrameEnvironment {
      * answers all of them so no pipeline stage's spelling falls to the fallback.
      */
     static boolean isAtlasTextureName(String name) {
-        return "tex".equals(name) || "texture".equals(name)
-                || "gtexture".equals(name) || "iris_texture_var".equals(name);
+        return org.soutalab.facet.core.shader.PackImageNames.isAtlasName(name);
     }
 
     /** The lightmap's only spelling. */

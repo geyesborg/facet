@@ -60,6 +60,24 @@ public interface PackSpirvCompiler {
 
     /**
      * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, for
+     * the Lane 2 catalog programs only (pack conversion audit P0-4): the lowered
+     * program carries the per-draw supply in its native form - the draw record
+     * array declared in its binding plan at {@code PackDrawData.BINDING}, the
+     * per-draw fields out of the frame block, the atlas sampler in the
+     * material set. Compilers that do not lower through the translator compile
+     * it as an ordinary graphics program.
+     */
+    default CompiledProgram compileGraphicsWindowSupply(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+    }
+
+    /**
+     * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, for
      * the pack's FINAL pass only (P21): the one program that renders into the swapchain
      * image, whose fragment stage takes the branchless {@code facet_fragCoordY} injection
      * when it reads window coordinates. Compilers that do not lower through the translator
@@ -248,7 +266,23 @@ public interface PackSpirvCompiler {
             ModGlslTranslator.Result lowered = uniformLayout != null
                     ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
                     : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
-            return compileLowered(programName, lowered, geometryGlsl);
+            return compileLowered(programName, lowered, geometryGlsl, false);
+        }
+
+        @Override
+        public CompiledProgram compileGraphicsWindowSupply(
+                String programName,
+                String vertexGlsl,
+                String fragmentGlsl,
+                @Nullable String geometryGlsl,
+                @Nullable PackUniformLayout uniformLayout) {
+            // translatePackWindow, not translatePack: the catalog programs are
+            // the window draws' programs, and their per-draw supply takes the
+            // draw-record form (P0-4). The plan below declares the record
+            // array beside the samplers, the images and the uniform block.
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackWindow(
+                    vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+            return compileLowered(programName, lowered, geometryGlsl, true);
         }
 
         @Override
@@ -264,12 +298,12 @@ public interface PackSpirvCompiler {
             // layout, so it applies with or without one).
             ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackFinalPass(
                     vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
-            return compileLowered(programName, lowered, geometryGlsl);
+            return compileLowered(programName, lowered, geometryGlsl, false);
         }
 
         private CompiledProgram compileLowered(
                 String programName, ModGlslTranslator.Result lowered,
-                @Nullable String geometryGlsl) {
+                @Nullable String geometryGlsl, boolean windowSupply) {
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
@@ -291,7 +325,8 @@ public interface PackSpirvCompiler {
             SpirvModuleBundle bundle = geomWords == null
                     ? SpirvModuleBundle.of(vertWords, fragWords)
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
-            DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null);
+            DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
+                    windowSupply);
             return new CompiledProgram(bundle, plan, namedBindings(lowered));
         }
 
@@ -901,7 +936,7 @@ public interface PackSpirvCompiler {
         }
 
         private static DescriptorBindingPlan buildDescriptorPlan(
-                ModGlslTranslator.Result lowered, boolean hasGeometry) {
+                ModGlslTranslator.Result lowered, boolean hasGeometry, boolean windowSupply) {
             List<DescriptorBindingPlan.Binding> bindings = new ArrayList<>();
             EnumSet<ShaderStage> graphicsStages = hasGeometry
                     ? EnumSet.of(ShaderStage.VERTEX, ShaderStage.GEOMETRY, ShaderStage.FRAGMENT)
@@ -932,6 +967,17 @@ public interface PackSpirvCompiler {
                 bindings.add(new DescriptorBindingPlan.Binding(
                         uboBinding,
                         DescriptorBindingPlan.Kind.UNIFORM_BUFFER,
+                        graphicsStages,
+                        1));
+            }
+            if (windowSupply) {
+                // The draw record array (P0-4): a fixed seat beside the
+                // plan's own arithmetic, exactly where the lowering declares
+                // it - the executor's window resolution answers it with the
+                // frame's draw ring, never with the pack's SSBO arena.
+                bindings.add(new DescriptorBindingPlan.Binding(
+                        org.soutalab.facet.core.shader.PackDrawData.BINDING,
+                        DescriptorBindingPlan.Kind.STORAGE_BUFFER,
                         graphicsStages,
                         1));
             }

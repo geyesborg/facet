@@ -81,6 +81,15 @@ public final class PackFrameExecutor implements AutoCloseable {
          * this replaces a per-call string key in a hash set).
          */
         boolean[] writtenBySlotSlice;
+        /**
+         * Whether this program is a Lane 2 catalog (window) program: the
+         * only family whose draws carry per-draw values, so the only one
+         * whose binding plan carries the draw record array and whose atlas
+         * bindings split into the material set (pack conversion audit P0-4).
+         */
+        boolean windowProgram;
+        /** The binding numbers of this program's material (set 1) bindings. */
+        final java.util.Set<Integer> materialBindings = new java.util.HashSet<>();
 
         void add(int binding, DescriptorBindingPlan.Kind kind, int stageMask, int count,
                  String name, String declaredType) {
@@ -155,6 +164,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             new ArrayList<>();
     private final Map<String, Long> stageHandlesScratch = new LinkedHashMap<>();
     private final ArrayList<PackDescriptorManager.Write> writesScratch = new ArrayList<>();
+    private final ArrayList<PackDescriptorManager.Write> materialWritesScratch =
+            new ArrayList<>();
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
     private static final int MAX_STAGE_QUERIES = 32;
@@ -330,8 +341,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                         binding.descriptorCount(), names.get(binding.binding()),
                         types.get(binding.binding()));
             }
+            info.windowProgram = true;
+            // The material split (P0-4): an atlas-named image binding's value
+            // is the draw's own texture, so it leaves the frame set for the
+            // material set; every other binding's value is the frame's and
+            // stays in set 0. The split is computed here, where the binding
+            // names live - the descriptor manager only sees the two lists.
+            List<PackDescriptorManager.LayoutBinding> frameBindings = new ArrayList<>();
+            List<PackDescriptorManager.LayoutBinding> materialBindings = new ArrayList<>();
+            for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                boolean material = (binding.kind()
+                        == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                        || binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE)
+                        && PackFrameEnvironment.isAtlasTextureName(
+                                info.nameByBinding.get(binding.binding()));
+                if (material) {
+                    info.materialBindings.add(binding.binding());
+                    materialBindings.add(binding);
+                } else {
+                    frameBindings.add(binding);
+                }
+            }
             programs.put(spec.programName(), info);
-            descriptors.registerProgram(spec.programName(), info.layoutBindings);
+            descriptors.registerProgram(spec.programName(), frameBindings, materialBindings);
         }
         // Fullscreen passes and compute passes: the plan carries no binding plan for them, so
         // the layout is reflected from the modules and named from the compiler's table.
@@ -571,6 +603,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                 ssboArena.allocate(swapchain.width(), swapchain.height());
                 sized = true;
             }
+            // The arena's buffers are device-local (audit row S2): their
+            // zero initialisation is recorded here, at the frame head,
+            // before any pass can read them.
+            recordArenaZeroFills(cmd);
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
@@ -1617,6 +1653,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         IndirectPointer pointer = pack.computeIndirectPointers().get(passName);
         if (pointer != null) {
             FilledIndirectPointer filled = ssboArena.fill(pointer, lastViewWidth, lastViewHeight);
+            // A scratch slot the fill just created owes its zero fill before
+            // the dispatch below reads it as the indirect source.
+            recordArenaZeroFills(cmd);
             long buffer = ssboArena.bufferHandle(filled.buffer());
             if (buffer != 0L) {
                 vkCmdDispatchIndirect(cmd, buffer, filled.offset());
@@ -1695,6 +1734,35 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // ------------------------------------------------------------------ descriptors
 
+    /**
+     * Records the SSBO arena's owed zero fills into {@code cmd}, with the
+     * barrier that orders them before every later read of the arena in this
+     * command buffer (shader reads and writes, and the indirect read of a
+     * scratch slot). The arena is device-local (audit row S2), so a fresh
+     * buffer's deterministic zero is a transfer fill, not a host write; the
+     * debt exists only on allocation frames (the first frame, a resize, an
+     * undeclared index's scratch), so the steady-state frame records none.
+     */
+    private void recordArenaZeroFills(VkCommandBuffer cmd) {
+        List<PackSsboArena.PendingZeroFill> fills = ssboArena.drainPendingZeroFills();
+        if (fills.isEmpty()) {
+            return;
+        }
+        for (PackSsboArena.PendingZeroFill fill : fills) {
+            vkCmdFillBuffer(cmd, fill.buffer(), 0L, fill.sizeBytes(), 0);
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier =
+                    org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
+            barrier.get(0).sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
+                            | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, barrier, null, null);
+        }
+    }
+
     private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
@@ -1710,7 +1778,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             info.writtenBySlotSlice[flag] = true;
         }
         if (firstWrite) {
-            descriptors.writeSet(set, resolveWrites(programKey, slot, env, null, slice));
+            descriptors.writeSet(set, resolveWrites(programKey, slot, env, slice));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
@@ -1719,19 +1787,20 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * Resolves every descriptor of one program against this frame's state: the pack uniform
+     * Resolves every frame-set descriptor of one program against this frame's state: the pack uniform
      * block, the plan's targets by name, pack custom textures, environment textures (atlas,
      * lightmap), and the SSBO arena for storage buffers - by the binding number the shader
-     * itself declared, which is the pack's buffer-object index.
+     * itself declared, which is the pack's buffer-object index. A window program's material
+     * bindings are not resolved here: they live in the material set and are resolved per
+     * draw by {@link #resolveMaterialWrites}.
      *
-     * <p>The returned list is the executor's scratch (DS PERF P-8): both call
-     * seats ({@code bindSet} and {@code windowDrawSet}) hand it straight to
-     * {@code writeSet}, which applies it synchronously before any other
-     * resolution can refill it, so the scratch never escapes its seat.
+     * <p>The returned list is the executor's scratch (DS PERF P-8): the call
+     * seat ({@code bindSet}) hands it straight to {@code writeSet}, which
+     * applies it synchronously before any other resolution can refill it, so
+     * the scratch never escapes its seat.
      */
     private List<PackDescriptorManager.Write> resolveWrites(
-            String programKey, int slot, PackFrameEnvironment env,
-            WindowDrawOverrides overrides, PackStageSlice slice) {
+            String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
@@ -1742,6 +1811,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers = null;
         boolean fetchBuffersResolved = false;
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+            if (info.materialBindings.contains(binding.binding())) {
+                continue;
+            }
             String name = info.nameByBinding.get(binding.binding());
             if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
                     && org.soutalab.facet.shader.transform.FacetTerrainFetch.isFetchBinding(name)) {
@@ -1765,14 +1837,25 @@ public final class PackFrameExecutor implements AutoCloseable {
                 continue;
             }
             switch (binding.kind()) {
-                case UNIFORM_BUFFER -> writes.add(overrides != null
-                        ? PackDescriptorManager.Write.uniformBuffer(
-                                binding.binding(), overrides.uboBuffer(),
-                                overrides.uboOffset(), uniforms.blockSizeBytes())
-                        : PackDescriptorManager.Write.uniformBuffer(
-                                binding.binding(), uniforms.bufferHandle(),
-                                uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
+                case UNIFORM_BUFFER -> writes.add(PackDescriptorManager.Write.uniformBuffer(
+                        binding.binding(), uniforms.bufferHandle(),
+                        uniforms.stageOffset(slot, slice), uniforms.blockSizeBytes()));
                 case STORAGE_BUFFER -> {
+                    if (info.windowProgram && binding.binding()
+                            == org.soutalab.facet.core.shader.PackDrawData.BINDING) {
+                        // The draw record array (P0-4): the frame's draw ring,
+                        // read in-shader at the pushed draw index - never the
+                        // pack's SSBO arena, whose indices are the pack's own
+                        // buffer objects. The ring exists by the time a window
+                        // program's set is written (its frame's first window
+                        // draw created it); the dummy answers a bind recorded
+                        // before any window draw of the frame.
+                        long ring = windowDrawRing != null
+                                ? windowDrawRing.bufferHandle() : dummyStorageBuffer();
+                        writes.add(PackDescriptorManager.Write.storageBuffer(
+                                binding.binding(), ring, 0L, VK_WHOLE_SIZE));
+                        continue;
+                    }
                     // The arena is indexed by the pack's buffer-object index, and
                     // that index is the binding number the shader declared for the
                     // block (layout(binding = N)) - the compiled module carries it
@@ -1798,9 +1881,40 @@ public final class PackFrameExecutor implements AutoCloseable {
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWrite(binding, name,
                                 info.shadowByBinding.getOrDefault(binding.binding(), false),
-                                env, overrides,
+                                env, null,
                                 info.imageTypeByBinding.get(binding.binding()), info.textureStage));
             }
+        }
+        return writes;
+    }
+
+    /**
+     * Resolves one window program's material (set 1) writes for one draw: the
+     * atlas bindings only, answered with the draw's captured texture when it
+     * has one and with the frame's own resolution when it does not - the same
+     * {@link #imageWrite} resolution the frame set runs, narrowed to the
+     * bindings that moved sets. The returned list is the executor's scratch:
+     * the descriptor manager's material seat consumes it synchronously (on a
+     * cache miss it writes exactly these writes; on a hit the set already
+     * carries them, the cache key being the resolved texture itself).
+     */
+    private List<PackDescriptorManager.Write> resolveMaterialWrites(
+            String programKey, PackFrameEnvironment env,
+            PackFrameEnvironment.ResolvedTexture drawTexture) {
+        ProgramInfo info = programs.get(programKey);
+        ArrayList<PackDescriptorManager.Write> writes = materialWritesScratch;
+        writes.clear();
+        if (info == null) {
+            return writes;
+        }
+        for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+            if (!info.materialBindings.contains(binding.binding())) {
+                continue;
+            }
+            writes.add(imageWrite(binding, info.nameByBinding.get(binding.binding()),
+                    info.shadowByBinding.getOrDefault(binding.binding(), false),
+                    env, drawTexture,
+                    info.imageTypeByBinding.get(binding.binding()), info.textureStage));
         }
         return writes;
     }
@@ -1868,7 +1982,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private PackDescriptorManager.Write imageWrite(
             PackDescriptorManager.LayoutBinding binding, String name, boolean shadowSampler,
-            PackFrameEnvironment env, WindowDrawOverrides overrides, String declaredType,
+            PackFrameEnvironment env, PackFrameEnvironment.ResolvedTexture drawTexture,
+            String declaredType,
             org.soutalab.facet.shader.shaderpack.texture.TextureStage textureStage) {
         DescriptorBindingPlan.Kind kind = binding.kind();
         if (kind == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
@@ -1885,10 +2000,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                     textures.storagePlaceholder(declaredType).imageView());
         }
         if (kind == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
-            if (overrides != null && overrides.texture() != null && name != null
+            if (drawTexture != null && name != null
                     && PackFrameEnvironment.isAtlasTextureName(name)) {
                 return PackDescriptorManager.Write.sampledImage(binding.binding(),
-                        overrides.texture().imageView());
+                        drawTexture.imageView());
             }
             if ("iris_centerDepthSmooth".equals(name)) {
                 return PackDescriptorManager.Write.sampledImage(binding.binding(),
@@ -1953,10 +2068,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         // A window draw's own texture: the diffuse binding of a non-terrain program
         // samples the draw's captured texture, not the frame's resolution of the name.
         // The diffuse is whichever atlas spelling the program kept (diagnosis T0-5b).
-        if (overrides != null && overrides.texture() != null && name != null
+        if (drawTexture != null && name != null
                 && PackFrameEnvironment.isAtlasTextureName(name)) {
             return PackDescriptorManager.Write.combinedImage(binding.binding(),
-                    overrides.texture().imageView(), overrides.texture().sampler());
+                    drawTexture.imageView(), drawTexture.sampler());
         }
         // The injected centre-depth sampler (diagnosis T0-5d): fed from the frame
         // state's value at the head of executeFrame, never a render target.
@@ -2108,51 +2223,55 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // ------------------------------------------------------------------ Lane 2 windows
 
-    // The per-draw machinery of the Lane2Windows wiring (Sol ruling, prerequisite):
-    // a window draw's values - its captured model view patched into a uniform slice,
-    // its own texture, its repacked vertices - are per draw, so they are bundled here
-    // with a managed lifetime instead of riding the passes' one-write program@slot
-    // sets: descriptor sets come from the descriptor manager's per-slot window pool
-    // (reset when the slot records again), uniform slices from a per-slot ring of
-    // frame-block copies, and vertex bytes from a per-slot staging chain. Every
-    // window capacity is sized to the frame's own demand - the pool and the
-    // uniform ring to its counted draws (BH10-4), the staging chain by appending
-    // buffers to its bytes - so no fixed budget remains that a dense frame can
-    // exhaust (R-213): a draw is skipped only under a named, counted reason in
-    // the capture ledger, never dropped for size, and never drawn with a live
-    // allocation's values.
+    // The per-draw machinery of the Lane2Windows wiring, in the native form
+    // of pack conversion audit P0-4: a window draw's values - its captured
+    // model view, its projection, its colour - are per draw, so they travel
+    // in the draw record ring (one std430 record per draw in a storage
+    // buffer, named by the pushed draw index), its own texture rides the
+    // material set (one set per program and texture, cached for the frame
+    // slot), and its repacked vertices are written straight into a per-slot
+    // staging chain. The frame's own values - the uniform block, the frame
+    // textures, the SSBO arena - ride the program's frame set, written once
+    // per (program, slot, slice) by bindSet exactly as the passes' sets are.
+    // Every window capacity is sized to the frame's own demand - the pool
+    // and the draw ring to its counted draws (BH10-4), the staging chain by
+    // appending buffers to its bytes - so no fixed budget remains that a
+    // dense frame can exhaust (R-213): a draw is skipped only under a named,
+    // counted reason in the capture ledger, never dropped for size, and
+    // never drawn with a live allocation's values.
 
     /**
-     * Window draws per frame slot the uniform ring holds slices for, as a
+     * Window draws per frame slot the draw ring holds records for, as a
      * floor: the ring grows to the frame's own demand (see
      * {@link #beginWindowFrame}), so this is the capacity of a quiet frame,
      * not a budget the windows share (BH10-4).
      */
-    private static final int WINDOW_UBO_DRAWS = 1024;
+    private static final int WINDOW_DRAWS = 1024;
     /** Vertex staging bytes per frame slot. */
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
     private WindowStaging[] windowStaging;
-    private PackGpuBuffer windowUboRing;
-    private long windowUboStride;
-    private int windowUboCursor;
-    private int windowUboCapacity = WINDOW_UBO_DRAWS;
+    private PackGpuBuffer windowDrawRing;
+    private int windowDrawCursor;
+    private int windowDrawCapacity = WINDOW_DRAWS;
     private long windowFrameSerial;
-    private final List<RetiredWindowUboRing> retiredWindowUboRings = new ArrayList<>();
+    private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
 
-    /** A uniform ring replaced by a larger one, with the frame serial at its retirement. */
-    private record RetiredWindowUboRing(PackGpuBuffer ring, long retiredAtSerial) {
+    /** A draw ring replaced by a larger one, with the frame serial at its retirement. */
+    private record RetiredWindowDrawRing(PackGpuBuffer ring, long retiredAtSerial) {
     }
     private final Map<String, List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute>>
             windowAttributeCache = new HashMap<>();
     private Map<String, Integer> windowUniformOffsets;
 
-    /** One window draw's uniform slice: buffer, offset, and the mapped segment to patch. */
-    record WindowUbo(long buffer, long offset, java.lang.foreign.MemorySegment segment) {
+    /** One window draw's record: its index in the draw ring and the mapped segment to patch. */
+    record WindowDraw(int index, java.lang.foreign.MemorySegment segment) {
     }
 
-    /** One window draw's staged vertices: buffer and offset for the vertex bind. */
-    record WindowVertices(long buffer, long offset) {
+    /** One window draw's staged vertex span: buffer and offset for the vertex bind,
+     * and the mapped segment the repack writes into. */
+    record WindowStagingLease(long buffer, long offset,
+                              java.lang.foreign.MemorySegment segment) {
     }
 
     /** One frame slot's vertex staging chain, with its pure placement state. */
@@ -2203,10 +2322,10 @@ public final class PackFrameExecutor implements AutoCloseable {
     /**
      * Resets the window rings of one slot at the head of its frame recording.
      * {@code windowDrawDemand} is this frame's exact window-draw count, read
-     * from the sealed capture at the recording head, and the uniform ring is
-     * sized to it (BH10-4): as a fixed shared budget of 1024 slices, the ring
+     * from the sealed capture at the recording head, and the draw ring is
+     * sized to it (BH10-4): as a fixed shared budget of 1024 records, the ring
      * let the shadow window - which runs first - consume the whole frame's
-     * slices, and dense scenes lost their later windows' draws one counted
+     * records, and dense scenes lost their later windows' draws one counted
      * skip at a time, the translucent tail first. Growth retires the old ring
      * instead of destroying it: submissions still in flight hold descriptor
      * sets pointing into it, so a retired ring is destroyed only after more
@@ -2221,26 +2340,26 @@ public final class PackFrameExecutor implements AutoCloseable {
             staging.current = 0;
             staging.cursor = 0L;
         }
-        windowUboCursor = 0;
+        windowDrawCursor = 0;
         windowFrameSerial++;
-        retiredWindowUboRings.removeIf(retired -> {
+        retiredWindowDrawRings.removeIf(retired -> {
             if (windowFrameSerial - retired.retiredAtSerial() > framesInFlight) {
                 retired.ring().close();
                 return true;
             }
             return false;
         });
-        if (windowDrawDemand > windowUboCapacity) {
-            if (windowUboRing != null) {
-                retiredWindowUboRings.add(
-                        new RetiredWindowUboRing(windowUboRing, windowFrameSerial));
-                windowUboRing = null;
+        if (windowDrawDemand > windowDrawCapacity) {
+            if (windowDrawRing != null) {
+                retiredWindowDrawRings.add(
+                        new RetiredWindowDrawRing(windowDrawRing, windowFrameSerial));
+                windowDrawRing = null;
             }
-            int grown = windowUboCapacity;
+            int grown = windowDrawCapacity;
             while (grown < windowDrawDemand) {
                 grown <<= 1;
             }
-            windowUboCapacity = grown;
+            windowDrawCapacity = grown;
         }
     }
 
@@ -2299,46 +2418,64 @@ public final class PackFrameExecutor implements AutoCloseable {
         return windowUniformOffsets.getOrDefault(fieldName, -1);
     }
 
-    /**
-     * The next per-draw uniform slice of this frame: a copy of the frame's block
-     * for the window's own stage slice - the shadow window copies the SHADOW
-     * slice, the main windows the GBUFFER slice (hunt L-E S-4: the copy used to
-     * come from the gbuffer slice unconditionally, so a shadow draw's
-     * stage-relative fields - the lowered {@code gl_ModelViewProjectionMatrix},
-     * {@code cameraUp} and friends - carried the world camera's values). The
-     * window patches the copy with the draw's matrices before binding. Null when
-     * the ring is full for this frame (a counted staging skip).
-     */
-    WindowUbo nextWindowUbo(int slot, PackStageSlice stageSlice) {
-        int blockSize = pack.executionPlan().uniformLayout().blockSizeBytes();
-        if (blockSize <= 0) {
-            return null;
-        }
-        if (windowUboRing == null) {
-            windowUboStride = (blockSize + 255L) & ~255L;
-            windowUboRing = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                    windowUboStride * windowUboCapacity * framesInFlight,
-                    PackGpuBuffer.USAGE_UNIFORM);
-        }
-        int index = windowUboCursor++;
-        if (index >= windowUboCapacity) {
-            return null;
-        }
-        long offset = (Math.floorMod(slot, framesInFlight) * (long) windowUboCapacity + index)
-                * windowUboStride;
-        java.lang.foreign.MemorySegment slice = windowUboRing.slice(offset, blockSize);
-        java.lang.foreign.MemorySegment.copy(
-                uniforms.stageSegment(slot, stageSlice), 0L, slice, 0L, blockSize);
-        return new WindowUbo(windowUboRing.bufferHandle(), offset, slice);
+    /** The frame block segment of one stage slice of one frame slot (the windows' read seat). */
+    java.lang.foreign.MemorySegment frameUniformSegment(int slot, PackStageSlice slice) {
+        return uniforms.stageSegment(slot, slice);
     }
 
     /**
-     * Stages one window draw's repacked vertex bytes in the slot's staging
-     * chain, appending a buffer when the chain's tail cannot hold them: the
-     * chain grows to the frame's own bytes, so staging size never refuses a
-     * draw (R-213).
+     * The next draw record of this frame, initialised from the frame block of
+     * the window's own stage slice - the shadow window's records start from
+     * the SHADOW slice, the main windows' from the GBUFFER slice (hunt L-E
+     * S-4, kept in the new form: the initialisation used to copy the whole
+     * slice so a field the patch does not touch carried the right stage's
+     * value; the record now starts from the same values, copied field by
+     * field - the eight per-draw fields only, never the whole 2.5-4 KB
+     * block). A field the plan does not declare starts at zero, the record's
+     * defined default. The window patches the record with the draw's own
+     * values before binding. Null when the ring is full for this frame (a
+     * counted staging skip).
      */
-    WindowVertices stageWindowVertices(int slot, byte[] data) {
+    WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
+        if (pack.executionPlan().uniformLayout().blockSizeBytes() <= 0) {
+            return null;
+        }
+        if (windowDrawRing == null) {
+            windowDrawRing = new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    (long) org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES
+                            * windowDrawCapacity * framesInFlight,
+                    PackGpuBuffer.USAGE_STORAGE);
+        }
+        int index = windowDrawCursor++;
+        if (index >= windowDrawCapacity) {
+            return null;
+        }
+        long offset = (Math.floorMod(slot, framesInFlight) * (long) windowDrawCapacity + index)
+                * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
+        java.lang.foreign.MemorySegment record = windowDrawRing.slice(offset,
+                org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
+        java.lang.foreign.MemorySegment frame = uniforms.stageSegment(slot, stageSlice);
+        for (org.soutalab.facet.core.shader.PackDrawData.Field field
+                : org.soutalab.facet.core.shader.PackDrawData.FIELDS) {
+            int planOffset = windowUniformFieldOffset(field.planName());
+            if (planOffset >= 0) {
+                java.lang.foreign.MemorySegment.copy(frame, planOffset, record,
+                        field.offsetBytes(), field.sizeBytes());
+            } else {
+                record.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
+            }
+        }
+        return new WindowDraw(index, record);
+    }
+
+    /**
+     * Reserves one window draw's vertex span in the slot's staging chain,
+     * appending a buffer when the chain's tail cannot hold it: the chain
+     * grows to the frame's own bytes, so staging size never refuses a draw
+     * (R-213). The lease's segment is where the repack writes the draw's
+     * expanded vertices - no intermediate array, no second copy (P0-4).
+     */
+    WindowStagingLease stageWindowVertices(int slot, long byteSize) {
         int index = Math.floorMod(slot, framesInFlight);
         if (windowStaging == null) {
             windowStaging = new WindowStaging[framesInFlight];
@@ -2348,7 +2485,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         WindowStaging staging = windowStaging[index];
         StagingPlacement placement = placeWindowStaging(
-                staging.sizes, staging.current, staging.cursor, data.length);
+                staging.sizes, staging.current, staging.cursor, byteSize);
         if (placement.appendSize() > 0L) {
             staging.buffers.add(new PackGpuBuffer(context.physicalDevice(), context.device(),
                     placement.appendSize(), PackGpuBuffer.USAGE_VERTEX));
@@ -2357,36 +2494,58 @@ public final class PackFrameExecutor implements AutoCloseable {
         staging.current = placement.nextCurrent();
         staging.cursor = placement.nextCursor();
         PackGpuBuffer buffer = staging.buffers.get(placement.bufferIndex());
-        java.lang.foreign.MemorySegment.copy(
-                java.lang.foreign.MemorySegment.ofArray(data), 0L,
-                buffer.mapped(), placement.offset(), data.length);
-        return new WindowVertices(buffer.bufferHandle(), placement.offset());
+        return new WindowStagingLease(buffer.bufferHandle(), placement.offset(),
+                buffer.slice(placement.offset(), byteSize));
     }
 
     /**
-     * Allocates and writes one window draw's descriptor set: the program's resolved
-     * writes, with the uniform binding redirected to the draw's own slice and the
-     * diffuse texture binding ({@code texture}) redirected to the draw's captured
-     * texture when it has one. 0 when the window pool is exhausted for this frame.
+     * Binds one window draw's descriptor state and pushes its draw index
+     * (P0-4). Set 0 is the program's frame set, written once per (program,
+     * slot, slice) by {@link #bindSet}: it carries the frame block, the draw
+     * ring and every frame texture, so a window draw binds exactly what a
+     * pass binds. Set 1 - when the program has material bindings - is the
+     * material set of the draw's texture, cached per (program, texture) for
+     * the slot's frame. The draw index rides the pipeline layout's draw push
+     * range, at the offset the lowered program's push block declares. False
+     * when the material allocation failed (a counted staging skip).
      */
-    long windowDrawSet(String programName, int slot, VkCommandBuffer cmd,
-                       PackFrameEnvironment env, WindowUbo ubo,
-                       PackFrameEnvironment.ResolvedTexture drawTexture) {
-        long set = descriptors.allocateWindowSet(programName);
-        if (set == 0L) {
-            return 0L;
+    boolean bindWindowDrawSets(VkCommandBuffer cmd, String programName, int slot,
+                               PackStageSlice slice, PackFrameEnvironment env,
+                               PackFrameEnvironment.ResolvedTexture drawTexture,
+                               int drawIndex) {
+        bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
+        ProgramInfo info = programs.get(programName);
+        long layout = descriptors.pipelineLayout(programName);
+        if (info != null && !info.materialBindings.isEmpty()) {
+            List<PackDescriptorManager.Write> writes =
+                    resolveMaterialWrites(programName, env, drawTexture);
+            if (writes.isEmpty()) {
+                return false;
+            }
+            // Every material write of a program names the same resolved
+            // texture (the atlas spellings all resolve to the one atlas or
+            // the one captured texture), so the first write's handles are
+            // the cache key the whole list stands for.
+            PackDescriptorManager.Write first = writes.get(0);
+            long set = descriptors.materialSet(programName,
+                    first.imageView(), first.sampler(), writes);
+            if (set == 0L) {
+                return false;
+            }
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                        stack.longs(set), null);
+            }
         }
-        // Window draws always resolve through the overrides, whose uniform binding
-        // redirects to the draw's own UBO slice; the stage slice is unused on that path.
-        descriptors.writeSet(set, resolveWrites(programName, slot, env,
-                new WindowDrawOverrides(ubo.buffer(), ubo.offset(), drawTexture),
-                PackStageSlice.GBUFFER));
-        return set;
-    }
-
-    /** Per-draw redirections applied over a program's resolved descriptor writes. */
-    private record WindowDrawOverrides(long uboBuffer, long uboOffset,
-                                       PackFrameEnvironment.ResolvedTexture texture) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
+            push.putInt(0, drawIndex);
+            vkCmdPushConstants(cmd, layout,
+                    VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                            | VK_SHADER_STAGE_GEOMETRY_BIT,
+                    org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
+        }
+        return true;
     }
 
     // ------------------------------------------------------------------ timings
@@ -2517,13 +2676,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             windowStaging = null;
         }
-        if (windowUboRing != null) {
-            windowUboRing.close();
-            windowUboRing = null;
+        if (windowDrawRing != null) {
+            windowDrawRing.close();
+            windowDrawRing = null;
         }
-        for (RetiredWindowUboRing retired : retiredWindowUboRings) {
+        for (RetiredWindowDrawRing retired : retiredWindowDrawRings) {
             retired.ring().close();
         }
-        retiredWindowUboRings.clear();
+        retiredWindowDrawRings.clear();
     }
 }

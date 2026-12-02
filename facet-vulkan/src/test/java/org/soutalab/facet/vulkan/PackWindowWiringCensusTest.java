@@ -268,8 +268,8 @@ class PackWindowWiringCensusTest {
                 "the shadow window consumes the captured casters");
         assertTrue(windows.contains("consumeDrawnMain") && windows.contains("consumeDrawnShadow"),
                 "window draws are consumed against their input ids");
-        assertTrue(windows.contains("stageWindowVertices") && windows.contains("windowDrawSet"),
-                "window draws are per draw: staged vertices and their own descriptor set");
+        assertTrue(windows.contains("stageWindowVertices") && windows.contains("bindWindowDrawSets"),
+                "window draws are per draw: staged vertices and their own draw record");
         String executor = read(VULKAN + "pack/PackFrameExecutor.java");
         assertTrue(executor.contains("runSkyWindow"),
                 "the executor seats the sky window on the gbuffers opaque side");
