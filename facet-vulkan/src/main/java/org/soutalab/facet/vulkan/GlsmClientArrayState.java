@@ -64,6 +64,8 @@ public final class GlsmClientArrayState {
         public int stride;
         public long offset;
         public int buffer;
+        /** The instancing divisor (glVertexAttribDivisor); 0 is GL's per-vertex default. */
+        public int divisor;
     }
 
     private static final GlsmClientArrayState CURRENT = new GlsmClientArrayState();

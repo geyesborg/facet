@@ -120,10 +120,11 @@ final class DirectGlBugHunt11ContractTest {
 
     @Test
     void nonInstancedElementsDrawWithDivisorAttribStillDraws() {
-        // Characterization of the recorded remainder: with instanceCount == 1 a divisor
-        // attribute would supply element 0 constantly in GL; this backend drops it from
-        // the layout and draws. Only the instanced shape - where the drop corrupts
-        // per-instance data - is refused.
+        // With instanceCount == 1 a divisor attribute supplies element 0 constantly
+        // in GL; the repack materializes exactly that as a broadcast column (the
+        // value-level pin lives in DirectGlDivisorBroadcastContractTest). Only the
+        // multi-instance shape - where per-instance stepping cannot be expressed -
+        // is refused.
         DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
         DirectGlExecutor executor = executorWithProgram(sink);
         bindTwoAttribArray(executor, true);
