@@ -205,6 +205,21 @@ public interface BlockFaceData {
      */
     void readGeneralQuad(int state, int quadIndex, ModelQuadView out);
 
+    /**
+     * Whether this state's baked model can depend on the extended state - the block's
+     * state container declares unlisted properties, whose values (a tile entity's
+     * contents, above all) only exist per cell in a world. Such a state's quads are
+     * not a function of the state alone, so the per-state pool holds none for it:
+     * the scanner captures each cell's quads from {@code Block.getExtendedState}
+     * into the snapshot, and the mesher emits the captured records through the same
+     * general path as pooled quads (R-143: the IE conveyor belt, whose model reads
+     * the belt entity out of the extended state and bakes the missing sprite when
+     * called with the plain registry state the pool build uses).
+     */
+    default boolean isDynamicModel(int state) {
+        return false;
+    }
+
     /** A reusable view of one baked-model quad, in block-local coordinates. */
     final class ModelQuadView {
         /** 12 floats: corner 0..3, each (x, y, z), block-local. */

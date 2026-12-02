@@ -819,6 +819,13 @@ public final class FacetTerrainDriver {
                 if (!slab.isEmpty()) {
                     line += " " + slab;
                 }
+                // The dynamic-model capture's cost segment rides the same line
+                // (R-143): cells captured, quads baked, milliseconds spent in
+                // getExtendedState + getQuads on the render thread.
+                String dyn = ForgeBlockFaceData.drainDynamicCaptureStats();
+                if (!dyn.isEmpty()) {
+                    line += " " + dyn;
+                }
                 System.out.println("[Facet] FACET_LANE1_SETUP_STATS " + line);
             }
         }
