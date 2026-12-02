@@ -33,9 +33,15 @@ import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memPutSho
  * Shared quad-to-triangle EBO for core profile GL_QUADS emulation.
  *
  * <p>Maintains a single growable element buffer with pre-computed indices mapping
- * GL_QUADS vertex order to GL_TRIANGLES: {@code (0,1,3, 1,2,3)} per quad.
- * Uses {@code GL_LAST_VERTEX_CONVENTION} winding (Mesa {@code do_quad} LAST path)
- * so both emitted triangles share the quad's provoking vertex (v3).
+ * GL_QUADS vertex order to GL_TRIANGLES: {@code (3,0,1, 3,1,2)} per quad.
+ * The sink executes with Vulkan's default FIRST provoking-vertex convention
+ * and offers no LAST state, so each triangle is rotated to lead with v3:
+ * under FIRST both emitted triangles then provoke from v3, which reproduces
+ * GL's {@code GL_LAST_VERTEX_CONVENTION} semantics (the quad's fourth vertex
+ * supplies the flat attributes) by construction. The rotation is a cyclic
+ * permutation of Mesa {@code do_quad}'s LAST-path triangles
+ * {@code (0,1,3), (1,2,3)}, so the b→d diagonal, coverage and winding are
+ * unchanged.
  */
 public final class QuadConverter {
     public static final int INDEX_TYPE = GL11.GL_UNSIGNED_INT;
@@ -68,15 +74,17 @@ public final class QuadConverter {
         long ptr = memAddress0(indexData);
         for (int i = 0; i < newMaxQuads; i++) {
             final int base = i * 4;
-            // GL_LAST_VERTEX_CONVENTION: both triangles share v3 as provoking vertex
-            // Triangle 1: 0, 1, 3
-            memPutInt(ptr, base);
-            memPutInt(ptr + 4, base + 1);
-            memPutInt(ptr + 8, base + 3);
-            // Triangle 2: 1, 2, 3
-            memPutInt(ptr + 12, base + 1);
-            memPutInt(ptr + 16, base + 2);
-            memPutInt(ptr + 20, base + 3);
+            // Rotated so v3 leads both triangles: under the sink's FIRST
+            // provoking convention v3 then provokes for both, reproducing
+            // GL_LAST_VERTEX_CONVENTION semantics (see class javadoc).
+            // Triangle 1: 3, 0, 1
+            memPutInt(ptr, base + 3);
+            memPutInt(ptr + 4, base);
+            memPutInt(ptr + 8, base + 1);
+            // Triangle 2: 3, 1, 2
+            memPutInt(ptr + 12, base + 3);
+            memPutInt(ptr + 16, base + 1);
+            memPutInt(ptr + 20, base + 2);
             ptr += 24;
         }
 
@@ -246,14 +254,16 @@ public final class QuadConverter {
                     c = memGetByte(p + 2) & 0xFF; d = memGetByte(p + 3) & 0xFF;
                 }
             }
-            // GL_LAST_VERTEX_CONVENTION: (a,b,d), (b,c,d)
+            // Rotated (d,a,b), (d,b,c): v3 leads both triangles, so under the
+            // sink's FIRST provoking convention v3 provokes for both
+            // (GL_LAST_VERTEX_CONVENTION semantics; see class javadoc).
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);
-            memPutInt(dstAddr + o + 4, b);
-            memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b);
-            memPutInt(dstAddr + o + 16, c);
-            memPutInt(dstAddr + o + 20, d);
+            memPutInt(dstAddr + o, d);
+            memPutInt(dstAddr + o + 4, a);
+            memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d);
+            memPutInt(dstAddr + o + 16, b);
+            memPutInt(dstAddr + o + 20, c);
         }
 
         memFree(src);
@@ -281,8 +291,9 @@ public final class QuadConverter {
             final int base = basePos + i * 4;
             final int a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);     memPutInt(dstAddr + o + 4, b);  memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b); memPutInt(dstAddr + o + 16, c); memPutInt(dstAddr + o + 20, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -306,8 +317,9 @@ public final class QuadConverter {
             final int base = basePos + i * 4;
             final short a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 12;
-            memPutShort(dstAddr + o, a);     memPutShort(dstAddr + o + 2, b);  memPutShort(dstAddr + o + 4, d);
-            memPutShort(dstAddr + o + 6, b); memPutShort(dstAddr + o + 8, c);  memPutShort(dstAddr + o + 10, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutShort(dstAddr + o, d);     memPutShort(dstAddr + o + 2, a);  memPutShort(dstAddr + o + 4, b);
+            memPutShort(dstAddr + o + 6, d); memPutShort(dstAddr + o + 8, b);  memPutShort(dstAddr + o + 10, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_SHORT, 2);
@@ -346,8 +358,9 @@ public final class QuadConverter {
                 default -> { memFree(dst); return; }
             }
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);     memPutInt(dstAddr + o + 4, b);  memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b); memPutInt(dstAddr + o + 16, c); memPutInt(dstAddr + o + 20, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -379,9 +392,13 @@ public final class QuadConverter {
 
     /**
      * Read {@code quadCount} quads from {@code srcAddr} and emit 6 triangle indices
-     * per quad at {@code dstAddr} using {@code GL_LAST_VERTEX_CONVENTION}:
-     * {@code (a,b,d), (b,c,d)}. v3 is the provoking vertex for both triangles;
-     * diagonal runs b→d. Matches Mesa's {@code do_quad} LAST path.
+     * per quad at {@code dstAddr} as {@code (d,a,b), (d,b,c)}: each triangle is
+     * rotated to lead with v3 so that, under the sink's FIRST provoking-vertex
+     * convention, v3 provokes for both triangles — reproducing
+     * {@code GL_LAST_VERTEX_CONVENTION} semantics by construction. The rotation
+     * is a cyclic permutation of Mesa's {@code do_quad} LAST-path triangles
+     * {@code (a,b,d), (b,c,d)}; the diagonal still runs b→d and winding is
+     * unchanged.
      *
      * <p>Caller allocates dst of size {@code quadCount * 6 * sizeof(dstType)}.
      *
@@ -405,12 +422,12 @@ public final class QuadConverter {
             final int c = readIndex(srcAddr, srcType, i * 4 + 2) - minVtx;
             final int d = readIndex(srcAddr, srcType, i * 4 + 3) - minVtx;
             final int o = i * 6;
-            writeIndex(dstAddr, dstType, o,     a);
-            writeIndex(dstAddr, dstType, o + 1, b);
-            writeIndex(dstAddr, dstType, o + 2, d);
-            writeIndex(dstAddr, dstType, o + 3, b);
-            writeIndex(dstAddr, dstType, o + 4, c);
-            writeIndex(dstAddr, dstType, o + 5, d);
+            writeIndex(dstAddr, dstType, o,     d);
+            writeIndex(dstAddr, dstType, o + 1, a);
+            writeIndex(dstAddr, dstType, o + 2, b);
+            writeIndex(dstAddr, dstType, o + 3, d);
+            writeIndex(dstAddr, dstType, o + 4, b);
+            writeIndex(dstAddr, dstType, o + 5, c);
         }
     }
 

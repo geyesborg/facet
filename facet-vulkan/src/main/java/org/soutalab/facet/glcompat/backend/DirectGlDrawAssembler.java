@@ -2090,7 +2090,20 @@ final class DirectGlDrawAssembler {
         }
     }
 
-    /** Expands quad indices (four per quad) into triangle indices (six per quad). */
+    /**
+     * Expands quad indices (four per quad) into triangle indices (six per quad).
+     * <p>
+     * The rotation {@code (d, a, b), (d, b, c)} is the provoking-vertex contract:
+     * GL's default {@code GL_LAST_VERTEX_CONVENTION} makes the quad's fourth vertex
+     * {@code d} the provoking vertex of the whole quad, so every {@code flat}
+     * attribute of both triangles must come from {@code d}. The sink sets no
+     * provoking-vertex state, so Vulkan's default FIRST convention applies and the
+     * first index of each emitted triangle is its provoking vertex - leading both
+     * triangles with {@code d} reproduces the GL convention exactly. The rotation
+     * preserves the original CCW winding (the diagonal moves from a-c to d-b; both
+     * rotations of a planar quad keep its signed area). Pinned by
+     * {@code DirectGlQuadProvokingVertexContractTest} (R-287 S-A).
+     */
     private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
         int quads = length / 4;
         if (quads == 0) {
@@ -2100,12 +2113,12 @@ final class DirectGlDrawAssembler {
         for (int q = 0; q < quads; q++) {
             int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
             int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
-            triangles[q * 6] = a;
-            triangles[q * 6 + 1] = b;
-            triangles[q * 6 + 2] = c;
-            triangles[q * 6 + 3] = a;
-            triangles[q * 6 + 4] = c;
-            triangles[q * 6 + 5] = d;
+            triangles[q * 6] = d;
+            triangles[q * 6 + 1] = a;
+            triangles[q * 6 + 2] = b;
+            triangles[q * 6 + 3] = d;
+            triangles[q * 6 + 4] = b;
+            triangles[q * 6 + 5] = c;
         }
         return streamIndices(triangles, triangles.length, subtract, GL_UNSIGNED_INT);
     }
