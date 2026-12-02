@@ -129,11 +129,6 @@ public class VertexBuffer implements IVertexBuffer, AutoCloseable {
         upload(buffer, format.getVertexCount(buffer), GL15.GL_STREAM_DRAW);
     }
 
-    @Deprecated // For clarity, use delete() instead
-    public final void close() {
-        this.delete();
-    }
-
     @Override
     public void delete() {
         if (id > 0) {
