@@ -105,6 +105,19 @@ public final class FacetZoomState {
         return clamp(factor, MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
     }
 
+    /**
+     * Adjusts the configured zoom factor by one scroll wheel step (R-92).
+     * Positive wheel delta zooms in; negative zooms out, clamped to [MIN, MAX].
+     */
+    public static float scrollZoom(float currentTarget, int wheelDelta) {
+        float base = clampFactor(currentTarget);
+        if (wheelDelta == 0) {
+            return base;
+        }
+        float factor = wheelDelta > 0 ? base * 1.25f : base / 1.25f;
+        return clamp(factor, MIN_ZOOM_FACTOR, MAX_ZOOM_FACTOR);
+    }
+
     private static float clamp(float value, float min, float max) {
         return Math.max(min, Math.min(max, value));
     }

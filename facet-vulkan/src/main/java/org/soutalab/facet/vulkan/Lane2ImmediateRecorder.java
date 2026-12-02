@@ -4370,6 +4370,7 @@ public final class Lane2ImmediateRecorder {
     org.soutalab.facet.vulkan.GllessFrameTarget.RecordingSnapshot windowRecordingSnapshot;
 
     boolean immediateWindowBusy;
+    long abandonedFrameId = Long.MIN_VALUE;
 
     long countersFrameId = -1;
 
@@ -11479,7 +11480,8 @@ public final class Lane2ImmediateRecorder {
                     // abandoning it keeps the next beginFrame() from reporting an open frame instead of the failure.
 // An abandoned frame is not "the frame is still recording": the flag must not route the
 // next beginCommands into the buffer whose recording the abandon just discards.
-this.frame.frameBufferOpen = false;
+        this.frame.frameBufferOpen = false;
+                    this.abandonedFrameId = this.frame.frameId;
                     this.frameTarget.abandonFrame("immediate window submit failure");
                     // The abandoned frame's pack seat closes with it (D7 seat ruling:
                     // endNativeFrame on every exit path, abandon included).
@@ -14443,6 +14445,9 @@ this.frame.frameBufferOpen = false;
         int windowTrigger = this.pendingWindowTrigger;
         this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_GL_DRAW;
         if (this.immediateWindowBusy) return;
+        // R-160: once the current frame has been abandoned, suppress re-opening/resetting
+        // command buffers for subsequent window flushes within the same frame.
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) return;
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             org.soutalab.facet.vulkan.CrashBreadcrumbs.note(org.soutalab.facet.vulkan.CrashBreadcrumbs.WINDOW,
                     this.targetRegistry.currentIdentity(), this.immediateGroups.size());
@@ -14999,7 +15004,8 @@ this.frame.frameBufferOpen = false;
                         }
 // An abandoned frame is not "the frame is still recording": the flag must not route the
 // next beginCommands into the buffer whose recording the abandon just discards.
-this.frame.frameBufferOpen = false;
+                        this.frame.frameBufferOpen = false;
+                        this.abandonedFrameId = this.frame.frameId;
                         // The abandoned frame's pack seat closes with it (D7 seat ruling:
                         // endNativeFrame on every exit path, abandon included).
                         org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(

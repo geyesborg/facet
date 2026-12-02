@@ -2,7 +2,9 @@ package org.soutalab.facet.forge.zoom;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.settings.KeyBinding;
+import net.minecraftforge.client.event.MouseEvent;
 import net.minecraftforge.fml.client.registry.ClientRegistry;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.lwjgl.input.Keyboard;
 import org.lwjgl.opengl.Display;
 import org.soutalab.facet.FacetMod;
@@ -14,7 +16,7 @@ import org.soutalab.facet.forge.ui.FacetConfig;
  * <p>Disabled by default ({@code FacetConfig.ZoomSettings.enabled == false}) with an
  * unbound default keybind ({@link Keyboard#KEY_NONE}). Unless the player explicitly
  * enables zoom and binds a key, this class is a zero-side-effect no-op and never
- * touches FOV, mouse sensitivity, or cinematic camera state.
+ * touches FOV, mouse sensitivity, scroll input, or cinematic camera state.
  */
 public final class FacetZoom {
     public static final int DEFAULT_KEY_CODE = Keyboard.KEY_NONE;
@@ -26,6 +28,8 @@ public final class FacetZoom {
     private static long lastFrameNanos = 0L;
     private static boolean cinematicOverridden = false;
     private static boolean savedSmoothCamera = false;
+    private static boolean sensitivityOverridden = false;
+    private static float savedMouseSensitivity = 0.5f;
 
     private FacetZoom() {
     }
@@ -40,6 +44,10 @@ public final class FacetZoom {
 
     public static KeyBinding keyBinding() {
         return zoomKey;
+    }
+
+    public static boolean isActivelyZooming() {
+        return STATE.isActivelyZooming();
     }
 
     /**
@@ -60,7 +68,7 @@ public final class FacetZoom {
         FacetConfig.ZoomSettings settings = config != null ? config.zoom : null;
         KeyBinding key = zoomKey;
         if (settings == null || !settings.enabled || key == null || key.getKeyCode() == Keyboard.KEY_NONE) {
-            restoreCinematicIfNeeded();
+            restoreOverridesIfNeeded();
             STATE.reset();
             lastFrameNanos = 0L;
             return baseFov;
@@ -91,7 +99,23 @@ public final class FacetZoom {
                 dtSeconds);
 
         updateCinematicCamera(mc, settings.cinematicCamera && STATE.isActivelyZooming());
+        updateMouseSensitivity(mc, STATE.sensitivityMultiplier());
         return STATE.applyFov(baseFov, true);
+    }
+
+    private static void updateMouseSensitivity(Minecraft mc, float multiplier) {
+        if (mc == null || mc.gameSettings == null) {
+            return;
+        }
+        if (multiplier < 0.9999f) {
+            if (!sensitivityOverridden) {
+                savedMouseSensitivity = mc.gameSettings.mouseSensitivity;
+                sensitivityOverridden = true;
+            }
+            mc.gameSettings.mouseSensitivity = savedMouseSensitivity * multiplier;
+        } else {
+            restoreSensitivityIfNeeded(mc);
+        }
     }
 
     private static void updateCinematicCamera(Minecraft mc, boolean wantCinematic) {
@@ -105,18 +129,57 @@ public final class FacetZoom {
             }
             mc.gameSettings.smoothCamera = true;
         } else {
-            restoreCinematicIfNeeded();
+            restoreCinematicIfNeeded(mc);
         }
     }
 
-    private static void restoreCinematicIfNeeded() {
+    private static void restoreOverridesIfNeeded() {
+        Minecraft mc = Minecraft.getMinecraft();
+        restoreCinematicIfNeeded(mc);
+        restoreSensitivityIfNeeded(mc);
+    }
+
+    private static void restoreCinematicIfNeeded(Minecraft mc) {
         if (!cinematicOverridden) {
             return;
         }
         cinematicOverridden = false;
-        Minecraft mc = Minecraft.getMinecraft();
         if (mc != null && mc.gameSettings != null) {
             mc.gameSettings.smoothCamera = savedSmoothCamera;
+        }
+    }
+
+    private static void restoreSensitivityIfNeeded(Minecraft mc) {
+        if (!sensitivityOverridden) {
+            return;
+        }
+        sensitivityOverridden = false;
+        if (mc != null && mc.gameSettings != null) {
+            mc.gameSettings.mouseSensitivity = savedMouseSensitivity;
+        }
+    }
+
+    /**
+     * Adjusts zoom magnification via mouse wheel while actively zooming (NEON-FEATURE-TRIO-RULING §3.3).
+     * Never intercepts scroll events unless zoom is enabled, bound, and currently held.
+     */
+    public static final class ScrollListener {
+        @SubscribeEvent
+        public void onMouseScroll(MouseEvent event) {
+            if (event == null || event.getDwheel() == 0 || !STATE.isActivelyZooming()) {
+                return;
+            }
+            FacetConfig config;
+            try {
+                config = FacetMod.options();
+            } catch (Throwable ignored) {
+                return;
+            }
+            if (config == null || config.zoom == null || !config.zoom.enabled) {
+                return;
+            }
+            config.zoom.zoomFactor = FacetZoomState.scrollZoom(config.zoom.zoomFactor, event.getDwheel());
+            event.setCanceled(true);
         }
     }
 }

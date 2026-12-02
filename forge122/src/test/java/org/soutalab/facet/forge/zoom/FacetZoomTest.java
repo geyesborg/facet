@@ -93,6 +93,16 @@ class FacetZoomTest {
     }
 
     @Test
+    void scrollZoomAdjustsAndClampsFactor() {
+        float zoomedIn = FacetZoomState.scrollZoom(4.0f, 120);
+        assertEquals(5.0f, zoomedIn, 1e-5f);
+        float zoomedOut = FacetZoomState.scrollZoom(5.0f, -120);
+        assertEquals(4.0f, zoomedOut, 1e-5f);
+        assertEquals(FacetZoomState.MAX_ZOOM_FACTOR, FacetZoomState.scrollZoom(16.0f, 120), 1e-5f);
+        assertEquals(FacetZoomState.MIN_ZOOM_FACTOR, FacetZoomState.scrollZoom(1.0f, -120), 1e-5f);
+    }
+
+    @Test
     void entityRendererMixinAppliesZoomBeforeDerivedProjection() throws Exception {
         Path mixin = Path.of("src/main/java/org/soutalab/facet/forge/mixin/core/EntityRendererMixin.java");
         String source = Files.readString(mixin, StandardCharsets.UTF_8);

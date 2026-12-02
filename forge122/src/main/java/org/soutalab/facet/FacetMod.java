@@ -59,6 +59,7 @@ public class FacetMod {
     public void onInit(FMLInitializationEvent event) {
         ClientCommandHandler.instance.registerCommand(new FacetCommand());
         org.soutalab.facet.forge.zoom.FacetZoom.registerKeyBinding();
+        MinecraftForge.EVENT_BUS.register(new org.soutalab.facet.forge.zoom.FacetZoom.ScrollListener());
         LOGGER.info("Facet terrain backend: {}. Optional Vulkan device check: /facet vulkan",
                 org.soutalab.facet.forge.TerrainBackendStatus.describe());
         if ((Boolean) Launch.blackboard.get("fml.deobfuscatedEnvironment")) {

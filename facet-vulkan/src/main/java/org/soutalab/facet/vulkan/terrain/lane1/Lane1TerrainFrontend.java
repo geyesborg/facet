@@ -1312,6 +1312,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     @Override
+    public boolean canDrawIndirect() {
+        return gpuCullAvailable();
+    }
+
+    @Override
     public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer) {
         drawPass(stream, kind, layer, null);
     }
