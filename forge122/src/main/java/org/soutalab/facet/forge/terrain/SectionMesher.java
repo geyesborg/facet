@@ -58,6 +58,10 @@ public final class SectionMesher {
     private final long[] noGreedy = new long[WORDS];
     /** Cells whose state carries baked-model (general) quads; gates {@link #emitGeneralQuads}. */
     private final long[] generalCells = new long[WORDS];
+
+    // TEMPORARY diagnostic budget (R-143 acceptance iteration).
+    private static final java.util.concurrent.atomic.AtomicInteger dynEmitDiagBudget =
+            new java.util.concurrent.atomic.AtomicInteger(24);
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
     private final long[] singles = new long[WORDS];
@@ -908,6 +912,20 @@ public final class SectionMesher {
         boolean dynamic = count == 0 && data.isDynamicModel(state);
         if (dynamic) {
             count = snapshot.dynamicQuadCount(i);
+            if (dynEmitDiagBudget.getAndDecrement() > 0) {
+                // TEMPORARY diagnostic (R-143 acceptance iteration): prove the
+                // dynamic branch fires in the real build and what it reads.
+                StringBuilder tex = new StringBuilder();
+                for (int q = 0; q < count && q < 8; q++) {
+                    snapshot.readDynamicQuad(i, q, quadView);
+                    if (tex.length() > 0) {
+                        tex.append(',');
+                    }
+                    tex.append(quadView.textureIndex);
+                }
+                System.out.println("[Facet] FACET_DYN_EMIT state=" + state
+                        + " cell=" + i + " dynCount=" + count + " tex=" + tex);
+            }
         }
         if (count == 0) {
             return;
