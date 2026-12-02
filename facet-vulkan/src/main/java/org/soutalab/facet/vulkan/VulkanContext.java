@@ -4324,6 +4324,20 @@ public final class VulkanContext {
         return this.geometryShaderSupported;
     }
 
+    /** Whether textureCompressionBC was reported by the device and therefore enabled at creation. */
+    private boolean textureCompressionBCSupported;
+
+    /**
+     * {@return whether BC block-compressed texture formats were reported by the device
+     * and enabled at creation}: the direct-GL converter's sampled images may only be
+     * created in a BC format when this holds - sampling one on a device created
+     * without the feature is a validation error, however well the format properties
+     * read.
+     */
+    public boolean textureCompressionBCSupported() {
+        return this.textureCompressionBCSupported;
+    }
+
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
     private boolean independentBlendSupported;
     /** Whether logicOp was reported by the device and therefore enabled at creation. */
@@ -5082,6 +5096,11 @@ public final class VulkanContext {
             // error, so the recorded GL_TEXTURE_MAX_ANISOTROPY_EXT values the mirrors read had
             // nowhere legal to go until the feature was enabled here.
             this.samplerAnisotropySupported = supportedFeatures.samplerAnisotropy();
+            // BC-compressed sampled images (the converter's R-356 seat) need the feature
+            // enabled at creation like every other optional feature here: a BC format's
+            // properties can read usable on a device whose creation never enabled it,
+            // and sampling it there is still illegal.
+            this.textureCompressionBCSupported = supportedFeatures.textureCompressionBC();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5097,6 +5116,7 @@ public final class VulkanContext {
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
             enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
+            enabledFeatures.textureCompressionBC(this.textureCompressionBCSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
