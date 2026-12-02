@@ -2074,6 +2074,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 te = world.getTileEntity(pos);
             } catch (Throwable ignored) {
             }
+            StringBuilder spans = new StringBuilder();
+            for (int q = 0; q < written && q < 4; q++) {
+                spans.append(String.format(" [%.2f,%.2f,%.2f|%.2f,%.2f,%.2f]",
+                        dynPositions.getFloat(q * 12), dynPositions.getFloat(q * 12 + 1),
+                        dynPositions.getFloat(q * 12 + 2), dynPositions.getFloat(q * 12 + 9),
+                        dynPositions.getFloat(q * 12 + 10), dynPositions.getFloat(q * 12 + 11)));
+            }
             System.out.println("[Facet] FACET_DYN_CAPTURE block="
                     + state.getBlock().getRegistryName()
                     + " extended=" + (extended != state)
@@ -2082,7 +2089,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     + " quads=" + written + " sprites=" + seen
                     + " census=" + census
                     + " unlisted=[" + unlisted + "]"
-                    + " te=" + (te == null ? "null" : te.getClass().getSimpleName()));
+                    + " te=" + (te == null ? "null" : te.getClass().getSimpleName())
+                    + " spans=" + spans);
         }
     }
 
