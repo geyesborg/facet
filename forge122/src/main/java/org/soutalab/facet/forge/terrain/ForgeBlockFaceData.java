@@ -2090,6 +2090,46 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             if (state.getBlock().getRegistryName() != null
                     && state.getBlock().getRegistryName().toString().contains("conveyor")) {
+                // Cache-poison probe: clear IE's static modelCache reflectively,
+                // re-fetch with THIS cell's extended state (TE passthrough
+                // present) and print the missingno spans of the rebuilt variant.
+                try {
+                    java.lang.reflect.Field cacheField = Class.forName(
+                            "blusunrize.immersiveengineering.client.models.ModelConveyor")
+                            .getField("modelCache");
+                    java.util.Map<?, ?> cache = (java.util.Map<?, ?>) cacheField.get(null);
+                    int before = cache.size();
+                    cache.clear();
+                    StringBuilder rebuilt = new StringBuilder();
+                    for (net.minecraft.client.renderer.block.model.BakedQuad bq
+                            : model.getQuads(extended, null, 0L)) {
+                        if (bq.getSprite() == null || !String.valueOf(
+                                bq.getSprite().getIconName()).contains("missingno")) {
+                            continue;
+                        }
+                        int[] vd = bq.getVertexData();
+                        int stride = bq.getFormat().getIntegerSize();
+                        float mx0 = 9f, my0 = 9f, mz0 = 9f, mx1 = -9f, my1 = -9f, mz1 = -9f;
+                        for (int c = 0; c < 4; c++) {
+                            float px = Float.intBitsToFloat(vd[c * stride]);
+                            float py = Float.intBitsToFloat(vd[c * stride + 1]);
+                            float pz = Float.intBitsToFloat(vd[c * stride + 2]);
+                            mx0 = Math.min(mx0, px); mx1 = Math.max(mx1, px);
+                            my0 = Math.min(my0, py); my1 = Math.max(my1, py);
+                            mz0 = Math.min(mz0, pz); mz1 = Math.max(mz1, pz);
+                        }
+                        rebuilt.append(String.format(
+                                "%n    rebuilt face=%s x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f]",
+                                bq.getFace(), mx0, mx1, my0, my1, mz0, mz1));
+                    }
+                    System.out.println("[Facet] FACET_DYN_REBUILT cacheBefore=" + before
+                            + rebuilt);
+                } catch (Throwable t) {
+                    System.out.println("[Facet] FACET_DYN_REBUILT failed: " + t);
+                }
+            }
+            if (state.getBlock().getRegistryName() != null
+                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
                 // Declared face vs corner-0 vertex normal for the missingno quads
                 // of the null list, straight off the BakedQuads.
                 StringBuilder fn = new StringBuilder();
