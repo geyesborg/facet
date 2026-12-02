@@ -199,6 +199,34 @@ class DirectGlDynamicStateContractTest {
         assertTrue(source.contains("pushPointSize(cmd, stack, layout, drawState);"));
     }
 
+    /**
+     * The two push ranges the direct layouts declare are adjacent, never overlapping
+     * (VUID-vkCmdPushConstants-offset-01796): a push's stageFlags must include every
+     * stage of every range its bytes overlap, so a vertex range at offset 0 would sit
+     * inside the fragment flip pair's [0, 8) and every point-size push would violate it -
+     * and the fragment push would violate the vertex range in return. The point size
+     * owns [8, 12): the layout ranges, the push seat's offset and the translator's block
+     * declaration (pinned in ModGlslTranslatorTest) all agree on the 8.
+     */
+    @Test
+    void thePointSizeRangeSitsBehindTheFlipPairAndThePushUsesItsOwnOffset() throws IOException {
+        String source = sinkSource();
+        assertTrue(source.contains(
+                        "ranges.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);"),
+                "the fragment flip pair keeps offset 0 and its 8 bytes");
+        assertTrue(source.contains(
+                        "ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(8).size(4);"),
+                "the vertex point-size range sits directly behind the flip pair at offset 8");
+        assertFalse(source.contains("VK_SHADER_STAGE_VERTEX_BIT).offset(0)"),
+                "no vertex push range may overlap the fragment range at offset 0");
+        assertTrue(source.contains(
+                        "VK10.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 8, push);"),
+                "the point-size push writes at its own range's offset, 8");
+        assertTrue(source.contains(
+                        "VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,"),
+                "the fragment flip push stays at offset 0, inside its own range alone");
+    }
+
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,
                                       int x, int y, int width, int height) {
         VulkanDirectGlSink.writeDrawScissor(rect, state, 80, 60);
