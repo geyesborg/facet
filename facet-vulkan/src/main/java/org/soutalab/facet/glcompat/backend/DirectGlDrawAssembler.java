@@ -1368,7 +1368,7 @@ final class DirectGlDrawAssembler {
         if (GlProbeDrawUvLog.enabled()) {
             this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
         }
-        if (LightLevelDump.enabled()) {
+        if (LightLevelDump.enabled() || CaptureSpanDump.enabled()) {
             noteLightLevel(program, attribs, indexed, baseVertex, rangeStart, rangeCount, firstInstance);
         }
 
@@ -1662,11 +1662,13 @@ final class DirectGlDrawAssembler {
         if (light == null || light.generic() || light.type() != GL_UNSIGNED_BYTE
                 || light.size() < 2 || !light.normalized()) {
             LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
             return;
         }
         DirectGlRecords.Buffer lightRecord = this.shell.resourceStore.buffers.get(light.buffer());
         if (lightRecord == null || lightRecord.shadow == null) {
             LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
             return;
         }
         ByteBuffer shadow = lightRecord.shadow.duplicate();
@@ -1676,9 +1678,18 @@ final class DirectGlDrawAssembler {
         long[] scan = LightLevelDump.scanLight(shadow, base, light.effectiveStride(), rangeCount);
         if (scan == null) {
             LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
             return;
         }
         LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, scan[0], scan[1], scan[2], scan[3]);
+        if (CaptureSpanDump.enabled()) {
+            // The same span read against the call-time image the capture
+            // entry recorded: the H-D1/H-D2 split of DIAG-R287-B-LEG section
+            // 6 (lit at hand-over but dark in the shadow, or dark already).
+            long[] cmp = CaptureSpanDump.scanCompare(light.buffer(), shadow, base,
+                    light.effectiveStride(), rangeCount);
+            CaptureSpanDump.noteDraw(prog, pass, light.buffer(), base, cmp);
+        }
     }
 
     /** The LightLevelDump shape string for one program: what the seat could see of it. */
