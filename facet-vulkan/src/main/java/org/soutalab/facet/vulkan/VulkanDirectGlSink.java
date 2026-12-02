@@ -738,6 +738,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             | VK13.VK_ACCESS_2_MEMORY_WRITE_BIT);
             VK13.vkCmdPipelineBarrier2(toSubmit,
                     VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barriers));
+            BackendCallCounters.noteBarrier();
         }
         this.context.endCommands(toSubmit, "directGlCompute");
     }
