@@ -1001,6 +1001,12 @@ final class DirectGlResourceStore {
             }
             return;
         }
+        if (rec != null && level >= 0) {
+            long levelBytes = DirectGlCompressedFormats.expectedBytes(format, width, height);
+            if (levelBytes > 0 && levelBytes <= Integer.MAX_VALUE) {
+                rec.compressedLevelSizes.put(level, (int) levelBytes);
+            }
+        }
         if (pixels == null) {
             return;
         }
@@ -1259,6 +1265,12 @@ final class DirectGlResourceStore {
 
     public void getCompressedTexImage(int target, int level, ByteBuffer pixels) {
         getTexImage(target, level, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    }
+
+    /** Returns the recorded compressed byte size for {@code target}/{@code level}, or 0 if none. */
+    public int compressedTexLevelSize(int target, int level) {
+        DirectGlRecords.Texture rec = boundTexture(target);
+        return rec == null || level < 0 ? 0 : rec.compressedLevelSizes.get(level);
     }
 
     public void getCompressedTextureImage(int texture, int level, ByteBuffer pixels) {

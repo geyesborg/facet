@@ -111,7 +111,7 @@ public final class VulkanContext {
     private static final boolean HIDE_FD_EXTENSIONS =
             DebugProps.bool(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
     private static final boolean PIPELINE_CACHE_DISABLED =
-            "false".equalsIgnoreCase(System.getProperty("facet.vulkan.pipelineCache"));
+            "false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCache"));
 
     private static final int REQUIRED_API_MAJOR = 1;
     // Vulkan 1.3 since the v0.4.0 S1-a stage: the HAL is built on the 1.3 core (dynamic rendering and
@@ -125,7 +125,7 @@ public final class VulkanContext {
      * no-matching-device failure. {@code -Dfacet.vulkan.allowCpuDevice=true} is for test legs on hosts with no
      * DRM device at all, where the software rasterizer is the intended device.
      */
-    private static final boolean ALLOW_CPU_DEVICE = DebugProps.bool("facet.vulkan.allowCpuDevice");
+    private static final boolean ALLOW_CPU_DEVICE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.allowCpuDevice");
 
     static final String VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 
@@ -605,7 +605,7 @@ public final class VulkanContext {
     private long uploadRecordNanos;
     private long uploadSubmitNanos;
     /** One-line-per-flush trace, for reading what a flush cost without a profiler. */
-    private static final boolean UPLOAD_TRACE = DebugProps.bool("facet.vulkan.uploadTrace");
+    private static final boolean UPLOAD_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.uploadTrace");
     /** Copies whose destination was destroyed before the flush: nothing reads it, so the copy is skipped. */
     private long uploadSkippedDeletedDestinations;
     private long stagingCapacityBytes;
@@ -1089,7 +1089,7 @@ public final class VulkanContext {
     private static long facet$uploadBudgetBytes(int deviceType) {
         // The property is the A/B escape a leg launches with: while it is named, it
         // keeps the last word over the settings value pushed at startup.
-        Long overrideMiB = Long.getLong("facet.vulkan.uploadBudgetMiB");
+        Long overrideMiB = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.uploadBudgetMiB");
         if (overrideMiB != null) {
             return overrideMiB.longValue() <= 0L ? 0L : overrideMiB.longValue() << 20;
         }
@@ -3664,7 +3664,7 @@ public final class VulkanContext {
      * allocation's memory type for the device's life, to measure whether the live allocation count alone changes frame
      * time on a driver (Intel's hands every live allocation to each submit). Off (0) by default.
      */
-    private static final int EXPERIMENT_ALLOCATIONS = Integer.getInteger("facet.debug.extraAllocations", 0).intValue();
+    private static final int EXPERIMENT_ALLOCATIONS = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.extraAllocations", 0).intValue();
     private static final java.util.List<Long> EXPERIMENT_BALLAST = new java.util.ArrayList<Long>();
     private static boolean experimentBallastDone;
 
@@ -3710,7 +3710,7 @@ public final class VulkanContext {
     private static final java.nio.file.Path PIPELINE_CACHE_FILE = resolvePipelineCacheFile();
 
     private static java.nio.file.Path resolvePipelineCacheFile() {
-        String configured = System.getProperty("facet.vulkan.pipelineCacheFile");
+        String configured = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCacheFile");
         return configured != null ? java.nio.file.Paths.get(configured)
                 : java.nio.file.Paths.get(System.getProperty("user.dir"), "facet", "pipeline-cache.bin");
     }

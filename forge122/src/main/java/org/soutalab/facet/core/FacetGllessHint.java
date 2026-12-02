@@ -2320,7 +2320,7 @@ public final class FacetGllessHint {
         if (backend != null) backend.popMatrix();
     }
 
-    private static final boolean HINT_MATRIX_TRACE = DebugProps.bool("facet.vulkan.matrixTrace");
+    private static final boolean HINT_MATRIX_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.matrixTrace");
     /**
      * {@code GL_MATRIX_MODE}, kept here as well as in the mirror.
      * <p>

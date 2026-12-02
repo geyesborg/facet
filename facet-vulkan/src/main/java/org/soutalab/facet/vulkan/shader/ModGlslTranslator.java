@@ -3861,7 +3861,7 @@ public final class ModGlslTranslator {
 
     /** {@return whether each stage with guarded pow rewrites logs its rewrite counts (default off)}. */
     private static boolean fractionalPowGuardCensusEnabled() {
-        return DebugProps.bool("facet.vulkan.fractionalPowGuard.census");
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.fractionalPowGuard.census");
     }
 
     private static final class PowRewriteStats {

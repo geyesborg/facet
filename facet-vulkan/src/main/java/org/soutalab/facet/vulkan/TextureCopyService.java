@@ -187,11 +187,11 @@ public final class TextureCopyService {
      * {@code -Dfacet.debug.copyOrderProbe=true}: read the copy's source corner back and name its content. The probe
      * pays a device wait per copy, so it is opt-in and never part of a leg's timing.
      */
-    private static final boolean COPY_ORDER_PROBE = DebugProps.bool("facet.debug.copyOrderProbe");
+    private static final boolean COPY_ORDER_PROBE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.copyOrderProbe");
 
     /** Bounded lines for the copy's read resolution (see {@link #ownedReadImage}). */
     private static final int READ_RESOLVE_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.readResolveLog", 6).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.readResolveLog", 6).intValue();
 
     private final Host host;
     private VulkanOpaqueCopy opaqueCopy;

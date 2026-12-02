@@ -664,7 +664,7 @@ final class ModelReplay {
     }
 
     /** {@code -Dfacet.debug.modelLightFrame=N}: print the lighting inputs of the first 80 model instances from frame N on. */
-    private static final long MODEL_LIGHT_DEBUG_FRAME = Long.getLong("facet.debug.modelLightFrame", 0L).longValue();
+    private static final long MODEL_LIGHT_DEBUG_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.debug.modelLightFrame", 0L).longValue();
     private static int modelLightLines;
 
     /**

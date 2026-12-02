@@ -484,7 +484,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
         return line.append(']').toString();
     }
 
-    private static final boolean FN_CENSUS = DebugProps.bool("facet.debug.fnCensus");
+    private static final boolean FN_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.fnCensus");
 
     private static String fnCensusSummary() {
         java.util.List<GlFn> rows = new java.util.ArrayList<>(TABLE);
@@ -4980,15 +4980,14 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case "glGenerateTextureMipmap":
                 GLStateManager.glGenerateTextureMipmap((int) c[0]);
                 return 0L;
-            case "glGetCompressedTexImage":
-                // The arrival reaches the door and the executor, but with no buffer: the
-                // door's stage behaviour fills the span it is handed, a native call does
-                // not carry its allocation's span, and no layer records a level's
-                // compressed size - so handing over an invented span would overwrite
-                // client memory past the image. The write itself lands when a compressed
-                // size is recorded somewhere (F7-F12-CONNECT-2026-12-02).
-                GLStateManager.glGetCompressedTexImage((int) c[0], (int) c[1], null);
+            case "glGetCompressedTexImage": {
+                int target = (int) c[0];
+                int level = (int) c[1];
+                int span = DirectGlExecutor.EXECUTOR.compressedTexLevelSize(target, level);
+                ByteBuffer buf = (span > 0 && c[2] != 0L) ? MemoryUtil.memByteBuffer(c[2], span) : null;
+                GLStateManager.glGetCompressedTexImage(target, level, buf);
                 return 0L;
+            }
             // fixed-function state with integer payloads
             case "glDepthMask":
                 GLSMDepthStencilAlpha.glDepthMask(c[0] != 0L);
@@ -5060,11 +5059,21 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 GLSMQueries.glEndQuery((int) c[0]);
                 return 0L;
             default:
-                // Counted arrival (the fn census carries it when enabled): float-carrying
-                // immediate/state names, indexed queries (the converter holds no indexed form;
-                // the old stub answered them as no-ops too) and the selection/feedback legacy
-                // the old stub also answered with silence.
+                // Counted refusal for unimplemented SEM_NOOP arrivals (R-83 A 22 disposition):
+                // every unimplemented name that reaches this default branch is counted by name.
+                UNIMPLEMENTED_NOOP_ARRIVALS.computeIfAbsent(fn.name, k -> new java.util.concurrent.atomic.LongAdder())
+                        .increment();
                 return 0L;
         }
+    }
+
+    /** Per-name counter of unimplemented {@code SEM_NOOP} arrivals (R-83 A 22 counted refusal). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.LongAdder>
+            UNIMPLEMENTED_NOOP_ARRIVALS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Returns how many unimplemented {@code SEM_NOOP} calls arrived for {@code name}. */
+    public static long unimplementedNoopArrivals(String name) {
+        java.util.concurrent.atomic.LongAdder adder = UNIMPLEMENTED_NOOP_ARRIVALS.get(name);
+        return adder == null ? 0L : adder.sum();
     }
 }

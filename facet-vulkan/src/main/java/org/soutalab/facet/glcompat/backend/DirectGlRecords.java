@@ -39,6 +39,9 @@ final class DirectGlRecords {
         TextureDim dim;
         long sinkId;
         boolean sinkCreated;
+        /** Per-mip compressed byte sizes recorded by {@code compressedTexImage2D} (R-83/R-356). */
+        final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap compressedLevelSizes =
+                new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
         /** The shape the live sink texture was created with; a re-specification that moves
          *  the recorded dimensions away from these leaves the sink texture stale (BH4-1). */
         int sinkWidth;

@@ -413,6 +413,10 @@ public final class DirectGlExecutor {
         this.runtime.resourceStore.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
     }
 
+    public int compressedTexLevelSize(int target, int level) {
+        return this.runtime.resourceStore.compressedTexLevelSize(target, level);
+    }
+
     public void compressedTexSubImage2D(int target, int level, int xoffset, int yoffset, int width, int height, int format, ByteBuffer pixels) {
         this.runtime.resourceStore.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, pixels);
     }

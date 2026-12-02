@@ -927,7 +927,7 @@ final class CopyReadSide {
     }
 
     /** The probe spec naming which mirrors {@link #facet$mirrorProbe} dumps: {@code -Dfacet.mirrorDump}. */
-    private static final String MIRROR_DUMP_SPEC = System.getProperty("facet.mirrorDump");
+    private static final String MIRROR_DUMP_SPEC = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.mirrorDump");
 
     /** The box-glyph hunt: the mirror's own pixels, read back, so "the GPU image holds the rasterised sheet" is
      *  measured and not assumed. {@code -Dfacet.mirrorDump=<name>:<path>} dumps the whole level-0 rect once. */
