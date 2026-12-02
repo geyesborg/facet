@@ -121,6 +121,43 @@ public interface BlockFaceData {
      */
     boolean isLiquid(int state);
 
+    /**
+     * Resting surface height in {@code (0, 1]} for fluid blocks whose surface geometry is
+     * synthesised dynamically by the mesher (vanilla {@code BlockLiquid} and Forge
+     * {@code BlockFluidBase}), or {@code 0.0f} when the state uses its baked-model quads.
+     * For vanilla liquids this is {@code 1 - BlockLiquid.getLiquidHeightPercent(level)}:
+     * {@code 8/9} for source/falling levels and {@code (8 - level) / 9} for flowing levels
+     * {@code 1..7}.
+     */
+    default float fluidHeight(int state) {
+        return 0.0f;
+    }
+
+    /**
+     * Whether a dynamic-surface fluid state is a full-level (source or falling) cell that
+     * carries the 10&times; corner-height weight in vanilla {@code BlockFluidRenderer.getFluidHeight}.
+     */
+    default boolean isFluidFullLevel(int state) {
+        return false;
+    }
+
+    /**
+     * Whether the state's material is solid ({@code Material.isSolid()}): used by the fluid
+     * corner-height average, where non-solid non-matching neighbours pull the fluid surface
+     * corner downward while solid-material neighbours do not.
+     */
+    default boolean isSolidMaterial(int state) {
+        return isFullCube(state);
+    }
+
+    /**
+     * The baked vertex-colour alpha byte (0..255) for a dynamic-surface fluid state: 255 for
+     * vanilla liquids, or the fluid colour's alpha captured from Forge's {@code BakedFluid}.
+     */
+    default int fluidAlpha(int state) {
+        return 255;
+    }
+
     /** Whether this state's face on side {@code dir} counts as solid for the leaf predicates. */
     boolean isSideSolid(int state, int dir);
 
