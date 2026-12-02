@@ -2081,6 +2081,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                         dynPositions.getFloat(q * 12 + 2), dynPositions.getFloat(q * 12 + 9),
                         dynPositions.getFloat(q * 12 + 10), dynPositions.getFloat(q * 12 + 11)));
             }
+            if (state.getBlock().getRegistryName() != null
+                    && state.getBlock().getRegistryName().toString().contains("conveyor")) {
+                // Full per-quad dump for ONE conveyor cell: span, size, texture,
+                // cull tag - the model's actual output, undigested.
+                StringBuilder all = new StringBuilder();
+                for (int q = 0; q < written; q++) {
+                    float x0 = 9f, y0 = 9f, z0 = 9f, x1 = -9f, y1 = -9f, z1 = -9f;
+                    for (int c = 0; c < 4; c++) {
+                        float px = dynPositions.getFloat(q * 12 + c * 3);
+                        float py = dynPositions.getFloat(q * 12 + c * 3 + 1);
+                        float pz = dynPositions.getFloat(q * 12 + c * 3 + 2);
+                        x0 = Math.min(x0, px); x1 = Math.max(x1, px);
+                        y0 = Math.min(y0, py); y1 = Math.max(y1, py);
+                        z0 = Math.min(z0, pz); z1 = Math.max(z1, pz);
+                    }
+                    all.append(String.format("%n  q%d tex=%d cull=%d x[%.2f,%.2f] y[%.2f,%.2f] z[%.2f,%.2f]",
+                            q, dynMeta.getInt(q * 4), dynCullFaces.getByte(q),
+                            x0, x1, y0, y1, z0, z1));
+                }
+                System.out.println("[Facet] FACET_DYN_QUADS" + all);
+            }
             System.out.println("[Facet] FACET_DYN_CAPTURE block="
                     + state.getBlock().getRegistryName()
                     + " extended=" + (extended != state)
