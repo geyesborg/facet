@@ -944,6 +944,10 @@ public final class SectionMesher {
                             quadView.textureIndex, quadView.shade, quadView.alpha,
                             quadView.tintIndex));
                 }
+                shadeAlpha.append(String.format(" ownLight=%d/%d upLight=%d/%d",
+                        snapshot.skyLightAt(i), snapshot.blockLightAt(i),
+                        snapshot.skyLightAt(i + WorldSectionSnapshot.offset(TerrainDirs.UP)),
+                        snapshot.blockLightAt(i + WorldSectionSnapshot.offset(TerrainDirs.UP))));
                 System.out.println("[Facet] FACET_DYN_EMIT state=" + state
                         + " cell=" + i + " dynCount=" + count + " tex=" + tex
                         + " spans=" + spans + " uvs=" + uvs + " shadeAlpha=" + shadeAlpha);
