@@ -2043,12 +2043,46 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     seen.append(name);
                 }
             }
+            // Full sprite census over ALL captured quads (counts per sprite),
+            // plus the extended state's unlisted values and the TE sighting -
+            // separates "belt never attached" from "attached but not drawn".
+            java.util.Map<String, Integer> census = new java.util.TreeMap<>();
+            for (int k = 0; k < written; k++) {
+                int texture = dynMeta.getInt(k * 4);
+                TextureAtlasSprite sprite = sprites.spriteAt(texture);
+                String name = sprite == null ? "?" : sprite.getIconName();
+                census.merge(name, 1, Integer::sum);
+            }
+            String unlisted = "-";
+            if (extended instanceof net.minecraftforge.common.property.IExtendedBlockState) {
+                StringBuilder ub = new StringBuilder();
+                for (net.minecraftforge.common.property.IUnlistedProperty<?> p
+                        : ((net.minecraftforge.common.property.IExtendedBlockState) extended)
+                                .getUnlistedNames()) {
+                    Object v = ((net.minecraftforge.common.property.IExtendedBlockState) extended)
+                            .getValue(p);
+                    if (ub.length() > 0) {
+                        ub.append(',');
+                    }
+                    ub.append(p.getName()).append('=')
+                            .append(v == null ? "null" : v.getClass().getSimpleName() + ':' + v);
+                }
+                unlisted = ub.toString();
+            }
+            Object te = null;
+            try {
+                te = world.getTileEntity(pos);
+            } catch (Throwable ignored) {
+            }
             System.out.println("[Facet] FACET_DYN_CAPTURE block="
                     + state.getBlock().getRegistryName()
                     + " extended=" + (extended != state)
                     + " extClass=" + extended.getClass().getSimpleName()
                     + " model=" + (model == null ? "null" : model.getClass().getName())
-                    + " quads=" + written + " sprites=" + seen);
+                    + " quads=" + written + " sprites=" + seen
+                    + " census=" + census
+                    + " unlisted=[" + unlisted + "]"
+                    + " te=" + (te == null ? "null" : te.getClass().getSimpleName()));
         }
     }
 
