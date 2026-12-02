@@ -10894,10 +10894,10 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("affine-f" + formatId + (this.currentGroupPreTransformed ? "-pre" : ""));
                 } else if (this.currentGroupDrawMode != drawMode) {
                     this.mergeRefusal("draw-mode");
-                } else if (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0) {
-                    this.mergeRefusal("stream-boundary");
                 } else if (facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)) {
                     this.mergeRefusal("point-size");
+                } else if (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0) {
+                    this.mergeRefusal("stream-boundary");
                 } else {
                     this.mergeRefusal("fog-or-light");
                 }
@@ -10909,11 +10909,6 @@ public final class Lane2ImmediateRecorder {
             if (NO_MERGE || retained != null || this.currentImmediateMesh == null
                     || this.currentGroupFormatId != formatId
                     || this.currentGroupDrawMode != drawMode
-                    // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
-                    // batch offered to a group that already holds a batch starts a new group, so a group's
-                    // vertex list is always a single primitive stream and the draw side's whole-list
-                    // re-expansion stays faithful to the batches that were offered.
-                    || (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)
                     || facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)
                     || this.currentGroupLineWidth != drawnLineWidth
                     || this.currentGroupTexture != boundTexture
@@ -10940,7 +10935,13 @@ public final class Lane2ImmediateRecorder {
                     || (affineRelevant && this.groupChange.facet$textureAffineMoved())
                     || (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved())
                     || this.groupChange.facet$fogMoved()
-                    || lightParamsMoved) {
+                    || lightParamsMoved
+                    // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
+                    // batch offered to a group that already holds a batch starts a new group, so a group's
+                    // vertex list is always a single primitive stream and the draw side's whole-list
+                    // re-expansion stays faithful to the batches that were offered. Last in the chain
+                    // because it is the only term that reads the group's batch count rather than state.
+                    || (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)) {
                 // Which term refused the open group, counted. Asked only where a group is actually created (a few
                 // hundred times a frame, not per offer), and asked with the same live state the predicate just read.
                 // Behind the merge census flag: the classification repeats the predicate's matrix, colour, affine and
