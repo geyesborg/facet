@@ -77,7 +77,11 @@ import org.soutalab.facet.core.glcompat.VertexBindingSpan;
  * candidate-C shape - reads directly off its corner list. At most
  * {@code facet.debug.guiDrawCensusMaxParts} part lines print per group (default 32); a
  * group with more crossing primitives states the truncation on its own line rather than
- * dropping them silently.
+ * dropping them silently. {@code TRIANGLE_STRIP} and {@code TRIANGLE_FAN} groups have no
+ * independent primitives to name, so the dump instead lists the group's vertices in
+ * submission order on one {@code FACET_GUI_DRAW_CENSUS_STRIP} line: a strip whose
+ * vertices are all clean glyph corners reads as itself, and a displaced vertex - or two
+ * distant clusters the assembly could bridge - is visible directly.
  * <p>
  * While disabled, the only cost at every seat is one read of the static-final
  * {@link #ENABLED}: the hooks are {@code if (ENABLED)} guards, the stack capture sits inside
@@ -205,8 +209,8 @@ public final class GuiDrawCensus {
 
     /**
      * The parts dump: re-projects one crossing group's vertices primitive by primitive
-     * (fours for {@code QUADS}, threes for {@code TRIANGLES}; other modes assemble strips
-     * or fans whose primitives share vertices, so they keep the group line only) and
+     * (fours for {@code QUADS}, threes for {@code TRIANGLES}; strips and fans, whose
+     * primitives share vertices, list their vertices in order instead) and
      * prints each primitive whose own bounds cross the rectangle. Corners print in
      * submission order, so a displaced or reordered corner is visible as itself, not
      * averaged into the group's bounds. A primitive with a corner at or behind the camera
@@ -220,6 +224,10 @@ public final class GuiDrawCensus {
             chunk = 4;
         } else if (group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLES) {
             chunk = 3;
+        } else if (group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP
+                || group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_FAN) {
+            dumpStripVertices(frameId, seq, group, mesh, mvp, viewport);
+            return;
         } else {
             return;
         }
@@ -302,6 +310,52 @@ public final class GuiDrawCensus {
                     + " seq=" + seq
                     + " partsTruncated intersecting=" + intersecting + " printed=" + printed);
         }
+    }
+
+    /** Most vertices listed on one strip line by the parts dump. */
+    private static final int MAX_STRIP_VERTICES = 128;
+
+    /**
+     * The strip/fan form of the parts dump: every vertex of the group in submission
+     * order, projected. A strip's fault, if it has one, lives either in a vertex that
+     * sits away from its neighbours or in the assembly bridging two distant runs of
+     * vertices; the ordered point list separates the two - clean clusters with a long
+     * empty hop between them indict the assembly, a stray point indicts the vertex.
+     */
+    private static void dumpStripVertices(long frameId, int seq, ImmediateGroup group, VulkanDynamicMesh mesh,
+            float[] mvp, int[] viewport) {
+        int vertices = mesh.vertexCount();
+        VulkanDynamicMesh.Layout layout = mesh.layout();
+        int stride = layout != null ? layout.stride : VulkanImmediateColourRecordsPipeline.VERTEX_BYTES;
+        int position = layout != null ? layout.position : 0;
+        long base = mesh.vertexAddress();
+        Bounds proj = new Bounds();
+        proj.reset(mvp);
+        int listed = Math.min(vertices, MAX_STRIP_VERTICES);
+        StringBuilder line = new StringBuilder(1024);
+        line.append("[Facet] FACET_GUI_DRAW_CENSUS_STRIP frame=").append(frameId)
+                .append(" seq=").append(seq)
+                .append(" mode=").append(group.drawMode == org.lwjgl.opengl.GL11.GL_TRIANGLE_STRIP ? "STRIP" : "FAN")
+                .append(" verts=").append(vertices)
+                .append(" pointsPx=");
+        for (int vertex = 0; vertex < listed; vertex++) {
+            long offset = base + (long) vertex * stride + position;
+            float[] ndc = proj.projectNdc(MemoryUtil.memGetFloat(offset),
+                    MemoryUtil.memGetFloat(offset + 4), MemoryUtil.memGetFloat(offset + 8));
+            if (vertex > 0) {
+                line.append(';');
+            }
+            if (ndc == null) {
+                line.append("(behind)");
+            } else {
+                float[] px = Bounds.ndcToPx(ndc[0], ndc[1], viewport);
+                line.append('(').append(Math.round(px[0])).append(',').append(Math.round(px[1])).append(')');
+            }
+        }
+        if (vertices > listed) {
+            line.append(" stripTruncated listed=").append(listed);
+        }
+        System.out.println(line);
     }
 
     /** {minPxX, minPxY, maxPxX, maxPxY} over one primitive's projected corners. */
