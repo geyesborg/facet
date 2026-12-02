@@ -1993,7 +1993,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         } catch (Throwable ignored) {
             // The stored state stands (see the javadoc).
         }
-        IBakedModel model = modelFor(extended);
+        // The model resolves from the STORED state, never the extended one -
+        // the vanilla contract in BlockRendererDispatcher.renderBlock: the
+        // model comes from getModelForState(actualState), whose baked-model
+        // store is keyed by registry state instances, and the extended state
+        // is passed only as the getQuads argument. Resolving from the extended
+        // state misses that store and lands on the missing model (measured on
+        // the R-143 acceptance leg: every capture returned the missing model's
+        // 6 quads).
+        IBakedModel model = modelFor(state);
         int written = 0;
         if (model != null) {
             dynPositions.clear();
