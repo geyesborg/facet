@@ -523,6 +523,10 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors, int colorLayout) {
+        // Every accumulated transition lands before the scope opens (P0-1):
+        // the scope's attachments and sampled inputs are in their layouts
+        // from this point, and no barrier is ever recorded inside a scope.
+        attachments.flushBarriers(cmd);
         VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
                 colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);
         renderingDepth++;
@@ -836,6 +840,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             int stageEndQuery = writeTimestamp(cmd, slot);
             recordStageSpan(stage, stageStartQuery, stageEndQuery);
         }
+        // Nothing pending may outlive the pass list (P0-1): the probes and
+        // the Lane 2 tail below record their own commands, and a barrier
+        // left accumulated would land in the NEXT frame's command buffer,
+        // ahead of uses it was never ordered against.
+        attachments.flushBarriers(cmd);
         if (setupRanThisFrame) {
             // The frame recorded through its setup passes: setup is done at
             // this extent until the extent changes. A frame that threw out of
@@ -1009,6 +1018,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (program.isEmpty()) {
                 continue;
             }
+            // The stage head's transitions land before the terrain scope
+            // opens (P0-1); later kinds find the set empty and pay nothing.
+            attachments.flushBarriers(cmd);
             terrainDriver.recordTerrainPass(stream, kind, program.get(), first ? clear : load);
             first = false;
         }
@@ -1151,6 +1163,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (program.isEmpty()) {
                 continue;
             }
+            // The stage head's transitions land before the terrain scope
+            // opens (P0-1); later kinds find the set empty and pay nothing.
+            attachments.flushBarriers(cmd);
             terrainDriver.recordTerrainPass(stream, kind, program.get(), first ? clear : load);
             first = false;
         }
@@ -1614,6 +1629,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (String output : outputs) {
             attachments.noteStorageWrite(output);
         }
+        // The dispatch consumes the transitions above: they land first (P0-1).
+        attachments.flushBarriers(cmd);
 
         IndirectPointer pointer = pack.computeIndirectPointers().get(passName);
         if (pointer != null) {
@@ -1685,13 +1702,20 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
     }
 
+    /**
+     * Accumulates one pass-boundary memory barrier into the attachments'
+     * pending set (P0-1): it records with the boundary's image transitions
+     * as one {@code vkCmdPipelineBarrier2} at the next flush point, instead
+     * of a standalone global barrier per pass edge. The {@code cmd}
+     * parameter is retained for call-shape stability; the flush points
+     * (rendering scopes, dispatches, terrain stages, copies) do the
+     * recording.
+     */
     private void applyBarrier(VkCommandBuffer cmd, PackExecutionPlan.BarrierSpec barrier) {
         if (barrier == null || barrier.equals(PackExecutionPlan.BarrierSpec.NONE)) {
             return;
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VulkanDynamicRendering.pipelineBarrier2Memory(cmd, stack, barrier);
-        }
+        attachments.accumulateMemoryBarrier(barrier);
     }
 
     // ------------------------------------------------------------------ descriptors
