@@ -66,6 +66,7 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
         return new String[] {"org.soutalab.facet.core.FacetGllessWindowTransformer",
                 "org.soutalab.facet.core.FacetGllessContextTermsTransformer",
                 "org.soutalab.facet.core.FacetGllessNativeTransformer",
+                "org.soutalab.facet.core.FacetGllessCapsFieldsTransformer",
                 "org.soutalab.facet.core.FacetGllessSplashTransformer",
                 "org.soutalab.facet.core.FacetSdlLogTransformer",
                 "org.soutalab.facet.core.FacetGllessSdlSwapTransformer",
