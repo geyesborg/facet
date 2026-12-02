@@ -440,8 +440,8 @@ public final class FacetPackCompiler {
             int[] remap = slotRemap(nonTerrainDrawTargets.get(id.getSourceName()), union, src.getName());
             String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
-                    spirvCompiler.compileGraphics(id.getSourceName(), patched.vertex(), fragment,
-                            patched.geometry(), uniformPacker.layout()),
+                    spirvCompiler.compileGraphicsWindowSupply(id.getSourceName(), patched.vertex(),
+                            fragment, patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
