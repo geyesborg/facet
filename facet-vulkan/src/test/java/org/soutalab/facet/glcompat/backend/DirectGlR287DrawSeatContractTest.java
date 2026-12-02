@@ -10,7 +10,12 @@ import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
+import org.soutalab.facet.core.glcompat.DirectGlDrawState;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink;
+import org.soutalab.facet.core.glcompat.DrawCommand;
+import org.soutalab.facet.core.glcompat.IndexSpan;
+import org.soutalab.facet.core.glcompat.VertexBindingSpan;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutorTest.FakeSink;
 import org.soutalab.facet.vulkan.FramebufferBindings;
 
@@ -78,14 +83,50 @@ final class DirectGlR287DrawSeatContractTest {
             }
             """;
 
-    /** FakeSink backed by per-buffer byte arrays so tests can simulate GPU compute writes. */
-    private static final class ReadableFakeSink extends FakeSink {
+    /** Delegating sink backed by per-buffer byte arrays so tests can simulate GPU compute writes. */
+    private static final class ReadableFakeSink implements DirectGlVulkanSink {
+        final FakeSink inner = new FakeSink();
         final Map<Long, byte[]> bufferMemory = new HashMap<>();
         int readBufferCalls;
 
         @Override
+        public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices, DrawCommand draw) {
+            inner.submitDraw(state, vertices, indices, draw);
+        }
+
+        @Override
+        public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
+            inner.dispatchCompute(program, groupsX, groupsY, groupsZ);
+        }
+
+        @Override
+        public void memoryBarrier(int barrierBits) {
+            inner.memoryBarrier(barrierBits);
+        }
+
+        @Override
+        public void setExtendedFixedState(ExtendedFixedState state) {
+            inner.setExtendedFixedState(state);
+        }
+
+        @Override
+        public TextureOps textureOps() {
+            return inner.textureOps();
+        }
+
+        @Override
+        public FramebufferOps framebufferOps() {
+            return inner.framebufferOps();
+        }
+
+        @Override
+        public ShaderOps shaderOps() {
+            return inner.shaderOps();
+        }
+
+        @Override
         public BufferOps bufferOps() {
-            BufferOps delegate = super.bufferOps();
+            BufferOps delegate = inner.bufferOps();
             return new BufferOps() {
                 @Override
                 public long createBuffer(long sizeBytes, int usageFlags) {
@@ -148,7 +189,7 @@ final class DirectGlR287DrawSeatContractTest {
             executor.clear(GL_STENCIL_BUFFER_BIT);
 
             assertEquals(1, sink.clears.size(), "stencil clear on game main FBO must reach sink");
-            assertEquals(0L, sink.clears.get(0).framebufferId(), "game main FBO remaps to sink target 0");
+            assertEquals(0L, sink.clears.get(0).target(), "game main FBO remaps to sink target 0");
             assertEquals(DirectGlVulkanSink.STENCIL_ASPECT, sink.clears.get(0).spec().clearMask());
             assertEquals(127, sink.clears.get(0).spec().stencil());
         } finally {
@@ -239,7 +280,7 @@ final class DirectGlR287DrawSeatContractTest {
         executor.dispatchCompute(2, 1, 1);
 
         // Simulate GPU compute culling command 0 (setting instanceCount=0 in sink memory).
-        long cmdSinkId = sink.blockBufferPushes.get(0)[0].bufferHandle();
+        long cmdSinkId = sink.inner.blockBufferPushes.get(0)[0].bufferHandle();
         assertTrue(cmdSinkId != 0L);
         byte[] gpuBytes = sink.bufferMemory.get(cmdSinkId);
         ByteBuffer.wrap(gpuBytes).order(ByteOrder.nativeOrder()).putInt(4, 0);
@@ -250,8 +291,8 @@ final class DirectGlR287DrawSeatContractTest {
         executor.multiDrawElementsIndirect(GL_TRIANGLES, GL_UNSIGNED_SHORT, 0L, 2, 20);
 
         assertEquals(1, sink.readBufferCalls, "indirect decode must sync GPU compute writes once");
-        assertEquals(1, sink.draws.size(), "culled command 0 must be skipped, live command 1 submitted");
-        assertEquals(1, sink.draws.get(0).command().firstInstance(), "surviving draw must be command 1");
+        assertEquals(1, sink.inner.draws.size(), "culled command 0 must be skipped, live command 1 submitted");
+        assertEquals(1, sink.inner.draws.get(0).command().firstInstance(), "surviving draw must be command 1");
     }
 
     @Test
@@ -277,7 +318,7 @@ final class DirectGlR287DrawSeatContractTest {
         executor.useProgram(computeProgram);
         executor.dispatchCompute(1, 1, 1);
 
-        long sinkId = sink.blockBufferPushes.get(0)[0].bufferHandle();
+        long sinkId = sink.inner.blockBufferPushes.get(0)[0].bufferHandle();
         ByteBuffer.wrap(sink.bufferMemory.get(sinkId)).order(ByteOrder.nativeOrder()).putInt(4, 0);
 
         ByteBuffer readback = ByteBuffer.allocateDirect(20).order(ByteOrder.nativeOrder());
