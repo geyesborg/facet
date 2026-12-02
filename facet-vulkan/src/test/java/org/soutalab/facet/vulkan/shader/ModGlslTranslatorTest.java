@@ -2599,14 +2599,20 @@ class ModGlslTranslatorTest {
      * shader never writes {@code gl_PointSize}. A guest that never mentions it gets the
      * default written into the wrapper main; since the R-239 A-6 supply the default reads the
      * 4-byte vertex push constant the sink pushes the tracked glPointSize value through, and
-     * the block declaring it is vertex-only. A guest that writes its own keeps it, and no
+     * the block declaring it is vertex-only. The block sits at offset 8, behind the fragment
+     * flip pair's 8 bytes, matching the sink's declared ranges and push offset (pinned in
+     * DirectGlDynamicStateContractTest) so no push overlaps the other stage's range
+     * (VUID-vkCmdPushConstants-offset-01796). A guest that writes its own keeps it, and no
      * block is declared for it.
      */
     @Test
     void directRouteWritesTheDefaultPointSize() {
         ModGlslTranslator.Result result = ModGlslTranslator.translateDirect(POINT_FREE_VERTEX, PLAIN_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.vertex().contains("layout(push_constant) uniform FacetDirectPointSize"), result.vertex());
+        assertTrue(result.vertex().contains("layout(push_constant) uniform FacetDirectPointSize"),
+                result.vertex());
+        assertTrue(result.vertex().contains("layout(offset = 8) float facet_pointSize;"),
+                "the block's only member carries offset 8, behind the fragment flip pair");
         assertTrue(result.vertex().contains("gl_PointSize = facet_pointSize;"), result.vertex());
         assertFalse(result.fragment().contains("FacetDirectPointSize"),
                 "the push block is vertex-only: the fragment stage never declares it");

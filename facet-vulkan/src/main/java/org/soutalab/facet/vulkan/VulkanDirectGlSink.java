@@ -1309,16 +1309,21 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /**
      * The push-constant ranges every direct layout declares: the P21 flip pair (fragment,
-     * offset 0, 8 bytes) and the 4-byte vertex point size (the R-239 A-6 supply). The stages
-     * differ, so the two offset-0 ranges coexist legally. Both layout seats declare them
-     * identically, so a program's draws may push against either layout, and a program whose
-     * shader never declares a block is unaffected - pushed values a stage does not declare
-     * are simply never read.
+     * offset 0, 8 bytes) and the 4-byte vertex point size (the R-239 A-6 supply), seated
+     * directly behind it at offset 8. The two ranges must not overlap: a push's stageFlags
+     * have to cover every stage of every range its bytes touch
+     * (VUID-vkCmdPushConstants-offset-01796), so two ranges sharing offset 0 would make
+     * each stage's own push violate the other stage's range - the layout itself may hold
+     * overlapping ranges legally, but no single-stage push against it can. Adjacent ranges
+     * keep both pushes stage-pure. Both layout seats declare them identically, so a
+     * program's draws may push against either layout, and a program whose shader never
+     * declares a block is unaffected - pushed values a stage does not declare are simply
+     * never read.
      */
     private static VkPushConstantRange.Buffer pointSizePushRange(MemoryStack stack) {
         VkPushConstantRange.Buffer ranges = VkPushConstantRange.calloc(2, stack);
         ranges.get(0).stageFlags(VK10.VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(8);
-        ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(0).size(4);
+        ranges.get(1).stageFlags(VK10.VK_SHADER_STAGE_VERTEX_BIT).offset(8).size(4);
         return ranges;
     }
 
@@ -1335,13 +1340,17 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return Math.min(Math.max(value, min), max);
     }
 
-    /** Pushes the draw state's point size into the vertex push constant the translator declares. */
+    /**
+     * Pushes the draw state's point size into the vertex push constant the translator
+     * declares, at offset 8 - the point size's own range, directly behind the fragment
+     * flip pair (see {@link #pointSizePushRange}).
+     */
     private void pushPointSize(VkCommandBuffer cmd, MemoryStack stack, long layout, ExtendedFixedState state) {
         float size = clampPointSize(state.pointSize(),
                 this.context.pointSizeRangeMin(), this.context.pointSizeRangeMax());
         java.nio.ByteBuffer push = stack.malloc(4);
         push.putFloat(0, size);
-        VK10.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, push);
+        VK10.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 8, push);
     }
 
     private void ensurePipelineLayout() {

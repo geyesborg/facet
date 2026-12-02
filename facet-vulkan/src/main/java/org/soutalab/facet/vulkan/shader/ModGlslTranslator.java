@@ -1447,11 +1447,16 @@ public final class ModGlslTranslator {
         // to the device's effective range, at every draw on the direct layouts). The block is
         // vertex-only - the fragment stage never reads it - and a guest that writes (or reads)
         // gl_PointSize itself keeps its own value, so no block is declared for it; the
-        // non-point topologies ignore the write either way.
+        // non-point topologies ignore the write either way. The block sits at offset 8,
+        // directly behind the fragment flip pair's 8 bytes: the direct layouts declare the
+        // two ranges adjacently, because a push's stageFlags must cover every range its
+        // bytes overlap (VUID-vkCmdPushConstants-offset-01796), so a vertex block at
+        // offset 0 would sit inside the fragment range and every point-size push would
+        // violate it.
         boolean pointSizeDefault = direct && !vertex.contains("gl_PointSize");
         if (pointSizeDefault) {
             vs.append("layout(push_constant) uniform FacetDirectPointSize {\n"
-                    + "    float facet_pointSize;\n};\n");
+                    + "    layout(offset = 8) float facet_pointSize;\n};\n");
         }
 
         // The geometry stage, when the program declares one. Its interface is
