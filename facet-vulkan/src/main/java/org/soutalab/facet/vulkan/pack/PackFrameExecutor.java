@@ -2264,6 +2264,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private WindowStaging[] windowStaging;
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
+    private int handDrawTraceCount;
     private int windowDrawCapacity = WINDOW_DRAWS;
     private long windowFrameSerial;
     private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
@@ -2556,10 +2557,29 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (set == 0L) {
                 return false;
             }
+            if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+                handDrawTraceCount++;
+                System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                        + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                        + " drawTexView=0x" + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
+                        + " matBindings=" + info.materialBindings
+                        + " firstWriteBinding=" + first.binding()
+                        + " firstWriteName=" + info.nameByBinding.get(first.binding())
+                        + " firstWriteView=0x" + Long.toHexString(first.imageView())
+                        + " firstWriteSampler=0x" + Long.toHexString(first.sampler())
+                        + " set1=0x" + Long.toHexString(set));
+            }
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
                         stack.longs(set), null);
             }
+        } else if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+            handDrawTraceCount++;
+            System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                    + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                    + " NO_MATERIAL_BINDINGS drawTexView=0x"
+                    + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
+                    + " allBindings=" + (info != null ? info.nameByBinding : "null"));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);

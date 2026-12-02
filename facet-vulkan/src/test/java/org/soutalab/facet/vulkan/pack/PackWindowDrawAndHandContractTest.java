@@ -3,8 +3,14 @@ package org.soutalab.facet.vulkan.pack;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.shader.Lane2CaptureLedger;
 import org.soutalab.facet.core.shader.PackDrawData;
+import org.soutalab.facet.shader.model.InputAvailability;
+import org.soutalab.facet.shader.transform.PatchShaderType;
+import org.soutalab.facet.shader.transform.TransformPatcher;
+
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_FRAGMENT_BIT;
 import static org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_GEOMETRY_BIT;
@@ -59,5 +65,22 @@ final class PackWindowDrawAndHandContractTest {
                 Lane2CaptureLedger.SkySubStage.NONE, false);
         assertEquals("gbuffers_hand", opaqueHand.programName());
         assertEquals("gbuffers_hand_water", translucentHand.programName());
+    }
+
+    @Test
+    void attributeVertexShaderInitializesAllEightClipDistancesToZero() {
+        String vsh = "#version 120\nvoid main() { gl_Position = ftransform(); }\n";
+        String fsh = "#version 120\nvoid main() { gl_FragData[0] = vec4(1.0); }\n";
+        Map<PatchShaderType, String> patched = TransformPatcher.patchAttributes(
+                vsh, null, fsh, InputAvailability.ALL);
+        assertNotNull(patched);
+        String vertex = patched.get(PatchShaderType.VERTEX);
+        assertNotNull(vertex);
+        for (int i = 0; i < 8; i++) {
+            assertTrue(vertex.contains("gl_ClipDistance[" + i + "] = 0.0"),
+                    "Vulkan §27.1 requires initializing gl_ClipDistance[" + i
+                            + "] to >= 0.0 before conditional clip planes (Intel ANV clips unwritten distances):\n"
+                            + vertex);
+        }
     }
 }
