@@ -11,6 +11,7 @@ import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
+import net.minecraft.block.state.BlockStateContainer;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
@@ -25,6 +26,7 @@ import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
@@ -132,6 +134,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final AtomicLong BLOCK_COLOR_REGISTRATIONS = new AtomicLong();
     private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
+    private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
     private final int[] generalOffset;     // per state, into the quad pool
     private final int[] generalCount;
     private final float[] quadPositions;   // pool: 12 floats per quad
@@ -174,6 +177,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.columnTintCacheable = tables.columnTintCacheable;
         this.blockColorMapSize = tables.blockColorMapSize;
         this.blockColorRegistration = tables.blockColorRegistration;
+        this.dynamicModel = tables.dynamicModel;
         this.generalOffset = tables.generalOffset;
         this.generalCount = tables.generalCount;
         this.quadPositions = tables.quadPositions;
@@ -238,6 +242,29 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
         }
         return false;
+    }
+
+    /**
+     * Whether the state's baked model can read the extended state: the block's state
+     * container is an {@link ExtendedBlockState} declaring at least one unlisted
+     * property AND the state renders through the block-model path. Both halves are
+     * load-bearing. The container half is the structural signal that per-cell values
+     * exist for the model to consume (Forge's {@code ExtendedBlockState} is the only
+     * 1.12.2 container carrying unlisted properties). The render-type half keeps
+     * TESR-only and invisible states on their own paths - their models are never
+     * consulted by the game either - and fluid states on the fluid path, whose
+     * surfaces Facet synthesises rather than bakes. A dynamic state is not thereby
+     * guaranteed to bake differently per cell (a block may declare unlisted
+     * properties its model ignores); it is guaranteed only that the pool cannot
+     * prove otherwise, so the per-cell capture is the conservative answer.
+     */
+    static boolean isDynamicModelState(IBlockState state) {
+        if (state.getRenderType() != EnumBlockRenderType.MODEL) {
+            return false;
+        }
+        BlockStateContainer container = state.getBlock().getBlockState();
+        return container instanceof ExtendedBlockState
+                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty();
     }
 
     /**
@@ -861,6 +888,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 || material == Material.VINE || block instanceof BlockLiquid
                 || block instanceof net.minecraftforge.fluids.BlockFluidBase;
         recordFluidHeight(t, id, block, state);
+        t.dynamicModel[id] = isDynamicModelState(state);
 
         boolean opaque = false;
         boolean fullBox = false;
@@ -908,6 +936,34 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // never draws through the block-model path (TESR-only blocks answer the
             // missing model - see recordsGeometry). The scalar rows above stay recorded
             // either way; the row keeps the model == null shape (no faces, no pool).
+            return;
+        }
+        if (t.dynamicModel[id]) {
+            // R-143: this state's quads are a function of the extended state, which
+            // the plain registry state used here does not carry - pooling them would
+            // bake whatever the model answers without its per-cell inputs (the IE
+            // conveyor bakes the missing sprite for want of the belt entity). The
+            // pool range stays empty and the axis path must not see the state
+            // either (its face textures were never recorded and would read sprite
+            // 0); the scanner captures each cell's quads from the extended state
+            // into the snapshot instead (see captureDynamicCell). The one thing the
+            // plain state's model still speaks for is the tint-index set - an
+            // authoring property of the model, not of the extended values - so the
+            // scanner can resolve this state's tints per cell exactly as it does
+            // for pooled states.
+            t.fullCube[id] = false;
+            IntArrayList tintIdx = new IntArrayList();
+            for (BakedQuad quad : safeQuads(model, state, null)) {
+                addTintIndex(tintIdx, quad.getTintIndex());
+            }
+            for (EnumFacing facing : EnumFacing.VALUES) {
+                for (BakedQuad quad : safeQuads(model, state, facing)) {
+                    addTintIndex(tintIdx, quad.getTintIndex());
+                }
+            }
+            if (!tintIdx.isEmpty()) {
+                t.tintIndices[id] = tintIdx.toIntArray();
+            }
             return;
         }
         if (t.fullCube[id]) {
@@ -1826,6 +1882,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public boolean isDynamicModel(int state) {
+        return state >= 0 && state < stateCount && dynamicModel[state];
+    }
+
+    @Override
     public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
         int poolIndex = generalOffset[state] + quadIndex;
         System.arraycopy(quadPositions, poolIndex * 12, out.positions, 0, 12);
@@ -1838,6 +1899,126 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quadCullFaces[poolIndex];
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The dynamic-model capture (R-143): per-cell quads for extended-state models
+    // ---------------------------------------------------------------------------------------------
+
+    // One cell's converted records, reused across captures. Capture runs inside the
+    // scanner's fill, which is render-thread only, so the scratch is single-owner
+    // exactly like the scanner's own working set.
+    private final FloatArrayList dynPositions = new FloatArrayList();
+    private final IntArrayList dynMeta = new IntArrayList();
+    private final IntArrayList dynUvs = new IntArrayList();
+    private final FloatArrayList dynAtlasUvs = new FloatArrayList();
+    private final IntArrayList dynNeedsCorrection = new IntArrayList();
+    private final ByteArrayList dynCullFaces = new ByteArrayList();
+
+    // The capture's cost share, published for the driver's setup-statistics line:
+    // fills accumulate into the statics and the driver drains them beside the tint
+    // totals, so a leg log prices the per-cell getQuads calls directly.
+    private static long dynCaptureCellsTotal;
+    private static long dynCaptureQuadsTotal;
+    private static long dynCaptureNanosTotal;
+
+    /**
+     * The setup-statistics segment for the dynamic-model capture since the last
+     * drain ({@code dynCells} / {@code dynQuads} / {@code dynMs}), or the empty
+     * string when no dynamic cell was captured in the window; resets the totals.
+     */
+    static String drainDynamicCaptureStats() {
+        if (dynCaptureCellsTotal == 0L) {
+            return "";
+        }
+        String segment = "dynCells=" + dynCaptureCellsTotal
+                + " dynQuads=" + dynCaptureQuadsTotal
+                + " dynMs=" + String.format(java.util.Locale.ROOT, "%.3f",
+                        dynCaptureNanosTotal / 1_000_000.0);
+        dynCaptureCellsTotal = 0L;
+        dynCaptureQuadsTotal = 0L;
+        dynCaptureNanosTotal = 0L;
+        return segment;
+    }
+
+    /**
+     * Appends a model's quads for one state to local record lists, in the pool's
+     * general-path order and cull tagging: the unculled (null-facing) list first
+     * with cull face -1, then each facing's list tagged with that facing's index.
+     * The per-quad conversion is {@link #appendQuad} itself - the same conversion
+     * the pool build runs - so a captured record is indistinguishable from a
+     * pooled one. Package-private for the contract test.
+     */
+    static int appendModelQuads(IBakedModel model, IBlockState state, AtlasSpriteIndex sprites,
+                                FloatList positions, IntList meta, IntList uvs,
+                                FloatList atlasUvs, IntList needsCorrection,
+                                ByteList cullFaces) {
+        int written = 0;
+        for (BakedQuad quad : safeQuads(model, state, null)) {
+            if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                    cullFaces, -1)) {
+                written++;
+            }
+        }
+        for (EnumFacing facing : EnumFacing.VALUES) {
+            for (BakedQuad quad : safeQuads(model, state, facing)) {
+                if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                        cullFaces, facing.getIndex())) {
+                    written++;
+                }
+            }
+        }
+        return written;
+    }
+
+    /**
+     * Captures one dynamic-model cell's quads into the snapshot: resolves the
+     * extended state against the live world (the step the per-state pool build
+     * cannot take), asks the model for its quads with that state, converts them
+     * with the pool's own conversion and stores the records on the snapshot.
+     * Called from the scanner's fill for inner cells of dynamic states only.
+     * A block whose extended-state assembly throws keeps the stored state - the
+     * capture then bakes what the pool would have baked - and a missing model
+     * captures nothing, the same degradation the pool build applies.
+     */
+    public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex,
+                                   IBlockState state, IBlockAccess world, BlockPos pos) {
+        long started = System.nanoTime();
+        IBlockState extended = state;
+        try {
+            IBlockState resolved = state.getBlock().getExtendedState(state, world, pos);
+            if (resolved != null) {
+                extended = resolved;
+            }
+        } catch (Throwable ignored) {
+            // The stored state stands (see the javadoc).
+        }
+        IBakedModel model = modelFor(extended);
+        int written = 0;
+        if (model != null) {
+            dynPositions.clear();
+            dynMeta.clear();
+            dynUvs.clear();
+            dynAtlasUvs.clear();
+            dynNeedsCorrection.clear();
+            dynCullFaces.clear();
+            written = appendModelQuads(model, extended, sprites, dynPositions, dynMeta,
+                    dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces);
+            if (written > 0) {
+                // The same post-pass the pool build runs, over the cell's local
+                // lists (its indices are list-relative by construction). Its
+                // census counters are the build's - a capture-time increment is
+                // folded into the totals the next build's reset discards, which
+                // is acceptable: the census speaks for the pool, not the capture.
+                correctMisdeclaredSprites(sprites, dynMeta, dynUvs, dynAtlasUvs,
+                        dynNeedsCorrection);
+                snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
+                        dynCullFaces);
+            }
+        }
+        dynCaptureCellsTotal++;
+        dynCaptureQuadsTotal += written;
+        dynCaptureNanosTotal += System.nanoTime() - started;
     }
 
     /** Distinct baked tint indices for this state, or null when its model is untinted. */
@@ -1928,6 +2109,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] columnTintCacheable;
         int blockColorMapSize;
         long blockColorRegistration;
+        boolean[] dynamicModel;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
@@ -1967,6 +2149,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             faceGeneral = new boolean[size * 6];
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
+            dynamicModel = new boolean[size];
             generalOffset = new int[size];
             generalCount = new int[size];
         }
