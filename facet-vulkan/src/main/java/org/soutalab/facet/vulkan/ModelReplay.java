@@ -64,10 +64,25 @@ final class ModelReplay {
     boolean facet$drawModelList(int listId, int boundTextureId) {
         // The Lane 2 capture (Sol ruling): a display list replayed inside the capture
         // zone draws immediately, in its own pass, which is exactly the bypass the
-        // capture exists to close - so during a capture the native draw refuses
-        // (counted) and the caller falls back to the immediate path, whose batches
-        // the capture seat registers like any other.
+        // capture exists to close - so during a capture the native draw never runs.
+        // The fallback this branch used to rely on does not exist for display lists:
+        // the GL replay it fell back to travels the GLSM recorded-list path, which
+        // never passes the immediate capture seat, so a refused list registered
+        // nothing and the pack windows ran empty for every model draw - the
+        // first-person arm most visibly (DIAG-HAND-MISSING-2026-12-02: HAND inputs
+        // 0 in 161 capture snapshots, lane2ModelDrawRefusals=29917 in one leg).
+        // The branch therefore registers the list's captured mesh into the open
+        // capture itself, under the kind of the section surrounding the draw (the
+        // capture seat's own classification in facet$captureModelInput), and
+        // reports the draw as served: the caller cancels the GL replay, so the
+        // geometry reaches the frame only through the pack windows and cannot be
+        // drawn twice. A list whose mesh cannot be resolved keeps the counted
+        // refusal and the GL fallback, unchanged.
         if (listId > 0 && b.frame.captureActive() && b.targetRegistry.currentIsMain()) {
+            if (facet$registerCapturedModelList(listId, boundTextureId)) {
+                b.lane2ModelCaptureRegistrations++;
+                return true;
+            }
             b.lane2ModelDrawRefusals++;
             return false;
         }
@@ -350,20 +365,71 @@ final class ModelReplay {
      */
 
     /**
+     * Registers one refused display list's captured mesh into the open capture,
+     * resolving what the native path below resolves for the same list: the mesh
+     * (with the same bounded rebuild for a list captured after the table was
+     * built), the replay texture with the same one-attempt mirror supply, and
+     * the live matrices in the form the enqueue hands the capture seat - the
+     * model view relativised to the list, the projection with the clip-depth
+     * remap. Nothing is queued natively: the pack windows are the registration's
+     * only consumer, which is the whole point of the capture branch above.
+     *
+     * @return whether the capture seat took the registration; false leaves the
+     *         caller on the counted refusal and the GL fallback
+     */
+    private boolean facet$registerCapturedModelList(int listId, int boundTextureId) {
+        VulkanDynamicMesh mesh = b.owner.modelGeometry.meshFor(listId);
+        if ((mesh == null || mesh.isEmpty()) && b.context != null
+                && VulkanModelQuadCapture.quadsForList(listId) > 0
+                && (b.modelMeshBuiltCaptureVersion != VulkanModelQuadCapture.captureVersion()
+                    || b.owner.modelGeometry.requestMissingCapturedListRebuild(
+                            listId, VulkanModelQuadCapture.quadsForList(listId),
+                            VulkanModelQuadCapture.captureVersion()))) {
+            // The same first-replay reconciliation the native path performs: a
+            // list compiled in this frame is drawn in this frame, before the
+            // next terrain pass rebuilds the table.
+            b.facet$buildModelMeshes();
+            mesh = b.owner.modelGeometry.meshFor(listId);
+        }
+        if (mesh == null || mesh.isEmpty()) {
+            return false;
+        }
+        int texture = boundTextureId != 0 ? boundTextureId : b.whiteTextureId();
+        if (boundTextureId != 0 && b.textureRegistry != null) {
+            VulkanGlTexture modelTexture = b.textureRegistry.get(boundTextureId);
+            if (modelTexture == null || !modelTexture.hasFullContent()) {
+                // The same one-attempt supply the native path makes before its
+                // own refusal: a display list's texture (a skin, a mod's
+                // machine atlas) is often bound around the replay without any
+                // upload the hooks saw.
+                b.facet$supplyMirrorForModel(boundTextureId);
+            }
+        }
+        float[] projectionNow = b.immediateState.peekMatrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+        float[] modelViewNow = b.immediateState.peekMatrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW);
+        b.modelViewRelativizer.makeRelative(modelViewNow, listId);
+        float[] projectionRemapped = b.lighting.facet$replayProjection(projectionNow);
+        return facet$captureModelInput(mesh, texture, projectionRemapped, modelViewNow,
+                b.lighting.facet$envCombineColor(), b.owner.facet$lightmapForGroup());
+    }
+
+    /**
      * Registers one model mesh into the open Lane 2 capture (the ModelReplay entry
      * the ruling names as a capture seat). The mesh bytes are copied out of the
      * mesh's own vertex buffer - the ITEM layout, 28 bytes a vertex, drawn as quads -
      * under the matrices the enqueue was handed.
+     *
+     * @return whether the mesh was registered (the session took the input)
      */
-    private void facet$captureModelInput(VulkanDynamicMesh mesh, int texture,
+    private boolean facet$captureModelInput(VulkanDynamicMesh mesh, int texture,
             float[] projection, float[] modelView, float[] combineColor, float[] lightCoord) {
         if (mesh == null || !b.frame.captureActive() || !b.worldPassActive
                 || !b.targetRegistry.currentIsMain()) {
-            return;
+            return false;
         }
         org.soutalab.facet.vulkan.pack.Lane2CaptureSession session = b.frame.captureSession();
         if (session == null) {
-            return;
+            return false;
         }
         int vertexCount = mesh.vertexCount();
         long address = mesh.vertexAddress();
@@ -402,12 +468,20 @@ final class ModelReplay {
         // draw whatever phase surrounds it. Most vanilla TESRs (chests, signs,
         // beds, banners, shulker boxes) reach the capture through this seat's
         // display lists, and an unconditional MODEL classification sent them
-        // to gbuffers_entities instead of gbuffers_block (BH10-5).
+        // to gbuffers_entities instead of gbuffers_block (BH10-5). The hand
+        // section is read ahead of it: a model list drawn while the hand
+        // bracket is open is the first-person arm (or a model an item stack
+        // renderer drives for what the hand holds), and the batch seat sends
+        // the same draws to HAND. The two sections never compete for one list:
+        // a TESR drive inside the hand render does not open the block-entity
+        // bracket, which is why the held item's own batches are HAND inputs.
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind =
-                org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
+                org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()
+                        ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
+                        : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
                         : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
-        session.capture(
+        return session.capture(
                 kind,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
                 org.soutalab.facet.core.shader.Lane2CaptureLedger.SkySubStage.NONE,
@@ -419,7 +493,7 @@ final class ModelReplay {
                         // an entity's draw, and the pre-fix 0 named a real id.
                         // The player flag rides the same bracket pair.
                         textureView, textureSampler, b.facet$currentEntityId(), constants,
-                        b.facet$currentEntityIsPlayer(), -1));
+                        b.facet$currentEntityIsPlayer(), -1)) >= 0L;
     }
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
