@@ -937,9 +937,16 @@ public final class SectionMesher {
                     uvs.append(String.format(" {%d:%d,%d|%d,%d}",
                             quadView.textureIndex, uv[0], uv[1], uv[2], uv[3]));
                 }
+                StringBuilder shadeAlpha = new StringBuilder();
+                for (int q = 0; q < count && q < 8; q++) {
+                    snapshot.readDynamicQuad(i, q, quadView);
+                    shadeAlpha.append(String.format(" {%d:s%d,a%d,t%d}",
+                            quadView.textureIndex, quadView.shade, quadView.alpha,
+                            quadView.tintIndex));
+                }
                 System.out.println("[Facet] FACET_DYN_EMIT state=" + state
                         + " cell=" + i + " dynCount=" + count + " tex=" + tex
-                        + " spans=" + spans + " uvs=" + uvs);
+                        + " spans=" + spans + " uvs=" + uvs + " shadeAlpha=" + shadeAlpha);
             }
         }
         if (count == 0) {
