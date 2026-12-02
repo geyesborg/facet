@@ -116,14 +116,24 @@ mirror 系の読み出しは本プロファイルには含まれない（mirror 
 （`watch=2x2:*` を持ち、`id=` が `[glprobe] checker texture uploaded, id=N`
 の N と一致する 2×2 fill 行）、(2) ミラーダンプの内容と提示パターンの対応。
 
-### probe-forge-stage2（場面・版 2・未較正）
+### probe-forge-stage2（場面・版 3・未較正）
 
 第2段 6 族（TESR／Entity／IBakedModel／Hand／Item／GUI）。
-glprobe-1.2.0.jar（sha256 `3eaf663d…`）。場面は mod 内でも定義され
+glprobe-1.3.0.jar（sha256 `b0101a60…`）。場面は mod 内でも定義され
 （`ProbeSceneDef`）、生成ノブ `glprobeScene=probe-forge-stage2` で選ぶ。
 第2段の族は場面定義で個別にゲートされる（配置は族ごと・10 は描画時・
-12 は `/glprobe gui` の可否）。2026-11-29 に実装・ビルドされたが、
-実走 leg は移行段階 2 が初回になる。
+12 は `/glprobe gui` の可否）。2026-11-29 に実装・ビルドされ、
+移行段階 2（2026-11-30）で初回実走した: 族 7／9／10 は提示あり、
+族 8 は不提示（座は未帰属）、族 12 は開いたが捕捉に無し
+（遅延オープンの修正は 1.2.1 入り）、族 11 は手持ち描画と分離不能。
+
+- 自己申告（1.3.0 の汎用化仕上げ）: 活性化の 100 tick 後に
+  `[glprobe] status:` 行（配置数・クライアント側の探査エンティティ
+  census・レンダラ登録の有無）が自動で 1 回出る。材料束
+  （assemble_bundle）はこれを `probeStatus` として常時抽出する。
+  族 8 の座は、この行で「配置されなかった／届かなかった／描画で
+  落ちた」に三分できる。較正（calibrated=true）は 1.3.0 ピンでの
+  再判定 leg が族 8／11／12 を裁くまで false のまま。
 
 - 継承: `probe-core7` の全定義（世界・物差し・バンドル）に、
   ノブ `glprobeScene=probe-forge-stage2` を上書き。
@@ -140,12 +150,33 @@ glprobe-1.2.0.jar（sha256 `3eaf663d…`）。場面は mod 内でも定義さ�
   （通常サイズなら bake 差し替え不発）／族 10 = 画面右下のブロンズ小四角形／
   族 11 = 深紅＋白中心のアイテム実体（時刻依存: 在・形・色のみ）／
   族 12 = 四隅パネル＋白枠＋中央凡例テキスト。
+  追加の判定軸（版 3）: 自己申告行の stageEntities／clientProbeEntities／
+  rendererRegistered で族 8 の不提示を三分する（JSON 側 judgmentAxes と同一）。
 
 ### probe-present-diag（判別バリアント・版 1）
 
 提示像の喪失判別（frameDump 系列＋camera sweep）に一度だけ使われた
 構成（2026-11-30）。定常場面とは区別して登録する。2回目の使用になったら
 定常化か廃棄かを本体が裁定する（設計 §2.3 手順 5）。
+
+## 場面外計器の棚卸し（移行段階 4、2026-12-03）
+
+設計 §5 段階 4 の処分として、場面の外で生まれた判別計器の所属を固定する。
+いずれも「バンドルには入れない」が確定形で、必要なら場面定義に
+バリアントとして明記して使う（LEG-PROTOCOL §4 の一回限りフラグ禁止と同線）:
+
+- atlas poison 系（`facet.debug.atlasPoisonCells`／`atlasPoisonRepeat`）:
+  ポータル判別専用。glprobe の計器ではない。バリアント側に残置。
+- `PortalRingTrace`／`lane1SinkTrace`／`sampledTexelCapture` 等の判別トレース:
+  座の判別専用として残置。2 回目の使用で定常化か廃棄かを本体が裁定する
+  （§2.3 手順 5 と同じ規律）。`sampledTexelCapture` は提示を変えるため、
+  判定フレームには付けない（従来の規律どおり）。
+- ハーネス（validation）内の一回性プローブ（CameraEventProbe 等）:
+  本カタログの対象外（本体裁定 2026-11-30）。ハーネスの内部計器として残置し、
+  ここには存在の注記のみを置く。
+- 計器の新規追加・バンドルへの昇格は計器登録手続き（設計 §3.4）を通す:
+  実装→`docs/instruments.md` 索引→KNOB_PROPS 登録→バンドル更新、の順で
+  1 回だけ行い、leg ごとの作業にはしない。
 
 ## 新規場面の追加手続き（要約）
 
