@@ -83,12 +83,12 @@ class TerrainCullStageContractTest {
         for (boolean general : new boolean[]{false, true}) {
             String builtIn = general ? Lane1Shaders.GENERAL_VERTEX : Lane1Shaders.AXIS_VERTEX;
             String pack = FacetTerrainFetch.headerGlsl(general);
-            String corner = general ? "int corner = gl_VertexIndex & 3;"
+            String cornerDecode = general ? "int corner = gl_VertexIndex & 3;"
                     : "uint cornerIndex = uint(gl_VertexIndex) & 3u;";
             for (String vertex : List.of(builtIn, pack)) {
                 assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u"));
                 assertFalse(vertex.contains("uint(gl_VertexIndex) / 6u"));
-                assertTrue(vertex.contains(corner));
+                assertTrue(vertex.contains(cornerDecode));
             }
             IntBuffer indices = IntBuffer.allocate(12);
             Lane1QuadIndices.fill(indices, 2, general);
