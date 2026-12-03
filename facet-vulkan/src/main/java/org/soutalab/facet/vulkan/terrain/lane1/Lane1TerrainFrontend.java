@@ -289,6 +289,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private double prevCamZ;
     private boolean hasPrevView;
     private long packViewProjFrameId = Long.MIN_VALUE;
+    private boolean lastViewWasPack;
     private FrustumPlanes frustum;
     private long indirectCommandBuffer;
     private int indirectSlot;
@@ -746,16 +747,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                               float fogStart, float fogEnd, float fogDensity, int fogMode,
                               int fogShape, long frameId) {
         CameraSection nextCamera = CameraSection.of(origin);
-        if (cameraSection == null || this.frameId != frameId) {
-            hiZGuarded = cameraSection != null && (
+        boolean switchedMode = cameraSection != null && lastViewWasPack;
+        if (switchedMode) {
+            this.hasPrevView = false;
+            this.occlusionManager.clearWorld();
+        }
+        if (cameraSection == null || this.frameId != frameId || switchedMode) {
+            hiZGuarded = switchedMode || (cameraSection != null && (
                     Math.abs(viewProj16[5] - viewProj[5]) > 0.15f * Math.abs(viewProj[5])
                     || Math.abs((long) nextCamera.x() - cameraSection.x()) > 4
                     || Math.abs((long) nextCamera.y() - cameraSection.y()) > 4
-                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4);
+                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4));
             if (hiZGuarded && hiZGuardCount < Integer.MAX_VALUE) {
                 hiZGuardCount++;
             }
-            if (cameraSection != null) {
+            if (cameraSection != null && !switchedMode) {
                 System.arraycopy(this.viewProj, 0, this.prevViewProj, 0, 16);
                 this.prevCameraSection = this.cameraSection;
                 this.prevCamX = this.currentCamX;
@@ -765,6 +771,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             hiZValid = pyramid != null && pyramid.built && !hiZGuarded;
         }
+        this.lastViewWasPack = false;
         drawStage.disarmIndirect();
         System.arraycopy(viewProj16, 0, this.viewProj, 0, 16);
         this.cameraSection = nextCamera;
@@ -1129,6 +1136,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             long rangeBytes = descCount * 48L;
             mapped(frameRanges[slot], rangeBytes).copyFrom(rangesStaging.asSlice(0L, rangeBytes));
         }
+        if (axisSpace instanceof DeviceLocalSlabSpace) {
+            // Ensure batched vkCmdCopyBuffer uploads into DEVICE_LOCAL terrain slabs land
+            // before this frame's cull/draw reads the newly published SectionDesc entries.
+            context.flushUploads();
+        }
         uploadedDescVersions[slot] = descVersion;
     }
 
@@ -1356,16 +1368,21 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         CameraSection nextCamera = CameraSection.of(origin);
-        if (cameraSection == null || this.frameId != mainFrame) {
-            hiZGuarded = cameraSection != null && (
+        boolean switchedMode = cameraSection != null && !lastViewWasPack;
+        if (switchedMode) {
+            this.hasPrevView = false;
+            this.occlusionManager.clearWorld();
+        }
+        if (cameraSection == null || this.frameId != mainFrame || switchedMode) {
+            hiZGuarded = switchedMode || (cameraSection != null && (
                     Math.abs(viewProj16[5] - viewProj[5]) > 0.15f * Math.abs(viewProj[5])
                     || Math.abs((long) nextCamera.x() - cameraSection.x()) > 4
                     || Math.abs((long) nextCamera.y() - cameraSection.y()) > 4
-                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4);
+                    || Math.abs((long) nextCamera.z() - cameraSection.z()) > 4));
             if (hiZGuarded && hiZGuardCount < Integer.MAX_VALUE) {
                 hiZGuardCount++;
             }
-            if (cameraSection != null) {
+            if (cameraSection != null && !switchedMode) {
                 System.arraycopy(this.viewProj, 0, this.prevViewProj, 0, 16);
                 this.prevCameraSection = this.cameraSection;
                 this.prevCamX = this.currentCamX;
@@ -1375,6 +1392,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             hiZValid = pyramid != null && pyramid.built && !hiZGuarded;
         }
+        this.lastViewWasPack = true;
         System.arraycopy(viewProj16, 0, this.viewProj, 0, 16);
         this.cameraSection = nextCamera;
         this.frustum = mainFrustum;
@@ -1814,7 +1832,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (!sameDepth) {
             long depthView = createImageView(depthImage, depthFormat, VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1);
-            VK10.vkDestroyImageView(context.device(), bound.depthView, null);
+            long oldView = bound.depthView;
+            if (oldView != VK10.VK_NULL_HANDLE) {
+                org.soutalab.facet.vulkan.VulkanRetireQueue.retire(
+                        context.device().address(),
+                        () -> VK10.vkDestroyImageView(context.device(), oldView, null));
+            }
             bound.depthView = depthView;
             bound.depthImage = depthImage;
             bound.target = target;
