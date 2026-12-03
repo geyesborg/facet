@@ -118,8 +118,12 @@ class LandedFixGuardContractTest {
         String block = backend.substring(fallback, fallback + 3000);
         assertTrue(block.contains("this.passAttachedColorImage = this.frameTarget.colorImage();"),
                 "the attached colour image goes back to the frame's");
-        assertTrue(block.contains("passRenderPass = renderPass;"),
-                "the render pass goes back to the frame's - the pair's pass clears and discards depth");
+        assertTrue(block.contains("passColorFormat = this.context.facet$frameColorFormat();")
+                        && block.contains("passColorCount = 1;")
+                        && block.contains("passColorViews.put(0, this.frameTarget.colorView());")
+                        && block.contains("passDepthView = this.frameTarget.depthStencilView();")
+                        && block.contains("discardDepth = false;"),
+                "the dynamic rendering pass state goes back to the frame's - the pair's pass clears and discards depth");
         assertTrue(block.contains("passWidth = this.targetWidth;")
                         && block.contains("passHeight = this.targetHeight;"),
                 "the pass extent goes back to the frame's, so the fallback's draws are not clipped"
