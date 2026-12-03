@@ -785,7 +785,214 @@ class PackClipCullTrimContractTest {
     }
 
     // ------------------------------------------------------------------
+    // The disabled-feature drop (FIX-ANDROID-TERRAIN7-2026-12-03): a device
+    // created without the feature cannot serve the capability at all, so a
+    // provably-unused declaration is dropped - member and capability
+    // together - where the limits trim above keeps both.
+
+    private static boolean declaresCapability(int[] words, int capability) {
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            if (opcode == OP_CAPABILITY && words[i + 1] == capability) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    @Test
+    void anUnusedClipDeclarationIsDroppedForADeviceWithoutTheFeature() {
+        // The 11T shape: BSL's shadow program declares ClipDistance[1] it
+        // never accesses, and the Mali device reports no native clip
+        // distances, so the gate refused every pack frame. With both
+        // features off, the drop removes both members and both capabilities.
+        int[] vertex = accessModule(1, 1, asm -> {
+        });
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        assertThrows(IllegalStateException.class, () -> PackPipelineFactory.validateClipCullUsage(
+                request("terrain:SHADOW_SOLID@x", vertex), false, false, 0, 0, 0),
+                "before the drop the gate refuses the module on the disabled feature");
+
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, false);
+        assertNotSame(bundle, dropped);
+        int[] out = dropped.vertexWords();
+        assertTrue(!declaresCapability(out, CAPABILITY_CLIP_DISTANCE),
+                "the ClipDistance capability goes with the member");
+        assertTrue(!declaresCapability(out, CAPABILITY_CULL_DISTANCE),
+                "the CullDistance capability goes with its member");
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(out);
+        assertEquals(0, usage.clipDistances());
+        assertTrue(!usage.usesClipDistance(), "the gate's reflection reads no clip use at all");
+        assertEquals(0, usage.cullDistances());
+        assertTrue(!usage.usesCullDistance());
+        assertDoesNotThrow(() -> PackPipelineFactory.validateClipCullUsage(
+                request("terrain:SHADOW_SOLID@x", out), false, false, 0, 0, 0),
+                "after the drop the same gate, on the same device facts, accepts the module");
+    }
+
+    @Test
+    void aTailClipMemberIsDroppedAloneWhenCullStaysEnabled() {
+        // The swapped member order (cull at 1, clip at 2): the clip member
+        // is the struct's tail, so it may go alone while the enabled cull
+        // feature's member - now the last surviving member - keeps its
+        // index and its capability.
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_CAPABILITY, CAPABILITY_CULL_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(0, 4, ID_VAR_BLOCK, ID_VAR_INPUT);
+        asm.op(OP_DECORATE, ID_STRUCT, DECORATION_BLOCK);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 1, DECORATION_BUILT_IN, BUILT_IN_CULL_DISTANCE);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 2, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
+        asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_CULL_LENGTH, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CLIP, 2);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CULL, 1);
+        asm.op(OP_CONSTANT, ID_FLOAT, ID_HALF, 0x3F000000);
+        asm.op(OP_TYPE_VECTOR, ID_VEC4, ID_FLOAT, 4);
+        asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
+        asm.op(OP_TYPE_ARRAY, ID_CULL_ARRAY, ID_FLOAT, ID_CULL_LENGTH);
+        asm.op(OP_TYPE_STRUCT, ID_STRUCT, ID_VEC4, ID_CULL_ARRAY, ID_CLIP_ARRAY);
+        asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_OUTPUT, ID_STRUCT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_FLOAT, STORAGE_OUTPUT, ID_FLOAT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_INPUT_INT, STORAGE_INPUT, ID_INT);
+        asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_OUTPUT);
+        asm.op(OP_VARIABLE, ID_PTR_INPUT_INT, ID_VAR_INPUT, STORAGE_INPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
+        int[] vertex = asm.build();
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, true);
+        assertNotSame(bundle, dropped);
+        int[] out = dropped.vertexWords();
+        assertTrue(!declaresCapability(out, CAPABILITY_CLIP_DISTANCE));
+        assertTrue(declaresCapability(out, CAPABILITY_CULL_DISTANCE),
+                "the enabled feature's capability stays");
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(out);
+        assertEquals(0, usage.clipDistances());
+        assertEquals(1, usage.cullDistances(), "the cull declaration is not the drop's business");
+        assertDoesNotThrow(() -> PackPipelineFactory.validateClipCullUsage(
+                request("terrain:SHADOW_SOLID@x", out), false, true, 0, 8, 8));
+    }
+
+    @Test
+    void aNonTailClipMemberIsNotDroppedAlone() {
+        // The usual gl_PerVertex order (clip at 1, cull at 2): with only the
+        // clip feature off, removing the clip member would renumber the
+        // surviving cull member, so nothing is dropped and the gate's
+        // refusal stands - the drop never trades a renumbering for a pass.
+        int[] vertex = accessModule(1, 1, asm -> {
+        });
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        assertSame(bundle, SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, true));
+    }
+
+    @Test
+    void anAccessedClipDeclarationIsNeverDropped() {
+        int[] vertex = accessModule(1, 1, clipStores(0));
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        assertSame(bundle, SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, true));
+        assertThrows(IllegalStateException.class, () -> PackPipelineFactory.validateClipCullUsage(
+                request("terrain:SHADOW_SOLID@x", vertex), false, true, 0, 8, 8),
+                "a program that genuinely clips keeps the gate's refusal on a clip-less device");
+    }
+
+    @Test
+    void aStandaloneClipDeclarationIsNeverDropped() {
+        // The standalone variable form is never eliminated, so even with no
+        // accesses at all the declaration - and the gate's refusal - stands.
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(0, 4, ID_VAR_BLOCK);
+        asm.op(OP_DECORATE, ID_VAR_BLOCK, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
+        asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, 1);
+        asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
+        asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_OUTPUT, ID_CLIP_ARRAY);
+        asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_OUTPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
+        int[] vertex = asm.build();
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        assertSame(bundle, SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, true));
+    }
+
+    @Test
+    void aBareCapabilityWithoutADeclarationIsDropped() {
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(0, 4);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        int[] vertex = asm.build();
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, true);
+        assertNotSame(bundle, dropped);
+        assertTrue(!declaresCapability(dropped.vertexWords(), CAPABILITY_CLIP_DISTANCE));
+        assertTrue(!SpirvReflection.clipCullUsage(dropped.vertexWords()).usesClipDistance());
+    }
+
+    @Test
+    void enabledFeaturesNeverDrop() {
+        int[] vertex = accessModule(1, 1, asm -> {
+        });
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        assertSame(bundle, SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, true, true));
+    }
+
+    // ------------------------------------------------------------------
     // The capabilities channel: the floor the default trim targets.
+
+    @Test
+    void theCapabilitiesCarryTheClipCullFeatureBitsBesideTheLimits() {
+        PackCompilerCapabilities caps = PackCompilerCapabilities.DEFAULT_VULKAN_13;
+        assertTrue(caps.clipDistanceSupported(),
+                "the spec-floor default keeps the pre-existing behaviour");
+        assertTrue(caps.cullDistanceSupported());
+        PackCompilerCapabilities device = PackCompilerCapabilities.forDevice(
+                true, 0, 0, 0, false, false);
+        assertEquals(0, device.maxClipDistances());
+        assertTrue(!device.clipDistanceSupported());
+        assertTrue(!device.cullDistanceSupported());
+        PackCompilerCapabilities limited = device.withClipCullLimits(8, 8, 8);
+        assertEquals(8, limited.maxClipDistances());
+        assertTrue(!limited.clipDistanceSupported(),
+                "carrying a device's limits must not revive its disabled features");
+        PackCompilerCapabilities featured = caps.withClipCullFeatures(false, true);
+        assertTrue(!featured.clipDistanceSupported());
+        assertTrue(featured.cullDistanceSupported());
+        assertEquals(8, featured.maxClipDistances(),
+                "carrying a device's features changes nothing else");
+    }
 
     @Test
     void theDefaultCapabilitiesCarryTheSpecFloorLimits() {

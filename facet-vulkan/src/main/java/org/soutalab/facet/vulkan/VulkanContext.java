@@ -5222,7 +5222,8 @@ public final class VulkanContext {
             PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
                     this.geometryShaderSupported,
                     this.maxClipDistances, this.maxCullDistances,
-                    this.maxCombinedClipAndCullDistances));
+                    this.maxCombinedClipAndCullDistances,
+                    this.shaderClipDistanceSupported, this.shaderCullDistanceSupported));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits
             // read, published once for the query routers, which have no device handle of their own.
             GlComputeLimits.publish(
@@ -5472,7 +5473,12 @@ public final class VulkanContext {
                     + " textureArray=" + this.textureArraySupported
                     + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                     + " dynamicRendering=" + this.dynamicRenderingSupported
-                    + " synchronization2=" + this.synchronization2Supported);
+                    + " synchronization2=" + this.synchronization2Supported
+                    + " shaderClipDistance=" + this.shaderClipDistanceSupported
+                    + " shaderCullDistance=" + this.shaderCullDistanceSupported
+                    + " maxClipDistances=" + this.maxClipDistances
+                    + " maxCullDistances=" + this.maxCullDistances
+                    + " maxCombinedClipAndCullDistances=" + this.maxCombinedClipAndCullDistances);
         }
     }
 

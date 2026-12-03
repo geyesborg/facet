@@ -2279,17 +2279,36 @@ public final class FacetPackCompiler {
      * still-oversize declaration passes through untouched and the gate's
      * refusal stands. Compute modules are not trimmed: the built-ins are
      * vertex-processing outputs and cannot be declared there.
+     *
+     * <p>Ahead of the limits trim, the disabled-feature drop runs on the same
+     * proof: on a device created without {@code shaderClipDistance} /
+     * {@code shaderCullDistance} the declaration itself is uncreatable
+     * whatever its size, so a provably-unused declaration (member and
+     * capability together) is dropped instead of trimmed
+     * (FIX-ANDROID-TERRAIN7-2026-12-03). A declaration the proof cannot clear
+     * passes through and the gate refuses it, as before.
      */
     private PackSpirvCompiler.CompiledProgram trimToLimits(
             String programName,
             PackSpirvCompiler.CompiledProgram compiled,
             PackCompilerCapabilities caps) {
         SpirvModuleBundle bundle = compiled.spirv();
-        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(bundle,
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(bundle,
+                caps.clipDistanceSupported(), caps.cullDistanceSupported());
+        if (dropped != bundle) {
+            ShaderLogger.LOGGER.info(
+                    "Dropped clip/cull declarations of '{}' the device does not serve:"
+                            + " shaderClipDistance={} shaderCullDistance={}"
+                            + " (declarations proven unused)",
+                    programName, caps.clipDistanceSupported(), caps.cullDistanceSupported());
+        }
+        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(dropped,
                 caps.maxClipDistances(), caps.maxCullDistances(),
                 caps.maxCombinedClipAndCullDistances());
-        if (trimmed == bundle) {
-            return compiled;
+        if (trimmed == dropped) {
+            return dropped == bundle ? compiled
+                    : new PackSpirvCompiler.CompiledProgram(
+                            dropped, compiled.bindings(), compiled.namedBindings());
         }
         SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
         SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());

@@ -43,7 +43,7 @@ class PackCompilerCapabilitiesAndFeaturesTest {
         // form now exists at the terrain culling seat,
         // PACK-TOGGLES-WIRE-FIX-2026-12-01.)
         PackCompilerCapabilities allCapable = new PackCompilerCapabilities(
-                true, true, true, true, true, true, 450, 8, 8, 8);
+                true, true, true, true, true, true, 450, 8, 8, 8, true, true);
         for (FeatureFlags flag : List.of(
                 FeatureFlags.SEPARATE_HARDWARE_SAMPLERS,
                 FeatureFlags.TESSELLATION_SHADERS)) {
