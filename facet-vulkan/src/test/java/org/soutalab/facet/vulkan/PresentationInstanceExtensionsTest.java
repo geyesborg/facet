@@ -104,4 +104,17 @@ class PresentationInstanceExtensionsTest {
         assertFalse(VulkanContext.isAndroid("Eclipse Adoptium"));
         assertFalse(VulkanContext.isAndroid(null));
     }
+
+    @Test void androidDetectionUsesTheZygoteEnvironmentVocabulary() {
+        // The device-measured launcher family (Amethyst's hosted JVM, 2026-12-03): java.vendor is
+        // "N/A" and android.os.Build is invisible to the JVM, but the app process environment
+        // carries the zygote variables. Either variable alone is the signal; empty strings are
+        // not (a scrubbed-but-present variable must not read as Android).
+        assertTrue(VulkanContext.isAndroidEnvironment("/system", "/data"));
+        assertTrue(VulkanContext.isAndroidEnvironment("/system", null));
+        assertTrue(VulkanContext.isAndroidEnvironment(null, "/data"));
+        assertFalse(VulkanContext.isAndroidEnvironment(null, null));
+        assertFalse(VulkanContext.isAndroidEnvironment("", ""));
+        assertFalse(VulkanContext.isAndroidEnvironment("", null));
+    }
 }

@@ -102,7 +102,7 @@ public class CommonTransformer {
 		root.renameAndWrapShadow("shadow2DLod", "textureLod");
 		AdaptiveShadowBoundsTransformer.transform(root, parameters.type);
 
-		if (parameters instanceof AttributeParameters attributes) {
+		if (parameters instanceof AttributeParameters attributes && attributes.clipPlaneEmulation) {
 			injectClipDistances(root, attributes);
 		}
 	}
