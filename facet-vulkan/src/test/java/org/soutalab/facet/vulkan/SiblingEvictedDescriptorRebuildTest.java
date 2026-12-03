@@ -57,11 +57,10 @@ class SiblingEvictedDescriptorRebuildTest {
         String source = backendSource();
         int evicted = source.indexOf("boolean evicted = !forced && currentTexture != null");
         assertTrue(evicted >= 0, "the draw loop computes the eviction case");
-        int textureQuery = source.indexOf(
-                "!evictionPipeline.facet$setStillCached(prepared.descriptor, prepared.textureKey)", evicted);
-        assertTrue(textureQuery > evicted, "the textured family's query is part of the eviction case");
-        int siblingQuery = source.indexOf("facet$siblingSetEvicted(prepared, currentTexture)", textureQuery);
-        assertTrue(siblingQuery > textureQuery,
+        // R-383: the evicted term is the shared query alone - the textured family is asked inside
+        // it now (under its own keying), not by a separate inline term beside it.
+        int siblingQuery = source.indexOf("facet$siblingSetEvicted(prepared, currentTexture)", evicted);
+        assertTrue(siblingQuery > evicted,
                 "the sibling families' case is admitted to the same evicted term");
         int branch = source.indexOf(
                 "if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey))",

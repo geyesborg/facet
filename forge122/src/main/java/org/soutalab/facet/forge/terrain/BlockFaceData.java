@@ -121,6 +121,43 @@ public interface BlockFaceData {
      */
     boolean isLiquid(int state);
 
+    /**
+     * Resting surface height in {@code (0, 1]} for fluid blocks whose surface geometry is
+     * synthesised dynamically by the mesher (vanilla {@code BlockLiquid} and Forge
+     * {@code BlockFluidBase}), or {@code 0.0f} when the state uses its baked-model quads.
+     * For vanilla liquids this is {@code 1 - BlockLiquid.getLiquidHeightPercent(level)}:
+     * {@code 8/9} for source/falling levels and {@code (8 - level) / 9} for flowing levels
+     * {@code 1..7}.
+     */
+    default float fluidHeight(int state) {
+        return 0.0f;
+    }
+
+    /**
+     * Whether a dynamic-surface fluid state is a full-level (source or falling) cell that
+     * carries the 10&times; corner-height weight in vanilla {@code BlockFluidRenderer.getFluidHeight}.
+     */
+    default boolean isFluidFullLevel(int state) {
+        return false;
+    }
+
+    /**
+     * Whether the state's material is solid ({@code Material.isSolid()}): used by the fluid
+     * corner-height average, where non-solid non-matching neighbours pull the fluid surface
+     * corner downward while solid-material neighbours do not.
+     */
+    default boolean isSolidMaterial(int state) {
+        return isFullCube(state);
+    }
+
+    /**
+     * The baked vertex-colour alpha byte (0..255) for a dynamic-surface fluid state: 255 for
+     * vanilla liquids, or the fluid colour's alpha captured from Forge's {@code BakedFluid}.
+     */
+    default int fluidAlpha(int state) {
+        return 255;
+    }
+
     /** Whether this state's face on side {@code dir} counts as solid for the leaf predicates. */
     boolean isSideSolid(int state, int dir);
 
@@ -168,6 +205,21 @@ public interface BlockFaceData {
      */
     void readGeneralQuad(int state, int quadIndex, ModelQuadView out);
 
+    /**
+     * Whether this state's baked model can depend on the extended state - the block's
+     * state container declares unlisted properties, whose values (a tile entity's
+     * contents, above all) only exist per cell in a world. Such a state's quads are
+     * not a function of the state alone, so the per-state pool holds none for it:
+     * the scanner captures each cell's quads from {@code Block.getExtendedState}
+     * into the snapshot, and the mesher emits the captured records through the same
+     * general path as pooled quads (R-143: the IE conveyor belt, whose model reads
+     * the belt entity out of the extended state and bakes the missing sprite when
+     * called with the plain registry state the pool build uses).
+     */
+    default boolean isDynamicModel(int state) {
+        return false;
+    }
+
     /** A reusable view of one baked-model quad, in block-local coordinates. */
     final class ModelQuadView {
         /** 12 floats: corner 0..3, each (x, y, z), block-local. */
@@ -206,5 +258,23 @@ public interface BlockFaceData {
          * per-facing quads otherwise emit all six sides of every buried cell).
          */
         public int cullFace = -1;
+        /**
+         * The {@link TerrainDirs} index of the cell this quad's light and corner
+         * fields are sampled around when it carries no culling facing, or -1
+         * when it takes its own cell's flat form. Recorded at bake time from
+         * the quad's declared face ({@code BakedQuad.getFace()}) and vanilla's
+         * shape bit0 ({@code BlockModelRenderer.AmbientOcclusionFace}: the
+         * centre cell offsets to the declared-face neighbour exactly when the
+         * quad is planar on its facing axis and either flush with the cell
+         * boundary the facing points at or the state is a full cube). A quad
+         * WITH a culling facing ignores this field: its layer follows the
+         * cull facing (synthesis ruling 2026-11-29 section 4-3). A quad with
+         * no declared face (the cross/plant form) records -1 and keeps the
+         * flat own-cell form (section 4-1). The IE conveyor belt's top quad
+         * is the standing example of the offset form: a null-list quad with
+         * declared face UP, planar at y=0.13 in a full-cube state, which
+         * vanilla lights from the cell above (FIX-AO-BELT-LAYER-STATIC-2026-12-03).
+         */
+        public int layerFace = -1;
     }
 }
