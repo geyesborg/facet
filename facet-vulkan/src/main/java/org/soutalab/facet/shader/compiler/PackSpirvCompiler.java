@@ -790,8 +790,18 @@ public interface PackSpirvCompiler {
         /** Descriptor declarations (samplers, images, buffers) with their layout spans. */
         private static List<DeclSpan> scanDescriptorSpans(String glsl) {
             List<DeclSpan> spans = new ArrayList<>();
+            // A uniform descriptor's span likewise starts at its first
+            // memory qualifier when it spells one before the layout /
+            // uniform keywords (GLSL 4.50 leaves the qualifier order
+            // free): a span that started at the uniform keyword put the
+            // inserted layout between the qualifier and the keyword -
+            // `writeonly layout(...) uniform` - the same invalid form
+            // C4-02 fixed for buffers below.
             java.util.regex.Matcher uniformMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
                             + "(?:[iu]?sampler\\w+|[iu]?texture\\w+|[iu]?image\\w+)\\s+\\w+"
                             + "\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;").matcher(glsl);
@@ -937,20 +947,28 @@ public interface PackSpirvCompiler {
             // must sit between them here too - collecting the forms in
             // separate passes would re-point every name after the first
             // interleaved buffer. Memory qualifiers (writeonly / readonly /
-            // ...) ride between the uniform keyword and the type in real
-            // pack sources. The scan runs on the LOWERED source, so the
+            // ...) ride on either side of the layout qualifier and the
+            // uniform / buffer keyword in real pack sources (GLSL 4.50
+            // leaves the order free), so every branch accepts a qualifier
+            // run at each of those positions. The scan runs on the LOWERED source, so the
             // folded uniform block (an unnamed-instance block) and the
             // pack's own uniform blocks appear here as UNIFORM_BUFFER
             // entries named by instance when present, else by block name;
             // buffer blocks likewise may be unnamed.
             List<DeclaredName> declared = new ArrayList<>();
             java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
                             + "(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;"
                             + "|(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(\\w+)\\s*"
                             + "\\{[^}]*\\}\\s*(\\w+)?\\s*;"
-                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?buffer\\s+(\\w+)\\s*"
+                            + "|(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "buffer\\s+(\\w+)\\s*"
                             + "\\{[^}]*\\}\\s*(\\w+)?\\s*;").matcher(glsl);
             while (matcher.find()) {
                 if (matcher.group(5) != null || matcher.group(6) != null) {
