@@ -645,8 +645,6 @@ final class BackendDiagnostics {
                 + ",appliedInPass=" + funnel.gameClearsAppliedInPass
                 + ",standaloneSubmits=" + funnel.gameClearsSubmittedStandalone
                 + ",latchedForPairs=" + funnel.gameClearsLatchedForPairs + "]"
-                + " offTargetPairFramebuffers=[default-pair=" + funnel.targetRegistry.pairFramebufferCreations(RenderTargetRegistry.ImageSlot.DEFAULT_PAIR)
-                + ",chain-pair=" + funnel.targetRegistry.chainPairFramebufferCreationsTotal() + "]"
                 + " otherTargetGroups=[atMainFlush=" + funnel.targetStatistics.otherTargetGroupsAtMainFlush()
                 + ",discarded=" + seatOwner.otherTargetGroupsDiscarded
                 + ",windowFlush=" + funnel.otherTargetGroupsFlushedByWindow

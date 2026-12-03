@@ -19,10 +19,8 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkSubmitInfo;
-import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -132,16 +130,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     DynamicLightService dynamicLightService;
 
     final int uniformAlignment;
-
-    /**
-     * UI passes retired by a frame-format change (Stage 1 BGRA ignition): kept, not destroyed, until
-     * teardown - a pass may still be named by submitted command buffers, and the variant caches take the
-     * same keep-until-teardown line. Bounded by the number of frame formats (two).
-     */
-    final java.util.ArrayList<Long> retiredUiRenderPasses = new java.util.ArrayList<>();
-
-    /** The frame-shaped pipeline passes for non-default classes, indexed by class ordinal (0 = unused). */
-    final long[] formatClassPipelinePasses = new long[TargetFormatClass.values().length];
 
     VulkanGlTexture atlasTexture;
 
@@ -580,7 +568,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // recording: the premise genuinely fails for this frame. After a swapchain rebuild is
             // consumed at the present tail (a present-mode change applied in-world), the
             // first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
-            // and vkCmdBeginRenderPass then record natively before beginPass' state check throws
+            // and vkCmdBeginRendering then record natively before beginPass' state check throws
             // and ends the client. Refuse the layer and count it, so the loss is one frame's
             // terrain, named, instead of the process.
             this.lane1GuardNotRecording++;
@@ -1187,25 +1175,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // same seat (S2-b), dropping every resident section while the device and swapchain stay.
         this.funnel.facet$releaseLane1World();
         this.funnel.recordingEpoch = 0L;
-        // The immediate caches are built against the terrain pass that was just destroyed, so they belong to this world
-        // as much as the pipelines do: a state-keyed entry kept across a world change would name a dead render pass. The
-        // queued groups that held references to them were retired above, so nothing here is still pointing at them.
         int immediate = this.funnel.facet$releaseImmediatePipelines();
         if (immediate > 0) {
-            this.reports.record("world teardown released " + immediate + " immediate pipeline(s) built for the world's render pass");
-        }
-        // Every render pass those pipelines owned is destroyed by now, and the frame framebuffers are keyed by those
-        // passes: a driver is free to hand the same handle value to the next world's pass, and the cache would then
-        // answer with a framebuffer built for a pass that no longer exists (item 372, hole 2). The UI pass survives a
-        // world change, but its entry goes with the rest - re-creating one command on the next world's first window is
-        // cheaper than a rule that has to know which keys are still live. Retired, not destroyed: a recording can still
-        // name these handles.
-        if (this.funnel.framebufferCache != null) {
-            int frameFramebuffers = this.funnel.framebufferCache.retireFrameFramebuffers();
-            if (frameFramebuffers > 0) {
-                this.reports.record("world teardown retired " + frameFramebuffers
-                        + " frame-target framebuffer(s) keyed by the destroyed render passes");
-            }
+            this.reports.record("world teardown released " + immediate + " immediate pipeline(s)");
         }
         // OPT-05: the frame arena's buffers are released here, not left for the next world. Every group that held a
         // slice has been retired above (this path runs after a wait for device idle that succeeded), so nothing the
@@ -1243,7 +1215,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
     public void delete() {
-        this.presentSwapchain.freeCachedWindowBegin();
         if (this.funnel.groupViewportScratch != null) {
             this.funnel.groupViewportScratch.free();
             this.funnel.groupViewportScratch = null;
@@ -1268,7 +1239,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             return;
         }
         // Nothing may be released while a submission is still reading it: the audit reproduced
-        // vkDestroyBuffer/-Pipeline/-DescriptorPool/-RenderPass/-Framebuffer while a command buffer was in use, on the
+        // vkDestroyBuffer/-Pipeline/-DescriptorPool while a command buffer was in use, on the
         // reload and world-leave paths. Ending the queue's work first is the difference between freeing a resource and
         // pulling it out from under the GPU.
         if (!this.frameCoordinator.settleGpu("backend delete")) {
@@ -1376,47 +1347,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.lane1.delete();
             this.lane1 = null;
         }
-        if (this.funnel.uiRenderPass != 0) {
-            org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), this.funnel.uiRenderPass, null);
-            this.funnel.uiRenderPass = 0;
-        }
-        for (long retiredPass : this.retiredUiRenderPasses) {
-            if (retiredPass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), retiredPass, null);
-            }
-        }
-        this.retiredUiRenderPasses.clear();
-        if (this.funnel.chainPairRenderPass != 0) {
-            org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), this.funnel.chainPairRenderPass, null);
-            this.funnel.chainPairRenderPass = 0;
-        }
-        for (int count = 2; count < this.funnel.chainPairRenderPassesByCount.length; count++) {
-            if (this.funnel.chainPairRenderPassesByCount[count] != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(),
-                        this.funnel.chainPairRenderPassesByCount[count], null);
-                this.funnel.chainPairRenderPassesByCount[count] = 0;
-            }
-        }
-        for (long variantPass : this.funnel.chainPairVariantPasses.values()) {
-            if (variantPass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), variantPass, null);
-            }
-        }
-        this.funnel.chainPairVariantPasses.clear();
-        for (long framePass : this.funnel.frameVariantPasses.values()) {
-            if (framePass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), framePass, null);
-            }
-        }
-        this.funnel.frameVariantPasses.clear();
-        this.funnel.chainPairVariantColorCounts.clear();
-        for (int slot = 0; slot < this.formatClassPipelinePasses.length; slot++) {
-            if (this.formatClassPipelinePasses[slot] != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(),
-                        this.formatClassPipelinePasses[slot], null);
-                this.formatClassPipelinePasses[slot] = 0;
-            }
-        }
         if (this.atlasTexture != null) {
             this.atlasTexture.delete();
             this.atlasTexture = null;
@@ -1446,12 +1376,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             VulkanContext.freeMemory(this.context.device(), this.frameCoordinator.readbackMemory);
             this.frameCoordinator.readbackMemory = 0;
         }
-        this.funnel.destroyFramebuffer();
         if (this.funnel.frameTarget != null) {
             this.funnel.frameTarget.delete();
             this.funnel.frameTarget = null;
             // Groups recorded against the old target may still be queued; the generation is what lets the draw refuse them
-            // instead of binding a render pass that no longer exists. Both the recreate path and the teardown path bump it.
+            // instead of drawing against a replacement target. Both the recreate path and the teardown path bump it.
             this.funnel.targetRegistry.noteFrameTargetReplaced();
         }
         this.frameCoordinator.destroyCommandResources();
@@ -1513,11 +1442,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     void runSwapchainProbe() {
         this.presentSwapchain.runSwapchainProbe();
-    }
-
-    org.lwjgl.vulkan.VkRenderPassBeginInfo facet$windowBeginInfo(long renderPass, long framebuffer,
-                                                                          int width, int height) {
-        return this.presentSwapchain.facet$windowBeginInfo(renderPass, framebuffer, width, height);
     }
 
     public boolean facet$presentFrame() {

@@ -196,7 +196,6 @@ public final class VulkanImmediateColourRecordsPipeline {
         return this.colorBlend != null && this.colorBlend.facet$blends();
     }
 
-    /** {@return the render pass this pipeline was built for}. */
     /** {@return the blend state this pipeline was built with}. */
     public VulkanColorBlendState facet$colorBlend() {
         return this.colorBlend;

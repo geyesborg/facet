@@ -37,9 +37,9 @@ class PrewarmFallbackColorGateContractTest {
     @DisplayName("the prewarm fallback branch only stands for single-colour targets")
     void fallbackBranchIsGatedOnSingleColorTargets() throws IOException {
         String body = resolveMethodBody(read(BACKEND));
-        assertTrue(body.contains("prewarm.needsFallback(key) && targetColors <= 1"),
+        assertTrue(body.contains("prewarm.needsFallback(branchKey) && facet$targetColorCount(targetKey) == 1"),
                 "the fallback condition carries the colour term beside the prewarm terms");
-        assertTrue(body.indexOf("targetColors <= 1") < body.indexOf("return standard;"),
+        assertTrue(body.indexOf("facet$targetColorCount(targetKey) == 1") < body.indexOf("return standard;"),
                 "the colour term gates the branch that returns the standard pipeline");
     }
 
@@ -48,7 +48,7 @@ class PrewarmFallbackColorGateContractTest {
     void multiColorMissesFallThroughToTheExactResolution() throws IOException {
         String body = resolveMethodBody(read(BACKEND));
         assertEquals(1, count(body,
-                        "return facet$getOrCreateImmediatePipeline(format, key, state, pass, targetColors);"),
+                        "return facet$getOrCreateImmediatePipeline(format, key, state, targetKey);"),
                 "the ungated tail of the resolution is the exact colour-aware build, once");
     }
 
@@ -68,8 +68,10 @@ class PrewarmFallbackColorGateContractTest {
     @DisplayName("the warm set still builds its standards at one colour (plan A2-2 is not built)")
     void warmSetStillBuildsStandardsAtOneColor() throws IOException {
         String source = read(BACKEND);
+        assertTrue(source.contains("facet$immediateTargetKey(this.context.facet$frameColorFormat(),"));
+        assertTrue(source.contains("1, VulkanDepthFormat.chosen());"));
         assertEquals(1, count(source,
-                        "facet$getOrCreateImmediatePipeline(format, key, state, pass, 1) != null"),
+                        "facet$getOrCreateImmediatePipeline(format, key, state, targetKey) != null"),
                 "the startup warm set's creation action keeps its hard-coded one-colour build");
     }
 

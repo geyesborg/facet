@@ -290,7 +290,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     /**
      * Creates the bindless array twin of an already-built record-reading pipeline: every
-     * carrier that decides the drawing - the render pass, the blend state, the depth test and
+     * carrier that decides the drawing - the attachment formats and count, the blend state, the depth test and
      * write mask, the cull state, the compare op, the records set layout and the colour
      * attachment count - is copied from {@code like}, so the twin draws the same batch under
      * the same state and differs only in where the texture comes from (the array at set 0
@@ -709,7 +709,6 @@ public final class VulkanImmediateTextureRecordsPipeline {
         return this.colorBlend != null && this.colorBlend.facet$blends();
     }
 
-    /** {@return the render pass this pipeline was built for}. */
     /** {@return the blend state this pipeline was built with}, so a record-reading twin can match it. */
     public VulkanColorBlendState facet$colorBlend() {
         return this.colorBlend;
@@ -736,7 +735,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     /**
      * The render state this variant was built with, for a pipeline that has to draw the same batch under a mod's own
-     * program ({@link VulkanModProgramPipeline}): same render pass, blend, depth and cull, different shaders.
+     * program ({@link VulkanModProgramPipeline}): same attachment formats and count, blend, depth and cull, different shaders.
      */
     boolean facet$depthTest() {
         return this.depthTest;

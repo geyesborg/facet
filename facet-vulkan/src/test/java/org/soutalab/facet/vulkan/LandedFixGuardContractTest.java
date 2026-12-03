@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,8 +42,8 @@ class LandedFixGuardContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java";
     private static final String SWAPCHAIN =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java";
-    private static final String FRAMEBUFFER_CACHE =
-            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramebufferCache.java";
+    private static final String IMMEDIATE_RECORDER =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
@@ -213,7 +214,7 @@ class LandedFixGuardContractTest {
      * code named the owned image field at all four sites, so the borrowed image was never moved out
      * of the layout the lender handed it in (the 09600 family around swapchain images in
      * run-s1bgra2-agera) while the owned image collected transitions for draws it never received.
-     * {@code FramebufferCacheRotationTest} pins the companion cache fix behaviourally; the target's
+     * {@code FramebufferCacheRotationTest} checks the current view reaches the native attachment info; the target's
      * sites are device-bound, so they are pinned here by shape. The slice ends at the Pair class:
      * a pair's own {@code this.colorImage} is a different field and stays as it is.
      * <p>
@@ -248,21 +249,12 @@ class LandedFixGuardContractTest {
                 "the game clear must not clear the owned image behind a live borrow");
     }
 
-    /**
-     * Stage 2 borrow-lifetime fix (defect A), the source half: {@code FramebufferCache.frame} must
-     * take its answer from the (pass, view) map alone. The last-entry memo's only remaining role is
-     * being forgotten when its entry is retired; a lookup shaped like the inherited one - memo
-     * first for same-pass requests - is what stranded a retired entry under its own key and handed
-     * its destroyed handle to a later request. The behaviour is pinned by
-     * {@code FramebufferCacheRotationTest}; this pins that the memo lookup does not come back.
-     */
     @Test
-    void theFrameCacheAnswersFromTheMapAlone() throws IOException {
-        String cache = read(FRAMEBUFFER_CACHE);
-        assertEquals(0, count(cache, "? this.lastFrameEntry"),
-                "frame() must not answer same-pass requests from the last-entry memo");
-        assertTrue(cache.contains("byView.get(colorView)"),
-                "frame() answers from the entry stored under the requested view's own key");
+    void theWindowReadsTheBorrowAwareViewForEachBegin() throws IOException {
+        String recorder = read(IMMEDIATE_RECORDER);
+        assertTrue(recorder.contains("passColorViews.put(0, this.frameTarget.colorView())"));
+        assertTrue(recorder.contains("facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount)"));
+        assertFalse(recorder.contains("FramebufferCache"));
     }
 
     /**
