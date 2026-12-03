@@ -253,8 +253,8 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
     /**
      * The raw GL11 matrix natives, forwarded to FacetGllessHint's mirror routes (which skip calls made inside a vanilla
      * GlStateManager method). Floats are widened to the double routes so each operation has one entry point.
-     * glMultMatrix is deliberately not routed: vanilla's camera calls it raw through Project.gluPerspective, which
-     * GluProjectionMixin already mirrors - routing it too drew the world with the projection applied twice (blank).
+     * glMultMatrix/glLoadMatrix are routed to FacetGllessHint, which only applies them under GL_ZERO_TO_ONE on
+     * GL_PROJECTION outside Project.gluPerspective and GlStateManager.multMatrix (R-287).
      */
     private static boolean emitRawMatrixRoute(MethodVisitor method, String name, String descriptor) {
         String hint = "org/soutalab/facet/core/FacetGllessHint";
@@ -296,6 +296,13 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                     method.visitInsn(Opcodes.F2D);
                 }
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, "glRotated", "(DDDD)V", false);
+                break;
+            case "glMultMatrixf(J)V":
+            case "glMultMatrixd(J)V":
+            case "glLoadMatrixf(J)V":
+            case "glLoadMatrixd(J)V":
+                method.visitVarInsn(Opcodes.LLOAD, 0);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, hint, name, "(J)V", false);
                 break;
             default:
                 return false;

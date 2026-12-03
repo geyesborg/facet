@@ -10,10 +10,14 @@ import org.objectweb.asm.Opcodes;
 import org.soutalab.facet.glcompat.GLSMBuffers;
 import org.soutalab.facet.vulkan.ClipControlState;
 
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+
+import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
+import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -247,6 +251,83 @@ class FacetGllessSurfaceExecutionRouteTest {
             MemoryUtil.memFree(buffers);
             FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 1, 0);
             FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 3, 0);
+        }
+    }
+
+    @Test
+    void rawMatrixPointerNativesRouteToTheHint() {
+        byte[] input = syntheticClass("org/lwjgl/opengl/GL11",
+                new String[] {"nglMultMatrixf", "(J)V"},
+                new String[] {"nglMultMatrixd", "(J)V"},
+                new String[] {"nglLoadMatrixf", "(J)V"},
+                new String[] {"nglLoadMatrixd", "(J)V"});
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL11", input);
+        if (calls == null) {
+            return;
+        }
+        assertTrue(calls.contains(HINT + "glMultMatrixf (J)V"), "nglMultMatrixf routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glMultMatrixd (J)V"), "nglMultMatrixd routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glLoadMatrixf (J)V"), "nglLoadMatrixf routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glLoadMatrixd (J)V"), "nglLoadMatrixd routes to hint: " + calls);
+        assertTrue(calls.stream().noneMatch(c -> c.contains("noteUnrouted")),
+                "raw matrix pointer natives must not fall into noteUnrouted: " + calls);
+    }
+
+    @Test
+    void rawMultMatrixfPropagatesOnlyUnderZeroToOneProjection() {
+        ClipControlState.current().resetForTest();
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        mirror.setMatrixMode(0x1701); // GL_PROJECTION
+        mirror.loadIdentity();
+
+        // Infinite-far reversed-Z matrix (FP2 MatrixHelper.reversedZ shape: m[10]=0.0, m[11]=-1.0, m[14]=+0.05)
+        float[] reversedZ = new float[] {
+                0.8f, 0.0f, 0.0f, 0.0f,
+                0.0f, 1.4f, 0.0f, 0.0f,
+                0.0f, 0.0f, 0.0f, -1.0f,
+                0.0f, 0.0f, 0.05f, 0.0f
+        };
+        FloatBuffer buf = MemoryUtil.memAllocFloat(16);
+        try {
+            buf.put(reversedZ).flip();
+            long addr = MemoryUtil.memAddress(buf);
+
+            // 1. In forward-Z (NEGATIVE_ONE_TO_ONE), raw glMultMatrixf must be a no-op on the mirror.
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] projForward = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(1.0f, projForward[10], 1e-6f, "forward-Z mode must leave projection untouched");
+
+            // 2. Enter ZERO_TO_ONE: inside GLU_PERSPECTIVE_ACTIVE it must still be a no-op.
+            FacetGllessHint.glClipControl(ClipControlState.LOWER_LEFT, ClipControlState.ZERO_TO_ONE);
+            Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.set(Boolean.TRUE);
+            try {
+                FacetGllessHint.glMultMatrixf(addr);
+            } finally {
+                Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.remove();
+            }
+            float[] projGuarded = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(1.0f, projGuarded[10], 1e-6f, "GLU_PERSPECTIVE_ACTIVE must guard against double-apply");
+
+            // 3. Under ZERO_TO_ONE + GL_PROJECTION outside gluPerspective, it propagates to the mirror.
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] projReversed = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(0.0f, projReversed[10], 1e-6f, "reversed-Z m[10] must reach Lane2StateMirror");
+            assertEquals(-1.0f, projReversed[11], 1e-6f, "reversed-Z m[11] must reach Lane2StateMirror");
+            assertEquals(0.05f, projReversed[14], 1e-6f, "reversed-Z m[14] must reach Lane2StateMirror");
+
+            // 4. On GL_MODELVIEW, it must not touch MODELVIEW.
+            mirror.setMatrixMode(0x1700);
+            mirror.loadIdentity();
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] mv = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW);
+            assertEquals(1.0f, mv[10], 1e-6f, "MODELVIEW must stay untouched by ZERO_TO_ONE projection route");
+        } finally {
+            MemoryUtil.memFree(buf);
+            ClipControlState.current().resetForTest();
+            mirror.setMatrixMode(0x1701);
+            mirror.loadIdentity();
+            mirror.setMatrixMode(0x1700);
+            mirror.loadIdentity();
         }
     }
 
