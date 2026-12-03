@@ -371,6 +371,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                     VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                     VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
                     0, null, null, barrier);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
 
             VkRenderingAttachmentInfo.Buffer colorAtt = VkRenderingAttachmentInfo.calloc(1, stack);
             colorAtt.sType$Default()
