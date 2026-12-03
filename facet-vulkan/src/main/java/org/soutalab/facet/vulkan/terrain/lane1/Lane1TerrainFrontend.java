@@ -333,6 +333,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final long[] cullCaptureGeneration = new long[FRAME_SLOTS];
     private final HiZImage[] cullImages = new HiZImage[FRAME_SLOTS];
     private final HiZSlot[] hiZSlots = new HiZSlot[FRAME_SLOTS];
+    /**
+     * The pack path's own Hi-Z binding bank (F-2): the pack build seeds from
+     * depthtex0 while the vanilla build seeds from the frame target's depth,
+     * and both record into the same command buffer in one frame. Sharing one
+     * per-slot descriptor bank made the second build's
+     * vkUpdateDescriptorSets rewrite sets the first build had already bound
+     * to that still-recording buffer, invalidating it
+     * (VUID-vkEndCommandBuffer-commandBuffer-00059). Each source therefore
+     * owns a bank: bank 0 = vanilla (sets [0, FRAME_SLOTS)), bank 1 = pack
+     * (sets [FRAME_SLOTS, 2*FRAME_SLOTS)), in both Hi-Z programs.
+     */
+    private final HiZSlot[] packHiZSlots = new HiZSlot[FRAME_SLOTS];
     private HiZImage dummyDepth;
     private HiZImage pyramid;
     private long hiZSampler;
@@ -1607,7 +1619,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         recordHiZBuildCore(commandBuffer, owned, target.depthImage(),
-                owned.width(), owned.height(), VulkanFormatDepth(), target.depthLayout(), frameSlot);
+                owned.width(), owned.height(), VulkanFormatDepth(), target.depthLayout(), frameSlot,
+                false);
     }
 
     /** Pack-path Hi-Z build from finalized {@code depthtex0} (Everything Culling in shader packs). */
@@ -1619,14 +1632,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         recordHiZBuildCore(new VkCommandBuffer(cmdHandle, context.device()), null, depthImage,
-                width, height, depthFormat, depthLayout, frameSlot);
+                width, height, depthFormat, depthLayout, frameSlot, true);
     }
 
     private void recordHiZBuildCore(VkCommandBuffer commandBuffer, FrameImageTarget target,
                                     long depthImage, int width, int height, int depthFormat,
-                                    int depthLayout, int frameSlot) {
+                                    int depthLayout, int frameSlot, boolean packSource) {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
-        ensureHiZResources(slot, target, depthImage, width, height, depthFormat);
+        int setBank = packSource ? 1 : 0;
+        ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat);
         int depthAspect = depthAspectMask(depthFormat);
         int compute = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         int depthStages = VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
@@ -1655,7 +1669,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             int startLevel = 0;
             if (hiZSpdProgram != null && pyramid.levels >= 4 && (width & 7) == 0 && (height & 7) == 0) {
-                hiZSpdProgram.bind(commandBuffer, slot, stack);
+                hiZSpdProgram.bind(commandBuffer, setBank * FRAME_SLOTS + slot, stack);
                 ByteBuffer spdPush = stack.malloc(2 * Integer.BYTES);
                 spdPush.putInt(0, width).putInt(4, height);
                 VK10.vkCmdPushConstants(commandBuffer, hiZSpdProgram.layout,
@@ -1667,7 +1681,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             ByteBuffer push = stack.malloc(Integer.BYTES);
             for (int level = startLevel; level < pyramid.levels; level++) {
-                hiZProgram.bind(commandBuffer, slot * MAX_HIZ_LEVELS + level, stack);
+                hiZProgram.bind(commandBuffer,
+                        (setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level, stack);
                 push.putInt(0, level);
                 VK10.vkCmdPushConstants(commandBuffer, hiZProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
                 int w = Math.max(1, width >> level);
@@ -1801,16 +1816,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
-    private void ensureHiZResources(int slot, FrameImageTarget target, long depthImage,
+    private void ensureHiZResources(int slot, int setBank, FrameImageTarget target, long depthImage,
                                     int width, int height, int depthFormat) {
         ensureHiZSampler();
         if (hiZProgram == null) {
-            hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, Integer.BYTES, FRAME_SLOTS * MAX_HIZ_LEVELS,
+            hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, Integer.BYTES,
+                    2 * FRAME_SLOTS * MAX_HIZ_LEVELS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         }
         if (hiZSpdProgram == null) {
             int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 2 * Integer.BYTES, FRAME_SLOTS,
+            hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 2 * Integer.BYTES,
+                    2 * FRAME_SLOTS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
         }
         if (pyramid == null || width != pyramid.width || height != pyramid.height) {
@@ -1825,10 +1842,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             pyramid = next;
             hiZValid = false;
         }
-        HiZSlot bound = hiZSlots[slot];
+        HiZSlot[] slotsByBank = setBank == 1 ? packHiZSlots : hiZSlots;
+        HiZSlot bound = slotsByBank[slot];
         if (bound == null) {
             bound = new HiZSlot();
-            hiZSlots[slot] = bound;
+            slotsByBank[slot] = bound;
         }
         boolean sameDepth = bound.target == target && bound.depthImage == depthImage;
         if (sameDepth && bound.pyramid == pyramid) {
@@ -1849,7 +1867,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(pyramid.levels * 2, stack);
             for (int level = 0; level < pyramid.levels; level++) {
-                long set = hiZProgram.sets[slot * MAX_HIZ_LEVELS + level];
+                long set = hiZProgram.sets[(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level];
                 imageWrite(stack, writes.get(level * 2), set, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                         level == 0 ? bound.depthView : pyramid.fullView, hiZSampler);
                 imageWrite(stack, writes.get(level * 2 + 1), set, 1, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
@@ -1857,7 +1875,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             VK10.vkUpdateDescriptorSets(context.device(), writes, null);
             if (pyramid.levels >= 4) {
-                long spdSet = hiZSpdProgram.sets[slot];
+                long spdSet = hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot];
                 VkWriteDescriptorSet.Buffer spdWrites = VkWriteDescriptorSet.calloc(5, stack);
                 imageWrite(stack, spdWrites.get(0), spdSet, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                         bound.depthView, hiZSampler);
@@ -2827,6 +2845,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkDestroyImageView(context.device(), hiZSlots[slot].depthView, null);
                 if (hiZSlots[slot].pyramid != null) {
                     hiZSlots[slot].pyramid.release();
+                }
+            }
+            if (packHiZSlots[slot] != null) {
+                VK10.vkDestroyImageView(context.device(), packHiZSlots[slot].depthView, null);
+                if (packHiZSlots[slot].pyramid != null) {
+                    packHiZSlots[slot].pyramid.release();
                 }
             }
         }

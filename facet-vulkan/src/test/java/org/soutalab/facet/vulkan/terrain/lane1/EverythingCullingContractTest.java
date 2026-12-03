@@ -224,4 +224,30 @@ class EverythingCullingContractTest {
         assertTrue(driver.contains("facet$queryBoxOcclusionVisible"),
                 "FacetTerrainDriver must wire fine Lane 2 AABB occlusion query");
     }
+
+    @Test
+    void packAndVanillaHiZBuildsOwnSeparateDescriptorBanks() throws IOException {
+        // F-2 (PR #469 leg, RX BSL): the pack build (depthtex0) and the vanilla
+        // build (frame depth) record into the same command buffer in one frame.
+        // Sharing one per-slot descriptor bank let the second build's
+        // vkUpdateDescriptorSets rewrite the level + SPD sets the first build
+        // had already bound to that still-recording buffer, invalidating it
+        // (VUID-vkEndCommandBuffer-commandBuffer-00059, 8 sets per buffer).
+        String frontend = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        assertTrue(frontend.contains("packHiZSlots"),
+                "the pack Hi-Z source must own a binding bank separate from hiZSlots");
+        assertTrue(frontend.contains("2 * FRAME_SLOTS * MAX_HIZ_LEVELS")
+                        && frontend.contains("2 * FRAME_SLOTS,"),
+                "both Hi-Z programs must allocate two banks of descriptor sets");
+        assertTrue(frontend.contains("(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level")
+                        && frontend.contains("hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot]"),
+                "descriptor writes and binds must index the caller's bank");
+        int packStart = frontend.indexOf("public synchronized void recordPackHiZBuild");
+        assertTrue(packStart >= 0);
+        String packBody = frontend.substring(packStart,
+                Math.min(frontend.length(), packStart + 900));
+        assertTrue(packBody.contains("frameSlot, true"),
+                "recordPackHiZBuild must select the pack bank");
+    }
 }
