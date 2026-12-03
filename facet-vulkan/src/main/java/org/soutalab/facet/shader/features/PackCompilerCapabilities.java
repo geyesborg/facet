@@ -19,6 +19,18 @@ package org.soutalab.facet.shader.features;
  * required minimum limits - every conformant device reports at least 8 / 8 / 8 - so a module
  * trimmed against the defaults is valid on any device; {@link #withClipCullLimits} carries a
  * concrete device's larger limits when a caller has them.
+ *
+ * <p>The two clip/cull feature bits are the same copy for the gate's other half: a device
+ * created without {@code shaderClipDistance} / {@code shaderCullDistance} cannot serve a module
+ * that declares the matching capability at all, whatever the declared size (the VUID 08740
+ * shape). The limits alone cannot state that fact - a device may report a limit of 0, and the
+ * specification floor below carries 8s - so the bits travel beside the limits, and the compiler
+ * seat drops a provably-unused declaration (member and capability together) for a disabled
+ * feature instead of handing the gate a module it must refuse (measured on the Xiaomi 11T's
+ * Mali-G77, which reports no native clip distances: BSL's shadow program declares
+ * ClipDistance[1] it never accesses, and every pack frame failed at the gate -
+ * FIX-ANDROID-TERRAIN7-2026-12-03). The defaults carry both bits set, matching the
+ * pre-existing floor behaviour of a compile that races device creation.
  */
 public record PackCompilerCapabilities(
         boolean supportsCompute,
@@ -30,16 +42,18 @@ public record PackCompilerCapabilities(
         int maxGlslVersion,
         int maxClipDistances,
         int maxCullDistances,
-        int maxCombinedClipAndCullDistances) {
+        int maxCombinedClipAndCullDistances,
+        boolean clipDistanceSupported,
+        boolean cullDistanceSupported) {
 
     /** Default Vulkan 1.3 capabilities (with geometry shaders enabled). */
     public static final PackCompilerCapabilities DEFAULT_VULKAN_13 = new PackCompilerCapabilities(
-            true, true, true, true, false, true, 450, 8, 8, 8);
+            true, true, true, true, false, true, 450, 8, 8, 8, true, true);
 
     /** Returns a copy with the physical device's measured geometry-shader support. */
     public static PackCompilerCapabilities forDevice(boolean geometryShaderSupported) {
         return new PackCompilerCapabilities(
-                true, true, true, true, false, geometryShaderSupported, 450, 8, 8, 8);
+                true, true, true, true, false, geometryShaderSupported, 450, 8, 8, 8, true, true);
     }
 
     /**
@@ -50,6 +64,20 @@ public record PackCompilerCapabilities(
             int maxClipDistances, int maxCullDistances, int maxCombinedClipAndCullDistances) {
         return forDevice(geometryShaderSupported)
                 .withClipCullLimits(maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances);
+    }
+
+    /**
+     * Returns the capabilities of one concrete device: its measured geometry-shader
+     * bit, its measured clip/cull limits and its measured clip/cull feature bits,
+     * in one call (the {@link #forDevice(boolean, int, int, int)} form plus the two
+     * feature answers the disabled-feature declaration drop reads).
+     */
+    public static PackCompilerCapabilities forDevice(boolean geometryShaderSupported,
+            int maxClipDistances, int maxCullDistances, int maxCombinedClipAndCullDistances,
+            boolean clipDistanceSupported, boolean cullDistanceSupported) {
+        return forDevice(geometryShaderSupported, maxClipDistances, maxCullDistances,
+                maxCombinedClipAndCullDistances)
+                .withClipCullFeatures(clipDistanceSupported, cullDistanceSupported);
     }
 
     /**
@@ -86,7 +114,18 @@ public record PackCompilerCapabilities(
         return new PackCompilerCapabilities(
                 supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
                 supportsTesselation, supportsGeometryShader, maxGlslVersion,
-                maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances);
+                maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
+                clipDistanceSupported, cullDistanceSupported);
+    }
+
+    /** Returns a copy carrying one device's measured clip/cull feature bits. */
+    public PackCompilerCapabilities withClipCullFeatures(
+            boolean clipDistanceSupported, boolean cullDistanceSupported) {
+        return new PackCompilerCapabilities(
+                supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
+                supportsTesselation, supportsGeometryShader, maxGlslVersion,
+                maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
+                clipDistanceSupported, cullDistanceSupported);
     }
 
     /** Active capabilities consulted by static {@link FeatureFlags} checks. */

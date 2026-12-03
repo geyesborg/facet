@@ -54,6 +54,20 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void terrainCensusLinesAreNeverLimited() {
+        // The census prints once a second while a world is set, so the per-tag limit of 16 covered the first
+        // fifteen seconds of the 2026-12-03 Android run and the silence after it was misread as the terrain
+        // setup path stopping - the census stopping was the limit, not the terrain
+        // (FIX-ANDROID-TERRAIN7-2026-12-03). The tag shares the exemption; its volume stays bounded by its
+        // own one-second throttle, not by this limit.
+        for (int i = 0; i < FacetLogLimiter.LIMIT + 120; i++) {
+            assertTrue(FacetLogLimiter.admit(
+                    "[Facet] FACET_TERRAIN_CENSUS driver resident=245 terrainSetupCalls=" + i));
+        }
+        assertTrue(FacetLogLimiter.isUnlimited("FACET_TERRAIN_CENSUS"));
+    }
+
+    @Test
     void eachTagPassesItsLimitAndNoMore() {
         String line = "[Facet] FACET_LIMITER_TEST_TAG n";
         int admitted = 0;
