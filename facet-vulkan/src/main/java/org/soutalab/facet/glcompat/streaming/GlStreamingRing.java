@@ -13,8 +13,8 @@ package org.soutalab.facet.glcompat.streaming;
 import org.soutalab.facet.glcompat.GLSMBuffers;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.RenderSystem;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug.FenceSource;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
+import org.soutalab.facet.glcompat.debug.PerfSampler.FenceSource;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL32;
 import org.lwjgl.opengl.GL44;
@@ -112,17 +112,17 @@ final class GlStreamingRing {
 
     private void fence() {
         if (pendingBytes > 0) {
-            final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-            final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.STREAM_FENCE_CREATE) : 0L;
+            final boolean perfDebugEnabled = PerfSampler.isEnabled();
+            final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.STREAM_FENCE_CREATE) : 0L;
             fences.enqueue(GLSMBuffers.glFenceSync(GL32.GL_SYNC_GPU_COMMANDS_COMPLETE, 0), pendingBytes);
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_FENCE_CREATE, perfStart);
+                PerfSampler.end(PerfSampler.Stage.STREAM_FENCE_CREATE, perfStart);
             }
             pendingBytes = 0;
             fencesIssued++;
             totalFencesIssued++;
             if (perfDebugEnabled) {
-                GLSMPerfDebug.recordFenceQueueDepth(fences.size());
+                PerfSampler.recordFenceQueueDepth(fences.size());
             }
         }
     }
@@ -134,11 +134,11 @@ final class GlStreamingRing {
     private void reclaim() {
         while (!fences.isEmpty()) {
             final long fenceId = fences.firstId();
-            final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-            final long perfStart = perfDebugEnabled ? GLSMPerfDebug.now() : 0L;
+            final boolean perfDebugEnabled = PerfSampler.isEnabled();
+            final long perfStart = perfDebugEnabled ? PerfSampler.now() : 0L;
             final boolean completed = signaled(GLSMBuffers.glClientWaitSync(fenceId, 0, 0L));
             if (perfDebugEnabled) {
-                GLSMPerfDebug.recordFencePoll(fenceSource, perfStart, GLSMPerfDebug.now());
+                PerfSampler.recordFencePoll(fenceSource, perfStart, PerfSampler.now());
             }
             if (!completed) break;
             final int bytes = fences.firstBytes();
@@ -146,7 +146,7 @@ final class GlStreamingRing {
             remaining += bytes;
             fences.dequeue();
             if (perfDebugEnabled) {
-                GLSMPerfDebug.recordFenceReclaim(bytes);
+                PerfSampler.recordFenceReclaim(bytes);
             }
         }
     }
@@ -156,8 +156,8 @@ final class GlStreamingRing {
         final int bytes = fences.firstBytes();
         fences.dequeue();
         forcedReclaims++;
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.STREAM_FENCE_WAIT) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.STREAM_FENCE_WAIT) : 0L;
         final long deadline = System.nanoTime() + SYNC_WAIT_TOTAL_NANOS;
         long remainingNanos = SYNC_WAIT_TOTAL_NANOS;
         int status;
@@ -167,7 +167,7 @@ final class GlStreamingRing {
             remainingNanos = deadline - System.nanoTime();
         } while (status == GL32.GL_TIMEOUT_EXPIRED && remainingNanos > 0);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_FENCE_WAIT, perfStart);
+            PerfSampler.end(PerfSampler.Stage.STREAM_FENCE_WAIT, perfStart);
         }
         if (!signaled(status)) {
             GLStateManager.LOGGER.warn("Streaming ring fence wait did not signal (status=0x{}); reclaiming anyway", Integer.toHexString(status));
@@ -175,7 +175,7 @@ final class GlStreamingRing {
         GLSMBuffers.glDeleteSync(fenceId);
         remaining += bytes;
         if (perfDebugEnabled) {
-            GLSMPerfDebug.recordFenceReclaim(bytes);
+            PerfSampler.recordFenceReclaim(bytes);
         }
         reclaim();
     }
