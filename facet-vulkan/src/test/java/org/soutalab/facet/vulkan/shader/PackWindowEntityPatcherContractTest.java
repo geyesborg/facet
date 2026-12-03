@@ -148,6 +148,7 @@ class PackWindowEntityPatcherContractTest {
     }
 
     private static final String MINIMAL_VSH = """
+            #version 120
             attribute vec4 mc_Entity;
             void main() {
                 gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
@@ -155,6 +156,7 @@ class PackWindowEntityPatcherContractTest {
             """;
 
     private static final String MINIMAL_FSH = """
+            #version 120
             uniform int entityId;
             uniform int currentRenderedItemId;
             void main() {
