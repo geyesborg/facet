@@ -77,8 +77,20 @@ public final class PackDrawData {
 
     /** The record byte offset of a per-draw field, or -1 when the name is not one. */
     public static int offsetOf(String planName) {
-        Field field = field(planName);
-        return field == null ? -1 : field.offsetBytes();
+        if (planName == null) {
+            return -1;
+        }
+        return switch (planName) {
+            case "iris_ModelViewMatrix" -> 0;
+            case "iris_ModelViewMatrixInverse" -> 64;
+            case "iris_NormalMatrix" -> 128;
+            case "iris_ProjectionMatrix" -> 176;
+            case "iris_ProjectionMatrixInverse" -> 240;
+            case "iris_ColorModulator" -> 304;
+            case "renderStage" -> 320;
+            case "currentRenderedItemId" -> 324;
+            default -> -1;
+        };
     }
 
     /**

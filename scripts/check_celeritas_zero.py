@@ -284,8 +284,11 @@ def find_shipped_jars(root, jar_arg=None):
     for pattern in JAR_GLOBS:
         found.extend(sorted(root.glob(pattern)))
     if not found:
-        found = sorted(p for p in root.rglob("facet-forge-mc1.12.2-*.jar") if ".git" not in p.parts)
-    return found
+        found = sorted(
+            p for p in root.rglob("facet-forge-mc1.12.2-*.jar")
+            if ".git" not in p.parts
+        )
+    return [p for p in found if not p.name.endswith(("-sources.jar", "-javadoc.jar"))]
 
 
 def jar_banned_needles():

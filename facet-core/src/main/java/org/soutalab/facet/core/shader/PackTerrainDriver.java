@@ -23,6 +23,23 @@ public interface PackTerrainDriver {
     /** Makes the main view the culling input for this frame. The pose supplies the frustum origin. */
     void prepareMainView(CameraPose cam, FrustumPlanes frustum, long frameId);
 
+    /**
+     * Supplies the main view's Vulkan clip-space view-projection matrix (column-major 16 floats)
+     * so Everything Culling (shared Hi-Z occlusion for Lane 1 & Lane 2) can run inside shader
+     * packs using {@code depthtex0}.
+     */
+    default void prepareMainViewProj(float[] viewProj16) {
+    }
+
+    /**
+     * Builds the shared Hi-Z depth pyramid from the pack's finalized {@code depthtex0} image
+     * for the next frame's Everything Culling dispatch.
+     */
+    default void recordPackHiZBuild(long commandBufferHandle, long depthImage,
+                                    int width, int height, int depthFormat,
+                                    int depthLayout, int frameSlot) {
+    }
+
     /** Makes the shadow view the culling input for the shadow stage. The pose supplies the frustum origin. */
     void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum, float shadowDistance, long frameId);
 

@@ -1438,8 +1438,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+            vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                    CONSUMER_STAGES, 0, null, null, barriers);
         }
     }
 
@@ -1475,8 +1475,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+            vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                    CONSUMER_STAGES, 0, null, null, barriers);
         }
     }
 
@@ -1598,7 +1598,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 barrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            vkCmdPipelineBarrier(command, CONSUMER_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, barriers);
         }
     }
@@ -1698,7 +1698,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 barrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                     0, null, null, barriers);
         }
     }
@@ -1731,12 +1731,24 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * The same layout transitions the shared target's ownership barriers perform, minus the queue-family
      * transfers: the images belong to this queue in every phase, so the barrier only moves layouts.
      */
+    private static final int RENDER_STAGES =
+            org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+            | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    private static final int CONSUMER_STAGES =
+            RENDER_STAGES
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
     private void recordLayoutBarriers(VkCommandBuffer command, boolean release) {
         boolean first = this.firstAcquire && !release;
         int colorOldLayout = release ? COLOR_RENDER_LAYOUT : this.colorImageLayout;
         int colorNewLayout = release ? VK_IMAGE_LAYOUT_GENERAL : COLOR_RENDER_LAYOUT;
         int depthOldLayout = release ? DEPTH_RENDER_LAYOUT : this.depthImageLayout;
-        int srcStage = first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        int srcStage = first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : (release ? RENDER_STAGES : CONSUMER_STAGES);
+        int dstStage = release ? CONSUMER_STAGES : RENDER_STAGES;
         if (layoutsAreSelfTransitions(colorOldLayout, colorNewLayout, depthOldLayout, DEPTH_RENDER_LAYOUT)) {
             // Steady state (every terrain pass after the first, and every release): both images already sit
             // in the layout this barrier would move them to, so the two image barriers perform no layout
@@ -1753,7 +1765,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .srcAccessMask(masks[0])
                         .dstAccessMask(masks[1]);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, srcStage, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vkCmdPipelineBarrier(command, srcStage, dstStage,
                         0, memoryBarrier, null, null);
             }
             return;
@@ -1794,7 +1806,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, srcStage,
-                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                    dstStage, 0, null, null, barriers);
         }
     }
 
@@ -2539,7 +2551,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                                 | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
                 toRead.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                         0, null, null, toRead);
             }
             pair.extraColorLayouts[idx] = COLOR_RENDER_LAYOUT;
@@ -2687,7 +2699,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
             pre.get(1).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            vkCmdPipelineBarrier(command, CONSUMER_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, pre);
 
             if (src.formatClass == dst.formatClass) {
@@ -2721,7 +2733,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                             | VK_ACCESS_SHADER_READ_BIT);
             post.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                     0, null, null, post);
         }
         if (srcSlot == 0) {
@@ -2797,7 +2809,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
             pre.get(1).subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+            vkCmdPipelineBarrier(command, CONSUMER_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, pre);
 
             org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
@@ -2827,7 +2839,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                             | VK_ACCESS_SHADER_READ_BIT);
             post.get(1).subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                     0, null, null, post);
         }
         src.depthLayout(command, srcLayout);
@@ -3690,8 +3702,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     this.extraColorLayouts[i] = VK_IMAGE_LAYOUT_GENERAL;
                 }
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barriers);
             }
         }
 
@@ -3721,7 +3733,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 }
                 BackendCallCounters.noteBarrier();
                 vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                        CONSUMER_STAGES, 0, null, null, barriers);
             }
         }
 
@@ -4018,8 +4030,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                                 | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
                 barrier.get(0).subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barrier);
                 depthLayout(command, DEPTH_RENDER_LAYOUT);
             }
         }
@@ -4215,8 +4227,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
                 barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barriers);
                 this.colorInTransfer = false;
             }
             if (this.extraColorCount > 0) {
@@ -4236,8 +4248,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
                 barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barriers);
             }
             long[] views = new long[1 + this.extraColorCount];
             views[0] = this.colorView;
@@ -4293,8 +4305,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(depthAccess);
                 depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barriers);
                 depthLayout(command, DEPTH_RENDER_LAYOUT);
             }
         }
@@ -4376,8 +4388,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
                 barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barrier);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barrier);
             }
         }
 
@@ -4513,7 +4525,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     depthLayout(command, DEPTH_TRANSFER_LAYOUT);
                 }
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES, VK_PIPELINE_STAGE_TRANSFER_BIT,
                         0, null, null, barriers);
             }
         }
@@ -4596,7 +4608,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     // measured on the first leg whose pairs borrowed a written shared depth (leg 16, item 333).
                     // ALL_COMMANDS as the source stage covers every stage those writes could have come from.
                     BackendCallCounters.noteBarrier();
-                    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    vkCmdPipelineBarrier(command, CONSUMER_STAGES,
                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, depthBarriers);
                 }
                 // The barrier above is the move, so this is where the pair's own record of it belongs.
@@ -4652,8 +4664,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
 
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, barriers);
+                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+                        CONSUMER_STAGES, 0, null, null, barriers);
             }
             this.colorImageLayout = COLOR_RENDER_LAYOUT;
             depthLayout(command, DEPTH_RENDER_LAYOUT);
@@ -4695,7 +4707,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
 
                 BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                         0, null, null, barriers);
                 depthLayout(command, DEPTH_RENDER_LAYOUT);
             }

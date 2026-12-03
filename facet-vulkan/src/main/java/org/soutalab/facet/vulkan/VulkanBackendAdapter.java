@@ -444,6 +444,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.lane1 == null ? 0 : this.lane1.sectionCount();
     }
 
+    @Override
+    public boolean facet$isSectionOcclusionVisible(int sx, int sy, int sz) {
+        return this.lane1 == null || this.lane1.isSectionOcclusionVisible(sx, sy, sz);
+    }
+
+    @Override
+    public boolean facet$queryBoxOcclusionVisible(long objectKey,
+                                                  double minX, double minY, double minZ,
+                                                  double maxX, double maxY, double maxZ,
+                                                  double vx, double vy, double vz) {
+        return this.lane1 == null || this.lane1.queryBoxOcclusionVisible(
+                objectKey, minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz);
+    }
+
 
     /**
      * One terrain layer through the Lane 1 path, in the frame shell the retired pass used: the

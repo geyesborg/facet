@@ -94,6 +94,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private SectionDesc[] cacheDescs = new SectionDesc[0];
     private TerrainSectionStore.LayerRange[][] cacheRanges = new TerrainSectionStore.LayerRange[0][];
+    private int[][] cacheFaceCounts = new int[0][];
     private float[][] cacheCentroids = new float[0][];
     private boolean[] cacheCoplanar = new boolean[0];
     private int[] cacheSlots = new int[0];
@@ -200,8 +201,17 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * the stage only forwards the call the pack executor makes through
      * {@link PackTerrainDriver#supplyFrameDescriptors(int)}).
      */
+    @FunctionalInterface
+    public interface PackHiZBuilder {
+        void record(long cmdHandle, long depthImage, int width, int height,
+                    int depthFormat, int depthLayout, int frameSlot);
+    }
+
     private java.util.function.BiConsumer<Long, Integer> mainCullDispatcher;
     private java.util.function.BiConsumer<Long, Integer> shadowCullDispatcher;
+    private java.util.function.Consumer<float[]> mainViewProjConsumer;
+    private PackHiZBuilder packHiZBuilder;
+    private boolean faceBucketCulling;
     private long shadowIndirectFrame = -1L;
     private boolean shadowArmed;
 
@@ -215,6 +225,36 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void setShadowCullDispatcher(java.util.function.BiConsumer<Long, Integer> dispatcher) {
         this.shadowCullDispatcher = dispatcher;
+    }
+
+    public void setMainViewProjConsumer(java.util.function.Consumer<float[]> consumer) {
+        this.mainViewProjConsumer = consumer;
+    }
+
+    public void setPackHiZBuilder(PackHiZBuilder builder) {
+        this.packHiZBuilder = builder;
+    }
+
+    /** Enables 6-direction coarse backface culling for SOLID axis quads on the CPU visible-set path. */
+    public void setFaceBucketCulling(boolean enabled) {
+        this.faceBucketCulling = enabled;
+    }
+
+    @Override
+    public void prepareMainViewProj(float[] viewProj16) {
+        if (mainViewProjConsumer != null && viewProj16 != null) {
+            mainViewProjConsumer.accept(viewProj16);
+        }
+    }
+
+    @Override
+    public void recordPackHiZBuild(long commandBufferHandle, long depthImage,
+                                   int width, int height, int depthFormat,
+                                   int depthLayout, int frameSlot) {
+        if (packHiZBuilder != null) {
+            packHiZBuilder.record(commandBufferHandle, depthImage, width, height,
+                    depthFormat, depthLayout, frameSlot);
+        }
     }
 
     @Override
@@ -387,27 +427,45 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
                 cacheDescs = Arrays.copyOf(cacheDescs, capacity);
                 cacheRanges = Arrays.copyOf(cacheRanges, capacity);
+                cacheFaceCounts = Arrays.copyOf(cacheFaceCounts, capacity);
                 cacheCentroids = Arrays.copyOf(cacheCentroids, capacity);
                 cacheCoplanar = Arrays.copyOf(cacheCoplanar, capacity);
-                packed = new int[capacity * 8];
+                packed = new int[capacity * 16];
             }
             int count = 0;
             translucentVisibleCount = 0;
             translucentVisibleHash = 0L;
+            boolean shadowPass = kind.isShadow();
+            double shadowLightDirX = 0.0;
+            double shadowLightDirY = 0.0;
+            double shadowLightDirZ = 0.0;
+            if (shadowPass && culling.cullingActive()
+                    && culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.ADVANCED) {
+                double yaw = Math.toRadians(pose.yawDegrees());
+                double pitch = Math.toRadians(pose.pitchDegrees());
+                double cosPitch = Math.cos(pitch);
+                shadowLightDirX = -Math.sin(yaw) * cosPitch;
+                shadowLightDirY = -Math.sin(pitch);
+                shadowLightDirZ = Math.cos(yaw) * cosPitch;
+            }
+            float shadowDistance = shadowPass ? world.shadowDistance() : 0.0f;
             for (int slot = 0; slot < descriptors.length; slot++) {
                 SectionDesc desc = descriptors[slot];
-                boolean visible = kind.isShadow()
+                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                    continue;
+                }
+                boolean visible = shadowPass
                         ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
-                                mainFrustum, mainPose, world.shadowDistance(), desc)
+                                mainFrustum, mainPose,
+                                shadowLightDirX, shadowLightDirY, shadowLightDirZ,
+                                shadowDistance, desc)
                         : TerrainCullStage.sectionVisible(frustum, pose, desc);
                 if (!visible) {
                     continue;
                 }
-                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
-                    continue;
-                }
                 cacheDescs[count] = desc;
                 cacheRanges[count] = snapshot.layers()[slot];
+                cacheFaceCounts[count] = snapshot.axisFaceCounts()[slot];
                 cacheCentroids[count] = snapshot.translucentCentroids()[slot];
                 cacheCoplanar[count] = snapshot.translucentCoplanar()[slot];
                 cacheSlots[count] = slot;
@@ -459,10 +517,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 packed = Arrays.copyOf(packed, needed * 4);
             }
         }
+        int generalBase = cacheCount * 3;
+        if (groupStreams && packed.length < (generalBase + cacheCount) * 4) {
+            packed = Arrays.copyOf(packed, (generalBase + cacheCount) * 4);
+        }
         int count = 0;
         int generalCount = 0;
         long quads = 0L;
         int emissionCount = translucent ? translucentCount : cacheCount;
+        // Only SOLID (layer 0) uses backface culling; CUTOUT (grass/vines) is double-sided.
+        boolean faceCullActive = faceBucketCulling
+                && layer == TerrainSectionStore.LAYER_SOLID
+                && !kind.isShadow()
+                && pose != null;
         for (int e = 0; e < emissionCount; e++) {
             int i = translucent ? translucentOrder[e] : e;
             SectionDesc desc = cacheDescs[i];
@@ -494,17 +561,65 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             if (range.axisQuadCount() > 0) {
-                int firstQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
-                emit(count++, range.axisQuadCount(), firstQuad, slot, 0);
-                if (watched) {
-                    org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
-                            desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 0,
-                            firstQuad, range.axisQuadCount(), slot, false);
+                int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+                int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
+                if (fc != null) {
+                    int fcBase = layer * 6;
+                    double sx0 = desc.sectionX() * 16.0;
+                    double sy0 = desc.sectionY() * 16.0;
+                    double sz0 = desc.sectionZ() * 16.0;
+                    int visMask = (pose.x() > sx0 ? 1 : 0)
+                            | (pose.x() < sx0 + 16.0 ? 2 : 0)
+                            | (pose.y() > sy0 ? 4 : 0)
+                            | (pose.y() < sy0 + 16.0 ? 8 : 0)
+                            | (pose.z() > sz0 ? 16 : 0)
+                            | (pose.z() < sz0 + 16.0 ? 32 : 0);
+                    int runStart = -1;
+                    int runQuads = 0;
+                    int cursor = baseQuad;
+                    for (int f = 0; f < 6; f++) {
+                        int n = fc[fcBase + f];
+                        if (n > 0) {
+                            if ((visMask & (1 << f)) != 0) {
+                                if (runStart < 0) {
+                                    runStart = cursor;
+                                }
+                                runQuads += n;
+                            } else if (runQuads > 0) {
+                                emit(count++, runQuads, runStart, slot, 0);
+                                if (watched) {
+                                    org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
+                                            desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 0,
+                                            runStart, runQuads, slot, false);
+                                }
+                                quads += runQuads;
+                                runStart = -1;
+                                runQuads = 0;
+                            }
+                            cursor += n;
+                        }
+                    }
+                    if (runQuads > 0) {
+                        emit(count++, runQuads, runStart, slot, 0);
+                        if (watched) {
+                            org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
+                                    desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 0,
+                                    runStart, runQuads, slot, false);
+                        }
+                        quads += runQuads;
+                    }
+                } else {
+                    emit(count++, range.axisQuadCount(), baseQuad, slot, 0);
+                    if (watched) {
+                        org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
+                                desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer, 0,
+                                baseQuad, range.axisQuadCount(), slot, false);
+                    }
+                    quads += range.axisQuadCount();
                 }
-                quads += range.axisQuadCount();
             }
             if (range.generalQuadCount() > 0) {
-                int index = groupStreams ? cacheCount + generalCount++ : count++;
+                int index = groupStreams ? generalBase + generalCount++ : count++;
                 int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
                         + range.generalQuadOffset();
                 emit(index, range.generalQuadCount(), firstQuad, slot, 1);
@@ -517,7 +632,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             }
         }
         if (generalCount > 0) {
-            System.arraycopy(packed, cacheCount * 4, packed, count * 4, generalCount * 4);
+            System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
             count += generalCount;
         }
         TerrainStageProgram generalVariant = program.generalStreamVariant();

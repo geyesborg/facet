@@ -630,7 +630,23 @@ final class PackAttachments implements AutoCloseable {
     }
 
     long readImage(String name) {
-        return targets.get(name).read().image;
+        Target target = targets.get(name);
+        return target == null ? 0L : target.read().image;
+    }
+
+    int readLayout(String name) {
+        Target target = targets.get(name);
+        return target == null ? VK_IMAGE_LAYOUT_UNDEFINED : target.read().layout;
+    }
+
+    int widthOf(String name) {
+        Target target = targets.get(name);
+        return target == null ? 0 : target.width;
+    }
+
+    int heightOf(String name) {
+        Target target = targets.get(name);
+        return target == null ? 0 : target.height;
     }
 
     /** Advances a ping-pong target: what was just written becomes what is read. */

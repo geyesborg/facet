@@ -95,7 +95,7 @@ class K3RetreatContractTest {
                 "gpuCull resolves through the K3 device rule, not an unconditional default");
         assertTrue(frontend.contains(
                         "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
-                "hiZ resolves through the K3 device rule, not an unconditional default");
+                "hiZ resolves through the K3 device rule now that Everything Culling consumes it");
         assertTrue(frontend.contains("context.deviceType()"),
                 "the resolution reads the selected device's type from the context");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.gpuCull\", \"true\")"),

@@ -37,7 +37,55 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Frustum cull: one invocation per section, emitting VkDrawIndirectCommand records. */
+    /**
+     * Shared conservative Hi-Z occlusion test against the previous frame's MAX-reduced depth
+     * pyramid (R-19 / R-173). Projects all 8 corners of an AABB in previous-camera-relative space
+     * through {@code prevViewProj}, keeps conservatively whenever the camera is inside the padded
+     * box or any corner approaches/crosses the near plane, otherwise samples the 4 corners of the
+     * projected screen rect at the covering mip level with {@code textureLod}.
+     */
+    private static final String HIZ_VISIBILITY_GLSL = """
+            bool hiZVisible(vec3 mn, vec3 mx) {
+                if (hiz.prevCamSection.w == 0) return true;
+                if (all(greaterThanEqual(vec3(0.0), mn - 1.0)) && all(lessThanEqual(vec3(0.0), mx + 1.0))) {
+                    return true;
+                }
+                vec2 minUv = vec2(1.0);
+                vec2 maxUv = vec2(0.0);
+                float minZ = 1.0;
+                for (int c = 0; c < 8; c++) {
+                    vec3 corner = vec3(
+                        (c & 1) == 0 ? mn.x : mx.x,
+                        (c & 2) == 0 ? mn.y : mx.y,
+                        (c & 4) == 0 ? mn.z : mx.z
+                    );
+                    vec4 clip = hiz.prevViewProj * vec4(corner, 1.0);
+                    if (clip.w <= 0.001) {
+                        return true;
+                    }
+                    vec3 ndc = clip.xyz / clip.w;
+                    vec2 uv = ndc.xy * 0.5 + 0.5;
+                    minUv = min(minUv, uv);
+                    maxUv = max(maxUv, uv);
+                    minZ = min(minZ, ndc.z);
+                }
+                if (minZ <= 0.0) return true;
+                if (minUv.x < 0.0 || maxUv.x > 1.0 || minUv.y < 0.0 || maxUv.y > 1.0) {
+                    return true;
+                }
+                vec2 rectPx = (maxUv - minUv) * hiz.hiZDimensions.xy;
+                float maxDim = max(max(rectPx.x, rectPx.y), 1.0);
+                float mip = clamp(ceil(log2(maxDim)), 0.0, hiz.prevCamFracAndHiZ.w);
+                float d0 = textureLod(hiZ, minUv, mip).r;
+                float d1 = textureLod(hiZ, vec2(maxUv.x, minUv.y), mip).r;
+                float d2 = textureLod(hiZ, vec2(minUv.x, maxUv.y), mip).r;
+                float d3 = textureLod(hiZ, maxUv, mip).r;
+                float occluderDepth = max(max(d0, d1), max(d2, d3));
+                return minZ <= occluderDepth + 0.0005;
+            }
+            """;
+
+    /** Frustum + Hi-Z cull: one invocation per section, emitting VkDrawIndirectCommand records and section visibility bits. */
     public static final String CULL_COMPUTE = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
@@ -47,6 +95,13 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 2) buffer Counters { uint counts[8]; };
             layout(set = 0, binding = 3) uniform sampler2D hiZ;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
+            layout(std140, set = 0, binding = 5) uniform HiZCullParams {
+                mat4 prevViewProj;
+                ivec4 prevCamSection;
+                vec4 prevCamFracAndHiZ;
+                vec4 hiZDimensions;
+            } hiz;
+            layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -63,6 +118,7 @@ public final class Lane1Shaders {
                 }
                 return true;
             }
+            """ + HIZ_VISIBILITY_GLSL + """
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
@@ -79,9 +135,12 @@ public final class Lane1Shaders {
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
-                // Hi-Z occlusion against the previous frame's pyramid is sampled by the caller-side
-                // variant of this shader once the pyramid exists (K3 gate); the frustum result is
-                // the conservative floor and never culls more than the pyramid would.
+                vec3 prevMn = relativeSectionOrigin(d.section, hiz.prevCamSection.xyz, hiz.prevCamFracAndHiZ.xyz);
+                if (!hiZVisible(prevMn, prevMn + 16.0)) {
+                    // Clear only when frustum-visible AND Hi-Z-occluded (buffer pre-filled with ~0u).
+                    atomicAnd(visibleBits[slot >> 5u], ~(1u << (slot & 31u)));
+                    return;
+                }
                 atomicAdd(counts[6], 1u);
                 for (uint layer = 0u; layer < 3u; layer++) {
                     uint range = slot * 12u + layer * 4u;
@@ -89,6 +148,38 @@ public final class Lane1Shaders {
                             uint(d.axisOffset / 16u) + ranges[range], slot);
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                }
+            }
+            """;
+
+    /**
+     * Batch AABB Hi-Z occlusion test for Lane 2 entities and block entities (Everything Culling,
+     * ledger R-173): tests up to {@link OcclusionCullManager#MAX_OCCLUSION_BOXES} velocity-padded
+     * AABBs against the same previous-frame Hi-Z pyramid in one compute dispatch.
+     */
+    public static final String OCCLUSION_BOX_COMPUTE = "#version 450\n"
+            + """
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) uniform sampler2D hiZ;
+            layout(std140, set = 0, binding = 1) uniform HiZCullParams {
+                mat4 prevViewProj;
+                ivec4 prevCamSection;
+                vec4 prevCamFracAndHiZ;
+                vec4 hiZDimensions;
+            } hiz;
+            layout(std430, set = 0, binding = 2) readonly buffer BoxQueries { vec4 boxes[]; };
+            layout(std430, set = 0, binding = 3) buffer BoxVisibleBits { uint boxVisibleBits[]; };
+            layout(push_constant) uniform BoxCullPush {
+                uint boxCount;
+            } pc;
+            """ + HIZ_VISIBILITY_GLSL + """
+            void main() {
+                uint idx = gl_GlobalInvocationID.x;
+                if (idx >= pc.boxCount) return;
+                vec3 mn = boxes[idx * 2u].xyz;
+                vec3 mx = boxes[idx * 2u + 1u].xyz;
+                if (hiZVisible(mn, mx)) {
+                    atomicOr(boxVisibleBits[idx >> 5u], 1u << (idx & 31u));
                 }
             }
             """;
@@ -198,6 +289,66 @@ public final class Lane1Shaders {
                     }
                 }
                 imageStore(targetLevel, p, vec4(d));
+            }
+            """;
+
+    /**
+     * Multi-mip shared-memory Hi-Z Single-Pass Downsampler (SPD): computes 4 consecutive mip
+     * levels (mip 0..3) in one 16x16 compute dispatch using on-chip LDS reduction, cutting
+     * the 4 largest dispatches and 3 full-resolution Vulkan barriers down to 1 dispatch + 1
+     * barrier on standard resolutions where width and height are divisible by 8.
+     */
+    public static final String HIZ_SPD_COMPUTE = "#version 450\n"
+            + """
+            layout(local_size_x = 16, local_size_y = 16) in;
+            layout(set = 0, binding = 0) uniform sampler2D sourceDepth;
+            layout(r32f, set = 0, binding = 1) writeonly uniform image2D outMip0;
+            layout(r32f, set = 0, binding = 2) writeonly uniform image2D outMip1;
+            layout(r32f, set = 0, binding = 3) writeonly uniform image2D outMip2;
+            layout(r32f, set = 0, binding = 4) writeonly uniform image2D outMip3;
+            layout(push_constant) uniform HiZSpdPush {
+                int baseWidth;
+                int baseHeight;
+            } pc;
+            shared float s_d[16][16];
+            void main() {
+                uvec2 lid = gl_LocalInvocationID.xy;
+                ivec2 p0 = ivec2(gl_GlobalInvocationID.xy);
+                float d0 = 0.0;
+                if (p0.x < pc.baseWidth && p0.y < pc.baseHeight) {
+                    d0 = texelFetch(sourceDepth, p0, 0).r;
+                    imageStore(outMip0, p0, vec4(d0));
+                }
+                s_d[lid.y][lid.x] = d0;
+                barrier();
+                if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
+                    float d1 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 1u]),
+                                   max(s_d[lid.y + 1u][lid.x], s_d[lid.y + 1u][lid.x + 1u]));
+                    ivec2 p1 = p0 >> 1;
+                    if (p1.x < (pc.baseWidth >> 1) && p1.y < (pc.baseHeight >> 1)) {
+                        imageStore(outMip1, p1, vec4(d1));
+                    }
+                    s_d[lid.y][lid.x] = d1;
+                }
+                barrier();
+                if ((lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
+                    float d2 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 2u]),
+                                   max(s_d[lid.y + 2u][lid.x], s_d[lid.y + 2u][lid.x + 2u]));
+                    ivec2 p2 = p0 >> 2;
+                    if (p2.x < (pc.baseWidth >> 2) && p2.y < (pc.baseHeight >> 2)) {
+                        imageStore(outMip2, p2, vec4(d2));
+                    }
+                    s_d[lid.y][lid.x] = d2;
+                }
+                barrier();
+                if ((lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
+                    float d3 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 4u]),
+                                   max(s_d[lid.y + 4u][lid.x], s_d[lid.y + 4u][lid.x + 4u]));
+                    ivec2 p3 = p0 >> 3;
+                    if (p3.x < (pc.baseWidth >> 3) && p3.y < (pc.baseHeight >> 3)) {
+                        imageStore(outMip3, p3, vec4(d3));
+                    }
+                }
             }
             """;
 
