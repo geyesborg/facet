@@ -830,7 +830,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /**
      * The draw stage's sink: one indirect draw per same-stream run. The per-section
-     * {@code vkCmdDrawIndexed} issuance this replaces cost more CPU than the rest of the pass combined at
+     * draw call per section cost more CPU than the rest of the pass combined at
      * Gate G1 (~3.5k draws per frame through the LWJGL/JNI seam); the commands are pure data, so
      * they are staged into the frame slot's host-visible indirect buffer and issued with a single
      * {@code vkCmdDrawIndexedIndirect} per run (the design's production sink shape; the GPU-side count
@@ -913,11 +913,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
                     long byteOffset = (long) (base + i) * COMMAND_STRIDE;
-                    segment.set(ValueLayout.JAVA_INT, byteOffset, packed[command]);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 4L, 1);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 8L, 0);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 12L, packed[command + 1] * 4);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 16L, packed[command + 2]);
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.INDEXCOUNT, packed[command]);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.INSTANCECOUNT, 1);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.FIRSTINDEX, 0);
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.VERTEXOFFSET, packed[command + 1] * 4);
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.FIRSTINSTANCE, packed[command + 2]);
                 }
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
@@ -995,13 +998,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (coords != null) {
                 int[] expected = SampledTexelCapture.expectedStaged(
                         packed[command], packed[command + 1], packed[command + 2]);
+                int word = i * words;
                 System.out.println("[Facet] FACET_INDIRECT_READBACK section=("
                         + coords[0] + ',' + coords[1] + ',' + coords[2] + ')'
                         + " stream=" + (general ? "general" : "axis")
                         + " kind=" + kind
-                        + " staged=" + java.util.Arrays.toString(
-                                java.util.Arrays.copyOfRange(staged, i * words, (i + 1) * words))
-                        + " expected=" + java.util.Arrays.toString(expected)
+                        + " staged=(" + staged[word] + ',' + staged[word + 1] + ',' + staged[word + 2]
+                        + ',' + staged[word + 3] + ',' + staged[word + 4] + ')'
+                        + " expected=(" + expected[0] + ',' + expected[1] + ',' + expected[2]
+                        + ',' + expected[3] + ',' + expected[4] + ')'
                         + " match=" + match);
             }
         }

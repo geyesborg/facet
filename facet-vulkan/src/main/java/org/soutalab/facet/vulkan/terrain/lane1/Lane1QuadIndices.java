@@ -6,6 +6,7 @@ import org.soutalab.facet.vulkan.VulkanBuffer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
 import java.nio.ByteOrder;
 import java.nio.IntBuffer;
@@ -36,7 +37,7 @@ final class Lane1QuadIndices {
         long bytes = (long) indexCount * Integer.BYTES;
         VulkanBuffer replacement = new VulkanBuffer(context, bytes, VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         try (Arena staging = Arena.ofConfined()) {
-            var pattern = staging.allocate(ValueLayout.JAVA_INT, indexCount);
+            MemorySegment pattern = staging.allocate(ValueLayout.JAVA_INT, indexCount);
             fill(pattern.asByteBuffer().order(ByteOrder.nativeOrder()).asIntBuffer(), newCapacity, general);
             replacement.write(0, pattern.address(), bytes);
         } catch (RuntimeException | Error failure) {
