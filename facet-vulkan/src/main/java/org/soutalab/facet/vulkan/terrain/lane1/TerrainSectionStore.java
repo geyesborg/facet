@@ -865,18 +865,31 @@ public final class TerrainSectionStore {
                                    int[][] axisFaceCounts) {
     }
 
+    // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).
+    private byte[] bucketFaces = new byte[0];
+    private int[] bucketDstOf = new int[0];
+    private long[] bucketTmpAxis = new long[0];
+    private int[] bucketTmpLight = new int[0];
+    private short[] bucketTmpEntity = new short[0];
+    private float[] bucketTmpMid = new float[0];
+    private int[] bucketTmpMidBlock = new int[0];
+
     /**
      * Stable O(N) 6-bucket counting sort of axis quads in {@code [quadStart, quadStart + count)}
      * by facing direction ({@code 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z}), keeping parallel
      * per-quad light and auxiliary columns in exact lockstep.
      */
-    private static void bucketAxisQuadsByFace(MemorySegment axisSegment, MemorySegment lightSegment,
-                                              int quadStart, int count, int layer,
-                                              int[] outFaceCounts, short[] mcEntityIds,
-                                              float[] midTexCoords, int[] midBlock) {
+    private void bucketAxisQuadsByFace(MemorySegment axisSegment, MemorySegment lightSegment,
+                                       int quadStart, int count, int layer,
+                                       int[] outFaceCounts, short[] mcEntityIds,
+                                       float[] midTexCoords, int[] midBlock) {
         int baseIdx = layer * 6;
         int[] counts = new int[6];
-        byte[] faces = new byte[count];
+        if (bucketFaces.length < count) {
+            bucketFaces = new byte[count];
+            bucketDstOf = new int[count];
+        }
+        byte[] faces = bucketFaces;
         int distinct = 0;
         for (int i = 0; i < count; i++) {
             int word0 = axisSegment.get(ValueLayout.JAVA_INT, (long) (quadStart + i) * 16L);
@@ -898,11 +911,14 @@ public final class TerrainSectionStore {
             offsets[f] = sum;
             sum += counts[f];
         }
-        int[] dstOf = new int[count];
+        int[] dstOf = bucketDstOf;
         for (int i = 0; i < count; i++) {
             dstOf[i] = offsets[faces[i]]++;
         }
-        long[] tmpAxis = new long[count * 2];
+        if (bucketTmpAxis.length < count * 2) {
+            bucketTmpAxis = new long[count * 2];
+        }
+        long[] tmpAxis = bucketTmpAxis;
         for (int i = 0; i < count; i++) {
             long srcOff = (long) (quadStart + i) * 16L;
             int d = dstOf[i] * 2;
@@ -915,7 +931,10 @@ public final class TerrainSectionStore {
             axisSegment.set(ValueLayout.JAVA_LONG, dstOff + 8L, tmpAxis[i * 2 + 1]);
         }
         if (lightSegment != null) {
-            int[] tmpLight = new int[count * 2];
+            if (bucketTmpLight.length < count * 2) {
+                bucketTmpLight = new int[count * 2];
+            }
+            int[] tmpLight = bucketTmpLight;
             for (int i = 0; i < count; i++) {
                 long srcOff = (long) (quadStart + i) * 8L;
                 int d = dstOf[i] * 2;
@@ -929,14 +948,20 @@ public final class TerrainSectionStore {
             }
         }
         if (mcEntityIds != null && quadStart + count <= mcEntityIds.length) {
-            short[] tmp = new short[count];
+            if (bucketTmpEntity.length < count) {
+                bucketTmpEntity = new short[count];
+            }
+            short[] tmp = bucketTmpEntity;
             for (int i = 0; i < count; i++) {
                 tmp[dstOf[i]] = mcEntityIds[quadStart + i];
             }
             System.arraycopy(tmp, 0, mcEntityIds, quadStart, count);
         }
         if (midTexCoords != null && (quadStart + count) * 2 <= midTexCoords.length) {
-            float[] tmp = new float[count * 2];
+            if (bucketTmpMid.length < count * 2) {
+                bucketTmpMid = new float[count * 2];
+            }
+            float[] tmp = bucketTmpMid;
             for (int i = 0; i < count; i++) {
                 int s = (quadStart + i) * 2;
                 int d = dstOf[i] * 2;
@@ -946,7 +971,10 @@ public final class TerrainSectionStore {
             System.arraycopy(tmp, 0, midTexCoords, quadStart * 2, count * 2);
         }
         if (midBlock != null && (quadStart + count) * 4 <= midBlock.length) {
-            int[] tmp = new int[count * 4];
+            if (bucketTmpMidBlock.length < count * 4) {
+                bucketTmpMidBlock = new int[count * 4];
+            }
+            int[] tmp = bucketTmpMidBlock;
             for (int i = 0; i < count; i++) {
                 int s = (quadStart + i) * 4;
                 int d = dstOf[i] * 4;
