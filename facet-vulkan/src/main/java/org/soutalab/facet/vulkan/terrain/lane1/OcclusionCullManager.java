@@ -225,9 +225,14 @@ public final class OcclusionCullManager {
             boxLastSeenFrame.remove(objectKey);
             return true;
         }
-        boxLastSeenFrame.put(objectKey, currentFrameId);
+        long prevSeen = boxLastSeenFrame.put(objectKey, currentFrameId);
         byte streak = boxOccludedStreak.get(objectKey);
         boolean occluded = streak >= OCCLUDE_HYSTERESIS;
+        if (prevSeen == currentFrameId && currentFrameId != Long.MIN_VALUE) {
+            // Already queried/enqueued this frame (e.g. render pass 0 -> pass 1); avoid duplicate
+            // GPU tests that would double-increment boxOccludedStreak and break hysteresis.
+            return !occluded;
+        }
         // Temporal staggering: already-occluded objects retest every other frame based on key parity;
         // visible objects retest every frame to catch newly occluded items quickly.
         boolean shouldEnqueue = !occluded || (((currentFrameId ^ objectKey) & 1L) == 0L);

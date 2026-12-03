@@ -2345,11 +2345,14 @@ public final class FacetTerrainDriver {
                     if (camera != null && !camera.isBoundingBoxInFrustum(box)) {
                         continue;
                     }
-                    // Everything Culling Step 3: per-block-entity Hi-Z test (high bit 1 = TE namespace).
+                    // Everything Culling Step 3: per-block-entity Hi-Z test.
+                    // Bit 37 sits in the unused upper bits of 1.12.2 BlockPos.toLong()'s 12-bit Y
+                    // field (valid world Y is 0..255), keeping Entity IDs (bits 0..31) disjoint
+                    // without clobbering X's sign bit (bit 63).
                     if (backend != null && box != null
                             && !TileEntity.INFINITE_EXTENT_AABB.equals(box)
                             && !backend.facet$queryBoxOcclusionVisible(
-                                    (1L << 63) | te.getPos().toLong(),
+                                    (1L << 37) | te.getPos().toLong(),
                                     box.minX, box.minY, box.minZ,
                                     box.maxX, box.maxY, box.maxZ,
                                     0.0, 0.0, 0.0)) {

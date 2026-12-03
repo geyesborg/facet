@@ -166,6 +166,28 @@ class EverythingCullingContractTest {
     }
 
     @Test
+    void sameFrameDuplicateQueriesDoNotDoubleEnqueueOrBreakHysteresis() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        mgr.onFrameBegin(10L, true, false, 0.0, 64.0, 0.0);
+        long key = 999L;
+        // Simulate pass 0 and pass 1 querying the same entity/TE in the same frame.
+        assertTrue(mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertTrue(mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+
+        long[] boxKeys = new long[4];
+        MemorySegment dstBoxes = directSegment(OcclusionCullManager.BOX_RECORD_BYTES * 4);
+        int staged = mgr.stageBoxQueries(dstBoxes, boxKeys, 0.0, 64.0, 0.0);
+        assertEquals(1, staged, "same-frame duplicate query must enqueue at most once");
+
+        // A single occluded verdict must NOT reach OCCLUDE_HYSTERESIS (2).
+        MemorySegment zeroBits = directSegment((int) OcclusionCullManager.BOX_BITS_BYTES);
+        mgr.drainBoxVisibility(zeroBits, boxKeys, staged);
+        mgr.onFrameBegin(11L, true, false, 0.0, 64.0, 0.0);
+        assertTrue(mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0),
+                "one occluded frame must keep object visible under 2-frame hysteresis");
+    }
+
+    @Test
     void hiZBarriersAreNarrowedAndFrontendAndDriverAreWired() throws IOException {
         String shaders = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1Shaders.java");
