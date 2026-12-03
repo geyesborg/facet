@@ -19,7 +19,7 @@ import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.DirectTessellator;
 import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
 import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.hooks.BatchStateGuard;
 import org.soutalab.facet.glcompat.hooks.GpuCommandType;
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
@@ -81,8 +81,8 @@ public final class GLSMDraws {
                 if (DisplayListManager.isCompileAndExecute() && initConfig != null && initConfig.getDirectDrawer() != null) {
                     DisplayListManager.flushMatrix();
                     final var recorder = DisplayListManager.pauseRecording();
-                    if (GLSMPerfDebug.isEnabled()) {
-                        GLSMPerfDebug.count(GLSMPerfDebug.Source.DIRECT_COMPILE_EXECUTE);
+                    if (PerfSampler.isEnabled()) {
+                        PerfSampler.count(PerfSampler.Source.DIRECT_COMPILE_EXECUTE);
                     }
                     initConfig.getDirectDrawer().accept(result);
                     DisplayListManager.resumeRecording(recorder);
@@ -93,8 +93,8 @@ public final class GLSMDraws {
         }
         final DirectTessellator result = ImmediateModeRecorder.end();
         if (result != null && initConfig != null && initConfig.getDirectDrawer() != null) {
-            if (GLSMPerfDebug.isEnabled()) {
-                GLSMPerfDebug.count(GLSMPerfDebug.Source.DIRECT_LIVE_IMMEDIATE);
+            if (PerfSampler.isEnabled()) {
+                PerfSampler.count(PerfSampler.Source.DIRECT_LIVE_IMMEDIATE);
             }
             initConfig.getDirectDrawer().accept(result);
         }

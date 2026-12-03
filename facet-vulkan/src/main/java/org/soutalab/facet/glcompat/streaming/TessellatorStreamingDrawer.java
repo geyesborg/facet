@@ -22,7 +22,7 @@ import org.soutalab.facet.glcompat.GLSMCurrentAttribs;
 import org.soutalab.facet.glcompat.ITessellatorData;
 import org.soutalab.facet.glcompat.QuadConverter;
 import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
 import org.soutalab.facet.glcompat.hooks.GLSMConfig;
@@ -98,7 +98,7 @@ public class TessellatorStreamingDrawer {
         initialized = true;
 
         persistentBuffer = PersistentStreamingBuffer.createOrNull(PersistentStreamingBuffer.DEFAULT_CAPACITY,
-            GLSMPerfDebug.FenceSource.TESSELLATOR);
+            PerfSampler.FenceSource.TESSELLATOR);
         if (persistentBuffer != null) {
             LOGGER.info("Persistent streaming buffer created ({}MB)", PersistentStreamingBuffer.DEFAULT_CAPACITY / (1024 * 1024));
         }
@@ -108,8 +108,8 @@ public class TessellatorStreamingDrawer {
      * Draw the vanilla Tessellator's data using streaming VBO+VAO instead of FFP client arrays.
      */
     public static int draw(ITessellatorData tess) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.STREAM_DRAW) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.STREAM_DRAW) : 0L;
         if (!tess.isDrawing()) {
             throw new IllegalStateException("Not tesselating!");
         }
@@ -121,7 +121,7 @@ public class TessellatorStreamingDrawer {
             final int result = tess.getRawBufferIndex() * 4;
             tess.angelica$reset();
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_DRAW, perfStart);
+                PerfSampler.end(PerfSampler.Stage.STREAM_DRAW, perfStart);
             }
             return result;
         }
@@ -177,7 +177,7 @@ public class TessellatorStreamingDrawer {
             if (swappedCtx != null) swapEntityIds(swappedCtx, restoreIds);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.count(GLSMPerfDebug.Source.STREAM_TESSELLATOR);
+            PerfSampler.count(PerfSampler.Source.STREAM_TESSELLATOR);
         }
 
         // Shrink rawBuffer if oversized
@@ -190,7 +190,7 @@ public class TessellatorStreamingDrawer {
         tess.angelica$reset();
         TessellatorEntityIds.onReset(tess);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_DRAW, perfStart);
+            PerfSampler.end(PerfSampler.Stage.STREAM_DRAW, perfStart);
         }
         return result;
     }
@@ -277,12 +277,12 @@ public class TessellatorStreamingDrawer {
      * Draw DirectTessellator data via streaming VBO+VAO. Used for live immediate mode emulation.
      */
     public static void drawDirect(DirectTessellator dt) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.STREAM_DRAW_DIRECT) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.STREAM_DRAW_DIRECT) : 0L;
         final VertexFormat format = dt.getVertexFormat();
         if (format == null) {
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_DRAW_DIRECT, perfStart);
+                PerfSampler.end(PerfSampler.Stage.STREAM_DRAW_DIRECT, perfStart);
             }
             return;
         }
@@ -290,7 +290,7 @@ public class TessellatorStreamingDrawer {
         final int vertexCount = dt.getVertexCount();
         if (vertexCount == 0) {
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_DRAW_DIRECT, perfStart);
+                PerfSampler.end(PerfSampler.Stage.STREAM_DRAW_DIRECT, perfStart);
             }
             return;
         }
@@ -304,10 +304,10 @@ public class TessellatorStreamingDrawer {
             uploadAndDraw(buffer, flags, format, vertexSize, drawMode, vertexCount, false);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.count(GLSMPerfDebug.Source.DIRECT_EXTERNAL);
+            PerfSampler.count(PerfSampler.Source.DIRECT_EXTERNAL);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_DRAW_DIRECT, perfStart);
+            PerfSampler.end(PerfSampler.Stage.STREAM_DRAW_DIRECT, perfStart);
         }
     }
 
@@ -383,11 +383,11 @@ public class TessellatorStreamingDrawer {
         int vertexCount,
         boolean singleQuadFastPath
     ) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.STREAM_UPLOAD_AND_DRAW) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.STREAM_UPLOAD_AND_DRAW) : 0L;
         if (LineQuads.isLineMode(drawMode) && drawLinesAsQuads(packed, format, drawMode, vertexCount)) {
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_UPLOAD_AND_DRAW, perfStart);
+                PerfSampler.end(PerfSampler.Stage.STREAM_UPLOAD_AND_DRAW, perfStart);
             }
             return;
         }
@@ -401,11 +401,11 @@ public class TessellatorStreamingDrawer {
         int firstVertex = -1;
 
         if (persistentBuffer != null) {
-            final long uploadStart = perfSampled ? GLSMPerfDebug.now() : 0L;
+            final long uploadStart = perfSampled ? PerfSampler.now() : 0L;
             final int alignment = drawMode == GL11.GL_QUADS ? 4 : lineQuads ? LineQuads.VERTICES_PER_SEGMENT : 1;
             firstVertex = persistentBuffer.upload(packed, vertexSize, alignment);
             if (perfSampled) {
-                GLSMPerfDebug.record(GLSMPerfDebug.Stage.STREAM_PERSISTENT_UPLOAD, uploadStart, GLSMPerfDebug.now());
+                PerfSampler.record(PerfSampler.Stage.STREAM_PERSISTENT_UPLOAD, uploadStart, PerfSampler.now());
             }
         }
 
@@ -420,10 +420,10 @@ public class TessellatorStreamingDrawer {
             vao = orphanVAOs[flags];
             bufferId = orphanBuffers[flags].getBufferId();
             GLSMVertexInput.glBindVertexArray(vao);
-            final long uploadStart = perfSampled ? GLSMPerfDebug.now() : 0L;
+            final long uploadStart = perfSampled ? PerfSampler.now() : 0L;
             orphanBuffers[flags].upload(packed);
             if (perfSampled) {
-                GLSMPerfDebug.record(GLSMPerfDebug.Stage.STREAM_ORPHAN_UPLOAD, uploadStart, GLSMPerfDebug.now());
+                PerfSampler.record(PerfSampler.Stage.STREAM_ORPHAN_UPLOAD, uploadStart, PerfSampler.now());
             }
             firstVertex = 0;
         }
@@ -446,20 +446,20 @@ public class TessellatorStreamingDrawer {
                 DrawDiagnostics.logDrawOnActiveProgram("stream", drawMode, flags, vertexCount, activeProgram);
             }
         }
-        final long preDrawStart = perfSampled ? GLSMPerfDebug.now() : 0L;
+        final long preDrawStart = perfSampled ? PerfSampler.now() : 0L;
         ShaderManager.getInstance().preDraw(flags);
         if (perfSampled) {
-            GLSMPerfDebug.record(GLSMPerfDebug.Stage.STREAM_SHADER_PREDRAW, preDrawStart, GLSMPerfDebug.now());
+            PerfSampler.record(PerfSampler.Stage.STREAM_SHADER_PREDRAW, preDrawStart, PerfSampler.now());
         }
-        final long drawStart = perfSampled ? GLSMPerfDebug.now() : 0L;
+        final long drawStart = perfSampled ? PerfSampler.now() : 0L;
         drawWithQuadConversion(drawMode, firstVertex, vertexCount, singleQuadFastPath);
         if (perfSampled) {
-            GLSMPerfDebug.record(GLSMPerfDebug.Stage.STREAM_DRAW_CALL, drawStart, GLSMPerfDebug.now());
+            PerfSampler.record(PerfSampler.Stage.STREAM_DRAW_CALL, drawStart, PerfSampler.now());
         }
         GLSMVertexInput.glBindVertexArray(0);
         ShaderManager.getInstance().clearClientVertexFlags();
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.STREAM_UPLOAD_AND_DRAW, perfStart);
+            PerfSampler.end(PerfSampler.Stage.STREAM_UPLOAD_AND_DRAW, perfStart);
         }
     }
 

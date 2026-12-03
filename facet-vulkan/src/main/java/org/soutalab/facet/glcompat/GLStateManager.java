@@ -19,7 +19,7 @@ import org.soutalab.facet.glcompat.hooks.BatchStateGuard;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.backend.GLDebugMessageListener;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.debug.GpuCheckpointTracker;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.glcompat.ffp.InstancedAttribs;
@@ -1655,8 +1655,8 @@ public class GLStateManager {
     }
 
     static void prepareClientArrays(int first, int count) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.GL_PREPARE_CLIENT_ARRAYS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.GL_PREPARE_CLIENT_ARRAYS) : 0L;
         final VAOManager vaos = ctx().vaos;
         // E4-b2 ruling: the upload is gated on client arrays actually being enabled, not on
         // the FFP shader-emulation flag - facet's normal execution (FFP included) draws
@@ -1666,7 +1666,7 @@ public class GLStateManager {
             vaos.uploadClientArraysToVBO(first, count);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.GL_PREPARE_CLIENT_ARRAYS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.GL_PREPARE_CLIENT_ARRAYS, perfStart);
         }
     }
 

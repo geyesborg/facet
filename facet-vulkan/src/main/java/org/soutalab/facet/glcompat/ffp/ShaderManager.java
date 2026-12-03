@@ -18,7 +18,7 @@ import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.QuadConverter;
 import org.soutalab.facet.glcompat.RenderSystem;
 import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.hooks.DeferredBlendHandler;
 import org.soutalab.facet.glcompat.hooks.GLSMHooks;
 import org.soutalab.facet.glcompat.hooks.GLSMInitConfig;
@@ -136,8 +136,8 @@ public final class ShaderManager {
 
     public void preDraw(boolean hasColor, boolean hasNormal, boolean hasTexCoord, boolean hasLightmap) {
         if (RenderSystem.isClipDistanceEmulated()) GLSMHooks.resolvePendingProgram();
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.FFP_PREDRAW) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.FFP_PREDRAW) : 0L;
         GLStateManager.flushDeferredVertexAttribs();
         GLStateManager.flushEntityIds(GLStateManager.ctx());
         final DeferredBlendHandler bh = GLSMHooks.blendHandler;
@@ -149,13 +149,13 @@ public final class ShaderManager {
                 if (currentProgramId != 0) {
                     CompatUniformManager.onUseProgram(currentProgramId);
                     notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);
-                    if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_PREDRAW, perfStart);
+                    if (perfDebugEnabled) PerfSampler.end(PerfSampler.Stage.FFP_PREDRAW, perfStart);
                     return;
                 }
                 active = true;
             } else {
                 notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);
-                if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_PREDRAW, perfStart);
+                if (perfDebugEnabled) PerfSampler.end(PerfSampler.Stage.FFP_PREDRAW, perfStart);
                 return;
             }
         }
@@ -170,7 +170,7 @@ public final class ShaderManager {
                 && (currentProgram == null || boundProgramId != currentProgram.getProgramId())) {
             CompatUniformManager.onUseProgram(boundProgramId);
             notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);
-            if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_PREDRAW, perfStart);
+            if (perfDebugEnabled) PerfSampler.end(PerfSampler.Stage.FFP_PREDRAW, perfStart);
             return;
         }
 
@@ -191,7 +191,7 @@ public final class ShaderManager {
         }
         uploadUniforms();
         notifyDrawObserver(hasColor, hasNormal, hasTexCoord, hasLightmap);
-        if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_PREDRAW, perfStart);
+        if (perfDebugEnabled) PerfSampler.end(PerfSampler.Stage.FFP_PREDRAW, perfStart);
     }
 
     private static void notifyDrawObserver(boolean hasColor, boolean hasNormal, boolean hasTexCoord, boolean hasLightmap) {
@@ -267,14 +267,14 @@ public final class ShaderManager {
 
     private void uploadUniforms() {
         if (currentProgram == null) return;
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.FFP_UNIFORMS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.FFP_UNIFORMS) : 0L;
         uniforms.upload(currentProgram);
         if (currentProgram.getFragmentKey().depthPeel()) currentProgram.syncPeelMode(DepthPeel.shaderMode());
         if (currentProgram.hasCoverMode()) {
             currentProgram.syncCoverMode(CoverageDiscard.drawMode());
         }
-        if (perfDebugEnabled) GLSMPerfDebug.end(GLSMPerfDebug.Stage.FFP_UNIFORMS, perfStart);
+        if (perfDebugEnabled) PerfSampler.end(PerfSampler.Stage.FFP_UNIFORMS, perfStart);
     }
 
     /** Applies coverage discard to an immediate depth echo. The native draw must preserve the bound program. */

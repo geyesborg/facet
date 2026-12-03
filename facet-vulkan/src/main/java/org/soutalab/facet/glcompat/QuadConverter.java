@@ -10,7 +10,7 @@ package org.soutalab.facet.glcompat;
 
 
 import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.ffp.VAOManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
@@ -125,8 +125,8 @@ public final class QuadConverter {
      * @param vertexCount number of vertices (must be multiple of 4)
      */
     public static synchronized void drawQuadsAsTriangles(int first, int vertexCount) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ARRAYS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
         assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
         assert vertexCount % 4 == 0 : "QuadConverter: vertexCount (" + vertexCount + ") must be a multiple of 4";
         final int quadCount = vertexCount / 4;
@@ -143,7 +143,7 @@ public final class QuadConverter {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ARRAYS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ARRAYS, perfStart);
         }
     }
 
@@ -151,8 +151,8 @@ public final class QuadConverter {
      * Convert an instanced GL_QUADS glDrawArrays call to indexed GL_TRIANGLES.
      */
     public static synchronized void drawQuadsAsTrianglesInstanced(int first, int vertexCount, int primcount) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ARRAYS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
         assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
         assert vertexCount % 4 == 0 : "QuadConverter: vertexCount (" + vertexCount + ") must be a multiple of 4";
         final int quadCount = vertexCount / 4;
@@ -165,7 +165,7 @@ public final class QuadConverter {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ARRAYS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ARRAYS, perfStart);
         }
     }
 
@@ -180,8 +180,8 @@ public final class QuadConverter {
      * @param bytesPerIndex  bytes per index element
      */
     private static void uploadAndDraw(ByteBuffer dst, int triIndexCount, int indexType, int bytesPerIndex) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_SCRATCH_UPLOAD_DRAW) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_SCRATCH_UPLOAD_DRAW) : 0L;
         final int needed = triIndexCount * bytesPerIndex;
         final int prevEbo = GLStateManager.getBoundEBO();
 
@@ -205,7 +205,7 @@ public final class QuadConverter {
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         memFree(dst);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_SCRATCH_UPLOAD_DRAW, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_SCRATCH_UPLOAD_DRAW, perfStart);
         }
     }
 
@@ -218,11 +218,11 @@ public final class QuadConverter {
      * @param offset     byte offset into the currently bound EBO
      */
     public static synchronized void drawQuadElementsAsTriangles(int indexCount, int type, long offset) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ELEMENTS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ELEMENTS) : 0L;
         if (indexCount == 0) {
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ELEMENTS, perfStart);
+                PerfSampler.end(PerfSampler.Stage.QUAD_ELEMENTS, perfStart);
             }
             return;
         }
@@ -274,7 +274,7 @@ public final class QuadConverter {
         memFree(src);
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ELEMENTS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ELEMENTS, perfStart);
         }
     }
 
