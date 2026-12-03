@@ -255,7 +255,7 @@ class TerrainSectionStoreTest {
             MemorySegment descriptors = arena.allocate(SectionDesc.BYTE_SIZE * 2L, 8);
             MemorySegment ranges = arena.allocate(96, 4);
             assertEquals(2, store.writeDescriptors(descriptors, 0));
-            store.writeLayerRanges(ranges);
+            assertEquals(new TerrainSectionStore.LayerRangeCapacity(2, 2), store.writeLayerRanges(ranges));
 
             SectionDesc first = SectionDesc.readFrom(descriptors, 0);
             assertEquals(0, first.sectionX());
