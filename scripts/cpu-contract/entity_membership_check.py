@@ -161,7 +161,7 @@ public class EntityCacheProbe {
             out = path / name
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(text)
-        subprocess.run([shutil.which("javac"), "--release", "21", "-d", str(path / "classes"),
+        subprocess.run([shutil.which("javac"), "--release", "25", "-d", str(path / "classes"),
                         *map(str, path.rglob("*.java"))], check=True)
         subprocess.run([shutil.which("java"), "-cp", str(path / "classes"), "EntityCacheProbe"], check=True)
     return 0

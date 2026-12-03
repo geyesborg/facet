@@ -11,7 +11,7 @@ script, no workflow and no test (roam-hunt-4, QUEUE 640).
 
 The check touches no production class - it pins LWJGL's addressing semantics and the layout arithmetic - so
 unlike the texture and font contracts (which moved into the Gradle tests, where the built classes exist) it
-stays a standalone probe-job check. What it needs beyond a JDK 21 is the LWJGL core jar and its natives jar,
+stays a standalone probe-job check. What it needs beyond a JDK 25 is the LWJGL core jar and its natives jar,
 at the version the project itself builds against (facet_mod_lwjgl_version in gradle.properties). The
 resolution order is: the local Gradle cache first (the exact artifacts the project's own resolution fetched),
 then Maven Central into ~/.cache/facet-cpu-contract, with the SHA-256 of the 3.4.3 artifacts pinned below

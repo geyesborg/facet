@@ -168,7 +168,7 @@ public class FacetGllessCapsFieldsTransformer implements IClassTransformer {
             "OpenGL14", "OpenGL15", "OpenGL20", "OpenGL21",
             "OpenGL30", "OpenGL31", "OpenGL32", "OpenGL33",
             "OpenGL40", "OpenGL41", "OpenGL42", "OpenGL43",
-            "OpenGL44", "OpenGL45", "OpenGL46", 
+            "OpenGL44", "OpenGL45", "OpenGL46",
     };
 
     /** The canonical capability field names, for the coverage contract test. */
