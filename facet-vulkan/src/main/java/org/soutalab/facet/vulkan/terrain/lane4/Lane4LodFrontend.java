@@ -570,7 +570,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
             VkMemoryRequirements req = VkMemoryRequirements.calloc(stack);
             VK10.vkGetImageMemoryRequirements(context.device(), lodDepthImage, req);
-            int memType = context.findMemoryType(req.memoryTypeBits(), VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+            int memType = context.memoryTypeIndex(req.memoryTypeBits(), VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                    "lane4 lodDepth");
             if (lodDepthSlab == null) {
                 lodDepthSlab = new TransientAttachmentSlab(context.device(), memType);
             }
