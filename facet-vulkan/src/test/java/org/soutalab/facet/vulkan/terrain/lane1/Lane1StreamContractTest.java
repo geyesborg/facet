@@ -184,13 +184,13 @@ class Lane1StreamContractTest {
         Class<?> shellClass = Class.forName(
                 "org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend$ShellStream");
         Constructor<?> shellConstructor = shellClass.getDeclaredConstructor(
-                Lane1TerrainFrontend.class, VkCommandBuffer.class, long.class, int.class,
+                Lane1TerrainFrontend.class, VkCommandBuffer.class, int.class, int.class, int.class,
                 int.class);
         shellConstructor.setAccessible(true);
         VkCommandBuffer dummyBuffer =
                 (VkCommandBuffer) TestInstances.allocate(VkCommandBuffer.class);
         VulkanCommandStream shell = (VulkanCommandStream) shellConstructor.newInstance(
-                frontend, dummyBuffer, 0L, 1, 0);
+                frontend, dummyBuffer, 0, 0, 1, 0);
 
         assertEquals(1, shell.frameSlot(), "the shell stream presents its construction slot");
         assertEquals(33L, shell.frameId(),

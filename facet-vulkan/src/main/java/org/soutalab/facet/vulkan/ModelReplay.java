@@ -723,7 +723,8 @@ final class ModelReplay {
         if (!instances.hasRoom()) {
             return false;
         }
-        long pass = b.uiRenderPass();
+        long targetKey = Lane2ImmediateRecorder.facet$immediateTargetKey(b.context.facet$frameColorFormat(),
+                1, VulkanDepthFormat.chosen());
         int[] viewport = b.currentGroupViewportValues;
         ImmediateGroup open = b.openModelRunGroup;
         boolean extend = open != null && !b.immediateGroups.isEmpty()
@@ -731,14 +732,14 @@ final class ModelReplay {
                 && b.currentImmediateMesh == null
                 && open.stateKey == key && open.target == target
                 && java.util.Arrays.equals(open.projection, projection) && !b.fog.movedFrom(open.fog)
-                && open.modelRun.pipeline.renderPass == pass
+                && open.modelRun.pipeline.targetKey == targetKey
                 && java.util.Arrays.equals(open.viewportValues, viewport)
                 && open.stamp != null && open.stamp.frameId == b.frame.frameId
                 && instances.sameBuffers(open.modelRun);
         if (!extend) {
             VulkanModelInstances.Pipeline pipeline;
             try {
-                pipeline = instances.pipelineFor(pass, key, b.facet$blendState(state), state[3] != 0, state[4] != 0,
+                pipeline = instances.pipelineFor(targetKey, key, b.facet$blendState(state), state[3] != 0, state[4] != 0,
                         state[5], b.facet$vkCompareOp(state[7]));
             } catch (RuntimeException | LinkageError error) {
                 System.out.println("[Facet] FACET_MODEL_INSTANCES pipeline failed: " + error);
@@ -878,7 +879,9 @@ final class ModelReplay {
                 || open.stateKey != cached.stateKey
                 || open.target != target
                 || open.modelRun == null
-                || open.modelRun.pipeline.renderPass != cached.renderPass
+                || open.modelRun.pipeline.targetKey != cached.targetKey
+                || cached.targetKey != Lane2ImmediateRecorder.facet$immediateTargetKey(
+                        b.context.facet$frameColorFormat(), 1, VulkanDepthFormat.chosen())
                 || open.stamp == null || open.stamp.frameId != b.frame.frameId
                 || !java.util.Arrays.equals(open.projection, projection)
                 || b.fog.movedFrom(open.fog)
@@ -943,7 +946,7 @@ final class ModelReplay {
         probe.frameId = b.frame.frameId;
         probe.target = b.targetRegistry.currentIdentity();
         probe.pass = b;
-        probe.renderPass = open.modelRun.pipeline.renderPass;
+        probe.targetKey = open.modelRun.pipeline.targetKey;
         probe.quads = mesh.indexCount() / 6;
         probe.textureIndex = textureIndex;
         probe.lightmapIndex = lightmapIndex;

@@ -76,8 +76,8 @@ class Lane1SinkTraceWiringTest {
         }
         assertTrue(adapter.contains("Lane1SinkTrace.noteRecord(layerOrdinal,"),
                 "record seat note missing");
-        assertTrue(adapter.contains("this.funnel.frameTarget.colorImage(), framebuffer"),
-                "record note must pair the target image with the opened framebuffer");
+        assertTrue(adapter.contains("this.funnel.frameTarget.colorImage(), colorView"),
+                "record note must pair the target image with the opened color view");
         assertTrue(adapter.contains("Lane1SinkTrace.summary()"),
                 "diagnostics summary must ride the trace summary");
     }

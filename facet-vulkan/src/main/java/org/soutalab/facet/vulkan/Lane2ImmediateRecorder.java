@@ -20,8 +20,10 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
-import org.lwjgl.vulkan.VkClearValue;
+import org.lwjgl.vulkan.VK13;
+import org.lwjgl.vulkan.VkRenderingAttachmentInfo;
+import org.lwjgl.vulkan.VkRenderingInfo;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 
@@ -64,14 +66,10 @@ public final class Lane2ImmediateRecorder {
     PresentSwapchain presentSwapchain;
     VulkanBackendAdapter owner;
 
-    /**
-     * The render pass of the window currently recording, 0 between passes. The masked clear
-     * form (a partial-{@code glColorMask} clear) builds its pipeline against the pass its draw
-     * must be compatible with, and the queued-clear replay runs deep inside the group loop,
-     * far from the {@code vkCmdBeginRenderPass} that chose the pass - so the begin site
-     * publishes it here and both pass-end sites clear it.
-     */
-    long openPassRenderPass;
+    // The attachment signature of the open immediate window, also used by its masked clears.
+    int openPassColorFormat;
+    int openPassColorCount;
+    int openPassDepthFormat;
 
     /** The masked clear form's pipelines, created on first use; see {@link MaskedClearDraw}. */
     private MaskedClearDraw maskedClearDraw;
@@ -100,33 +98,6 @@ public final class Lane2ImmediateRecorder {
 
     FrameImageTarget frameTarget;
 
-    /** Standalone frame-compatible render pass for UI-only frames - only used when no terrain pass has run. */
-    long uiRenderPass;
-
-    /** The VkFormat {@link #uiRenderPass} was built for; 0 while none exists. */
-    int uiRenderPassFormat;
-
-    long uiRenderPass() {
-        // The pass must declare the frame's format: before the first frame target exists the context's
-        // decision can still be provisional (an RGBA answer a later BGRA surface would have moved), so a
-        // cached pass built for another format is retired and rebuilt rather than handed out - a pass
-        // whose attachment format disagrees with the framebuffer's image is a validation error, not a
-        // picture difference.
-        int frameFormat = this.context.facet$frameColorFormat();
-        if (this.uiRenderPass != 0L && this.uiRenderPassFormat != frameFormat) {
-            this.owner.retiredUiRenderPasses.add(this.uiRenderPass);
-            this.uiRenderPass = 0L;
-            this.reports.record("standalone UI render pass retired: the frame format moved to " + frameFormat);
-        }
-        if (this.uiRenderPass == 0L) {
-            this.uiRenderPass = VulkanTerrainPipeline.createFrameRenderPass(this.context);
-            this.uiRenderPassFormat = frameFormat;
-            this.reports.record("standalone UI render pass created for the no-terrain-pass frame");
-        }
-        return this.uiRenderPass;
-    }
-
-
     /**
      * {@return the frame's own format class} (Stage 1 BGRA ignition, QUEUE 404 rule R1 revised): the class
      * the live frame target was allocated in, which is what the pin sites mean by "the frame's class". With
@@ -140,189 +111,6 @@ public final class Lane2ImmediateRecorder {
         }
         return this.context.facet$frameFormatClass();
     }
-
-
-    /**
-     * The render pass a mod's own framebuffer draws through: the frame pass' attachments and subpass with the depth
-     * attachment cleared and discarded. Created on first use, like the standalone UI pass.
-     * <p>
-     * Only the window path's chain-pair branch uses it. The terrain pass' bound-target path keeps the frame pass,
-     * because terrain pipelines read and write the depth buffer. See
-     * {@link VulkanTerrainPipeline#createChainPairRenderPass} for why the frame pass' pipelines are compatible with
-     * this one and what it saves.
-     */
-    long chainPairRenderPass() {
-        if (this.chainPairRenderPass == 0L) {
-            this.chainPairRenderPass = VulkanTerrainPipeline.createChainPairRenderPass(this.context);
-            this.reports.record("chain-pair render pass created (depth cleared and discarded)");
-            TargetFormatClass frameClass = facet$frameFormatClass();
-            System.out.println("[Facet] FACET_CHAIN_PASS class=" + frameClass
-                    + " vk=" + frameClass.vkFormat() + " count=1 discard=true");
-        }
-        return this.chainPairRenderPass;
-    }
-
-
-    /**
-     * The chain-pair render pass for a framebuffer with {@code colorAttachments} colour targets, cached per
-     * count. Always the discard-depth form ({@link #CHAIN_PAIR_DISCARD_DEPTH} is pinned on): a multi-target
-     * framebuffer's depth is the chain's own either way - no pass reads it back. A count of 1 is the ordinary
-     * chain pass above.
-     */
-    long chainPairRenderPass(int colorAttachments) {
-        if (colorAttachments <= 1) {
-            return chainPairRenderPass();
-        }
-        long cached = this.chainPairRenderPassesByCount[colorAttachments];
-        if (cached == 0L) {
-            cached = VulkanTerrainPipeline.createChainPairRenderPass(this.context, colorAttachments);
-            this.chainPairRenderPassesByCount[colorAttachments] = cached;
-            this.reports.record("chain-pair MRT render pass created (colors=" + colorAttachments + ")");
-            TargetFormatClass frameClass = facet$frameFormatClass();
-            System.out.println("[Facet] FACET_CHAIN_PASS class=" + frameClass
-                    + " vk=" + frameClass.vkFormat() + " count=" + colorAttachments + " discard=true");
-        }
-        return cached;
-    }
-
-
-    /**
-     * {@return the variant key of a chain-pair render pass}: the (colour attachment count, Vk colour format)
-     * pair, packed so the two dimensions cannot collide. Pure and static so the key is pinned without a
-     * device (QUEUE 404, S4).
-     */
-    static long facet$chainPassKey(int colorCount, int vkFormat) {
-        return ((long) colorCount << 32) | (vkFormat & 0xFFFF_FFFFL);
-    }
-
-
-    /**
-     * The one-colour chain-pair pass for a pair allocated in {@code formatClass} (QUEUE 404, S4). The
-     * frame's own class is the ordinary pass above - same handle, same creation order - so the shipped path
-     * gains no pass and loses none (rule R6); any other class gets its own discard-depth pass in that
-     * format, cached in the variant map. "The frame's own class" is what "default" means here since Stage
-     * 1's BGRA ignition: on a BGRA frame the ordinary pass is the BGRA one, and an RGBA8 pair - the common
-     * unresolved case - takes the variant map like any other non-frame class.
-     */
-    long chainPairRenderPass(TargetFormatClass formatClass) {
-        if (formatClass == null || formatClass == facet$frameFormatClass()) {
-            return chainPairRenderPass();
-        }
-        return chainPairVariantPass(1, formatClass);
-    }
-
-
-    /**
-     * The chain-pair render pass for {@code colorAttachments} colour targets in {@code formatClass}
-     * (QUEUE 404, S4): the variant keyed by (count, class). The frame's class delegates to the per-count
-     * cache above, unchanged (rule R6).
-     */
-    long chainPairRenderPass(int colorAttachments, TargetFormatClass formatClass) {
-        if (formatClass == null || formatClass == facet$frameFormatClass()) {
-            return chainPairRenderPass(colorAttachments);
-        }
-        return chainPairVariantPass(Math.max(1, colorAttachments), formatClass);
-    }
-
-
-    /** Creates (once) and returns the discard-depth variant chain pass for a non-default (count, class). */
-    long chainPairVariantPass(int colorAttachments, TargetFormatClass formatClass) {
-        long key = facet$chainPassKey(colorAttachments, formatClass.vkFormat());
-        long cached = this.chainPairVariantPasses.get(key);
-        if (cached == 0L) {
-            cached = VulkanTerrainPipeline.createChainPairRenderPass(this.context, colorAttachments,
-                    formatClass.vkFormat());
-            this.chainPairVariantPasses.put(key, cached);
-            this.chainPairVariantColorCounts.put(cached, colorAttachments);
-            this.reports.record("chain-pair variant render pass created (class=" + formatClass
-                    + " colors=" + colorAttachments + ")");
-            System.out.println("[Facet] FACET_CHAIN_PASS class=" + formatClass
-                    + " vk=" + formatClass.vkFormat() + " count=" + colorAttachments
-                    + " discard=true");
-        }
-        return cached;
-    }
-
-
-    /** Creates (once) and returns a load/store-depth multi-target render pass for shader-pack terrain passes. */
-    long frameVariantRenderPass(int colorAttachments, TargetFormatClass formatClass) {
-        int colors = Math.max(1, colorAttachments);
-        TargetFormatClass effectiveClass = formatClass == null ? facet$frameFormatClass() : formatClass;
-        long key = facet$chainPassKey(colors, effectiveClass.vkFormat());
-        long cached = this.frameVariantPasses.get(key);
-        if (cached == 0L) {
-            cached = VulkanTerrainPipeline.createFrameRenderPass(this.context, colors, effectiveClass.vkFormat());
-            this.frameVariantPasses.put(key, cached);
-        }
-        return cached;
-    }
-
-
-    /**
-     * The frame-shaped pass (load/store, one colour) in {@code formatClass} - the pass immediate and
-     * mod-program pipelines are built against when the current target is a non-default-class pair
-     * (QUEUE 404, S4). A pipeline built against the 8-bit frame pass cannot be bound in a 16F chain pass:
-     * render-pass compatibility compares attachment formats. This pass is compatible with the class'
-     * one-colour chain pass (load/store operations are not compared), which is the same relation the frame
-     * pass has to the ordinary chain pass. Only called for non-default classes; the handles are kept per
-     * class in {@link #formatClassPipelinePasses}, apart from the discard-form variant map.
-     */
-    long formatClassPipelinePass(TargetFormatClass formatClass) {
-        int slot = formatClass.ordinal();
-        long cached = this.owner.formatClassPipelinePasses[slot];
-        if (cached == 0L) {
-            cached = VulkanTerrainPipeline.createFrameRenderPass(this.context, formatClass.vkFormat());
-            this.owner.formatClassPipelinePasses[slot] = cached;
-            this.reports.record("format-class pipeline render pass created (class=" + formatClass + ")");
-            System.out.println("[Facet] FACET_CHAIN_PASS class=" + formatClass
-                    + " vk=" + formatClass.vkFormat() + " count=1 discard=false");
-        }
-        return cached;
-    }
-
-
-    /** {@return whether a render pass is one of the chain-pair passes} (any colour count, any format class). */
-    boolean isChainPairRenderPass(long renderPass) {
-        if (renderPass == 0L) {
-            return false;
-        }
-        if (renderPass == this.chainPairRenderPass) {
-            return true;
-        }
-        for (int count = 2; count < this.chainPairRenderPassesByCount.length; count++) {
-            if (this.chainPairRenderPassesByCount[count] == renderPass) {
-                return true;
-            }
-        }
-        return this.chainPairVariantColorCounts.containsKey(renderPass);
-    }
-
-
-    /**
-     * {@return how many colour attachments a chain-pair render pass has}, or 0 when it is not one. The
-     * contract is "how many colours", whatever the pass' format class: the window's clear-value count reads
-     * it, and a variant pass must answer its count exactly like a default-class one.
-     */
-    int chainPairRenderPassColorCount(long renderPass) {
-        if (renderPass != 0L && renderPass == this.chainPairRenderPass) {
-            return 1;
-        }
-        for (int count = 2; count < this.chainPairRenderPassesByCount.length; count++) {
-            if (this.chainPairRenderPassesByCount[count] == renderPass) {
-                return count;
-            }
-        }
-        return this.chainPairVariantColorCounts.getOrDefault(renderPass, 0);
-    }
-
-
-    /**
-     * A chain pair's depth is always discarded: a mod's own framebuffer draws through the chain-pair pass, never
-     * through the frame pass again loading and storing the pair's depth. Pinned on: the switch was the A/B for
-     * the picture, because the only thing that could say whether discarding the depth kept the picture was the
-     * same-pose comparison, and that comparison adopted the discard side.
-     */
-    static final boolean CHAIN_PAIR_DISCARD_DEPTH = true;
 
 
     /**
@@ -356,24 +144,6 @@ public final class Lane2ImmediateRecorder {
         return null;
     }
 
-
-    /** The chain-pair render pass handle, or 0 before the first mod-framebuffer window asked for it. */
-    long chainPairRenderPass;
-
-    /** The multi-target chain-pair render passes, indexed by colour attachment count (2..8 used). */
-    final long[] chainPairRenderPassesByCount = new long[9];
-
-    /**
-     * The non-default-class chain-pair passes (QUEUE 404, S4), keyed by
-     * {@link #facet$chainPassKey(int, int)}: only (count, class) combinations a pair actually resolved to
-     * are created, so the default class - which keeps the two fields above - creates none of these.
-     */
-    final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap chainPairVariantPasses =
-            new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
-
-    /** Load/store-depth multi-target render passes for shader-pack terrain passes (gbuffers_terrain / shadow). */
-    final it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap frameVariantPasses =
-            new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
 
     /** Host-side state bracket for pack terrain executions; see {@link PackStageStateGuard}. */
     final PackStageStateGuard packStageStateGuard = new PackStageStateGuard();
@@ -510,11 +280,6 @@ public final class Lane2ImmediateRecorder {
      */
     long packTerrainRefused;
 
-    /** The reverse of {@link #chainPairVariantPasses}: a variant pass handle to its colour count. */
-    final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap chainPairVariantColorCounts =
-            new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
-
-
     /**
      * {@return the pipeline cache key for a batch offered under {@code classOrdinal}}: the state key with the
      * format class folded in (QUEUE 404, S4). Pure and static so the fold is pinned without a device.
@@ -592,8 +357,8 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * A published name that stands for this image must NOT be moved to the sampling layout before the pass begins. The
      * pass declares {@code GENERAL} for attachment 0, so the transition to {@code SHADER_READ_ONLY_OPTIMAL} recorded
-     * immediately before {@code vkCmdBeginRenderPass} left the image in a layout the pass does not declare - which is
-     * exactly {@code VUID-vkCmdBeginRenderPass-initialLayout-00900}, measured as 20 messages per run and about one per
+     * immediately before {@code vkCmdBeginRendering} left the image in a layout the pass does not declare - which is
+     * exactly {@code an attachment layout mismatch}, measured as 20 messages per run and about one per
      * frame after the first seconds, on a scene with no post chain. The published names and the attachment are the same
      * image ({@code facet$syncPublishedChainOutput} keeps only the names that stand for the attached pair image), so
      * the sampling-side transition at that site was moving the image the pass was about to attach.
@@ -612,7 +377,7 @@ public final class Lane2ImmediateRecorder {
      * Depth image the pass being begun attaches (shared depth for a routed shadow/depth target), or 0 when the pass
      * uses a private depth image. Checked alongside {@link #passAttachedColorImage} so the sampling-side transition
      * never moves the pass's own depth attachment into {@code SHADER_READ_ONLY_OPTIMAL} right before
-     * {@code vkCmdBeginRenderPass} (shadow §3.4 / item 537 wall (c)).
+     * {@code vkCmdBeginRendering} (shadow §3.4 / item 537 wall (c)).
      */
     long passAttachedDepthImage;
 
@@ -7183,7 +6948,6 @@ public final class Lane2ImmediateRecorder {
         this.owner.facet$forgetPublishedTarget(identity);
         this.publishedTextures.bindColorTexture(identity, 0, 0, 0);
         this.publishedTextures.bindDepthTexture(identity, 0);
-        if (this.framebufferCache != null) this.framebufferCache.retireChainPair(identity);
         target.retireChainPair(identity);
         this.targetRegistry.forgetChainPair(identity);
         this.framebufferIdentityIsMain.remove(identity);
@@ -9237,7 +9001,7 @@ public final class Lane2ImmediateRecorder {
                 // themselves. The draw path already substitutes the standalone pass for exactly this case
                 // (prepareImmediate and the flush path both use the terrain pass only when there is one), so this is
                 // the draw path's own rule rather than a relaxation of the gate.
-                long renderPass = uiRenderPass();
+                int colorFormat = this.context.facet$frameColorFormat();
                 // Stage 5 S5-3: the probe's vehicle is the record-reading twin now - the gate's position,
                 // its conditions and its failure surface are unchanged (the stage-5 pack's section 3-4);
                 // only the descriptor machinery's host moved, and the twin is built against the record
@@ -9245,7 +9009,8 @@ public final class Lane2ImmediateRecorder {
                 if (!facet$ensureDrawRecords()) {
                     throw new IllegalStateException("the draw-record store could not be created");
                 }
-                this.descriptorProbe = VulkanImmediateParticleRecordsPipeline.create(this.context, renderPass,
+                this.descriptorProbe = VulkanImmediateParticleRecordsPipeline.create(this.context, colorFormat,
+                        VulkanDepthFormat.chosen(),
                         VulkanColorBlendState.of(false, 0, 0,
                                 org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE,
                                 org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
@@ -13653,52 +13418,36 @@ public final class Lane2ImmediateRecorder {
     }
 
 
-    /**
-     * {@return the key a prepare branch's cache is read under}. Every branch but the particle
-     * family's reads under the prepared key itself; the particle family's key carries the blend
-     * pair the family historically asserted, folded in by multiplication so a particle state and
-     * a colour state never share an entry.
-     * <p>
-     * The render pass the pipeline is built against is folded into every family's key (R-06,
-     * format axis). A pipeline names its creation pass, and the frame colour format's decision
-     * moves once per session - the provisional classic answer first, the latched answer after -
-     * so an entry built in the provisional window must never answer a draw under the pass the
-     * latched decision built. Keyed on the state alone it did exactly that, and the draw bound a
-     * pipeline whose pass declares R8G8B8A8 inside a pass declaring B8G8R8A8
-     * (VUID-vkCmdDrawIndexed-renderPass-02684, a single event on each of the bundle final leg's
-     * runs). The mod programs' caches key on the render pass for exactly this reason
-     * ({@code ModPrograms.ModProgramKey}, {@code PassExecutor.PipelineKey}); here the handle is
-     * mixed into the fold by {@link #facet$immediatePassMix} and folded under the topology bits
-     * in the shape of {@link #facet$pipelineKey} - the bits saved, the fold run with them clear,
-     * the bits restored - so the fold can neither set a topology flag on a batch that lacks it
-     * nor clear one a batch carries, the measured failure the line bit exists to prevent. The price is
-     * duplication: the same state builds once per pass it is drawn under. The live pass
-     * population is the frame pass, the standalone UI pass, the chain-pair variants and the
-     * format-class passes - a handful, bounded by the passes themselves.
-     */
-    static long facet$immediateBranchKey(int format, long key, long pass) {
+    /** Packs the color format, color count (1–8) and core depth format used by the target. */
+    static long facet$immediateTargetKey(int colorFormat, int colorCount, int depthFormat) {
+        return ((long) depthFormat << 48) | ((long) colorCount << 32) | Integer.toUnsignedLong(colorFormat);
+    }
+
+    static int facet$targetColorFormat(long targetKey) {
+        return (int) targetKey;
+    }
+
+    static int facet$targetColorCount(long targetKey) {
+        return (int) ((targetKey >>> 32) & 0xFFFFL);
+    }
+
+    static int facet$targetDepthFormat(long targetKey) {
+        return (int) (targetKey >>> 48);
+    }
+
+    /** Folds the target signature into the prepared state while preserving topology bits. */
+    static long facet$immediateBranchKey(int format, long key, long targetKey) {
         long branch = format == VulkanImmediateFormats.PARTICLE
                 ? key * 31L + (((long) VK_BLEND_FACTOR_SRC_ALPHA) << 20) + VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                 : key;
         long flag = branch & TOPOLOGY_KEY_BITS;
-        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediatePassMix(pass)) & ~TOPOLOGY_KEY_BITS;
+        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~TOPOLOGY_KEY_BITS;
         return mixed | flag;
     }
 
 
-    /**
-     * {@return the render pass handle mixed for the branch key's fold}: a murmur3 finalizer
-     * over the handle, so every bit of the handle reaches the fold. The xor fold the mod
-     * programs' key hashes with is not strong enough here - that hash only buckets a key whose
-     * equals also compares the handle itself, while this fold IS the comparison, and the
-     * handles the validation layer names are not raw pointers on the measured machines: the
-     * bundle leg's 02684 body names 0x350000000035 and 0xa600000000a6, a small id repeated in
-     * both halves, whose xor folds (0x3535, 0xa6a6) carry only the halves' xor - the term's
-     * entropy shrinks to the id's. The finalizer is a bijection on the handle, so two distinct
-     * passes keep distinct fold terms whatever shape the handle takes.
-     */
-    static long facet$immediatePassMix(long pass) {
-        long mix = pass;
+    static long facet$immediateTargetMix(long targetKey) {
+        long mix = targetKey;
         mix ^= mix >>> 33;
         mix *= 0xff51afd7ed558ccdL;
         mix ^= mix >>> 33;
@@ -13728,8 +13477,8 @@ public final class Lane2ImmediateRecorder {
      *
      * @return the built pipeline, or null when the factory declined
      */
-    Object facet$createImmediatePipeline(int format, long key, int[] state, long pass, int targetColors) {
-        return this.recordsPipelines.facet$createPipeline(format, key, state, pass, targetColors);
+    Object facet$createImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        return this.recordsPipelines.facet$createPipeline(format, key, state, targetKey);
     }
 
 
@@ -13737,12 +13486,11 @@ public final class Lane2ImmediateRecorder {
      * {@return the branch's pipeline for this state, building and caching it on a miss} - the
      * synchronous form of the resolution, and the body of every prewarm creation action.
      */
-    Object facet$getOrCreateImmediatePipeline(int format, long key, int[] state, long pass,
-            int targetColors) {
-        long branchKey = facet$immediateBranchKey(format, key, pass);
+    Object facet$getOrCreateImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline == null) {
-            pipeline = facet$createImmediatePipeline(format, key, state, pass, targetColors);
+            pipeline = facet$createImmediatePipeline(format, key, state, targetKey);
             if (pipeline != null) {
                 facet$cacheImmediatePipeline(format, branchKey, pipeline);
             }
@@ -13759,46 +13507,37 @@ public final class Lane2ImmediateRecorder {
      * caller keeps the material out of the prepare cache so the exact pipeline takes over from
      * the next prepare once it lands. Before the warm set has run, or when the async compile
      * has failed for the key, the miss resolves synchronously exactly as it always did. The
-     * fallback serves single-colour targets only: the standard pipeline is built against the
-     * one-colour terrain pass, so a target attaching several colours resolves synchronously
-     * through the exact colour-aware path instead of drawing with a pipeline whose render
-     * pass leaves the extra attachments unused (the pack-scene 02684 residual).
-     * <p>
-     * The standard is read under this draw's own pass, under the same key shape as the exact
-     * key: the warm set warms the standards against the terrain pass, so a miss under another
-     * pass finds no standard there and builds its exact pipeline synchronously - the substitute
-     * is never a pipeline built against a different pass.
+     * fallback serves single-colour targets only. The standard is looked up under the
+     * same attachment signature as the exact pipeline, so other signatures resolve synchronously.
      */
-    Object facet$resolveImmediatePipeline(int format, long key, int[] state, long pass,
-            int targetColors) {
-        long branchKey = facet$immediateBranchKey(format, key, pass);
+    Object facet$resolveImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline != null) {
             return pipeline;
         }
         PipelinePrewarm prewarm = this.pipelinePrewarm;
-        if (prewarm != null && this.pipelinePrewarmWarmed && !prewarm.isFailed(key)
-                && prewarm.needsFallback(key) && targetColors <= 1) {
-            facet$requestImmediatePipelinePrewarm(format, key, state, pass, targetColors);
+        if (prewarm != null && this.pipelinePrewarmWarmed && !prewarm.isFailed(branchKey)
+                && prewarm.needsFallback(branchKey) && facet$targetColorCount(targetKey) == 1) {
+            facet$requestImmediatePipelinePrewarm(format, key, state, targetKey);
             Object standard = facet$cachedImmediatePipeline(format, facet$immediateBranchKey(format,
-                    facet$immediateStandardKey(format, key, state), pass));
+                    facet$immediateStandardKey(format, key, state), targetKey));
             if (standard != null) {
                 prewarm.noteFallbackDraw();
                 this.facet$lastPrepareWasFallback = true;
                 return standard;
             }
         }
-        return facet$getOrCreateImmediatePipeline(format, key, state, pass, targetColors);
+        return facet$getOrCreateImmediatePipeline(format, key, state, targetKey);
     }
 
 
     /**
      * Registers the creation action for one not-yet-known key and asks the prewarm to compile
      * it in the background. The state array is the caller's shared scratch, so it is cloned;
-     * the action refuses to run for a world that has since ended (its render pass is gone).
+     * the action refuses to run for a world that has since ended.
      */
-    void facet$requestImmediatePipelinePrewarm(int format, long key, int[] state, long pass,
-            int targetColors) {
+    void facet$requestImmediatePipelinePrewarm(int format, long key, int[] state, long targetKey) {
         PipelinePrewarmCompiler compiler = this.pipelinePrewarmCompiler;
         PipelinePrewarm prewarm = this.pipelinePrewarm;
         if (compiler == null || prewarm == null) {
@@ -13806,9 +13545,10 @@ public final class Lane2ImmediateRecorder {
         }
         final int[] capturedState = state.clone();
         final long generation = this.pipelinePrewarmGeneration;
-        compiler.register(key, k -> generation == this.pipelinePrewarmGeneration
-                && facet$getOrCreateImmediatePipeline(format, key, capturedState, pass, targetColors) != null);
-        prewarm.request(key);
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
+        compiler.register(branchKey, k -> generation == this.pipelinePrewarmGeneration
+                && facet$getOrCreateImmediatePipeline(format, key, capturedState, targetKey) != null);
+        prewarm.request(branchKey);
     }
 
 
@@ -13879,16 +13619,14 @@ public final class Lane2ImmediateRecorder {
         if (this.pipelinePrewarmWarmed) {
             return;
         }
-        // The terrain pipeline for the current pass is the world's presence: while it is null
-        // the frame is a UI-only screen, whose draws keep the synchronous path - the warm set
-        // is built against the terrain render pass, and this same instance is adopted by the
-        // world renderer when one arrives.
+        // Warm single-color pipelines for the frame's current attachment formats.
         if (this.pipelinePrewarm == null) {
             this.pipelinePrewarmCompiler = new PipelinePrewarmCompiler();
             this.pipelinePrewarm = new PipelinePrewarm(this.pipelinePrewarmCompiler);
             this.context.facet$setPipelinePrewarm(this.pipelinePrewarm);
         }
-        final long pass = uiRenderPass();
+        final long targetKey = facet$immediateTargetKey(this.context.facet$frameColorFormat(),
+                1, VulkanDepthFormat.chosen());
         final long generation = this.pipelinePrewarmGeneration;
         // {format, blend, depthTest, depthWrite, cull, lit, line}: blend 0 opaque, 1 alpha, 2 additive.
         final int[][] standardSet = {
@@ -13924,28 +13662,17 @@ public final class Lane2ImmediateRecorder {
             final int[] state = facet$immediateStandardState(row[1], row[2] != 0, row[3] != 0,
                     row[4] != 0, row[5] != 0);
             final long key = facet$stateKey(format, state) | (row[6] != 0 ? LINE_KEY_BIT : 0L);
-            this.pipelinePrewarmCompiler.register(key, k -> generation == this.pipelinePrewarmGeneration
-                    && facet$getOrCreateImmediatePipeline(format, key, state, pass, 1) != null);
-            this.pipelinePrewarm.registerStartup(key);
+            final long branchKey = facet$immediateBranchKey(format, key, targetKey);
+            this.pipelinePrewarmCompiler.register(branchKey, k -> generation == this.pipelinePrewarmGeneration
+                    && facet$getOrCreateImmediatePipeline(format, key, state, targetKey) != null);
+            this.pipelinePrewarm.registerStartup(branchKey);
         }
         this.pipelinePrewarm.warmUp(Integer.MAX_VALUE);
         this.pipelinePrewarmWarmed = true;
     }
 
 
-    /**
-     * Releases every immediate pipeline the backend built against a render pass, and empties the caches.
-     * <p>
-     * Each of these objects names a render pass at creation: the world's terrain pass for a world frame, the standalone
-     * UI pass for a menu frame. The cache key folds the pass in (see {@link #facet$immediateBranchKey}), but the
-     * entries are the pipeline objects themselves, and an object built against a pass the teardown destroys must not
-     * outlive it - the teardown destroys the passes those objects were built against, and a later world whose
-     * pass lands on the recycled handle would be handed the dead world's pipeline. This is called from the world-leave path and from the backend's own teardown;
-     * because each map is emptied here, the second call finds nothing and releases nothing again, which is what makes
-     * the release exactly-once on both paths.
-     * <p>
-     * The UI pipeline is not part of this: it is built against the standalone UI render pass, which the window keeps.
-     */
+    /** Releases the immediate pipelines and empties their caches on world leave or backend teardown. */
     int facet$releaseImmediatePipelines() {
         // The prewarm stops first: its background compiler creates pipelines into the caches
         // this method is about to empty, against the render pass this world is giving up.
@@ -14533,9 +14260,6 @@ public final class Lane2ImmediateRecorder {
             throw new IllegalStateException("nested immediate command recording");
         }
         if (!supportedImmediateTarget()) throw new IllegalStateException("accepted target disappeared before flush");
-        // Frames can hold UI batches with no terrain pass ever run (the menu screen): the standalone
-        // frame-compatible render pass records them the same way.
-        long renderPassHandle = uiRenderPass();
         if (!this.windowOrderLogged) {
             // The one fact that separates the two remaining candidates for the unoccluded model quads: if a terrain pass has
             // already run in this frame, the depth buffer is populated and the fault is the depth values; if not, the window
@@ -15458,8 +15182,8 @@ public final class Lane2ImmediateRecorder {
      * for every batch, so it was never mod-program machinery.
      */
     int facet$currentTargetColors() {
-        long identity = this.currentFramebufferIdentity;
-        if (identity == this.targetRegistry.mainIdentity()) {
+        long identity = this.targetRegistry.currentIdentity();
+        if (identity == 0L || this.targetRegistry.currentIsMain() || offTargetTarget() == null) {
             return 1;
         }
         return Math.max(1, this.publishedTextures.colorAttachmentCount(identity));
@@ -15543,26 +15267,13 @@ public final class Lane2ImmediateRecorder {
     PreparedImmediate prepareImmediate(int format, int textureId, long key, int[] state,
             org.soutalab.facet.vulkan.VulkanGlTexture knownLive, boolean liveKnown) {
         facet$ensurePipelinePrewarm();
-        Object pass = null;
         this.prepareCacheCalls++;
-        // The format class of the target this batch was offered for (QUEUE 404, S4): folded into the key so
-        // the pipeline caches and this cache tell classes apart, and handed to the uncached path so the
-        // pipeline is built against a pass of that class. The batch's group key is not folded - the fold
-        // happens here, at the pipeline boundary only, so groups do not split by class. For the default
-        // class the fold is the identity and the pass choice is the one this code always made (rule R6).
         TargetFormatClass pairClass = facet$currentPairFormatClass();
-        // The target's colour count, from the publication record: a multi-target window's pass
-        // attaches that many colours, and the pipeline is built against that count's pass, so the
-        // count is part of what a prepared material depends on and folds into the key beside the class.
         int targetColors = facet$currentTargetColors();
-        long effectiveKey = facet$pipelineColorKey(facet$pipelineKey(key, pairClass.ordinal()),
-                targetColors);
-        // Keyed by the pass and by the texture's live wrapper key (view + generation), each held per slot. The first
-        // version cleared the whole cache on every pass change and hashed the texture's upload serial - which an
-        // animated atlas moves every tick - so half the asks missed (633,773 hits of 1,305,294 calls, 24,415 resets
-        // in 12,213 frames). A prepared material only depends on the pass's render pass and on the image's view: new
-        // pixels in the same image keep the descriptor valid, and a replaced image changes the wrapper key. A texture
-        // whose mirror is not complete yet is never cached, so the supply inside the uncached path still runs for it.
+        long targetKey = facet$immediateTargetKey(pairClass.vkFormat(), targetColors, VulkanDepthFormat.chosen());
+        long effectiveKey = facet$pipelineColorKey(facet$pipelineKey(key, pairClass.ordinal()), targetColors);
+        // Prepared materials depend on the target signature and texture view generations.
+        // Uploads within a live view keep its descriptor valid.
         //
         // The lookup below is handed to the uncached path rather than made a second time there. Round 6 made the memo
         // store only positive answers, so for a name whose mirror is not complete - the population that is refused
@@ -15577,7 +15288,7 @@ public final class Lane2ImmediateRecorder {
                 : (resolvedKnown ? this.owner.facet$registry().get(textureId) : null);
         if (textureId > 0 && (live == null || !live.hasFullContent())) {
             return prepareImmediateUncached(format, textureId, effectiveKey, state, live, resolvedKnown,
-                    pairClass, targetColors);
+                    targetKey);
         }
         long textureKey = live == null ? 0L : live.key();
         // The lit families' descriptors also name the light map, which a resource reload replaces.
@@ -15586,7 +15297,7 @@ public final class Lane2ImmediateRecorder {
                 ^ (((long) textureId) * 0xC2B2AE3D27D4EB4FL)
                 ^ (effectiveKey * 0x165667B19E3779F9L)
                 ^ (textureKey * 0x27D4EB2F165667C5L)
-                ^ ((long) System.identityHashCode(pass) * 0x94D049BB133111EBL)
+                ^ (targetKey * 0x94D049BB133111EBL)
                 ^ (lightKey * 0xBF58476D1CE4E5B9L);
         int slot = (int) (mix >>> (64 - PREPARE_CACHE_BITS));
         // One array of entries rather than seven parallel arrays. The seven-array form read the same slot index out
@@ -15594,12 +15305,12 @@ public final class Lane2ImmediateRecorder {
         // runs once per slow-path offer (~129 a frame) inside a method the batch-timing census puts at 493 ns. The
         // entry holds the six key fields and the value together, so a hit is one array load and one object.
         PrepareCacheEntry entry = this.prepareCache[slot];
-        if (facet$prepareCacheHit(entry, pass, format, textureId, effectiveKey, textureKey, lightKey)) {
+        if (facet$prepareCacheHit(entry, targetKey, format, textureId, effectiveKey, textureKey, lightKey)) {
             this.prepareCacheHits++;
             return entry.value;
         }
         PreparedImmediate prepared = prepareImmediateUncached(format, textureId, effectiveKey, state, live,
-                resolvedKnown, pairClass, targetColors);
+                resolvedKnown, targetKey);
         // A material the pipeline resolution served through the prewarm's fallback pipeline is
         // transient: storing it would keep the batch on the family's standard pipeline after
         // its exact pipeline lands in the branch cache.
@@ -15610,7 +15321,7 @@ public final class Lane2ImmediateRecorder {
                 entry = new PrepareCacheEntry();
                 this.prepareCache[slot] = entry;
             }
-            entry.pass = pass;
+            entry.targetKey = targetKey;
             entry.format = format;
             entry.textureId = textureId;
             entry.key = effectiveKey;
@@ -15630,7 +15341,7 @@ public final class Lane2ImmediateRecorder {
      * package-private and the class is static and final so the JIT sees plain field loads with no accessor calls.
      */
     static final class PrepareCacheEntry {
-        Object pass;
+        long targetKey;
         int format;
         int textureId;
         long key;
@@ -15650,11 +15361,11 @@ public final class Lane2ImmediateRecorder {
      * pipeline, the texture id and its wrapper key decide the descriptor, and the light map key decides the lit
      * families' descriptor. Dropping any one of them would return a material built for a different draw.
      */
-    static boolean facet$prepareCacheHit(PrepareCacheEntry entry, Object pass, int format, int textureId,
+    static boolean facet$prepareCacheHit(PrepareCacheEntry entry, long targetKey, int format, int textureId,
             long key, long textureKey, long lightKey) {
         return entry != null
                 && entry.value != null
-                && entry.pass == pass
+                && entry.targetKey == targetKey
                 && entry.format == format
                 && entry.textureId == textureId
                 && entry.key == key
@@ -15716,17 +15427,11 @@ public final class Lane2ImmediateRecorder {
      */
     PreparedImmediate prepareImmediateUncached(int format, int textureId, long key, int[] state,
             org.soutalab.facet.vulkan.VulkanGlTexture resolved, boolean resolvedKnown,
-            TargetFormatClass pairClass, int targetColors) {
+            long targetKey) {
         this.facet$lastPrepareWasFallback = false;
         // Split of the 1.09 ms per prepareImmediate call: the pipeline lookup and the texture registry lookup (which
         // can reach OpenGL and mirror an image) against the pipeline/descriptor branch below.
         long prepLookupStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-        // A fallback to the frame's world pipeline was tried here and measured preparePassFallbacks=0: the world
-        // pipeline is absent at the same moments, which is what says those offers belong to the composite path's own
-        // layout rule (FACET_COMPOSITE_LAYOUT_REFUSED) and are not entity models being turned away; only the named
-        // failure reason below is kept, because it is what settled the question. Under the GL-less window the same
-        // absence means a UI-only screen, and those batches must still draw: the standalone frame-compatible
-        // render pass stands in.
         if (BATCH_TIMINGS) this.immediateStatistics.addPrepTerrainPipelineNanos(System.nanoTime() - prepLookupStart);
         // A registry created here was absent when the caller asked, so the caller's value is "no registry" rather
         // than an answer about this name and is not used below.
@@ -15824,27 +15529,12 @@ public final class Lane2ImmediateRecorder {
                     + " (no complete native image or initialized framebuffer attachment)";
             return null;
         }
-        // The pass the pipeline is built against. A target attaching several colours takes that
-        // count's chain pass: render-pass compatibility compares the attachment references
-        // themselves, so a pipeline built against a one-colour pass bound in a multi-target window is
-        // the 02684 mismatch - the window's reference [1] names an attachment while the pipeline's
-        // pass has VK_ATTACHMENT_UNUSED there. The chain form stands in for the window's load/store
-        // frame variant exactly as it does for mod programs, because load and store operations are
-        // not part of compatibility. A one-colour target keeps the choice this code always made: the
-        // frame pass for the frame's class, or - for a pair in any other class (QUEUE 404, S4) - the
-        // class' frame-shaped pass, which is compatible with the pair's one-colour chain pass, so the
-        // same pipeline draws in the window.
-        long pass = targetColors > 1
-                ? chainPairRenderPass(targetColors, pairClass)
-                : pairClass != facet$frameFormatClass()
-                        ? formatClassPipelinePass(pairClass)
-                        : uiRenderPass();
         long prepBranchStart = BATCH_TIMINGS ? System.nanoTime() : 0;
         Object pipeline;
         long descriptor = 0;
         if (format == 5) {
             VulkanImmediateParticleRecordsPipeline value = (VulkanImmediateParticleRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture, this.lightmapTexture), "prepare"); pipeline = value;
         } else if (format == 4) {
             // Which variant each ITEM batch gets, split by stage. The GUI stage is where the hotbar and the inventory
@@ -15859,7 +15549,7 @@ public final class Lane2ImmediateRecorder {
                 if (!this.worldPassActive) this.immediateStatistics.noteItemUnlitGuiGroups();
             }
             VulkanImmediateItemRecordsPipeline value = (VulkanImmediateItemRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             // The lit variant samples the light map on a second binding; the unlit one has only the model texture, so
             // the set is built for the layout this variant declares. A lit batch with no mirrored light map gets
             // descriptor 0 and is refused by name rather than drawn with a zero view (see the pipeline's guard).
@@ -15869,16 +15559,16 @@ public final class Lane2ImmediateRecorder {
             pipeline = value;
         } else if (format == 3) {
             VulkanImmediateBlockRecordsPipeline value = (VulkanImmediateBlockRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture, this.lightmapTexture), "prepare"); pipeline = value;
         } else if (format == VulkanImmediateFormats.POSITION_COLOR_TEXGEN) {
             VulkanImmediateTextureRecordsPipeline value = (VulkanImmediateTextureRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture), "prepare");
             pipeline = value;
         } else if (format >= 2) {
             VulkanImmediateTextureRecordsPipeline value = (VulkanImmediateTextureRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             // BH-29: the lit variants declare the light map at binding 1, so their set is the pair set, as the
             // ITEM family's is. A lit batch whose pair cannot be built gets descriptor 0 and is refused by name
             // below rather than drawn sampling a zero view - POSITION_NORMAL is the one lit format the
@@ -15890,7 +15580,7 @@ public final class Lane2ImmediateRecorder {
             boolean lineBatch = (key & LINE_KEY_BIT) != 0;
             // No computeIfAbsent on the resolution either: it boxed the state key and allocated a capturing lambda
             // per batch. The resolver's explicit lookup, then creation, has the same shape as before.
-            pipeline = facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+            pipeline = facet$resolveImmediatePipeline(format, key, state, targetKey);
             if (lineBatch) {
                 this.lineBatchesNative++;
             }
@@ -16372,21 +16062,18 @@ public final class Lane2ImmediateRecorder {
         this.terrainStatistics.noteImmediateOnlyPasses();
         this.targetRegistry.noteTargetKnown();
         if (this.frame.gpuStalled) {
-            // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRenderPass, vkCmdSetViewport and
+            // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRendering, vkCmdSetViewport and
             // vkCmdSetScissor were still being recorded into it, which is what the steady-state injection reported.
             org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
             return;
         }
-        long renderPass = uiRenderPass();
-        // The render pass this window's pass is actually begun with. It is the frame pass for every window that
-        // attaches the frame image or one of the owned pairs, and the chain-pair pass for a mod's own framebuffer
-        // (see the chain-identity branch below). Kept apart from {@code renderPass} so the off-target fallback path
-        // still builds its framebuffer against the frame pass: a frame framebuffer begun with the chain-pair pass
-        // would clear and discard the world's depth.
-        long passRenderPass = renderPass;
-        // Which image this pass draws into: the frame's, or one of the two owned pairs. The rule is by identity,
-        // because identity is the only thing that separates the two streams that used to share one image.
-        long framebuffer;
+        int passColorFormat = this.context.facet$frameColorFormat();
+        int passDepthFormat = VulkanDepthFormat.chosen();
+        LongBuffer passColorViews = stack.mallocLong(MaskedClearDraw.MAX_ATTACHMENTS);
+        passColorViews.put(0, this.frameTarget.colorView());
+        int passColorCount = 1;
+        long passDepthView = this.frameTarget.depthStencilView();
+        boolean discardDepth = false;
         // NOT "identity 0 is main". That was tried and it overdraws the frame: routing the default-framebuffer
         // passes into the delivered image makes the game's finished-frame composite - a copy of the image onto
         // itself under the stub - land on top of the world, and the presented frame came out a single colour
@@ -16526,7 +16213,7 @@ public final class Lane2ImmediateRecorder {
                     }
                     // Every other published name gets the same hand-back here, before the clear and the attach: the
                     // sampling transition leaves the pair image in SHADER_READ_ONLY_OPTIMAL, and this pass begins with
-                    // initialLayout GENERAL - which is VUID-vkCmdBeginRenderPass-initialLayout-00900 unless the image is
+                    // GENERAL, so it is an attachment layout mismatch unless the image is
                     // moved back first. The two VUIDs are one lifecycle: sampled -> read-only, attached -> general.
                     FramePassTimings.begin("winTransition");
                     try {
@@ -16673,34 +16360,22 @@ public final class Lane2ImmediateRecorder {
                         this.wsOffClearNanos += now - this.wsMark;
                         this.wsMark = now;
                     }
-                    // A mod's own framebuffer has no depth attachment, so its pass clears and discards the pair's
-                    // depth instead of loading and storing it. The render pass is compatible with the frame pass'
-                    // pipelines (same attachment formats, samples and subpass references - load and store operations
-                    // are not part of the compatibility rule), so the same immediate and mod-program pipelines draw
-                    // here. The framebuffer cache is keyed by render pass, so this pass gets its own handle.
-                    // The pass is the (count, class) variant of this pair (QUEUE 404, S4): the pair's class
-                    // is followed, never re-resolved here (rule R5). For the default class these are the
-                    // same handles this code always used.
-                    TargetFormatClass pairClass = offTarget.chainPairFormatClass(chainIdentityValue);
                     if (windowColorCount > 1) {
-                        // The multi-target pass for this tuple: attachment count is part of render-pass
-                        // compatibility, so neither the frame pass nor the one-colour chain pass can stand in
-                        // for it, and the pipelines that draw here are the ones built against it (the
-                        // mod-program cache keys on the render pass).
-                        passRenderPass = chainPairRenderPass(windowColorCount, pairClass);
                         offTarget.recordChainPairColorAcquire(chainIdentityValue, this.frame.commandBuffer);
-                        framebuffer = framebufferCache().chainPairMulti(passRenderPass, offTarget,
-                                windowColorCount, this.targetWidth, this.targetHeight);
-                    } else {
-                        passRenderPass = chainPairRenderPass(pairClass);
-                        framebuffer = ensureChainPairFramebuffer(passRenderPass);
                     }
+                    passColorFormat = offTarget.chainPairFormatClass(chainIdentityValue).vkFormat();
+                    passColorCount = windowColorCount;
+                    passDepthView = offTarget.chainPairDepthView(chainIdentityValue);
+                    for (int slot = 0; slot < passColorCount; slot++) {
+                        passColorViews.put(slot, offTarget.chainPairColorViewAt(chainIdentityValue, slot));
+                    }
+                    facet$requireWindowViews(passColorViews, passColorCount, passDepthView);
+                    // Each chain window starts at far depth and discards depth/stencil at close.
+                    discardDepth = true;
                     this.passAttachedColorImage = offTarget.chainPairColorImage(chainIdentityValue);
                     this.passAttachedColorImages = windowAttachedImages;
                     this.passAttachedDepthImage = windowAttachedDepthImage;
-                    // The pass's render area cannot exceed the framebuffer's - a chain pair at the game's
-                    // framebuffer size (the fixture's 256x256) is smaller than the window's, and the render area
-                    // must come from the pair, not from the frame.
+                    // The chain window's rendering extent is the pair's extent.
                     int chainW = offTarget.chainPairWidth(chainIdentityValue);
                     int chainH = offTarget.chainPairHeight(chainIdentityValue);
                     if (chainW > 0 && chainH > 0) {
@@ -16769,7 +16444,9 @@ public final class Lane2ImmediateRecorder {
                                 facet$frameSerial(), this.targetRegistry.currentIdentity());
                         this.defaultPairClears++;
                     }
-                    framebuffer = ensureOffTargetFramebuffer(renderPass);
+                    passColorViews.put(0, offTarget.offTargetColorView());
+                    passDepthView = offTarget.offTargetDepthView();
+                    facet$requireWindowViews(passColorViews, passColorCount, passDepthView);
                     this.passAttachedColorImage = offTarget.offTargetColorImage();
                     this.passAttachedColorImages = null;
                     if (WINDOW_SPLIT) {
@@ -16787,8 +16464,7 @@ public final class Lane2ImmediateRecorder {
                 this.offTargetRedirects++;
                 this.reports.record("off-target pass refused, drawing into the frame image instead: " + describe(error));
                 // The acquire this window skipped has to be recorded here, before the pass that now attaches the
-                // frame image: the image is in GENERAL and the pass declares the attachment layout, which is
-                // VUID-vkCmdBeginRenderPass-initialLayout-00900 without it. The release reads the same field, so the
+                // frame image. The acquire puts the image in the declared attachment layout. The release reads the same field, so the
                 // pair stays matched. Rare by construction (the off-target path is the one that just failed), so the
                 // barrier it costs is not on the measured path.
                 if (!this.frame.windowFrameImageAttached && this.frameTarget instanceof GllessFrameTarget gllessFallback) {
@@ -16809,20 +16485,15 @@ public final class Lane2ImmediateRecorder {
                 this.passAttachedColorImages = null;
                 this.passAttachedDepthImage = 0L;
                 windowSharedDepthUsed = false;
-                // The rest of the pass state the routing reassigned goes back to the frame's with the
-                // framebuffer: passRenderPass (a frame framebuffer begun with the chain-pair pass clears and
-                // discards the world's depth, and a multi-target variant's attachment count does not match the
-                // frame framebuffer's one colour image), passAttachedColorImage (the sampling-side transition
-                // below skips the image this field names, so leaving it on the pair would move the frame image
-                // the fallback actually attaches to SHADER_READ_ONLY ahead of a pass declaring GENERAL -
-                // VUID-vkCmdBeginRenderPass-initialLayout-00900), and the pass extent (the pair's, smaller
-                // than the frame's, would clip the fallback window's draws to the pair's rectangle).
-                // Bughunt 2026-11-21 lane 01, finding 1.
+                // Restore the frame's attachments, extent and depth preservation on fallback.
                 this.passAttachedColorImage = this.frameTarget.colorImage();
-                passRenderPass = renderPass;
+                passColorFormat = this.context.facet$frameColorFormat();
+                passColorCount = 1;
+                passColorViews.put(0, this.frameTarget.colorView());
+                passDepthView = this.frameTarget.depthStencilView();
+                discardDepth = false;
                 passWidth = this.targetWidth;
                 passHeight = this.targetHeight;
-                framebuffer = ensureFramebuffer(renderPass);
             }
             if (WINDOW_SPLIT) {
                 // The interval from the route mark to here is the off-target routing, and it used to be dropped: the
@@ -16833,26 +16504,19 @@ public final class Lane2ImmediateRecorder {
                 // window's `pair` column carry it instead.
                 this.wsOffTargetNanos += this.wsMark - wsOffTargetStart;
             }
-        } else {
-            framebuffer = ensureFramebuffer(renderPass);
         }
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsPairNanos += now - this.wsMark;
             this.wsMark = now;
         }
-        if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
-            // The handles this pass is about to begin against, for the ring the device-loss report dumps: an
-            // address-only fault inside vkCmdBeginRenderPass cannot say whether the pass, the framebuffer or one of its
-            // views was dead, and these numbers plus the frame cache's own note are what identify it (#423, item 372
-            // audit section 5). The extent is the render area's, which a framebuffer too small for would also fault on.
-            org.soutalab.facet.vulkan.CrashBreadcrumbs.note4(
-                    org.soutalab.facet.vulkan.CrashBreadcrumbs.WINDOW_PASS, passRenderPass, framebuffer,
-                    ((long) passWidth << 32) | (passHeight & 0xffffffffL),
-                    facet$framebufferGeneration(framebuffer));
+        if (CrashBreadcrumbs.enabled()) {
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, passColorViews.get(0), passDepthView,
+                    ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
+                    facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
-        org.lwjgl.vulkan.VkRenderPassBeginInfo begin =
-                this.owner.facet$windowBeginInfo(passRenderPass, framebuffer, passWidth, passHeight);
+        VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -16964,8 +16628,10 @@ public final class Lane2ImmediateRecorder {
         this.frame.gpuMark(this.targetRegistry.currentIsMain() ? "win-begin" : "offwin-begin");
         FramePassTimings.begin("winBeginPass");
         BackendCallCounters.noteFboSwitch();
-        vkCmdBeginRenderPass(this.frame.commandBuffer, begin, VK_SUBPASS_CONTENTS_INLINE);
-        this.openPassRenderPass = passRenderPass;
+        VK13.vkCmdBeginRendering(this.frame.commandBuffer, begin);
+        this.openPassColorFormat = passColorFormat;
+        this.openPassColorCount = passColorCount;
+        this.openPassDepthFormat = passDepthFormat;
         FramePassTimings.end("winBeginPass");
         if (this.pendingChainPairClear != 0L) {
             // The pair clear the routing deferred (GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS): one
@@ -16981,7 +16647,8 @@ public final class Lane2ImmediateRecorder {
                 MaskedClearDraw masked = facet$maskedClearDraw();
                 long maskedBefore = masked.maskedDraws();
                 deferredOwner.recordChainPairDeferredClear(deferredClearIdentity, this.frame.commandBuffer,
-                        passWidth, passHeight, deferredClearColors, passRenderPass, masked);
+                        passWidth, passHeight, deferredClearColors, this.openPassColorFormat,
+                        this.openPassColorCount, this.openPassDepthFormat, masked);
                 if (masked.maskedDraws() != maskedBefore) {
                     // The masked form set the dynamic viewport and scissor to the clear rect,
                     // which the trackers do not describe: invalidate them so the window's own
@@ -17033,9 +16700,9 @@ public final class Lane2ImmediateRecorder {
         org.soutalab.facet.vulkan.FramePassTimings.end("wrecLoop");
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
         FramePassTimings.begin("winPassEnd");
-        vkCmdEndRenderPass(this.frame.commandBuffer);
+        VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
         this.frame.commandState.endPass();
-        this.openPassRenderPass = 0L;
+        facet$resetOpenPassFormats();
         org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
         if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
             offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
@@ -18321,92 +17988,6 @@ public final class Lane2ImmediateRecorder {
     }
 
 
-    /**
-     * {@return the creation generation the framebuffer cache stamped this handle with} (0 when the cache
-     * holds no stamp for it - a handle from another creator, or already destroyed). Read by the window-pass
-     * breadcrumb at begin time; every framebuffer {@code recordImmediateOnlyPass} begins is resolved through
-     * the cache's {@code ensure*} routes, so a 0 there is itself a finding.
-     */
-    long facet$framebufferGeneration(long framebuffer) {
-        return this.framebufferCache == null ? 0L : this.framebufferCache.framebufferGeneration(framebuffer);
-    }
-
-
-    /** The frame target's framebuffer for a render pass; see {@link FramebufferCache#frame}. */
-    long ensureFramebuffer(long renderPass) {
-        // The attachment view, not the sampling view: this builds a framebuffer over the depth image,
-        // and a depth-only view cannot serve a stencil-bearing attachment.
-        return framebufferCache().frame(renderPass, this.frameTarget.colorView(), this.frameTarget.depthStencilView(),
-                this.targetWidth, this.targetHeight);
-    }
-
-
-    /** The default off-target pair's framebuffer, 0 without an owned pair; see {@link FramebufferCache#offTarget}. */
-    long ensureOffTargetFramebuffer(long renderPass) {
-        GllessFrameTarget glless = offTargetTarget();
-        return glless == null ? 0L
-                : framebufferCache().offTarget(renderPass, glless, this.targetWidth, this.targetHeight);
-    }
-
-
-    /** The current identity's chain-pair framebuffer, 0 without owned pairs; see {@link FramebufferCache#chainPair}. */
-    long ensureChainPairFramebuffer(long renderPass) {
-        GllessFrameTarget glless = offTargetTarget();
-        return glless == null ? 0L
-                : framebufferCache().chainPair(renderPass, glless, this.targetWidth, this.targetHeight);
-    }
-
-
-    /** Whether an ask for this many colour targets must be served by the multi-target cache entry. */
-    static boolean facet$chainPairMultiTarget(int colorCount) {
-        return colorCount > 1;
-    }
-
-
-    /**
-     * The current identity's chain-pair framebuffer over {@code colorCount} colour targets, 0 without owned
-     * pairs; see {@link FramebufferCache#chainPairMulti}. A pass built for several colour targets - the pack
-     * terrain path's frame-variant pass declares that many colour attachments plus depth - cannot begin
-     * against the one-colour entry's framebuffer, which declares two attachments whatever the pass says: the
-     * attachment count is part of what the driver checks when the framebuffer is created
-     * (VUID-VkFramebufferCreateInfo-attachmentCount-00876), so a multi-target ask goes to the multi-target
-     * entry, the same split the window path makes. A one-colour ask keeps the legacy entry, and its shape,
-     * exactly.
-     */
-    long ensureChainPairFramebuffer(long renderPass, int colorCount) {
-        if (!facet$chainPairMultiTarget(colorCount)) {
-            return ensureChainPairFramebuffer(renderPass);
-        }
-        GllessFrameTarget glless = offTargetTarget();
-        return glless == null ? 0L
-                : framebufferCache().chainPairMulti(renderPass, glless, colorCount, this.targetWidth,
-                        this.targetHeight);
-    }
-
-    long ensureChainPairFramebuffer(long identity, long renderPass, int colorCount) {
-        GllessFrameTarget glless = offTargetTarget();
-        if (glless == null) {
-            return 0L;
-        }
-        if (!facet$chainPairMultiTarget(colorCount)) {
-            return framebufferCache().chainPair(identity, renderPass, glless, this.targetWidth, this.targetHeight);
-        }
-        return framebufferCache().chainPairMulti(identity, renderPass, glless, colorCount, this.targetWidth,
-                this.targetHeight);
-    }
-
-
-    /** Created on first use: the registry it records into is built with the backend's other render-target state. */
-    FramebufferCache framebufferCache() {
-        if (this.framebufferCache == null) {
-            this.framebufferCache = new FramebufferCache(this.context, this.targetRegistry);
-        }
-        return this.framebufferCache;
-    }
-
-    FramebufferCache framebufferCache;
-
-
     /** The owned off-target image pair, or null when this configuration has none (the GL bridge has real ones). */
     GllessFrameTarget offTargetTarget() {
         return this.frameTarget instanceof GllessFrameTarget ? (GllessFrameTarget) this.frameTarget : null;
@@ -18730,6 +18311,54 @@ public final class Lane2ImmediateRecorder {
     }
 
 
+    private void facet$resetOpenPassFormats() {
+        this.openPassColorFormat = VK_FORMAT_UNDEFINED;
+        this.openPassColorCount = 0;
+        this.openPassDepthFormat = VK_FORMAT_UNDEFINED;
+    }
+
+    private static void facet$requireWindowViews(LongBuffer colorViews, int colorCount, long depthView) {
+        if (depthView == VK_NULL_HANDLE) {
+            throw new IllegalStateException("Immediate window has no depth attachment view");
+        }
+        for (int slot = 0; slot < colorCount; slot++) {
+            if (colorViews.get(colorViews.position() + slot) == VK_NULL_HANDLE) {
+                throw new IllegalStateException("Immediate window has no color attachment view at slot " + slot);
+            }
+        }
+    }
+
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth) {
+        int colorCount = colorViews.remaining();
+        facet$requireWindowViews(colorViews, colorCount, depthView);
+        VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
+        for (int slot = 0; slot < colorCount; slot++) {
+            colors.get(slot).sType$Default().imageView(colorViews.get(colorViews.position() + slot))
+                    .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+        }
+        VkRenderingAttachmentInfo depth = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
+                .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
+                .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
+        if (discardDepth) {
+            depth.clearValue().depthStencil().set(1.0f, 0);
+        }
+        VkRenderingInfo info = VkRenderingInfo.calloc(stack).sType$Default()
+                .layerCount(1).pColorAttachments(colors).pDepthAttachment(depth);
+        info.renderArea().offset().set(0, 0);
+        info.renderArea().extent().set(width, height);
+        if (VulkanDepthFormat.hasStencil(depthFormat)) {
+            VkRenderingAttachmentInfo stencil = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
+                    .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
+                    .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
+            info.pStencilAttachment(stencil);
+        }
+        return info;
+    }
+
     /**
      * Replays the {@code glClear}s a group carries, inside the pass that just drew it.
      * <p>
@@ -18756,16 +18385,14 @@ public final class Lane2ImmediateRecorder {
                 if (!colorBit && !depthBit) {
                     continue;
                 }
-                int maskedAttachments = colorBit
-                        ? facet$maskedQueuedClearAttachments(this.openPassRenderPass) : 0;
-                if (maskedAttachments > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
+                if (colorBit && this.openPassColorCount > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
                     // A partial channel mask cannot ride vkCmdClearAttachments - it would
                     // erase the channels GL masked off. The masked form draws the colour
                     // through a pipeline whose write mask is the channel mask, over the same
                     // extent, naming attachment 0 exactly as the native clear does; the depth
                     // half (if any) stays native beside it.
-                    facet$maskedClearDraw().recordInPass(this.frame.commandBuffer, stack,
-                            this.openPassRenderPass, maskedAttachments, 0,
+                    facet$maskedClearDraw().recordInPassDynamic(this.frame.commandBuffer, stack,
+                            this.openPassColorFormat, this.openPassColorCount, this.openPassDepthFormat, 0,
                             clear.channelMask, clear.rgba, 0, 0, w, h);
                     facet$restorePassViewportScissor(stack);
                     if (depthBit) {
@@ -18784,29 +18411,6 @@ public final class Lane2ImmediateRecorder {
                 }
             }
         }
-    }
-
-
-    /**
-     * {@return how many colour attachments a masked queued clear may name in {@code renderPass},
-     * or 0 when the count is not known exactly}. The masked form's pipeline must declare the
-     * pass' own attachment count, so only the passes whose count this recorder knows take it:
-     * a chain-pair pass answers its count, and every other window pass here is a one-colour
-     * frame pass by construction (the native clear beside it names attachment 0 the same way).
-     * The pure half of the rule is factored out so it can be pinned without a device:
-     * {@link #facet$maskedClearAttachmentCount(boolean, int)}.
-     */
-    int facet$maskedQueuedClearAttachments(long renderPass) {
-        if (renderPass == 0L) {
-            return 0;
-        }
-        return facet$maskedClearAttachmentCount(isChainPairRenderPass(renderPass),
-                chainPairRenderPassColorCount(renderPass));
-    }
-
-    /** The count rule behind {@link #facet$maskedQueuedClearAttachments}: chain-pair passes answer their own count (0 = unknown, no masked form), the rest are one-colour. */
-    static int facet$maskedClearAttachmentCount(boolean chainPairPass, int chainPairColorCount) {
-        return chainPairPass ? chainPairColorCount : 1;
     }
 
 
@@ -18924,47 +18528,6 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return whether the old frame target may be released and replaced}, given whether its framebuffers could be
-     * freed.
-     * <p>
-     * The release's outcome is the gate, not a report. A cache that could not be emptied still holds framebuffers
-     * built over the old target's views, so deleting those views would leave the next window beginning a pass against
-     * a framebuffer naming dead attachments - the fault the audit of issue #423 describes (item 372 hole 1). A false
-     * keeps the old target and retries the recreation on a later frame, the direction {@code settleGpu}'s own failure
-     * already takes.
-     */
-    static boolean facet$frameTargetReplaceable(boolean framebuffersReleased) {
-        return framebuffersReleased;
-    }
-
-
-    /**
-     * Frees every cached framebuffer in place.
-     *
-     * @return whether they were all freed: false when the settle did not land, in which case nothing was touched and
-     *     the caller must keep the target these handles name (see {@link #facet$frameTargetReplaceable})
-     */
-    boolean destroyFramebuffer() {
-        // Full target teardown settles once and then frees every framebuffer in place; mid-session replacements
-        // retire instead (FramebufferCache). VUID-vkDestroyFramebuffer-framebuffer-00892 is what the settle is for.
-        if (this.framebufferCache == null || this.framebufferCache.isEmpty()) {
-            return true;
-        }
-        if (!this.frame.settleGpu("framebuffer release")) {
-            // Fail closed, exactly as the callers do: an unsettled GPU means these handles cannot be released yet.
-            // Leaking them until process exit is the safe direction.
-            return false;
-        }
-        this.framebufferCache.destroyAll();
-        return true;
-    }
-
-
-
-
-
-
-    /**
      * Sets the pass' full-area viewport and scissor, in the extent the render area is measured in.
      * <p>
      * The extent is an argument rather than {@code targetWidth}/{@code targetHeight} because a routed terrain pass
@@ -18975,7 +18538,7 @@ public final class Lane2ImmediateRecorder {
      * than read from the window. Every other pass passes the frame's extent, which is what this always used.
      */
     void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight) {
-        // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRenderPass: within one command buffer
+        // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRendering: within one command buffer
         // the values a previous window set are still in force. The trackers below already hold what the buffer has
         // (they are reset to their never-matching sentinels at beginCommands), so a window that wants the same
         // viewport and scissor as the last one emits nothing. On the measured scene that is 46 vkCmdSet* calls a
@@ -20289,66 +19852,6 @@ public final class Lane2ImmediateRecorder {
 
 
 
-
-
-    /** The terrain begin struct reused across passes, in the window cache's shape; see below. */
-    org.lwjgl.vulkan.VkRenderPassBeginInfo cachedTerrainBegin;
-
-    org.lwjgl.vulkan.VkRect2D cachedTerrainBeginArea;
-
-    long cachedTerrainBeginPass;
-
-    long cachedTerrainBeginFramebuffer;
-
-    int cachedTerrainBeginWidth = -1;
-
-    int cachedTerrainBeginHeight = -1;
-
-    boolean cachedTerrainBeginValid;
-
-
-    /**
-     * {@return the terrain pass' render-pass begin info}, reusing the struct and its render area
-     * while the pass, the framebuffer and the extent stay the same.
-     * <p>
-     * The terrain bracket used to calloc a begin struct on the memory stack and refill it on every
-     * pass, although its four inputs change only when the routed target does - the same shape the
-     * window path's {@link #facet$windowBeginInfo} cache already answers for its windows. The
-     * terrain pass attaches no clear values (its attachments load), so the cached struct names none,
-     * explicitly, where the stack calloc's zeroing used to say it implicitly. Compared field by
-     * field, not by a hash, for the window cache's reason.
-     */
-    org.lwjgl.vulkan.VkRenderPassBeginInfo facet$terrainBeginInfo(long renderPass, long framebuffer,
-                                                                              int width, int height) {
-        if (this.cachedTerrainBegin == null) {
-            // calloc, not malloc: the rebuild below writes every field of the begin info except pNext, and malloc
-            // memory is not zeroed, so a malloc'd struct handed the driver whatever the reused heap block last held
-            // as its pNext chain. A non-zero garbage pNext makes the driver walk a bogus extension chain inside
-            // vkCmdBeginRenderPass - the biyu_bu v0.3.2 crash (GTX 1650 Ti / 581.29, first splash flush at frame=0,
-            // nvoglv64.dll reading address -1) is that shape, and the window cache's fix (calloc + explicit
-            // pNext(0L)) is the shape this cache was copied from before that fix landed. The area rect is calloc'd
-            // for the same reason, even though both of its fields are rewritten: the cost is once per process, the
-            // failure mode is not worth re-deriving if a field is ever added.
-            this.cachedTerrainBegin = org.lwjgl.vulkan.VkRenderPassBeginInfo.calloc();
-            this.cachedTerrainBeginArea = org.lwjgl.vulkan.VkRect2D.calloc();
-            this.cachedTerrainBeginValid = false;
-        }
-        if (!this.cachedTerrainBeginValid || renderPass != this.cachedTerrainBeginPass
-                || framebuffer != this.cachedTerrainBeginFramebuffer
-                || width != this.cachedTerrainBeginWidth || height != this.cachedTerrainBeginHeight) {
-            org.lwjgl.vulkan.VkRect2D area = this.cachedTerrainBeginArea;
-            area.offset().set(0, 0);
-            area.extent().set(width, height);
-            this.cachedTerrainBegin.sType$Default().pNext(0L).renderPass(renderPass).framebuffer(framebuffer)
-                    .renderArea(area).clearValueCount(0).pClearValues(null);
-            this.cachedTerrainBeginPass = renderPass;
-            this.cachedTerrainBeginFramebuffer = framebuffer;
-            this.cachedTerrainBeginWidth = width;
-            this.cachedTerrainBeginHeight = height;
-            this.cachedTerrainBeginValid = true;
-        }
-        return this.cachedTerrainBegin;
-    }
 
 
     /** Counts one window opening against the frame that asked for it, printing the first few callers. */
@@ -23391,9 +22894,9 @@ this.frame.frameBufferOpen = false;
             return;
         }
         if (this.frame.commandState.inRenderPass()) {
-            vkCmdEndRenderPass(this.frame.commandBuffer);
+            VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
             this.frame.commandState.endPass();
-            this.openPassRenderPass = 0L;
+            facet$resetOpenPassFormats();
         }
         try {
             this.frame.facet$finishFrameBuffer();

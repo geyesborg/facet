@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
@@ -65,7 +66,8 @@ public final class VulkanImmediateBlockRecordsPipeline {
     public static final int VERTEX_BYTES = 28;
 
     private final VulkanContext context;
-    private final long renderPass;
+    private final int colorFormat;
+    private final int depthFormat;
     /**
      * How many colour attachments the pass this pipeline is built against attaches. The blend state is
      * replicated once per attachment when the pipeline is created - the mod-program multi-target form,
@@ -137,11 +139,12 @@ public final class VulkanImmediateBlockRecordsPipeline {
     /** The records set layout, owned by {@link InstanceDataStore}; this pipeline only references it. */
     private final long recordsLayout;
 
-    private VulkanImmediateBlockRecordsPipeline(VulkanContext context, long renderPass, VulkanColorBlendState colorBlend,
+    private VulkanImmediateBlockRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
                                            boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
                                            long recordsSetLayout) {
         this.context = context;
-        this.renderPass = renderPass;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
         this.colorBlend = colorBlend;
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
@@ -157,11 +160,11 @@ public final class VulkanImmediateBlockRecordsPipeline {
      * These bake into the pipeline object, which is why the immediate path caches one per state
      * instead of forcing every batch through a single hardcoded combination.
      */
-    public static VulkanImmediateBlockRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateBlockRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        if (context == null || renderPass == VK_NULL_HANDLE) {
-            throw new IllegalArgumentException("context and renderPass must be set");
+        if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException("context and color format must be set");
         }
         if (colorBlend == null) {
             throw new IllegalArgumentException("colorBlend must be set");
@@ -169,7 +172,7 @@ public final class VulkanImmediateBlockRecordsPipeline {
         if (recordsSetLayout == VK_NULL_HANDLE) {
             throw new IllegalStateException("the records pipeline needs the records set layout");
         }
-        VulkanImmediateBlockRecordsPipeline result = new VulkanImmediateBlockRecordsPipeline(context, renderPass,
+        VulkanImmediateBlockRecordsPipeline result = new VulkanImmediateBlockRecordsPipeline(context, colorFormat, depthFormat,
                 colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: roll back partial layout/pool handles if pipeline creation fails.
@@ -626,8 +629,8 @@ public final class VulkanImmediateBlockRecordsPipeline {
                         .pColorBlendState(blend)
                         .pDynamicState(dynamic)
                         .layout(this.pipelineLayout)
-                        .renderPass(this.renderPass)
-                        .subpass(0);
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                this.colorFormat, blendCount, this.depthFormat).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "immediate-block"),
                         "vkCreateGraphicsPipelines(immediate)");

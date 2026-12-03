@@ -12,19 +12,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * The multi-target immediate fix (the pack-scene 02684 disposition, plan A): a batch offered for a
- * target attaching several colours is prepared against that count's chain pass, the colour count
- * folds into the pipeline cache key beside the format class, and each immediate pipeline class
- * replicates its blend state once per colour attachment - the mod-program form, which the immediate
- * families were missing.
- * <p>
- * The device-bound half (a pipeline actually created against a multi-target pass) cannot run on a
- * CPU-only instance, so the decisions are pinned at their two testable layers, the shape
- * {@code ChainPairFormatClassTest} and {@code HostBufferGrowthRetentionTest} established: the pure
- * key fold exercised directly, and source contracts for the wiring - the pass selection, the count's
- * source, and the blend replication in each of the five classes.
- */
+/** Immediate pipeline preparation and blend state follow the target's dynamic attachment signature. */
 class ImmediateMultiColorPassContractTest {
 
     private static final String BACKEND =
@@ -87,13 +75,11 @@ class ImmediateMultiColorPassContractTest {
     }
 
     @Test
-    @DisplayName("a multi-colour target's pipelines are built against that count's chain pass")
-    void multiColorTargetsBuildAgainstTheChainPassOfTheirCount() throws IOException {
+    void targetSignatureKeysPreparationAndPipelineResolution() throws IOException {
         String source = read(BACKEND);
-        assertTrue(source.contains("long pass = targetColors > 1"),
-                "the generation pass selection branches on the count");
-        assertTrue(source.contains("? chainPairRenderPass(targetColors, pairClass)"),
-                "the multi-colour branch builds against the (count, class) chain pass");
+        assertTrue(source.contains("facet$immediateTargetKey(pairClass.vkFormat(), targetColors, VulkanDepthFormat.chosen())"));
+        assertTrue(source.contains("facet$prepareCacheHit(entry, targetKey,"));
+        assertTrue(source.contains("facet$resolveImmediatePipeline(format, key, state, targetKey)"));
     }
 
     @Test
@@ -108,6 +94,8 @@ class ImmediateMultiColorPassContractTest {
                     name + ": the blend attachment buffer is sized by that count");
             assertEquals(0, count(source, "VkPipelineColorBlendAttachmentState.calloc(1, stack)"),
                     name + ": no fixed one-attachment blend state remains");
+            assertTrue(source.contains("this.colorFormat, blendCount, this.depthFormat).address()"),
+                    name + ": the dynamic attachment declaration matches the blend attachment count");
             assertTrue(source.contains("public int facet$colorAttachments()"),
                     name + ": the count is readable, so a record-reading twin can inherit it");
         }
@@ -122,7 +110,7 @@ class ImmediateMultiColorPassContractTest {
         String host = read(HOST);
         assertTrue(count(host, "recordsLayout, targetColors") >= 4,
                 "the texture, item, block and colour factories all receive the count");
-        assertTrue(host.contains("facet$recordsParticlePipeline(format, key, pass,"),
+        assertTrue(host.contains("facet$recordsParticlePipeline(format, key, targetKey,"),
                 "the particle family receives it through its dedicated accessor");
     }
 

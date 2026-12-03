@@ -5447,6 +5447,10 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
                 this.dynamicRenderingSupported = supported13.dynamicRendering();
                 this.synchronization2Supported = supported13.synchronization2();
+                if (!this.dynamicRenderingSupported) {
+                    throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
+                            + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
+                }
                 if (this.dynamicRenderingSupported || this.synchronization2Supported) {
                     vulkan13Features = org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features.calloc(stack)
                             .sType$Default()
