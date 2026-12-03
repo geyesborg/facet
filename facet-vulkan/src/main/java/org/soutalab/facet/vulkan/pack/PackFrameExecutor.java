@@ -2341,6 +2341,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private WindowStaging[] windowStaging;
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
+    private int handDrawTraceCount;
     private int windowDrawCapacity = WINDOW_DRAWS;
     private long windowFrameSerial;
     private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
