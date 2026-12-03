@@ -436,4 +436,36 @@ class PackComputeLoweringContractTest {
         assertEquals(TextureStage.COMPOSITE_AND_FINAL, FacetPackCompiler.textureStageOf(
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL));
     }
+
+    @Test
+    void memoryQualifierBeforeTheStorageQualifierTakesABindingAndAName() {
+        // Complementary's shadowcomp spelling (GLSL 4.50 leaves the
+        // qualifier order free): the memory qualifier in front of the
+        // storage qualifier. Before this contract the descriptor span
+        // started at the uniform keyword, so the binding insertion landed
+        // between the qualifier and the keyword - `writeonly layout(...)`
+        // `uniform` - and the declaration only matched the scans from its
+        // middle.
+        String glsl = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                writeonly uniform image3D floodfill_img;
+                writeonly uniform image3D floodfill_img_copy;
+                void main() {
+                    imageStore(floodfill_img, ivec3(0), vec4(0.0));
+                    imageStore(floodfill_img_copy, ivec3(0), vec4(1.0));
+                }
+                """;
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("prefixed-qualifier-images", glsl, null);
+        assertNotNull(compiled);
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(2, named.size(), "both prefixed images are named: " + named.keySet());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                named.get("floodfill_img").kind());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                named.get("floodfill_img_copy").kind());
+        assertEquals(0, named.get("floodfill_img").binding());
+        assertEquals(1, named.get("floodfill_img_copy").binding());
+    }
 }
