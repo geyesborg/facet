@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
@@ -738,7 +739,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.core.lod.PackLodDriver activeLod = this.lodDriver;
         if (activeLod != null && activeLod.isLodActive()) {
             activeLod.prepareMainView(env.mainCamera(), env.mainFrustum(),
-                    Math.max(2, Math.round(pack.frameState().far / 16.0f)), ctx.frameId());
+                    Math.max(2, Math.round(pack.frameState().farPlane / 16.0f)), ctx.frameId());
         }
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
@@ -1699,7 +1700,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         var sun = fs.shadowLightPosition;
         var fog = fs.fogColor();
-        float fogEnd = Math.max(128.0f, fs.far);
+        float fogEnd = Math.max(128.0f, fs.farPlane);
         float fogStart = fogEnd * 0.55f;
 
         VulkanCommandStream stream = new VulkanCommandStream() {
