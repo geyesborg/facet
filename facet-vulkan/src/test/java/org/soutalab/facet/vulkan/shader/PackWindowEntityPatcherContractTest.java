@@ -205,6 +205,10 @@ class PackWindowEntityPatcherContractTest {
                 org.soutalab.facet.shader.features.PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             var spec = compiled.nonTerrainPrograms().program("gbuffers_entities");
             assertTrue(spec.isPresent(), "the entities program did not compile");
+            System.out.println("DEBUG-VSH-DESC " + SpirvReflection
+                    .reflect(spec.get().spirv().vertexWords()).descriptors());
+            System.out.println("DEBUG-FSH-DESC " + SpirvReflection
+                    .reflect(spec.get().spirv().fragmentWords()).descriptors());
             boolean drawRecordBound = SpirvReflection
                     .reflect(spec.get().spirv().fragmentWords()).descriptors().stream()
                     .anyMatch(d -> d.set() == 0 && d.binding() == PackDrawData.BINDING
