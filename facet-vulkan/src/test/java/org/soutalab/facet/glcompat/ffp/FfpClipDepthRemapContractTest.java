@@ -111,6 +111,21 @@ final class FfpClipDepthRemapContractTest {
     }
 
     @Test
+    void vertexKeyZeroToOneBitSeparatesCacheSlots() {
+        VertexKey neg = VertexKey.fromPacked(VertexKey.withClipDepthZeroToOne(0L, false));
+        VertexKey zto = VertexKey.fromPacked(VertexKey.withClipDepthZeroToOne(0L, true));
+        assertFalse(neg.clipDepthZeroToOne());
+        assertTrue(zto.clipDepthZeroToOne());
+        assertFalse(neg.pack() == zto.pack(),
+                "ShaderCache keys must differ between NEGATIVE_ONE_TO_ONE and ZERO_TO_ONE");
+
+        // Even with ClipControlState reset to NEGATIVE_ONE_TO_ONE, generating from the ZERO_TO_ONE key skips remap.
+        ClipControlState.current().resetForTest();
+        assertFalse(VertexShaderGenerator.generate(zto).contains(REMAP_STATEMENT));
+        assertTrue(VertexShaderGenerator.generate(neg).contains(REMAP_STATEMENT));
+    }
+
+    @Test
     void generatorSourceHasExactlyOneRemapSeat() throws IOException {
         String generator = Files.readString(sourcePath(GENERATOR_SOURCE));
         assertEquals(1, countOccurrences(generator, REMAP_STATEMENT),

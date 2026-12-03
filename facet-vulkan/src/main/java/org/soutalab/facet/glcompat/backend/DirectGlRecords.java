@@ -163,6 +163,15 @@ final class DirectGlRecords {
         int validateStatus = -1;
         String infoLog = "";
         long sinkHandle;
+        /** R-287 F1': whether {@link #sinkHandle} was compiled under GL_ZERO_TO_ONE. */
+        boolean linkedZeroToOne;
+        /** Retained sources so draw-time clipControl switches can lazily compile the opposite depth-remap variant. */
+        String linkedVertexSource;
+        String linkedFragmentSource;
+        String linkedGeometrySource;
+        /** Lazily compiled variant for the opposite ClipControl depthMode (0 until needed). */
+        long altSinkHandle;
+        boolean altCompileFailed;
         DirectGlShaderCompiler.CompiledProgram compiled;
         final Map<String, Integer> uniformLocations = new HashMap<>();
         /** GL-less name hash -> canonical location, built beside {@code uniformLocations} at link. */
