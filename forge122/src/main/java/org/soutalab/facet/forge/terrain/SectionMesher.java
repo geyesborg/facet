@@ -65,6 +65,7 @@ public final class SectionMesher {
 
     private final long[] gridKeyA = new long[256];
     private final long[] gridKeyB = new long[256];
+    private final long[] gridKeyC = new long[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -455,10 +456,12 @@ public final class SectionMesher {
                     }
                     long keyA = gridKeyA[g];
                     long keyB = gridKeyB[g];
+                    long keyC = gridKeyC[g];
                     int width = 1;
                     while (u + width < WorldSectionSnapshot.INNER) {
                         int n = v * 16 + u + width;
-                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                || gridKeyC[n] != keyC) {
                             break;
                         }
                         width++;
@@ -468,7 +471,8 @@ public final class SectionMesher {
                     while (v + height < WorldSectionSnapshot.INNER) {
                         for (int du = 0; du < width; du++) {
                             int n = (v + height) * 16 + u + du;
-                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                    || gridKeyC[n] != keyC) {
                                 break grow;
                             }
                         }
@@ -536,6 +540,23 @@ public final class SectionMesher {
                     keyB |= (long) (data.lightValue(state) & 0xF) << 56;
                 }
                 gridKeyB[g] = keyB;
+                // The unit face's own four corner fields (the values axisCornerFields
+                // would emit for this face alone), packed 16 bits per corner in the
+                // cu + 2 * cv slot order. A merged rectangle carries only its four
+                // outer corners and the GPU interpolates the corner light / AO across
+                // the whole rectangle, where vanilla interpolates per unit face - so
+                // faces may merge only when their unit corner fields agree exactly.
+                // Neighbouring faces share the corner values at their common edge, so
+                // exact agreement forces the field to be constant across the merged
+                // rectangle and the interpolation reproduces vanilla's; a step edge's
+                // darkening then stays within the faces whose corners actually change
+                // instead of stretching into a band across a whole terrace (the
+                // banding seat, DIAG-BANDING-SEAT-2026-12-03).
+                axisCornerFields(snapshot, data, dir, cell[0] - 1, cell[1] - 1, cell[2] - 1, 1, 1);
+                gridKeyC[g] = (cornerFields[0] & 0xFFFFL)
+                        | ((cornerFields[1] & 0xFFFFL) << 16)
+                        | ((cornerFields[2] & 0xFFFFL) << 32)
+                        | ((cornerFields[3] & 0xFFFFL) << 48);
             }
         }
     }

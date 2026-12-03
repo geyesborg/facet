@@ -76,6 +76,22 @@ import java.util.Set;
  * stage but the variable form in another stays in every stage: elimination,
  * like the trim target, is a bundle-wide decision or it does not happen.
  *
+ * <p>The limits trim above cannot help a device that lacks the feature itself:
+ * a module declaring the ClipDistance capability is uncreatable on a device
+ * created without {@code shaderClipDistance}, however small the declaration
+ * (the VUID 08740 shape the factory gate refuses). For that shape
+ * {@link #dropDeclarationsForDisabledFeatures} removes the declaration
+ * outright - the same elimination proof (needed size exactly 0, member form,
+ * struct tail), extended to the {@code OpCapability} the limits case keeps:
+ * here the capability is itself the illegality, so it goes with the member.
+ * A built-in that is actually accessed, or whose declaration the proof cannot
+ * clear, is never dropped: the gate keeps refusing it, which is the correct
+ * resting place for a program that genuinely clips on a device that cannot.
+ * Measured seat: the Xiaomi 11T's Mali-G77 reports no native clip distances
+ * (GLSM reads the same answer: "native clip distances: 0"), and BSL's shadow
+ * program carries a glslang-emitted ClipDistance[1] member it never accesses,
+ * so every pack frame failed the gate (FIX-ANDROID-TERRAIN7-2026-12-03).
+ *
  * <p>Pure functions of the word arrays; no device access - the limits arrive
  * as parameters, exactly as they do at the gate.
  */
@@ -124,9 +140,15 @@ public final class SpirvClipCullTrim {
     private static final int OP_RETURN = 253;
     private static final int OP_RETURN_VALUE = 254;
 
+    private static final int OP_CAPABILITY = 17;
+
     private static final int DECORATION_BUILT_IN = 11;
     private static final int BUILT_IN_CLIP_DISTANCE = 3;
     private static final int BUILT_IN_CULL_DISTANCE = 4;
+    // The capability ids, pinned to the same values SpirvReflection reads
+    // (CAPABILITY_CLIP_DISTANCE / CAPABILITY_CULL_DISTANCE there).
+    private static final int CAPABILITY_CLIP_DISTANCE = 32;
+    private static final int CAPABILITY_CULL_DISTANCE = 33;
 
     /**
      * One module's clip/cull shape as this walk reads it: the declared sizes
@@ -268,6 +290,162 @@ public final class SpirvClipCullTrim {
                 trimmed[0], trimmed[1], stages[2] == null ? null : trimmed[2]);
     }
 
+    /**
+     * Drops the clip/cull declarations a disabled device feature cannot serve:
+     * for each built-in whose feature is disabled, when the bundle-wide proof
+     * clears the declaration for removal (proven needed size 0 and the
+     * struct-member form, under the tail verdict matching the removal set -
+     * the joint verdict when both built-ins go, the alone verdict when only
+     * one does, since removing a member in front of a surviving one would
+     * renumber it), the member is eliminated in every declaring stage and the
+     * {@code OpCapability} is removed from every stage. A stage that declares
+     * only the bare capability, with no built-in declaration at all, has that
+     * capability removed as well: nothing references a capability. A built-in
+     * any stage actually accesses, or declares in a form the proof cannot
+     * clear, keeps its declaration and its capability, and the generation
+     * gate's refusal stands for it.
+     *
+     * @return a bundle with the unsupported declarations dropped, or the input
+     * bundle when both features are enabled or no drop is proven
+     */
+    public static SpirvModuleBundle dropDeclarationsForDisabledFeatures(SpirvModuleBundle bundle,
+            boolean clipDistanceEnabled, boolean cullDistanceEnabled) {
+        if (clipDistanceEnabled && cullDistanceEnabled) {
+            return bundle;
+        }
+        int[][] stages = {bundle.vertexWords(), bundle.fragmentWords(), bundle.geometryWords()};
+        ModuleAnalysis[] analyses = new ModuleAnalysis[stages.length];
+        for (int s = 0; s < stages.length; s++) {
+            if (stages[s] != null) {
+                analyses[s] = analyzeModule(stages[s]);
+            }
+        }
+        boolean both = !clipDistanceEnabled && !cullDistanceEnabled;
+        boolean dropClip = !clipDistanceEnabled && droppable(analyses, true, both);
+        boolean dropCull = !cullDistanceEnabled && droppable(analyses, false, both);
+        if (both && dropClip != dropCull) {
+            // The joint tail verdict was settled over the two built-ins'
+            // members together; when only one of them clears it, that one
+            // may still go alone if its own tail verdict clears it in every
+            // declaring stage, and the other then stays as compiled.
+            if (!dropClip) {
+                dropClip = droppable(analyses, true, false);
+            }
+            if (!dropCull) {
+                dropCull = droppable(analyses, false, false);
+            }
+        }
+        if (!dropClip && !dropCull) {
+            return bundle;
+        }
+        int[][] out = new int[stages.length][];
+        boolean changed = false;
+        for (int s = 0; s < stages.length; s++) {
+            if (stages[s] == null) {
+                continue;
+            }
+            int[] stageWords = stages[s];
+            ModuleAnalysis stageAnalysis = analyses[s];
+            Map<Integer, Set<Integer>> removals = new LinkedHashMap<>();
+            if (dropClip) {
+                stageAnalysis.clip.removalMembers.forEach((struct, member) ->
+                        removals.computeIfAbsent(struct, key -> new LinkedHashSet<>()).add(member));
+            }
+            if (dropCull) {
+                stageAnalysis.cull.removalMembers.forEach((struct, member) ->
+                        removals.computeIfAbsent(struct, key -> new LinkedHashSet<>()).add(member));
+            }
+            if (!removals.isEmpty()) {
+                stageWords = applyRemovals(stageWords, removals);
+            }
+            stageWords = stripCapability(stageWords, dropClip, dropCull);
+            out[s] = stageWords;
+            changed |= stageWords != stages[s];
+        }
+        if (!changed) {
+            return bundle;
+        }
+        return new SpirvModuleBundle(
+                out[0], out[1], stages[2] == null ? null : out[2]);
+    }
+
+    /**
+     * Whether one built-in's declaration may be dropped bundle-wide for a
+     * disabled feature: every stage that declares it must clear the tail
+     * verdict matching the removal set ({@code joint} for the two built-ins
+     * together, the alone verdict for one), and a stage that declares it not
+     * at all has nothing to clear.
+     */
+    private static boolean droppable(ModuleAnalysis[] analyses, boolean clip, boolean joint) {
+        for (ModuleAnalysis analysis : analyses) {
+            if (analysis == null) {
+                continue;
+            }
+            BuiltInAnalysis builtIn = clip ? analysis.clip : analysis.cull;
+            if (builtIn.declared == 0) {
+                continue;
+            }
+            if (joint ? !builtIn.eliminable : !builtIn.eliminableAlone) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Removes the {@code OpCapability} instructions naming the dropped
+     * built-ins. A capability instruction carries no id and is referenced by
+     * nothing, so the removal shifts no other instruction's meaning. Returns
+     * the input array when no named capability is present.
+     */
+    private static int[] stripCapability(int[] words, boolean clip, boolean cull) {
+        boolean present = false;
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            if (opcode == OP_CAPABILITY && wordCount >= 2
+                    && ((clip && words[i + 1] == CAPABILITY_CLIP_DISTANCE)
+                            || (cull && words[i + 1] == CAPABILITY_CULL_DISTANCE))) {
+                present = true;
+                break;
+            }
+            i += wordCount;
+        }
+        if (!present) {
+            return words;
+        }
+        List<Integer> out = new ArrayList<>(words.length);
+        for (int k = 0; k < 5; k++) {
+            out.add(words[k]);
+        }
+        i = 5;
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            boolean drop = opcode == OP_CAPABILITY && wordCount >= 2
+                    && ((clip && words[i + 1] == CAPABILITY_CLIP_DISTANCE)
+                            || (cull && words[i + 1] == CAPABILITY_CULL_DISTANCE));
+            if (!drop) {
+                for (int k = 0; k < wordCount; k++) {
+                    out.add(words[i + k]);
+                }
+            }
+            i += wordCount;
+        }
+        while (i < words.length) {
+            out.add(words[i]);
+            i++;
+        }
+        return out.stream().mapToInt(Integer::intValue).toArray();
+    }
+
     private static boolean limitsUsable(int maxClip, int maxCull, int maxCombined) {
         return maxClip > 0 && maxCull > 0 && maxCombined > 0;
     }
@@ -278,7 +456,11 @@ public final class SpirvClipCullTrim {
 
     /** The size one built-in may shrink to in one module, or -1 when it must not shrink. */
     private static int target(BuiltInAnalysis builtIn) {
-        if (!builtIn.provable || builtIn.declared == 0) {
+        if (!builtIn.provable || builtIn.declared == 0 || builtIn.sharedTypeSite) {
+            // A shared array type's length serves both built-ins: shrinking it
+            // for this one would shrink it for the other, whose need is its
+            // own. The limits rewrite therefore never touches a shared site;
+            // only the member removals (which rewrite no length) may act on it.
             return -1;
         }
         return Math.max(1, builtIn.needed);
@@ -299,7 +481,9 @@ public final class SpirvClipCullTrim {
             if (builtIn.declared == 0) {
                 continue;
             }
-            if (!builtIn.provable) {
+            if (!builtIn.provable || builtIn.sharedTypeSite) {
+                // A shared site's length is not this built-in's alone to
+                // shrink (see target()); the bundle target stays untrimmed.
                 return -1;
             }
             target = Math.max(target, Math.max(1, builtIn.needed));
@@ -357,13 +541,40 @@ public final class SpirvClipCullTrim {
         final Map<Integer, Integer> memberSites = new LinkedHashMap<>();
         /** A standalone variable-form declaration site exists. */
         boolean standaloneSite;
+        /**
+         * One of this built-in's array sites is an {@code OpTypeArray} the other
+         * distance built-in also declares through (shaderc emits a single
+         * {@code float[1]} array type for the gl_PerVertex block's clip and cull
+         * members alike). The shared type's length can never be rewritten for
+         * one built-in without rewriting the other, so the limits path leaves
+         * it alone ({@link #target} refuses a shared site); the member-removal
+         * paths never touch the type at all, so for them the sharing is only an
+         * access-attribution question, settled in the proof scan.
+         */
+        boolean sharedTypeSite;
         /** One struct carries this built-in at two different member indices. */
         boolean memberSiteConflict;
         /** A composite extract / insert selected this built-in's member as a whole value. */
         boolean memberValueTaken;
+        /**
+         * The base eligibility, before any tail verdict: the proof held with a
+         * needed size of 0 and every site is a removable struct member.
+         */
+        boolean baseEligible;
         /** Settled after the proof: the declaration may be removed outright. */
         boolean eliminable;
-        /** Struct type id -> member index to remove; filled only when eliminable. */
+        /**
+         * The removal verdict for this built-in ALONE: base-eligible, and in
+         * every owning struct its member is the struct's last, so removing it
+         * while the other built-in's member stays renumbers nothing. The
+         * joint {@link #eliminable} verdict cannot answer that question - it
+         * is settled over both built-ins' members together (in the usual
+         * gl_PerVertex order the clip member is not the tail, the cull member
+         * behind it is), and the disabled-feature drop removes one built-in
+         * while the other's feature may be enabled and its member must stay.
+         */
+        boolean eliminableAlone;
+        /** Struct type id -> member index to remove; filled when base-eligible. */
         final Map<Integer, Integer> removalMembers = new LinkedHashMap<>();
     }
 
@@ -375,6 +586,8 @@ public final class SpirvClipCullTrim {
         /** Constant id -> [type id, value] for OpConstant; spec constants map to null values. */
         final Map<Integer, int[]> constants = new LinkedHashMap<>();
         final Set<Integer> specConstants = new LinkedHashSet<>();
+        /** Array type ids declared through by both distance built-ins (see {@link BuiltInAnalysis#sharedTypeSite}). */
+        final Set<Integer> sharedArrayTypes = new LinkedHashSet<>();
     }
 
     private static ModuleAnalysis analyzeModule(int[] words) {
@@ -543,10 +756,22 @@ public final class SpirvClipCullTrim {
             }
             Integer previousOwner = siteOwner.putIfAbsent(declaredTypeId, builtIn);
             if (previousOwner != null && previousOwner != builtIn) {
-                // One array type serving both built-ins cannot be rewritten
-                // for one without rewriting the other.
-                analysis.clip.provable = false;
-                analysis.cull.provable = false;
+                // One array type serving both built-ins (shaderc's single
+                // float[1] for the gl_PerVertex clip and cull members): its
+                // length cannot be rewritten for one built-in without
+                // rewriting the other, so the limits path refuses the site
+                // (see target()), but the declaration itself is still
+                // recorded for both. The member-removal paths never rewrite
+                // the type - they take the members out of their structs and
+                // leave the type unreferenced - so for them the proof runs
+                // on, with the scan attributing accesses through the shared
+                // type to the member the access actually selects, and to
+                // both built-ins where no member selection exists to read.
+                analysis.sharedArrayTypes.add(declaredTypeId);
+                analysis.clip.sharedTypeSite = true;
+                analysis.cull.sharedTypeSite = true;
+                target.siteLengths.put(declaredTypeId, length);
+                target.declared = Math.max(target.declared, length);
                 return;
             }
             target.siteLengths.put(declaredTypeId, length);
@@ -634,6 +859,15 @@ public final class SpirvClipCullTrim {
             Integer owner = siteOwner.get(typeId);
             if (owner != null) {
                 arrayValues.computeIfAbsent(owner, key -> new LinkedHashSet<>()).add(id);
+                if (analysis.sharedArrayTypes.contains(typeId)) {
+                    // A value of the shared array type can be either built-in's
+                    // member value; with no member selection to read, the scan
+                    // must charge its uses to both.
+                    arrayValues.computeIfAbsent(
+                            owner == BUILT_IN_CLIP_DISTANCE
+                                    ? BUILT_IN_CULL_DISTANCE : BUILT_IN_CLIP_DISTANCE,
+                            key -> new LinkedHashSet<>()).add(id);
+                }
             }
             if (owningStructs.contains(typeId)) {
                 structValues.add(id);
@@ -645,6 +879,12 @@ public final class SpirvClipCullTrim {
             Integer arrayOwner = siteOwner.get(pointee);
             if (arrayOwner != null) {
                 arrayPointers.computeIfAbsent(arrayOwner, key -> new LinkedHashSet<>()).add(id);
+                if (analysis.sharedArrayTypes.contains(pointee)) {
+                    arrayPointers.computeIfAbsent(
+                            arrayOwner == BUILT_IN_CLIP_DISTANCE
+                                    ? BUILT_IN_CULL_DISTANCE : BUILT_IN_CLIP_DISTANCE,
+                            key -> new LinkedHashSet<>()).add(id);
+                }
             }
             if (owningStructs.contains(unwrap(pointee, arrayElement))) {
                 structPointers.add(id);
@@ -653,7 +893,7 @@ public final class SpirvClipCullTrim {
 
         Scan scan = new Scan(arrayPointers, arrayValues, structPointers, structValues,
                 resultTypes, pointerPointee, arrayElement, structMembers,
-                memberBuiltIns, siteOwner, intWidths);
+                memberBuiltIns, siteOwner, intWidths, analysis.sharedArrayTypes);
         boolean inFunction = false;
         int i = 5;
         while (i < words.length) {
@@ -691,7 +931,8 @@ public final class SpirvClipCullTrim {
             Map<Integer, int[]> structMembers,
             Map<Integer, Map<Integer, Integer>> memberBuiltIns,
             Map<Integer, Integer> siteOwner,
-            Map<Integer, Integer> intWidths) {
+            Map<Integer, Integer> intWidths,
+            Set<Integer> sharedArrayTypes) {
 
         boolean isTrackedPointer(int id) {
             if (structPointers.contains(id)) {
@@ -852,16 +1093,34 @@ public final class SpirvClipCullTrim {
             return;
         }
         int current = pointee;
+        // The distance built-in the latest struct step selected, when it
+        // selected one: an access chain reaches a member's array through the
+        // member selection itself, so the element index behind it belongs to
+        // that member's built-in even when the array type is the shared one
+        // the other built-in also declares through.
+        Integer memberOwner = null;
         for (int w = i + 4; w < i + wordCount; w++) {
             Integer owner = scan.siteOwner().get(current);
             if (owner != null) {
-                recordElementIndex(analysis, owner,
-                        constantValue(analysis, words[w], scan.intWidths()));
+                Integer index = constantValue(analysis, words[w], scan.intWidths());
+                if (scan.sharedArrayTypes().contains(current)) {
+                    if (memberOwner != null) {
+                        recordElementIndex(analysis, memberOwner, index);
+                    } else {
+                        // No member selection to read (a pointer straight at
+                        // the shared array): the access is charged to both.
+                        recordElementIndex(analysis, BUILT_IN_CLIP_DISTANCE, index);
+                        recordElementIndex(analysis, BUILT_IN_CULL_DISTANCE, index);
+                    }
+                } else {
+                    recordElementIndex(analysis, owner, index);
+                }
                 int[] array = analysis.arrayTypes.get(current);
                 if (array == null) {
                     return;
                 }
                 current = array[0];
+                memberOwner = null;
                 continue;
             }
             int[] members = scan.structMembers().get(current);
@@ -871,12 +1130,19 @@ public final class SpirvClipCullTrim {
                     failBoth(analysis);
                     return;
                 }
+                Integer selected = scan.memberBuiltIns()
+                        .getOrDefault(current, Map.of()).get(memberIndex);
+                memberOwner = selected != null
+                        && (selected == BUILT_IN_CLIP_DISTANCE
+                                || selected == BUILT_IN_CULL_DISTANCE)
+                        ? selected : null;
                 current = members[memberIndex];
                 continue;
             }
             Integer element = scan.arrayElement().get(current);
             if (element != null) {
                 current = element;
+                memberOwner = null;
                 continue;
             }
             return;
@@ -901,9 +1167,10 @@ public final class SpirvClipCullTrim {
             Map<Integer, Map<Integer, Integer>> memberBuiltIns) {
         BuiltInAnalysis[] builtIns = {analysis.clip, analysis.cull};
         for (BuiltInAnalysis builtIn : builtIns) {
-            builtIn.eliminable = builtIn.provable && builtIn.needed == 0 && builtIn.declared > 0
+            builtIn.baseEligible = builtIn.provable && builtIn.needed == 0 && builtIn.declared > 0
                     && !builtIn.standaloneSite && !builtIn.memberSiteConflict
                     && !builtIn.memberValueTaken && !builtIn.memberSites.isEmpty();
+            builtIn.eliminable = builtIn.baseEligible;
         }
         Set<Integer> builtStructs = new LinkedHashSet<>();
         int i = 5;
@@ -924,6 +1191,25 @@ public final class SpirvClipCullTrim {
                 }
             }
             i += wordCount;
+        }
+        // The alone verdicts, settled before the joint tail loop below can
+        // clear the joint flags: this built-in's member must be the last
+        // member of every struct that carries it, with at least one member
+        // staying, and no wholesale-built struct among them.
+        for (BuiltInAnalysis builtIn : builtIns) {
+            if (!builtIn.baseEligible) {
+                continue;
+            }
+            builtIn.eliminableAlone = true;
+            for (Map.Entry<Integer, Integer> site : builtIn.memberSites.entrySet()) {
+                int[] members = structMembers.get(site.getKey());
+                if (members == null || builtStructs.contains(site.getKey())
+                        || members.length < 2
+                        || site.getValue().intValue() != members.length - 1) {
+                    builtIn.eliminableAlone = false;
+                    break;
+                }
+            }
         }
         Set<Integer> structs = new LinkedHashSet<>();
         for (BuiltInAnalysis builtIn : builtIns) {
@@ -956,7 +1242,11 @@ public final class SpirvClipCullTrim {
             }
         }
         for (BuiltInAnalysis builtIn : builtIns) {
-            if (builtIn.eliminable) {
+            if (builtIn.baseEligible) {
+                // Filled on the base verdict, not the joint one: the
+                // disabled-feature drop removes a caller-chosen subset and
+                // gates on its own (joint or alone) tail verdicts; the
+                // limits path's eliminate() keeps gating on eliminable.
                 builtIn.removalMembers.putAll(builtIn.memberSites);
             }
         }
@@ -1027,6 +1317,18 @@ public final class SpirvClipCullTrim {
         if (removals.isEmpty()) {
             return words;
         }
+        return applyRemovals(words, removals);
+    }
+
+    /**
+     * The member-removal walk {@link #eliminate} shares with the
+     * disabled-feature drop: drops the named members out of their
+     * {@code OpTypeStruct}s and takes their {@code OpMemberDecorate} /
+     * {@code OpMemberName} instructions with them. The caller owns the
+     * verdict that the named members form a removable tail set; every other
+     * instruction is copied verbatim and no id is created.
+     */
+    private static int[] applyRemovals(int[] words, Map<Integer, Set<Integer>> removals) {
         List<Integer> out = new ArrayList<>(words.length);
         for (int k = 0; k < 5; k++) {
             out.add(words[k]);
@@ -1077,8 +1379,8 @@ public final class SpirvClipCullTrim {
     private static int[] rewrite(int[] words, ModuleAnalysis analysis,
             int clipTarget, int cullTarget) {
         Map<Integer, Integer> newLengths = new LinkedHashMap<>(); // array type id -> target
-        collectShrink(analysis.clip, clipTarget, newLengths);
-        collectShrink(analysis.cull, cullTarget, newLengths);
+        collectShrink(analysis.clip, clipTarget, newLengths, analysis.sharedArrayTypes);
+        collectShrink(analysis.cull, cullTarget, newLengths, analysis.sharedArrayTypes);
         if (newLengths.isEmpty()) {
             return words;
         }
@@ -1140,12 +1442,14 @@ public final class SpirvClipCullTrim {
     }
 
     private static void collectShrink(BuiltInAnalysis builtIn, int target,
-            Map<Integer, Integer> newLengths) {
+            Map<Integer, Integer> newLengths, Set<Integer> sharedArrayTypes) {
         if (target < 0) {
             return;
         }
         for (Map.Entry<Integer, Integer> site : builtIn.siteLengths.entrySet()) {
-            if (site.getValue() > target) {
+            if (site.getValue() > target && !sharedArrayTypes.contains(site.getKey())) {
+                // A shared type is never repointed: its length is the other
+                // built-in's declared size too (see BuiltInAnalysis#sharedTypeSite).
                 newLengths.put(site.getKey(), target);
             }
         }

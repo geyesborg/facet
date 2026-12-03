@@ -340,8 +340,9 @@ final class PackCustomImages implements AutoCloseable {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // One batched Barrier2 for every cleared image (P0-1): the
             // clears are transfer writes, the consumers are shader reads
-            // and writes in the fragment and compute stages - the precise
-            // stages, never ALL_COMMANDS.
+            // and writes in the fragment, compute and vertex stages
+            // (Complementary's shadow vertex shader stores into the voxel
+            // and puddle images) - the precise stages, never ALL_COMMANDS.
             VkImageMemoryBarrier2.Buffer barriers = VkImageMemoryBarrier2.calloc(clearing.size(), stack);
             for (int i = 0; i < clearing.size(); i++) {
                 barriers.get(i)
@@ -349,7 +350,8 @@ final class PackCustomImages implements AutoCloseable {
                         .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                         .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
                         .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
                         .oldLayout(VK_IMAGE_LAYOUT_GENERAL)
                         .newLayout(VK_IMAGE_LAYOUT_GENERAL)
@@ -415,8 +417,13 @@ final class PackCustomImages implements AutoCloseable {
     /**
      * Creates one image and registers it in {@code created} the moment the
      * {@code VkImage} exists (BH6-1): the caller's failure path reaps exactly
-     * that list, so a failure in a later step (the view creation) must not
-     * leave the image as an unregistered local whose only handle is lost.
+     * that list, so a failure in a later step must not leave the image as an
+     * unregistered local whose only handle is lost. The view is deliberately
+     * not created here: a non-sparse image must be fully bound to memory
+     * before any view of it may be created
+     * (VUID-VkImageViewCreateInfo-image-01020), so the view belongs to
+     * {@link #bindImage} - the {@code PackAttachments} two-pass shape this
+     * class mirrors.
      */
     private Owned createImage(PackExecutionPlan.CustomImageSpec spec, List<Owned> created) {
         VkDevice device = context.device();
@@ -472,25 +479,18 @@ final class PackCustomImages implements AutoCloseable {
             vkGetImageMemoryRequirements(device, owned.image, requirements);
             owned.requirementSize = requirements.size();
             owned.requirementAlignment = requirements.alignment();
-
-            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
-                    .image(owned.image)
-                    .viewType(viewTypeFor(dimensionality))
-                    .format(spec.format());
-            viewInfo.subresourceRange()
-                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
-            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkCreateImageView for custom image "
-                        + spec.name() + " failed");
-            }
-            owned.view = handle.get(0);
         }
         return owned;
     }
 
-    /** Claims this image's range in the slab and binds the image to it. */
+    /**
+     * Claims this image's range in the slab, binds the image to it, and only
+     * then creates the view: {@code vkCreateImageView} on a non-sparse image
+     * requires the image to be completely bound to device memory
+     * (VUID-VkImageViewCreateInfo-image-01020 - the Run 4-2 chain measured
+     * one hit per declared {@code image.*} in Complementary VERYHIGH, whose
+     * four colored-lighting images all took the old create-then-bind order).
+     */
     private void bindImage(PackExecutionPlan.CustomImageSpec spec, Owned owned) {
         VkDevice device = context.device();
         owned.allocation = slab.acquire(owned.requirementSize, owned.requirementAlignment);
@@ -498,6 +498,22 @@ final class PackCustomImages implements AutoCloseable {
                 owned.allocation.offset()) != VK_SUCCESS) {
             throw new IllegalStateException("vkBindImageMemory for custom image "
                     + spec.name() + " failed");
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(owned.image)
+                    .viewType(viewTypeFor(spec.dimensionality()))
+                    .format(spec.format());
+            viewInfo.subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImageView for custom image "
+                        + spec.name() + " failed");
+            }
+            owned.view = handle.get(0);
         }
     }
 
@@ -509,7 +525,8 @@ final class PackCustomImages implements AutoCloseable {
                     .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
                     .srcAccessMask(0)
                     .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
                     .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
                     .newLayout(VK_IMAGE_LAYOUT_GENERAL)

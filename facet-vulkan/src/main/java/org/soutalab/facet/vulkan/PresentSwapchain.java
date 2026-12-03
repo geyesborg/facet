@@ -62,6 +62,14 @@ final class PresentSwapchain {
     private long reusableSurface;
     private long reusableSurfaceWindow;
 
+    /**
+     * A surface-lost drop is waiting for its recreation: set by the drop, cleared by the creation
+     * that lands. While it stands, a creation that stops on the in-use result is waiting for the
+     * window the system is still tearing down, not refused (see
+     * {@link VulkanSwapchain#creationWaitsForWindow(boolean, boolean)}).
+     */
+    private boolean surfaceRecreationPending;
+
     /** A request is owned by the window, not the replaceable swapchain wrapper. */
     private void releaseSwapchainForRebuild() {
         funnel.pendingPresentedDumps.addAll(funnel.swapchain.takePendingPresentedImageDumps());
@@ -85,13 +93,19 @@ final class PresentSwapchain {
      * <p>
      * The counterpart of {@link #releaseSwapchainForRebuild()} for a lost surface: the handover exists because a
      * surface belongs to its window, but a lost surface is dead - adopting it would rebuild every new swapchain on
-     * the same dead handle and fail forever (bughunt LANE-05 #5). {@code delete()} destroys the surface with the
-     * swapchain, and the creation below builds a fresh one from the window.
+     * the same dead handle and fail forever (bughunt LANE-05 #5). The recreation teardown
+     * ({@link VulkanSwapchain#deleteForSurfaceRecreation()}) destroys the surface with the swapchain even when the
+     * queue drain cannot be confirmed - the plain {@code delete()} preserves both behind this discarded reference
+     * in that case, and a preserved surface stays connected to the window, so the recreation below could only ever
+     * be refused as in use. The creation below builds a fresh surface from the window, and until it lands the
+     * recreation is pending: an in-use answer in that window is the lost window still being torn down, not a
+     * refusal (the 2026-12-03 15:03 run, where 124 such answers inside one second reached the escalation).
      */
     private void dropSwapchainAndSurface() {
         funnel.pendingPresentedDumps.addAll(funnel.swapchain.takePendingPresentedImageDumps());
-        funnel.swapchain.delete();
+        funnel.swapchain.deleteForSurfaceRecreation();
         funnel.swapchain = null;
+        this.surfaceRecreationPending = true;
         funnel.seenDumpWriteSerialByName.clear();
     }
 
@@ -273,11 +287,33 @@ final class PresentSwapchain {
         funnel.swapchain = VulkanSwapchain.create(frame.context, window, framebufferWidth, framebufferHeight, reasons, adopt,
                 creationOutcome);
         if (funnel.swapchain != null) {
+            this.surfaceRecreationPending = false;
             funnel.swapchainCreationEscalation.recordSuccess();
             org.soutalab.facet.vulkan.FacetFramePacing.setFifoPacing(funnel.swapchain.presentModeIsFifo());
         }
         forwardPendingPresentedDumps();
         if (funnel.swapchain == null) {
+            if (org.soutalab.facet.vulkan.VulkanSwapchain.creationWaitsForWindow(creationOutcome.windowInUse,
+                    this.surfaceRecreationPending)) {
+                // A wait, not a refused creation, for the same reason as the surface-size wait below:
+                // the surface-lost teardown has released everything this process holds on the window,
+                // so the in-use result names the window itself, which the system is still tearing
+                // down (the 2026-12-03 15:03 run: the app paused, the surface was lost, and every
+                // recreation attempt inside the same second answered in-use with the EGL release
+                // reporting its surface already dead). Feeding those answers to the escalation
+                // crashed the process about a second after the surface loss, before the window
+                // could come back; the frame is skipped, creation is retried on the next present,
+                // and the escalation is left untouched.
+                funnel.presentSkipReason = "window still in use after the surface loss";
+                if (!funnel.pendingPresentedDumps.isEmpty()) {
+                    // Held, as on the other wait path: the next successful creation still serves the request.
+                    frame.reports.record("presented-image dump held while swapchain creation waits for the window: "
+                            + funnel.pendingPresentedDumps + " (" + reasons + ")");
+                }
+                frame.reports.record("swapchain creation waiting: the window is still in use after the surface loss: "
+                        + reasons);
+                return false;
+            }
             if (creationOutcome.awaitingSurfaceSize) {
                 // A wait, not a refused creation: the surface pins a 0x0 extent (a minimised window, or one
                 // mid-resize), so no caller could have created a swapchain against it and nothing about the
