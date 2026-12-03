@@ -963,6 +963,8 @@ public final class VulkanSwapchain {
     public static final class CreationOutcome {
         /** Set when the attempt stopped because the surface pins a 0x0 extent (a minimised window). */
         public boolean awaitingSurfaceSize;
+        /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
+        public boolean windowInUse;
     }
 
     /**
@@ -1018,7 +1020,7 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
         if (attempt == null) {
             return null;
         }
@@ -1044,7 +1046,7 @@ public final class VulkanSwapchain {
      * reason appended when no surface could be created; the caller owns a returned surface.
      */
     private static SurfaceAttempt createSurfaceAttempt(VulkanContext context, long window,
-                                                       List<String> reasons) {
+                                                       List<String> reasons, CreationOutcome outcome) {
         if (FacetWindow.sdl()) {
             String compositor = FacetWindow.sdlCompositor();
             String where = compositor == null ? "sdl" : compositor.toLowerCase(java.util.Locale.ROOT);
@@ -1211,7 +1213,7 @@ public final class VulkanSwapchain {
                                     "SDL.window.android.window", 0L);
                     if (androidWindow != 0L) {
                         long created = createAndroidSurface(context, androidWindow, properties, stack, handle,
-                                reasons);
+                                reasons, outcome);
                         if (created == VK_NULL_HANDLE) {
                             return null;
                         }
@@ -1304,6 +1306,26 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return whether a creation that stopped on the in-use result is a wait for the window rather
+     * than a refused creation}. The distinction is the one {@code awaitingSurfaceSize} already draws
+     * for a surface pinning a 0x0 extent: a wait must not feed the creation escalation, because the
+     * state it names clears by itself. After a surface-lost drop the recreation's own teardown has
+     * released everything this process holds on the window - the dropped swapchain's surface is
+     * destroyed by the recreation teardown (see {@link #deleteForSurfaceRecreation()}), and the EGL
+     * release has answered for SDL's surface - so an in-use result that remains names the window
+     * itself still being torn down by the system, which is the state the 2026-12-03 15:03 run met:
+     * the app paused, the surface was lost, and all 124 recreation attempts inside the same second
+     * answered VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with the EGL release reporting destroy=0 (SDL's
+     * surface already dead), until the escalation crashed the process before the window could come
+     * back. Before any surface was lost the same result is a refusal: at startup it names a holder
+     * the release exists to clear, and a holder that survives the release is a defect to surface,
+     * not a state to wait out.
+     */
+    static boolean creationWaitsForWindow(boolean windowInUse, boolean surfaceRecreationPending) {
+        return windowInUse && surfaceRecreationPending;
+    }
+
+    /**
      * Creates the Android surface for the window's ANativeWindow, releasing SDL's EGL surface
      * first when that is what blocks creation.
      * <p>
@@ -1328,7 +1350,8 @@ public final class VulkanSwapchain {
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended
      */
     private static long createAndroidSurface(VulkanContext context, long androidWindow, int properties,
-                                             MemoryStack stack, LongBuffer handle, List<String> reasons) {
+                                             MemoryStack stack, LongBuffer handle, List<String> reasons,
+                                             CreationOutcome outcome) {
         long sdlEglSurface = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
                 "SDL.window.android.surface", 0L);
         VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
@@ -1346,6 +1369,12 @@ public final class VulkanSwapchain {
                 + " sdlEglSurface=0x" + Long.toHexString(sdlEglSurface)
                 + " firstResult=" + firstResult + " eglRelease=" + release + " retryResult=" + retry);
         if (result != VK_SUCCESS) {
+            if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+                // The release above has answered for SDL's EGL surface, so a still-in-use window
+                // is held by the window's own state; the caller classifies it through
+                // creationWaitsForWindow (a wait while a surface recreation is pending).
+                outcome.windowInUse = true;
+            }
             reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult " + result);
             return VK_NULL_HANDLE;
         }
@@ -1397,7 +1426,7 @@ public final class VulkanSwapchain {
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended to {@code reasons}
      */
     static long createProbeSurface(VulkanContext context, long window, List<String> reasons) {
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, new CreationOutcome());
         return attempt == null ? VK_NULL_HANDLE : attempt.surface;
     }
 
@@ -3308,6 +3337,32 @@ public final class VulkanSwapchain {
     }
 
     public void delete() {
+        delete(false);
+    }
+
+    /**
+     * The surface-lost teardown: the form of {@link #delete()} the recreation path must use, because
+     * its contract differs from cleanup's. The drain decision still gates everything a pending
+     * submission may reference - the semaphores, the views and the pre-recorded blits are preserved
+     * on an unconfirmed drain exactly as #368 requires - but the swapchain and its surface are
+     * destroyed regardless of the drain's answer. On this path preserving them is not a safe
+     * state: the caller discards this wrapper and recreates from the window, so a surface that
+     * outlives the drop stays connected to the native window behind a discarded reference, and
+     * every recreation attempt is refused VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with nothing left
+     * that could ever release it. The pair is safe to destroy on a lost surface:
+     * VK_ERROR_SURFACE_LOST_KHR is the presentation engine's own statement that it has disengaged
+     * from the surface - the present that returned it was the last one the engine accepted on it -
+     * and submissions reference the images, the views and the semaphores, never the swapchain or
+     * the surface; only presents do. The wait's non-success, non-device-lost results are memory
+     * errors of the wait call itself, which has no timeout and answers success whenever the queue
+     * is actually idle, so they do not evidence work still running against a surface the system
+     * has already torn down.
+     */
+    public void deleteForSurfaceRecreation() {
+        delete(true);
+    }
+
+    private void delete(boolean surfaceRecreation) {
         // The lending contract ends with the generation, drained or not: a handle lent from these images must
         // never be presented after this object starts tearing them down (lanechat #8830).
         if (this.context.presentEngine() != null) {
@@ -3317,47 +3372,50 @@ public final class VulkanSwapchain {
         // queue before the drain below - the drain only waits for submitted work, and the images,
         // views and transition pool destroyed past it are what the held entries name.
         facet$flushBatchedBeforeDestroy();
-        if (!drainForCleanup("delete")) {
+        boolean drained = drainForCleanup("delete");
+        if (!drained && !surfaceRecreation) {
             // The queue could not be confirmed idle: destroying the pool, the semaphores or the views would free objects
             // a pending submission may still reference. They are held instead (#368), which is a leak at a moment the
             // device is already not answering, and never a use-after-free.
             return;
         }
-        if (!this.freshSemaphorePool.isEmpty()) {
-            for (Long semaphore : this.freshSemaphorePool) {
-                vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+        if (drained) {
+            if (!this.freshSemaphorePool.isEmpty()) {
+                for (Long semaphore : this.freshSemaphorePool) {
+                    vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+                }
+                this.freshSemaphorePool.clear();
             }
-            this.freshSemaphorePool.clear();
-        }
-        if (this.renderFinishedSemaphores != null) {
-            for (long semaphore : this.renderFinishedSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.renderFinishedSemaphores != null) {
+                for (long semaphore : this.renderFinishedSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.renderFinishedSemaphores = null;
             }
-            this.renderFinishedSemaphores = null;
-        }
-        if (this.acquireSemaphores != null) {
-            for (long semaphore : this.acquireSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.acquireSemaphores != null) {
+                for (long semaphore : this.acquireSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.acquireSemaphores = null;
+                this.acquireSemaphoreOwnerImage = null;
+                this.acquireSemaphoreCursor = 0;
             }
-            this.acquireSemaphores = null;
-            this.acquireSemaphoreOwnerImage = null;
-            this.acquireSemaphoreCursor = 0;
-        }
-        if (this.acquireSemaphore != VK_NULL_HANDLE) {
-            // The queue is drained first: the semaphore may still be referenced by a pending present.
-            vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
-            this.acquireSemaphore = VK_NULL_HANDLE;
-        }
-        for (long view : this.views) {
-            if (view != VK_NULL_HANDLE) {
-                vkDestroyImageView(this.context.device(), view, null);
+            if (this.acquireSemaphore != VK_NULL_HANDLE) {
+                // The queue is drained first: the semaphore may still be referenced by a pending present.
+                vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
+                this.acquireSemaphore = VK_NULL_HANDLE;
             }
+            for (long view : this.views) {
+                if (view != VK_NULL_HANDLE) {
+                    vkDestroyImageView(this.context.device(), view, null);
+                }
+            }
+            this.views = new long[0];
+            this.images = new long[0];
+            // The per-image initialization flags live and die with the images they describe (item 515).
+            this.imageInitialized = null;
+            this.imageInitializationFailed = null;
         }
-        this.views = new long[0];
-        this.images = new long[0];
-        // The per-image initialization flags live and die with the images they describe (item 515).
-        this.imageInitialized = null;
-        this.imageInitializationFailed = null;
         if (this.swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(this.context.device(), this.swapchain, null);
             this.swapchain = VK_NULL_HANDLE;
@@ -3369,7 +3427,9 @@ public final class VulkanSwapchain {
             // (bughunt LANE-05 #2).
             this.surface = VK_NULL_HANDLE;
         }
-        discardPreRecorded();
+        if (drained) {
+            discardPreRecorded();
+        }
     }
 
     /**
