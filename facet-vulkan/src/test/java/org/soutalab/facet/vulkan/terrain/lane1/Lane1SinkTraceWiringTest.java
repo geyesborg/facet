@@ -13,8 +13,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Source contracts for the Lane 1 sink trace (GLPROBE-LANE1-LOSS-DIAG-2026-11-30):
  * every seat the diagnosis localised the loss to carries its note, the sink's
- * production issuances are untouched (one {@code vkCmdDrawIndirect} per staged
- * run, one {@code vkCmdDrawIndirectCount} per stream in {@code drawPass}), the
+ * production issuances are untouched (one {@code vkCmdDrawIndexedIndirect} per staged
+ * run, one {@code vkCmdDrawIndexedIndirectCount} per stream in {@code drawPass}), the
  * trace's notes all sit behind the disarmed return (the default-OFF identity),
  * and the test-only arming seam is never called from production code. The
  * counting behaviour itself is covered by {@link Lane1SinkTraceTest}.
@@ -100,9 +100,9 @@ class Lane1SinkTraceWiringTest {
         assertTrue(frontend.contains("boolean sinkTrace = Lane1SinkTrace.armed();"),
                 "sink locals must be gated on the armed flag");
         assertEquals(1, occurrences(frontend,
-                "VK10.vkCmdDrawIndirect(cmd, indirectBuffers[slot].buffer()"),
+                "VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer()"),
                 "the staged-run issuance must stay exactly one call site");
-        assertEquals(1, occurrences(frontend, "VK12.vkCmdDrawIndirectCount(cmd, cmds.buffer()"),
+        assertEquals(1, occurrences(frontend, "VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer()"),
                 "the count-draw issuance must stay exactly one call site (main + shadow dual-cull)");
     }
 
