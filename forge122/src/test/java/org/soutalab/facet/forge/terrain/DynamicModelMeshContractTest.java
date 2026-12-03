@@ -213,6 +213,7 @@ class DynamicModelMeshContractTest {
         final FloatArrayList atlasUvs = new FloatArrayList();
         final IntArrayList needsCorrection = new IntArrayList();
         final ByteArrayList cullFaces = new ByteArrayList();
+        final ByteArrayList layerFaces = new ByteArrayList();
 
         Records() {
             sprites.setAtlasSize(1024, 1024);
@@ -230,11 +231,19 @@ class DynamicModelMeshContractTest {
         Records captured = new Records();
         int written = ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState,
                 captured.sprites, captured.positions, captured.meta, captured.uvs,
-                captured.atlasUvs, captured.needsCorrection, captured.cullFaces);
+                captured.atlasUvs, captured.needsCorrection, captured.cullFaces,
+                captured.layerFaces);
         assertEquals(2, written);
         // The pool's cull tagging: the unculled list at -1, the UP list at UP's index.
         assertArrayEquals(new byte[]{-1, (byte) EnumFacing.UP.getIndex()},
                 captured.cullFaces.toByteArray());
+        // The AO layer tagging (vanilla shape bit0): both quads are planar at
+        // y=1, but only the UP-declared one is flush with the boundary its
+        // facing points at - the DOWN-declared unculled quad sits on the far
+        // side of the cell from its facing, so its bit0 stays clear even
+        // though its geometry is identical.
+        assertArrayEquals(new byte[]{-1, (byte) EnumFacing.UP.getIndex()},
+                captured.layerFaces.toByteArray());
 
         // The reference: the same two quads through appendQuad directly, in the
         // same order and with the same tags - the capture must not drift from the
@@ -242,14 +251,17 @@ class DynamicModelMeshContractTest {
         Records reference = new Records();
         assertTrue(ForgeBlockFaceData.appendQuad(reference.positions, reference.meta,
                 reference.uvs, reference.atlasUvs, reference.needsCorrection,
-                reference.sprites, unculled, reference.cullFaces, -1));
+                reference.sprites, unculled, reference.cullFaces, -1,
+                reference.layerFaces, anyState.isFullCube()));
         assertTrue(ForgeBlockFaceData.appendQuad(reference.positions, reference.meta,
                 reference.uvs, reference.atlasUvs, reference.needsCorrection,
-                reference.sprites, up, reference.cullFaces, EnumFacing.UP.getIndex()));
+                reference.sprites, up, reference.cullFaces, EnumFacing.UP.getIndex(),
+                reference.layerFaces, anyState.isFullCube()));
         assertArrayEquals(reference.positions.toFloatArray(), captured.positions.toFloatArray());
         assertArrayEquals(reference.meta.toIntArray(), captured.meta.toIntArray());
         assertArrayEquals(reference.uvs.toIntArray(), captured.uvs.toIntArray());
         assertArrayEquals(reference.cullFaces.toByteArray(), captured.cullFaces.toByteArray());
+        assertArrayEquals(reference.layerFaces.toByteArray(), captured.layerFaces.toByteArray());
         // And the belt quad kept its own sprite: the whole point of the path.
         assertEquals(captured.sprites.indexFor(belt), captured.meta.getInt(4));
         assertEquals(captured.sprites.indexFor(casing), captured.meta.getInt(0));
@@ -270,7 +282,7 @@ class DynamicModelMeshContractTest {
         Records records = new Records();
         ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState, records.sprites,
                 records.positions, records.meta, records.uvs, records.atlasUvs,
-                records.needsCorrection, records.cullFaces);
+                records.needsCorrection, records.cullFaces, records.layerFaces);
 
         WorldSectionSnapshot snapshot = new WorldSectionSnapshot();
         snapshot.fill(0, 0, 0);
@@ -279,7 +291,7 @@ class DynamicModelMeshContractTest {
         assertEquals(0, snapshot.dynamicQuadCount(cellA),
                 "a snapshot that captured nothing answers zero without a store");
         snapshot.setDynamicCellQuads(cellA, records.positions, records.meta, records.uvs,
-                records.cullFaces);
+                records.cullFaces, records.layerFaces);
 
         // A one-quad record set for the second cell: the first quad of the same
         // conversion, copied element by element.
@@ -295,7 +307,9 @@ class DynamicModelMeshContractTest {
         }
         ByteArrayList oneCull = new ByteArrayList();
         oneCull.add(records.cullFaces.getByte(0));
-        snapshot.setDynamicCellQuads(cellB, onePositions, oneMeta, oneUvs, oneCull);
+        ByteArrayList oneLayer = new ByteArrayList();
+        oneLayer.add(records.layerFaces.getByte(0));
+        snapshot.setDynamicCellQuads(cellB, onePositions, oneMeta, oneUvs, oneCull, oneLayer);
 
         assertEquals(2, snapshot.dynamicQuadCount(cellA));
         assertEquals(1, snapshot.dynamicQuadCount(cellB),
@@ -306,6 +320,7 @@ class DynamicModelMeshContractTest {
         assertEquals(records.meta.getInt(0), view.textureIndex);
         assertEquals(3, view.tintIndex);
         assertEquals(-1, view.cullFace);
+        assertEquals(-1, view.layerFace);
         assertArrayEquals(
                 new int[]{records.uvs.getInt(0), records.uvs.getInt(1),
                         records.uvs.getInt(2), records.uvs.getInt(3)},
@@ -313,6 +328,7 @@ class DynamicModelMeshContractTest {
         snapshot.readDynamicQuad(cellA, 1, view);
         assertEquals(records.sprites.indexFor(belt), view.textureIndex);
         assertEquals(EnumFacing.UP.getIndex(), view.cullFace);
+        assertEquals(EnumFacing.UP.getIndex(), view.layerFace);
         assertEquals(-1, view.tintIndex);
         snapshot.readDynamicQuad(cellB, 0, view);
         assertEquals(records.meta.getInt(0), view.textureIndex);
@@ -322,7 +338,7 @@ class DynamicModelMeshContractTest {
                 "one fill's captured quads must not survive into the next section");
         assertEquals(0, snapshot.dynamicQuadCount(cellB));
         // And the clear re-arms: a later capture is cleared again.
-        snapshot.setDynamicCellQuads(cellA, onePositions, oneMeta, oneUvs, oneCull);
+        snapshot.setDynamicCellQuads(cellA, onePositions, oneMeta, oneUvs, oneCull, oneLayer);
         assertEquals(1, snapshot.dynamicQuadCount(cellA));
         snapshot.fill(2, 0, 0);
         assertEquals(0, snapshot.dynamicQuadCount(cellA));

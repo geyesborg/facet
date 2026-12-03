@@ -122,6 +122,66 @@ class PackImageQualifierContractTest {
     }
 
     @Test
+    void memoryQualifierBeforeTheStorageQualifierParsesAsTheImage() {
+        // Complementary's voxelization seat: GLSL leaves qualifier order
+        // free and the pack writes the memory qualifier first. Before this
+        // contract the declaration parse started at the `uniform` inside
+        // that spelling, extracted the declaration's tail, and left the
+        // renamed qualifier behind as a bare identifier - the translated
+        // shadow vertex stage died in shaderc on it (Run 4-2, VERYHIGH).
+        String vertex = """
+                #version 120
+                writeonly uniform uimage3D voxel_img;
+                void main() {
+                    imageStore(voxel_img, ivec3(0), uvec4(1));
+                    gl_Position = vec4(0.0);
+                }
+                """;
+        String fragment = """
+                #version 120
+                void main() {
+                    gl_FragData[0] = vec4(1.0);
+                }
+                """;
+        ModGlslTranslator.Result lowered = ModGlslTranslator.translatePack(vertex, fragment);
+        assertTrue(lowered.ok(), lowered.failure());
+        ModGlslTranslator.ImageBinding voxel = lowered.images().stream()
+                .filter(i -> i.name().equals("voxel_img")).findFirst().orElseThrow();
+        assertEquals("writeonly", voxel.memoryQualifiers(),
+                "the memory qualifier the source declared rides the binding");
+        assertFalse(lowered.vertex().contains("facet_r_writeonly"),
+                "no bare renamed qualifier token is left behind: " + lowered.vertex());
+        assertTrue(lowered.vertex().contains("uniform writeonly uimage3D"), lowered.vertex());
+
+        PackSpirvCompiler.CompiledProgram compiled = PackSpirvCompiler.SHADERC.compileGraphics(
+                "vertex_image_prefix_qualifier", vertex, fragment, null);
+        long planImages = compiled.bindings().bindings().stream()
+                .filter(b -> b.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE).count();
+        assertEquals(1, planImages, "the prefix-qualified image is in the plan");
+    }
+
+    @Test
+    void computeEntryAcceptsMemoryQualifierBeforeTheStorageQualifier() {
+        // The same spelling in the compute seat (Complementary's
+        // shadowcomp floodfill images): the direct route shares the
+        // declaration parse, so it carries the same contract.
+        String compute = """
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+                writeonly uniform image3D floodfill_img;
+                void main() {
+                    imageStore(floodfill_img, ivec3(0), vec4(1.0));
+                }
+                """;
+        ModGlslTranslator.Result lowered = ModGlslTranslator.translateComputeDirect(compute);
+        assertTrue(lowered.ok(), lowered.failure());
+        assertEquals(1, lowered.images().size(), "the compute image is harvested");
+        assertEquals("writeonly", lowered.images().get(0).memoryQualifiers());
+        assertFalse(lowered.vertex().contains("facet_r_writeonly"),
+                "no bare renamed qualifier token is left behind: " + lowered.vertex());
+    }
+
+    @Test
     void bareLayoutTokenOnAnImageIsStillRefused() {
         String vertex = """
                 #version 120
