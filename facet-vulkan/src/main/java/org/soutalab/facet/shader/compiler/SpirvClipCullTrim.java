@@ -456,7 +456,11 @@ public final class SpirvClipCullTrim {
 
     /** The size one built-in may shrink to in one module, or -1 when it must not shrink. */
     private static int target(BuiltInAnalysis builtIn) {
-        if (!builtIn.provable || builtIn.declared == 0) {
+        if (!builtIn.provable || builtIn.declared == 0 || builtIn.sharedTypeSite) {
+            // A shared array type's length serves both built-ins: shrinking it
+            // for this one would shrink it for the other, whose need is its
+            // own. The limits rewrite therefore never touches a shared site;
+            // only the member removals (which rewrite no length) may act on it.
             return -1;
         }
         return Math.max(1, builtIn.needed);
@@ -477,7 +481,9 @@ public final class SpirvClipCullTrim {
             if (builtIn.declared == 0) {
                 continue;
             }
-            if (!builtIn.provable) {
+            if (!builtIn.provable || builtIn.sharedTypeSite) {
+                // A shared site's length is not this built-in's alone to
+                // shrink (see target()); the bundle target stays untrimmed.
                 return -1;
             }
             target = Math.max(target, Math.max(1, builtIn.needed));
@@ -535,6 +541,17 @@ public final class SpirvClipCullTrim {
         final Map<Integer, Integer> memberSites = new LinkedHashMap<>();
         /** A standalone variable-form declaration site exists. */
         boolean standaloneSite;
+        /**
+         * One of this built-in's array sites is an {@code OpTypeArray} the other
+         * distance built-in also declares through (shaderc emits a single
+         * {@code float[1]} array type for the gl_PerVertex block's clip and cull
+         * members alike). The shared type's length can never be rewritten for
+         * one built-in without rewriting the other, so the limits path leaves
+         * it alone ({@link #target} refuses a shared site); the member-removal
+         * paths never touch the type at all, so for them the sharing is only an
+         * access-attribution question, settled in the proof scan.
+         */
+        boolean sharedTypeSite;
         /** One struct carries this built-in at two different member indices. */
         boolean memberSiteConflict;
         /** A composite extract / insert selected this built-in's member as a whole value. */
@@ -569,6 +586,8 @@ public final class SpirvClipCullTrim {
         /** Constant id -> [type id, value] for OpConstant; spec constants map to null values. */
         final Map<Integer, int[]> constants = new LinkedHashMap<>();
         final Set<Integer> specConstants = new LinkedHashSet<>();
+        /** Array type ids declared through by both distance built-ins (see {@link BuiltInAnalysis#sharedTypeSite}). */
+        final Set<Integer> sharedArrayTypes = new LinkedHashSet<>();
     }
 
     private static ModuleAnalysis analyzeModule(int[] words) {
@@ -737,10 +756,22 @@ public final class SpirvClipCullTrim {
             }
             Integer previousOwner = siteOwner.putIfAbsent(declaredTypeId, builtIn);
             if (previousOwner != null && previousOwner != builtIn) {
-                // One array type serving both built-ins cannot be rewritten
-                // for one without rewriting the other.
-                analysis.clip.provable = false;
-                analysis.cull.provable = false;
+                // One array type serving both built-ins (shaderc's single
+                // float[1] for the gl_PerVertex clip and cull members): its
+                // length cannot be rewritten for one built-in without
+                // rewriting the other, so the limits path refuses the site
+                // (see target()), but the declaration itself is still
+                // recorded for both. The member-removal paths never rewrite
+                // the type - they take the members out of their structs and
+                // leave the type unreferenced - so for them the proof runs
+                // on, with the scan attributing accesses through the shared
+                // type to the member the access actually selects, and to
+                // both built-ins where no member selection exists to read.
+                analysis.sharedArrayTypes.add(declaredTypeId);
+                analysis.clip.sharedTypeSite = true;
+                analysis.cull.sharedTypeSite = true;
+                target.siteLengths.put(declaredTypeId, length);
+                target.declared = Math.max(target.declared, length);
                 return;
             }
             target.siteLengths.put(declaredTypeId, length);
@@ -828,6 +859,15 @@ public final class SpirvClipCullTrim {
             Integer owner = siteOwner.get(typeId);
             if (owner != null) {
                 arrayValues.computeIfAbsent(owner, key -> new LinkedHashSet<>()).add(id);
+                if (analysis.sharedArrayTypes.contains(typeId)) {
+                    // A value of the shared array type can be either built-in's
+                    // member value; with no member selection to read, the scan
+                    // must charge its uses to both.
+                    arrayValues.computeIfAbsent(
+                            owner == BUILT_IN_CLIP_DISTANCE
+                                    ? BUILT_IN_CULL_DISTANCE : BUILT_IN_CLIP_DISTANCE,
+                            key -> new LinkedHashSet<>()).add(id);
+                }
             }
             if (owningStructs.contains(typeId)) {
                 structValues.add(id);
@@ -839,6 +879,12 @@ public final class SpirvClipCullTrim {
             Integer arrayOwner = siteOwner.get(pointee);
             if (arrayOwner != null) {
                 arrayPointers.computeIfAbsent(arrayOwner, key -> new LinkedHashSet<>()).add(id);
+                if (analysis.sharedArrayTypes.contains(pointee)) {
+                    arrayPointers.computeIfAbsent(
+                            arrayOwner == BUILT_IN_CLIP_DISTANCE
+                                    ? BUILT_IN_CULL_DISTANCE : BUILT_IN_CLIP_DISTANCE,
+                            key -> new LinkedHashSet<>()).add(id);
+                }
             }
             if (owningStructs.contains(unwrap(pointee, arrayElement))) {
                 structPointers.add(id);
@@ -847,7 +893,7 @@ public final class SpirvClipCullTrim {
 
         Scan scan = new Scan(arrayPointers, arrayValues, structPointers, structValues,
                 resultTypes, pointerPointee, arrayElement, structMembers,
-                memberBuiltIns, siteOwner, intWidths);
+                memberBuiltIns, siteOwner, intWidths, analysis.sharedArrayTypes);
         boolean inFunction = false;
         int i = 5;
         while (i < words.length) {
@@ -885,7 +931,8 @@ public final class SpirvClipCullTrim {
             Map<Integer, int[]> structMembers,
             Map<Integer, Map<Integer, Integer>> memberBuiltIns,
             Map<Integer, Integer> siteOwner,
-            Map<Integer, Integer> intWidths) {
+            Map<Integer, Integer> intWidths,
+            Set<Integer> sharedArrayTypes) {
 
         boolean isTrackedPointer(int id) {
             if (structPointers.contains(id)) {
@@ -1046,16 +1093,34 @@ public final class SpirvClipCullTrim {
             return;
         }
         int current = pointee;
+        // The distance built-in the latest struct step selected, when it
+        // selected one: an access chain reaches a member's array through the
+        // member selection itself, so the element index behind it belongs to
+        // that member's built-in even when the array type is the shared one
+        // the other built-in also declares through.
+        Integer memberOwner = null;
         for (int w = i + 4; w < i + wordCount; w++) {
             Integer owner = scan.siteOwner().get(current);
             if (owner != null) {
-                recordElementIndex(analysis, owner,
-                        constantValue(analysis, words[w], scan.intWidths()));
+                Integer index = constantValue(analysis, words[w], scan.intWidths());
+                if (scan.sharedArrayTypes().contains(current)) {
+                    if (memberOwner != null) {
+                        recordElementIndex(analysis, memberOwner, index);
+                    } else {
+                        // No member selection to read (a pointer straight at
+                        // the shared array): the access is charged to both.
+                        recordElementIndex(analysis, BUILT_IN_CLIP_DISTANCE, index);
+                        recordElementIndex(analysis, BUILT_IN_CULL_DISTANCE, index);
+                    }
+                } else {
+                    recordElementIndex(analysis, owner, index);
+                }
                 int[] array = analysis.arrayTypes.get(current);
                 if (array == null) {
                     return;
                 }
                 current = array[0];
+                memberOwner = null;
                 continue;
             }
             int[] members = scan.structMembers().get(current);
@@ -1065,12 +1130,19 @@ public final class SpirvClipCullTrim {
                     failBoth(analysis);
                     return;
                 }
+                Integer selected = scan.memberBuiltIns()
+                        .getOrDefault(current, Map.of()).get(memberIndex);
+                memberOwner = selected != null
+                        && (selected == BUILT_IN_CLIP_DISTANCE
+                                || selected == BUILT_IN_CULL_DISTANCE)
+                        ? selected : null;
                 current = members[memberIndex];
                 continue;
             }
             Integer element = scan.arrayElement().get(current);
             if (element != null) {
                 current = element;
+                memberOwner = null;
                 continue;
             }
             return;
@@ -1307,8 +1379,8 @@ public final class SpirvClipCullTrim {
     private static int[] rewrite(int[] words, ModuleAnalysis analysis,
             int clipTarget, int cullTarget) {
         Map<Integer, Integer> newLengths = new LinkedHashMap<>(); // array type id -> target
-        collectShrink(analysis.clip, clipTarget, newLengths);
-        collectShrink(analysis.cull, cullTarget, newLengths);
+        collectShrink(analysis.clip, clipTarget, newLengths, analysis.sharedArrayTypes);
+        collectShrink(analysis.cull, cullTarget, newLengths, analysis.sharedArrayTypes);
         if (newLengths.isEmpty()) {
             return words;
         }
@@ -1370,12 +1442,14 @@ public final class SpirvClipCullTrim {
     }
 
     private static void collectShrink(BuiltInAnalysis builtIn, int target,
-            Map<Integer, Integer> newLengths) {
+            Map<Integer, Integer> newLengths, Set<Integer> sharedArrayTypes) {
         if (target < 0) {
             return;
         }
         for (Map.Entry<Integer, Integer> site : builtIn.siteLengths.entrySet()) {
-            if (site.getValue() > target) {
+            if (site.getValue() > target && !sharedArrayTypes.contains(site.getKey())) {
+                // A shared type is never repointed: its length is the other
+                // built-in's declared size too (see BuiltInAnalysis#sharedTypeSite).
                 newLengths.put(site.getKey(), target);
             }
         }

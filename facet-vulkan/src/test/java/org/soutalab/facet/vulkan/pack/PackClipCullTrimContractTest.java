@@ -969,6 +969,110 @@ class PackClipCullTrimContractTest {
                 bundle, true, true));
     }
 
+    /**
+     * The member form as shaderc actually emits it: ONE array type serves
+     * both gl_PerVertex distance members (a single {@code float[N]} type for
+     * ClipDistance[N] and CullDistance[N] alike), where
+     * {@link #accessModule} hand-builds two distinct types. Same body
+     * contract as accessModule: members 1 = ClipDistance, 2 = CullDistance.
+     */
+    private static int[] sharedAccessModule(int length, Consumer<Asm> body) {
+        Asm asm = new Asm();
+        asm.op(OP_CAPABILITY, CAPABILITY_SHADER);
+        asm.op(OP_CAPABILITY, CAPABILITY_CLIP_DISTANCE);
+        asm.op(OP_CAPABILITY, CAPABILITY_CULL_DISTANCE);
+        asm.op(OP_MEMORY_MODEL, 0, 1);
+        asm.entryPoint(0, 4, ID_VAR_BLOCK, ID_VAR_INPUT);
+        asm.op(OP_DECORATE, ID_STRUCT, DECORATION_BLOCK);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 1, DECORATION_BUILT_IN, BUILT_IN_CLIP_DISTANCE);
+        asm.op(OP_MEMBER_DECORATE, ID_STRUCT, 2, DECORATION_BUILT_IN, BUILT_IN_CULL_DISTANCE);
+        asm.op(OP_TYPE_FLOAT, ID_FLOAT, 32);
+        asm.op(OP_TYPE_INT, ID_INT, 32, 0);
+        asm.op(OP_TYPE_VOID, ID_VOID);
+        asm.op(OP_TYPE_FUNCTION, ID_FUNCTION_TYPE, ID_VOID);
+        asm.op(OP_CONSTANT, ID_INT, ID_CLIP_LENGTH, length);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CLIP, 1);
+        asm.op(OP_CONSTANT, ID_INT, ID_MEMBER_CULL, 2);
+        asm.op(OP_CONSTANT, ID_FLOAT, ID_HALF, 0x3F000000); // 0.5f
+        for (int k = 0; k < 8; k++) {
+            asm.op(OP_CONSTANT, ID_INT, ID_INDEX_0 + k, k);
+        }
+        asm.op(OP_TYPE_VECTOR, ID_VEC4, ID_FLOAT, 4);
+        asm.op(OP_TYPE_ARRAY, ID_CLIP_ARRAY, ID_FLOAT, ID_CLIP_LENGTH);
+        asm.op(OP_TYPE_STRUCT, ID_STRUCT, ID_VEC4, ID_CLIP_ARRAY, ID_CLIP_ARRAY);
+        asm.op(OP_TYPE_POINTER, ID_PTR_STRUCT, STORAGE_OUTPUT, ID_STRUCT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_FLOAT, STORAGE_OUTPUT, ID_FLOAT);
+        asm.op(OP_TYPE_POINTER, ID_PTR_INPUT_INT, STORAGE_INPUT, ID_INT);
+        asm.op(OP_VARIABLE, ID_PTR_STRUCT, ID_VAR_BLOCK, STORAGE_OUTPUT);
+        asm.op(OP_VARIABLE, ID_PTR_INPUT_INT, ID_VAR_INPUT, STORAGE_INPUT);
+        asm.op(OP_FUNCTION, ID_VOID, 4, 0, ID_FUNCTION_TYPE);
+        asm.op(OP_LABEL, 60);
+        body.accept(asm);
+        asm.op(OP_RETURN);
+        asm.op(OP_FUNCTION_END);
+        return asm.build();
+    }
+
+    @Test
+    void aSharedArrayTypeDeclarationNobodyAccessesIsDropped() {
+        // The terrain shape on the 11T (FIX-ANDROID-LAYER8-2026-12-03):
+        // shaderc's shared float[1] made the proof fail both built-ins over
+        // the one array type, so no terrain program's declaration ever
+        // dropped and the gate refused the pack's terrain on every frame.
+        // The members are removable without touching the shared type - the
+        // type is simply left unreferenced - so the drop now clears both.
+        int[] vertex = sharedAccessModule(1, asm -> {
+        });
+        SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(vertex);
+        assertEquals(1, shape.clipDeclared());
+        assertEquals(1, shape.cullDeclared());
+        assertTrue(shape.clipProvable(),
+                "a type shared with the other distance built-in no longer fails the proof");
+        assertTrue(shape.cullProvable());
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, false);
+        assertNotSame(bundle, dropped);
+        int[] out = dropped.vertexWords();
+        assertTrue(!declaresCapability(out, CAPABILITY_CLIP_DISTANCE));
+        assertTrue(!declaresCapability(out, CAPABILITY_CULL_DISTANCE));
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(out);
+        assertEquals(0, usage.clipDistances());
+        assertEquals(0, usage.cullDistances());
+        assertDoesNotThrow(() -> PackPipelineFactory.validateClipCullUsage(
+                request("terrain:SHADOW_SOLID@x", out), false, false, 0, 0, 0),
+                "after the drop the gate accepts the terrain module on the clip-less device");
+    }
+
+    @Test
+    void aSharedArrayTypeAccessIsChargedToTheMemberItSelects() {
+        // A store through the clip member's chain charges clip alone, even
+        // though the array type is shared: clip keeps its declaration at
+        // full size (the gate's refusal on a clip-less device stands), the
+        // untouched cull member drops alone as the struct's tail, and the
+        // limits trim never repoints the shared type to a smaller length
+        // the surviving member would then read as its own size.
+        int[] vertex = sharedAccessModule(8, clipStores(0));
+        SpirvClipCullTrim.ModuleShape shape = SpirvClipCullTrim.analyze(vertex);
+        assertEquals(1, shape.clipNeeded());
+        assertEquals(0, shape.cullNeeded());
+        assertTrue(shape.clipProvable());
+        assertTrue(shape.cullProvable());
+        SpirvModuleBundle bundle = new SpirvModuleBundle(vertex, plainModule(), null);
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                bundle, false, false);
+        assertNotSame(bundle, dropped);
+        SpirvReflection.ClipCullUsage usage = SpirvReflection.clipCullUsage(dropped.vertexWords());
+        assertEquals(8, usage.clipDistances(),
+                "the accessed member's declaration stands at its declared size");
+        assertEquals(0, usage.cullDistances(), "the untouched tail member drops alone");
+        int[] trimmed = SpirvClipCullTrim.trimModule(vertex, 8, 8, 8);
+        SpirvReflection.ClipCullUsage trimmedUsage = SpirvReflection.clipCullUsage(trimmed);
+        assertEquals(8, trimmedUsage.clipDistances(),
+                "the limits trim must not shrink the shared array type");
+        assertEquals(0, trimmedUsage.cullDistances());
+    }
+
     // ------------------------------------------------------------------
     // The capabilities channel: the floor the default trim targets.
 

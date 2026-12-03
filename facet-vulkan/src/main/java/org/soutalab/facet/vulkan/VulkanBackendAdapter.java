@@ -341,6 +341,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 + " guardStall=" + this.lane1GuardStall + " guardTarget=" + this.lane1GuardTarget
                 + " guardPass=" + this.lane1GuardPass + " guardViews=" + this.lane1GuardViews
                 + " guardNotRecording=" + this.lane1GuardNotRecording
+                + " selfOpened=" + this.lane1SelfOpenedFrames
                 + " recordPass=" + this.lane1RecordPasses
                 + " layerSplit=[SOLID:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 0)
                 + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 0)
@@ -364,6 +365,15 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     long lane1GuardViews;
 
     long lane1GuardNotRecording;
+
+    /**
+     * Frames whose recording this entry opened itself (the A2 self-open,
+     * FIX-ANDROID-LAYER8-2026-12-03): the first terrain layer of a frame no
+     * preceding window opened, so the entry took the window instead of
+     * borrowing one. Counted per successful open, not per layer - the later
+     * layers of the same frame find the recording already open.
+     */
+    long lane1SelfOpenedFrames;
 
     long lane1RecordPasses;
 
@@ -525,21 +535,33 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // at frame 187, the entity-phase flushes cover TRANSLUCENT alone until 294, then
         // nothing covers any layer). The flush itself is unchanged - an empty queue
         // starts no recording (Q5-2), so a frame with nothing queued ahead of the terrain
-        // still reaches the guard unopened and is refused and counted there. The terrain
-        // seat opens nothing itself; the window is the queued work's own, opened by the
-        // funnel's ordinary flush, and the terrain borrows the recording it leaves open.
+        // still reaches the guard unopened. The terrain seat used to open nothing
+        // itself - the window was the queued work's own, and the terrain borrowed
+        // the recording it left open. The A2 measurement closed that premise:
+        // in the 2026-12-03 Android run the pack-off frames had no flush ahead of
+        // the first layer at all (the entity phase's flush, which lands between
+        // CUTOUT and TRANSLUCENT, was the only opener), so SOLID and CUTOUT were
+        // refused every frame while TRANSLUCENT recorded - the same shape the
+        // glprobe scene showed past its frame 294. The entry therefore opens
+        // the frame's recording itself when the flush left none (the funnel's
+        // facet$ensureFrameRecordingForTerrain, the beginFrame pair the window
+        // and native-pass seats open with), and the R-100 guard below remains
+        // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
+        if (!this.frameCoordinator.commandState.recording()
+                && this.funnel.facet$ensureFrameRecordingForTerrain()) {
+            this.lane1SelfOpenedFrames++;
+        }
         if (!this.frameCoordinator.commandState.recording()) {
             // R-100: this entry records into the frame's unified buffer on the premise that a
-            // preceding window opened the recording. The pre-terrain flush above has had its
-            // chance to be that window; when it found the queue empty it started nothing, and
-            // the premise genuinely fails for this frame. After a swapchain rebuild is
+            // preceding window opened the recording - or, since the A2 fix above, that this
+            // entry just opened it. Both have had their chance and the buffer is still not
+            // recording: the premise genuinely fails for this frame. After a swapchain rebuild is
             // consumed at the present tail (a present-mode change applied in-world), the
             // first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
             // and vkCmdBeginRenderPass then record natively before beginPass' state check throws
             // and ends the client. Refuse the layer and count it, so the loss is one frame's
-            // terrain, named, instead of the process. Whether the entry may instead open the
-            // recording itself is a design question (Neon window Q5), not this guard's call.
+            // terrain, named, instead of the process.
             this.lane1GuardNotRecording++;
             if (this.lane1LayerGuardNotRecording == null) {
                 this.lane1LayerGuardNotRecording = new long[3];

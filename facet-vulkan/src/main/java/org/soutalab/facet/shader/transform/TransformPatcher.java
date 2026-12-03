@@ -150,9 +150,18 @@ public class TransformPatcher {
 
     public static Map<PatchShaderType, String> patchAttributes(
             String vertex, String geometry, String tessControl, String tessEval, String fragment, InputAvailability inputs) {
+        // The pack catalog seat: clipPlaneEmulation is off here and in every
+        // patchAttributes form below. These programs are the pack's own - their
+        // uniforms are the pack layout's, never the GL state's - so the clip
+        // planes the emulation block writes from would always read disabled,
+        // and the block's static gl_ClipDistance use would declare eight clip
+        // distances a device without shaderClipDistance cannot serve
+        // (FIX-ANDROID-LAYER8-2026-12-03). The direct-GL route keeps the
+        // emulation: there CompatUniformManager feeds the planes for real.
         return transform(vertex, geometry, tessControl, tessEval, fragment,
                 new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
-                        tessControl != null || tessEval != null, inputs, ShaderInstancing.NONE));
+                        tessControl != null || tessEval != null, inputs, ShaderInstancing.NONE,
+                        false, null, false));
     }
 
     public static Map<PatchShaderType, String> patchAttributes(
@@ -171,7 +180,7 @@ public class TransformPatcher {
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
         return transform(vertex, geometry, null, null, fragment,
                 new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
-                        false, inputs, ShaderInstancing.NONE, false, textureMap));
+                        false, inputs, ShaderInstancing.NONE, false, textureMap, false));
     }
 
     /**
@@ -185,7 +194,8 @@ public class TransformPatcher {
             String vertex, String geometry, String fragment, InputAvailability inputs,
             ShaderInstancing instancing) {
         return transform(vertex, geometry, null, null, fragment,
-                new AttributeParameters(Patch.ATTRIBUTES, geometry != null, false, inputs, instancing));
+                new AttributeParameters(Patch.ATTRIBUTES, geometry != null, false, inputs, instancing,
+                        false, null, false));
     }
 
     public static Map<PatchShaderType, String> patchFacetTerrain(
