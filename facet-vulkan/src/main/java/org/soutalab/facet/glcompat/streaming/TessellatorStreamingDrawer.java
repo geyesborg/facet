@@ -21,7 +21,7 @@ import org.soutalab.facet.glcompat.GLSMDraws;
 import org.soutalab.facet.glcompat.GLSMCurrentAttribs;
 import org.soutalab.facet.glcompat.ITessellatorData;
 import org.soutalab.facet.glcompat.QuadConverter;
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
 import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
 import org.soutalab.facet.glcompat.ffp.ShaderManager;
 import org.soutalab.facet.glcompat.ffp.FfpExtendedAttribs;
@@ -65,7 +65,6 @@ public class TessellatorStreamingDrawer {
     private static final int FORMAT_COUNT = VertexFlags.BITSET_SIZE; // 16
     private static final int INITIAL_REPACK_CAPACITY = 0x10000;
     private static final int RAW_VERTEX_STRIDE_INTS = 8;
-    private static final boolean DEBUG_STREAMING_DRAWS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
 
     private static PersistentStreamingBuffer persistentBuffer;
     private static final OrphanStreamingBuffer[] orphanBuffers = new OrphanStreamingBuffer[FORMAT_COUNT];
@@ -429,24 +428,22 @@ public class TessellatorStreamingDrawer {
             firstVertex = 0;
         }
 
-        if (DEBUG_STREAMING_DRAWS) {
-            GLSMDebug.logStreamingDraw(
-                drawMode,
-                flags,
-                vertexSize,
-                vertexCount,
-                vertexCount * vertexSize,
-                firstVertex,
-                persistentPath,
-                vao,
-                bufferId,
+        DrawDiagnostics.logStreamingDraw(
+            drawMode,
+            flags,
+            vertexSize,
+            vertexCount,
+            vertexCount * vertexSize,
+            firstVertex,
+            persistentPath,
+            vao,
+            bufferId,
             packed);
-        }
         GLStateManager.prepareWideLineEmulation(drawMode);
-        if (DEBUG_STREAMING_DRAWS) {
+        if (DrawDiagnostics.isEnabled()) {
             final int activeProgram = GLStateManager.getActiveProgram();
             if (activeProgram != 0) {
-                GLSMDebug.logDrawOnActiveProgram("stream", drawMode, flags, vertexCount, activeProgram);
+                DrawDiagnostics.logDrawOnActiveProgram("stream", drawMode, flags, vertexCount, activeProgram);
             }
         }
         final long preDrawStart = perfSampled ? GLSMPerfDebug.now() : 0L;

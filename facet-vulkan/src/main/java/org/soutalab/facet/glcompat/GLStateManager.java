@@ -251,7 +251,6 @@ public class GLStateManager {
     public static void warnOnce(String key, String fmt, Object... args) {
         if (WARN_ONCE.add(key)) LOGGER.warn(fmt, args);
     }
-    static final boolean DEBUG_DRAW_LOGS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
 
     // Thread Checking - must be early in static init order so isMainThread() works for state initialization
      private static final Thread MainThread = Thread.currentThread();

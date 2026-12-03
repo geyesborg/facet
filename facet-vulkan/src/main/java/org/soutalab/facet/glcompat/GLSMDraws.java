@@ -18,7 +18,7 @@ import java.nio.FloatBuffer;
 import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.DirectTessellator;
 import org.soutalab.facet.glcompat.DisplayListManager.RecordMode;
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
 import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
 import org.soutalab.facet.glcompat.hooks.BatchStateGuard;
 import org.soutalab.facet.glcompat.hooks.GpuCommandType;
@@ -35,7 +35,6 @@ import java.nio.ShortBuffer;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 
-import static org.soutalab.facet.glcompat.GLStateManager.DEBUG_DRAW_LOGS;
 import static org.soutalab.facet.glcompat.GLStateManager.ctx;
 import static org.soutalab.facet.glcompat.GLStateManager.initConfig;
 import static org.soutalab.facet.glcompat.GLStateManager.isVBOBound;
@@ -140,9 +139,7 @@ public final class GLSMDraws {
             }
             preDrawFFP();
             prepareClientArrays();
-            if (DEBUG_DRAW_LOGS) {
-                GLSMDebug.logDrawElements("byte-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_BYTE, -1L);
-            }
+            DrawDiagnostics.logDrawElements("byte-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_BYTE, -1L);
             recordGpuCommand(GpuCommandType.DRAW_ELEMENTS, mode, indices.remaining());
             EXECUTOR.drawElements(mode, indices);
         } finally {
@@ -179,9 +176,7 @@ public final class GLSMDraws {
             }
             preDrawFFP();
             prepareClientArrays();
-            if (DEBUG_DRAW_LOGS) {
-                GLSMDebug.logDrawElements("int-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_INT, -1L);
-            }
+            DrawDiagnostics.logDrawElements("int-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_INT, -1L);
             recordGpuCommand(GpuCommandType.DRAW_ELEMENTS, mode, indices.remaining());
             if (mode == GL11.GL_QUADS) {
                 QuadConverter.drawQuadElementsAsTriangles(indices);
@@ -222,9 +217,7 @@ public final class GLSMDraws {
             }
             preDrawFFP();
             prepareClientArrays();
-            if (DEBUG_DRAW_LOGS) {
-                GLSMDebug.logDrawElements("short-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_SHORT, -1L);
-            }
+            DrawDiagnostics.logDrawElements("short-buffer", mode, indices.remaining(), GL11.GL_UNSIGNED_SHORT, -1L);
             recordGpuCommand(GpuCommandType.DRAW_ELEMENTS, mode, indices.remaining());
             if (mode == GL11.GL_QUADS) {
                 QuadConverter.drawQuadElementsAsTriangles(indices);
@@ -265,9 +258,7 @@ public final class GLSMDraws {
             }
             preDrawFFP();
             prepareClientArrays();
-            if (DEBUG_DRAW_LOGS) {
-                GLSMDebug.logDrawElements("typed-byte-buffer", mode, count, type, -1L);
-            }
+            DrawDiagnostics.logDrawElements("typed-byte-buffer", mode, count, type, -1L);
             recordGpuCommand(GpuCommandType.DRAW_ELEMENTS, mode, count);
             if (mode == GL11.GL_QUADS) {
                 QuadConverter.drawQuadElementsAsTriangles(count, type, indices);
@@ -322,9 +313,7 @@ public final class GLSMDraws {
             try {
                 preDrawFFP();
                 prepareClientArrays();
-                if (DEBUG_DRAW_LOGS) {
-                    GLSMDebug.logDrawElements("ebo-offset", mode, indices_count, type, indices_buffer_offset);
-                }
+                DrawDiagnostics.logDrawElements("ebo-offset", mode, indices_count, type, indices_buffer_offset);
                 recordGpuCommand(GpuCommandType.DRAW_ELEMENTS, mode, indices_count);
                 if (mode == GL11.GL_QUADS) {
                     QuadConverter.drawQuadElementsAsTriangles(indices_count, type, indices_buffer_offset);
@@ -370,9 +359,7 @@ public final class GLSMDraws {
             try {
                 preDrawFFP();
                 prepareClientArrays(first, count);
-                if (DEBUG_DRAW_LOGS) {
-                    GLSMDebug.logDrawArrays("draw-arrays", mode, first, count);
-                }
+                DrawDiagnostics.logDrawArrays("draw-arrays", mode, first, count);
                 recordGpuCommand(GpuCommandType.DRAW_ARRAYS, mode, count);
                 if (mode == GL11.GL_QUADS) {
                     QuadConverter.drawQuadsAsTriangles(first, count);

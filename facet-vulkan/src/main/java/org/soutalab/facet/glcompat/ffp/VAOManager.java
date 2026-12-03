@@ -13,7 +13,7 @@ import org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFlags;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormatElement.Usage;
 import org.soutalab.facet.glcompat.GLStateManager;
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
 import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -53,7 +53,6 @@ public final class VAOManager {
 
     public static final int MAX_ATTRIBS = 16;
 
-    private static final boolean DEBUG_DRAW_LOGS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
     private static final boolean FULL_CLIENT_ARRAY_UPLOAD = Boolean.getBoolean("actinium.glsmFullClientArrayUpload");
 
     /** Conventional (fixed-function) client array slots. Locations are resolved through {@link #CONV_LOCATION}. */
@@ -940,9 +939,7 @@ public final class VAOManager {
             clientArraysVBOCapacity = newCapacity;
         }
         EXECUTOR.bufferData(GL15.GL_ARRAY_BUFFER, clientArraysVBOCapacity, GL15.GL_STREAM_DRAW);
-        if (DEBUG_DRAW_LOGS) {
-            GLSMDebug.logClientArrayUpload(totalBytes, clientArraysVBOCapacity, clientArraysVBO, savedVBO, clientArraysVBOOffsets);
-        }
+        DrawDiagnostics.logClientArrayUpload(totalBytes, clientArraysVBOCapacity, clientArraysVBO, savedVBO, clientArraysVBOOffsets);
 
         for (int i = 0; i < MAX_ATTRIBS; i++) {
             if (clientArraysVBOOffsets[i] < 0) continue;

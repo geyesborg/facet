@@ -9,7 +9,7 @@ package org.soutalab.facet.glcompat;
  */
 
 
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
 import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
 import org.soutalab.facet.glcompat.ffp.VAOManager;
 import org.lwjgl.opengl.GL11;
@@ -53,7 +53,6 @@ import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memPutSho
  */
 public final class QuadConverter {
     public static final int INDEX_TYPE = GL11.GL_UNSIGNED_INT;
-    private static final boolean DEBUG_DRAW_LOGS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
 
     private static int eboId;
     private static int maxQuads;
@@ -138,9 +137,7 @@ public final class QuadConverter {
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
         // Index offset: first vertex / 4 quads * 6 indices * 4 bytes per int
         final long indexOffset = (long) (first / 4) * 6 * 4;
-        if (DEBUG_DRAW_LOGS) {
-            GLSMDebug.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
-        }
+        DrawDiagnostics.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
         EXECUTOR.drawElements(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset);
         if (prevEbo != eboId) {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);

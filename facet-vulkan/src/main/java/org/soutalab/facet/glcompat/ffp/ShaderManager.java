@@ -17,7 +17,7 @@ import org.soutalab.facet.glcompat.DepthPeel;
 import org.soutalab.facet.glcompat.GLStateManager;
 import org.soutalab.facet.glcompat.QuadConverter;
 import org.soutalab.facet.glcompat.RenderSystem;
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
 import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
 import org.soutalab.facet.glcompat.hooks.DeferredBlendHandler;
 import org.soutalab.facet.glcompat.hooks.GLSMHooks;
@@ -36,7 +36,6 @@ import java.util.Arrays;
 import static org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
 
 public final class ShaderManager {
-    private static final boolean DEBUG_DRAW_LOGS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
 
     private ShaderCache cache = new ShaderCache();
     private final Uniforms uniforms = new Uniforms();
@@ -213,7 +212,7 @@ public final class ShaderManager {
 
     public synchronized void preDraw(int vertexFlags) {
         setCurrentVertexFlags(vertexFlags);
-        if (DEBUG_DRAW_LOGS) GLSMDebug.logFfpPreDraw(vertexFlags);
+        DrawDiagnostics.logFfpPreDraw(vertexFlags);
         preDraw(
             (vertexFlags & VertexFlags.COLOR_BIT) != 0,
             (vertexFlags & VertexFlags.NORMAL_BIT) != 0,
