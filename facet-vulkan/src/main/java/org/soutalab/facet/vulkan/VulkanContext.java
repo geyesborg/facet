@@ -4364,10 +4364,17 @@ public final class VulkanContext {
     private boolean shaderDrawParametersSupported;
     /** Whether the device can index one sampled-image array from the draw (section 11.6). */
     private boolean textureArraySupported;
+    private org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities =
+            org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED;
 
     /** {@return whether one sampled-image array can be indexed from the draw: the shared-descriptor design's precondition}. */
     public boolean textureArraySupported() {
         return this.textureArraySupported;
+    }
+
+    /** {@return the probed descriptor-indexing tier and effective array capacity for this device}. */
+    public org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities() {
+        return this.bindlessCapabilities;
     }
 
     /** {@return whether dynamic rendering is enabled on this device}. */
@@ -5383,6 +5390,12 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 features2 = org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
                         .calloc(stack).sType$Default().pNext(supported.address());
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
+                org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties indexingProps =
+                        org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                                .pNext(indexingProps.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
                 boolean nonUniform = supported.shaderSampledImageArrayNonUniformIndexing();
                 boolean runtimeArray = supported.runtimeDescriptorArray();
                 boolean afterBind = supported.descriptorBindingSampledImageUpdateAfterBind();
@@ -5390,8 +5403,25 @@ public final class VulkanContext {
                 // Writing a new array index while earlier frames that bound the set are still executing is only legal
                 // with UPDATE_UNUSED_WHILE_PENDING; the model instances register textures at exactly that time.
                 boolean unusedWhilePending = supported.descriptorBindingUpdateUnusedWhilePending();
-                this.textureArraySupported = nonUniform && runtimeArray && afterBind && partiallyBound
-                        && unusedWhilePending;
+                long maxPerStageUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages());
+                long maxSetUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSampledImages());
+                long maxPerStageUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers());
+                long maxSetUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSamplers());
+                this.bindlessCapabilities = org.soutalab.facet.vulkan.bindless.BindlessCapabilities.evaluate(
+                        nonUniform, runtimeArray, afterBind, partiallyBound, unusedWhilePending,
+                        maxPerStageUabSampled, maxSetUabSampled, maxPerStageUabSamplers, maxSetUabSamplers);
+                this.textureArraySupported = this.bindlessCapabilities.supported();
+                System.out.println("[Facet] FACET_BINDLESS_CAPABILITIES tier="
+                        + this.bindlessCapabilities.tier()
+                        + " effectiveCapacity=" + this.bindlessCapabilities.effectiveCapacity()
+                        + " maxPerStageUabSampled=" + maxPerStageUabSampled
+                        + " maxSetUabSampled=" + maxSetUabSampled
+                        + " maxPerStageUabSamplers=" + maxPerStageUabSamplers
+                        + " maxSetUabSamplers=" + maxSetUabSamplers);
             }
             // E10's premise (design section 4.2): vkCmdDrawIndexedIndirectCount is Vulkan 1.2 core, but the call is
             // only legal when the device was created with the drawIndirectCount feature enabled, and the pNext chain
@@ -5431,7 +5461,8 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(this.textureArraySupported)
                             .descriptorBindingPartiallyBound(this.textureArraySupported)
                             .descriptorBindingUpdateUnusedWhilePending(this.textureArraySupported)
-                            .descriptorBindingVariableDescriptorCount(this.textureArraySupported);
+                            // Fixed-size array per device; never enable variableDescriptorCount unchecked.
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indirectCountFeatures.address() + 8L, createInfo.pNext());
                     }
@@ -5454,7 +5485,7 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(true)
                             .descriptorBindingPartiallyBound(true)
                             .descriptorBindingUpdateUnusedWhilePending(true)
-                            .descriptorBindingVariableDescriptorCount(true);
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indexingFeatures.address() + 8L, createInfo.pNext());
                     }
