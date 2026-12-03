@@ -25,7 +25,8 @@ public final class DrawDiagnostics {
         "POINTS", "LINES", "LINE_LOOP", "LINE_STRIP", "TRIANGLES", "TRIANGLE_STRIP",
         "TRIANGLE_FAN", "QUADS", "QUAD_STRIP", "POLYGON"
     };
-    private static volatile boolean enabled = resolveEnabled(System.getProperty("facet.debug.drawDiagnostics"),
+    private static volatile boolean enabled = resolveEnabled(
+        org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.drawDiagnostics", null),
         Boolean.getBoolean("actinium.glsm.verboseDrawLogs"), Boolean.getBoolean("actinium.glDebug"));
     private static volatile BooleanSupplier worldLoaded = () -> true;
 

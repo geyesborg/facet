@@ -572,11 +572,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private long diffPipeline;
     private int diffWidth = -1;
     private int diffHeight = -1;
+    private long diffVertexBuffer;
+    private long diffVertexOffset = -1L;
 
     private void resetBindDiff() {
         diffPipeline = 0L;
         diffWidth = -1;
         diffHeight = -1;
+        diffVertexBuffer = 0L;
+        diffVertexOffset = -1L;
         if (executor != null) {
             executor.resetWindowBindDiff();
         }
@@ -638,8 +642,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 diffWidth = width;
                 diffHeight = height;
             }
-            org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
-                    stack.longs(staged.buffer()), stack.longs(staged.offset()));
+            long vb = staged.buffer();
+            long off = staged.offset();
+            if (vb != diffVertexBuffer || off != diffVertexOffset) {
+                org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
+                        stack.longs(vb), stack.longs(off));
+                diffVertexBuffer = vb;
+                diffVertexOffset = off;
+            }
             org.lwjgl.vulkan.VK10.vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         }
         return null;

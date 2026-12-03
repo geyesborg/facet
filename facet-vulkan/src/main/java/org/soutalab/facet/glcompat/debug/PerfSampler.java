@@ -13,7 +13,8 @@ public final class PerfSampler {
     private static final int SAMPLE_MASK = 255;
     private static final long REPORT_INTERVAL_NANOS = 1_000_000_000L;
     private static final int TOP_ENTRIES = 12;
-    private static final String OVERRIDE = selectOverride(System.getProperty("facet.debug.perfSampler"),
+    private static final String OVERRIDE = selectOverride(
+        org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.perfSampler", null),
         System.getProperty("actinium.glsmPerfDebug"));
     private static volatile boolean enabled = resolveEnabled(OVERRIDE, false);
 

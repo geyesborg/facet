@@ -224,6 +224,10 @@ public final class PackFrameExecutor implements AutoCloseable {
      * the state, so a frame recorded at an unchanged extent never re-runs
      * them and a resize always does.
      */
+    private static final org.joml.Matrix4f VK_Z_REMAP = new org.joml.Matrix4f()
+            .m22(0.5f).m32(0.5f);
+    private final org.joml.Matrix4f packViewProjScratch = new org.joml.Matrix4f();
+    private final float[] packViewProjArr = new float[16];
     private boolean setupDispatched;
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
@@ -734,6 +738,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
+        VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
+                .mul(pack.frameState().gbufferModelView)
+                .get(packViewProjArr);
+        terrainDriver.prepareMainViewProj(packViewProjArr);
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
@@ -858,6 +866,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // this frame and equal to what the composite programs are
                     // about to read - sample its centre texel for the series.
                     centerDepthSampler.recordSample(cmd, attachments, slot);
+                    recordPackHiZFromDepth(cmd, slot);
                     centerDepthSampleRecorded = true;
                 }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
@@ -877,6 +886,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // A plan whose first post-gbuffer stage is the final (no
                     // composite stage): depthtex0 is equally final here.
                     centerDepthSampler.recordSample(cmd, attachments, slot);
+                    recordPackHiZFromDepth(cmd, slot);
                     centerDepthSampleRecorded = true;
                 }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
@@ -920,6 +930,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // A plan with no composite or final stage still owes the series
             // its sample: depthtex0's content is final by now.
             centerDepthSampler.recordSample(cmd, attachments, slot);
+            recordPackHiZFromDepth(cmd, slot);
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -1816,6 +1827,19 @@ public final class PackFrameExecutor implements AutoCloseable {
      * debt exists only on allocation frames (the first frame, a resize, an
      * undeclared index's scratch), so the steady-state frame records none.
      */
+    private void recordPackHiZFromDepth(VkCommandBuffer cmd, int slot) {
+        long depthImg = attachments.readImage("depthtex0");
+        if (depthImg != VK_NULL_HANDLE) {
+            int w = attachments.widthOf("depthtex0");
+            int h = attachments.heightOf("depthtex0");
+            int fmt = attachments.formatOf("depthtex0");
+            int layout = attachments.readLayout("depthtex0");
+            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+                terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot);
+            }
+        }
+    }
+
     private void recordArenaZeroFills(VkCommandBuffer cmd) {
         List<PackSsboArena.PendingZeroFill> fills = ssboArena.drainPendingZeroFills();
         if (fills.isEmpty()) {
