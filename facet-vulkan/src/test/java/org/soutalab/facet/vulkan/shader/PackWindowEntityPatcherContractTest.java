@@ -82,7 +82,7 @@ class PackWindowEntityPatcherContractTest {
     }
 
     @Test
-    void theItemIdSurvivesThePatchAsAUniformAndCompilesThroughTheWindowSupply() {
+    void theItemIdSurvivesThePatchAsAUniform() {
         ModPushConstantLimit.noteDevice(128);
         try {
             Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
@@ -105,9 +105,33 @@ class PackWindowEntityPatcherContractTest {
             }
             assertTrue(fsh.contains("uniform int currentRenderedItemId;"),
                     "the item id must survive the patch as a uniform:\\n" + fsh);
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
 
-            // The patched pair compiles through the real window supply, and
-            // the fragment module binds the draw record the define reads.
+    /**
+     * The supply half of the same contract, on a minimal pair: the
+     * entities-shaped pair drags the patcher's full standard-uniform
+     * prologue into the sources, which a hand-built plan layout cannot
+     * mirror, so the window-supply compile runs on sources that declare
+     * only the two ids. After the patch, the supply routes the item id's
+     * uniform read at the draw record — the lowered fragment module
+     * carries the facetDrawData storage buffer at its production binding.
+     */
+    @Test
+    void theWindowSupplyRoutesTheItemIdAtTheDrawRecord() {
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
+                    MINIMAL_VSH, null, MINIMAL_FSH, InputAvailability.ALL);
+            String vsh = transformed.get(PatchShaderType.VERTEX);
+            String fsh = transformed.get(PatchShaderType.FRAGMENT);
+            assertFalse(declaresPlainGlobal(fsh, "currentRenderedItemId"),
+                    "the item id was localized into a plain global:\\n" + fsh);
+            assertTrue(fsh.contains("uniform int currentRenderedItemId;"),
+                    "the item id must survive the patch as a uniform:\\n" + fsh);
+
             PackSpirvCompiler.CompiledProgram compiled =
                     PackSpirvCompiler.SHADERC.compileGraphicsWindowSupply(
                             "gbuffers_entities", vsh, fsh, null, entitiesLayout());
@@ -122,6 +146,21 @@ class PackWindowEntityPatcherContractTest {
             ModPushConstantLimit.forgetDeviceForTest();
         }
     }
+
+    private static final String MINIMAL_VSH = """
+            attribute vec4 mc_Entity;
+            void main() {
+                gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
+            }
+            """;
+
+    private static final String MINIMAL_FSH = """
+            uniform int entityId;
+            uniform int currentRenderedItemId;
+            void main() {
+                gl_FragColor = vec4(float(entityId + currentRenderedItemId));
+            }
+            """;
 
     /** All eight draw fields declared as uniforms and read: the attribute
      * patch must not turn any of them into a plain global fed from the
