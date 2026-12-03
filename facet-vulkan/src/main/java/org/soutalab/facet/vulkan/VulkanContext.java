@@ -5411,9 +5411,11 @@ public final class VulkanContext {
                         indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers());
                 long maxSetUabSamplers = Integer.toUnsignedLong(
                         indexingProps.maxDescriptorSetUpdateAfterBindSamplers());
-                this.bindlessCapabilities = org.soutalab.facet.vulkan.bindless.BindlessCapabilities.evaluate(
-                        nonUniform, runtimeArray, afterBind, partiallyBound, unusedWhilePending,
-                        maxPerStageUabSampled, maxSetUabSampled, maxPerStageUabSamplers, maxSetUabSamplers);
+                this.bindlessCapabilities = "false".equals(System.getProperty("facet.vulkan.bindless"))
+                        ? org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED
+                        : org.soutalab.facet.vulkan.bindless.BindlessCapabilities.evaluate(
+                                nonUniform, runtimeArray, afterBind, partiallyBound, unusedWhilePending,
+                                maxPerStageUabSampled, maxSetUabSampled, maxPerStageUabSamplers, maxSetUabSamplers);
                 this.textureArraySupported = this.bindlessCapabilities.supported();
                 System.out.println("[Facet] FACET_BINDLESS_CAPABILITIES tier="
                         + this.bindlessCapabilities.tier()
