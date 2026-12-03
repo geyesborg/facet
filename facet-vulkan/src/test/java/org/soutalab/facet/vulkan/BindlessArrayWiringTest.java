@@ -119,8 +119,8 @@ class BindlessArrayWiringTest {
                 "the index is resolved at capture through the pure lookup");
         assertTrue(body.contains("facet$arrayPipelineForBatch(recordsTwin,"),
                 "the array twin is resolved from the prepared twin");
-        assertTrue(body.contains("this.drawRecords.record(push, arrayIndex)"),
-                "the record write carries the resolved index (-1 on the per-texture form)");
+        assertTrue(body.contains("this.drawRecords.record(push, arrayIndex, lightmapArrayIndex)"),
+                "the record write carries the resolved indices (-1 on the per-texture form)");
         // The needle carries the stage-3 distance argument the call gained: the flag and
         // the distance must reach the batcher in both attempts alike.
         assertTrue(occurrences(body, "textureInRecord, recordIndex, ordered, distanceKey, vertices") == 2,
@@ -211,6 +211,99 @@ class BindlessArrayWiringTest {
                 "the old premise lumped the texture family into the varying-only pairs");
         assertTrue(backend.contains("the texture family's bindless array pair"),
                 "the corrected premise names the array pair as a pushing form");
+    }
+
+    private static final String BLOCK_PIPELINE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanImmediateBlockRecordsPipeline.java";
+    private static final String PARTICLE_PIPELINE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanImmediateParticleRecordsPipeline.java";
+    private static final String BLOCK_ARRAY_VERT =
+            "facet-vulkan/src/main/shaders/immediate_block_array.vert";
+    private static final String BLOCK_ARRAY_FRAG =
+            "facet-vulkan/src/main/shaders/immediate_block_array.frag";
+    private static final String PARTICLE_ARRAY_VERT =
+            "facet-vulkan/src/main/shaders/immediate_particle_array.vert";
+    private static final String PARTICLE_ARRAY_FRAG =
+            "facet-vulkan/src/main/shaders/immediate_particle_array.frag";
+
+    /**
+     * Slice 1 of the Lane-2-wide bindless rollout: the writer gained the lightmap seat at
+     * offset 220, directly after the diffuse seat at 216, inside the same 256-byte record.
+     */
+    @Test
+    void storeCarriesTheLightmapIndexSeat() throws IOException {
+        String store = read(STORE);
+        assertTrue(store.contains("LIGHTMAP_INDEX_OFFSET = 220"),
+                "the writer stores the lightmap array index at 220");
+        assertTrue(store.contains("int record(ByteBuffer pushBlock, int arrayIndex, int lightmapArrayIndex)"),
+                "the three-argument record write exists");
+        assertTrue(store.contains("return record(pushBlock, arrayIndex, -1);"),
+                "the two-argument form delegates with no lightmap index");
+    }
+
+    /** Both 2-texture families expose an array twin derived from the prepared pipeline. */
+    @Test
+    void blockAndParticleFamiliesExposeArrayTwins() throws IOException {
+        for (String pipelinePath : new String[] {BLOCK_PIPELINE, PARTICLE_PIPELINE}) {
+            String pipeline = read(pipelinePath);
+            assertTrue(pipeline.contains("createArrayLike("), pipelinePath + " has the Like factory");
+            assertTrue(pipeline.contains("facet$bindlessArrayEligible()"),
+                    pipelinePath + " answers its own eligibility");
+            assertTrue(pipeline.contains("return !this.arrayRecords;"),
+                    pipelinePath + " refuses to twin an array twin");
+            assertTrue(pipeline.contains("_ARRAY_VERTEX") && pipeline.contains("_ARRAY_FRAGMENT"),
+                    pipelinePath + " selects the array shader pair in array mode");
+        }
+        String host = read(HOST);
+        assertTrue(host.contains("facet$arrayBlockPipelineForBatch("), "the host resolves BLOCK array twins");
+        assertTrue(host.contains("facet$arrayParticlePipelineForBatch("), "the host resolves PARTICLE array twins");
+        assertEquals(1, occurrences(host, "VulkanImmediateBlockRecordsPipeline facet$arrayBlockPipelineForBatch("),
+                "exactly one BLOCK array accessor definition");
+        assertEquals(1, occurrences(host, "VulkanImmediateParticleRecordsPipeline facet$arrayParticlePipelineForBatch("),
+                "exactly one PARTICLE array accessor definition");
+        int release = host.indexOf("int facet$releaseAll()");
+        assertTrue(release >= 0 && host.substring(release).contains("blockArrayPipelines")
+                        && host.substring(release).contains("particleArrayPipelines"),
+                "the release walk deletes both families' array twins");
+    }
+
+    /** The array shaders read both indices from the record and sample the shared array at set 0. */
+    @Test
+    void arrayShadersReadBothIndicesFromTheRecord() throws IOException {
+        String blockVert = read(BLOCK_ARRAY_VERT);
+        assertTrue(blockVert.contains("v_TextureIndex = floatBitsToInt(record.u_RecordPad6.z);"),
+                "BLOCK reads the diffuse index at 216");
+        assertTrue(blockVert.contains("v_LightmapIndex = floatBitsToInt(record.u_RecordPad6.w);"),
+                "BLOCK reads the lightmap index at 220");
+        String particleVert = read(PARTICLE_ARRAY_VERT);
+        assertTrue(particleVert.contains("v_TextureIndex = floatBitsToInt(record.u_RecordPad.z);"),
+                "PARTICLE reads the diffuse index at 216");
+        assertTrue(particleVert.contains("v_LightmapIndex = floatBitsToInt(record.u_RecordPad.w);"),
+                "PARTICLE reads the lightmap index at 220");
+        for (String fragPath : new String[] {BLOCK_ARRAY_FRAG, PARTICLE_ARRAY_FRAG}) {
+            String frag = read(fragPath);
+            assertTrue(frag.contains("layout(set = 0, binding = 0) uniform sampler2D u_Textures[];"),
+                    fragPath + " samples the shared bindless array");
+            assertTrue(frag.contains("nonuniformEXT(v_TextureIndex)") && frag.contains("nonuniformEXT(v_LightmapIndex)"),
+                    fragPath + " indexes both textures non-uniformly");
+            assertFalse(frag.contains("binding = 1"), fragPath + " has no per-texture lightmap binding");
+        }
+    }
+
+    /** The capture switches BLOCK and PARTICLE groups only when BOTH indices resolve. */
+    @Test
+    void captureRequiresBothIndicesForBlockAndParticle() throws IOException {
+        String backend = read(BACKEND);
+        int capture = backend.indexOf("boolean facet$tryCaptureBatchGroup(");
+        int intern = backend.indexOf("int facet$internBatchState(", capture);
+        assertTrue(capture >= 0 && intern > capture, "the capture region is located");
+        String body = backend.substring(capture, intern);
+        assertTrue(body.contains("facet$arrayBlockPipelineForBatch(blockTwin,"), "BLOCK groups resolve an array twin");
+        assertTrue(body.contains("facet$arrayParticlePipelineForBatch(particleTwin,"), "PARTICLE groups resolve an array twin");
+        assertEquals(2, occurrences(body, "if (resolved >= 0 && resolvedLightmap >= 0) {"),
+                "both families switch only when diffuse and lightmap indices both resolve");
+        assertTrue(body.contains("lightmapArrayIndex = resolvedLightmap;"),
+                "the lightmap index reaches the record write");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
