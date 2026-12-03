@@ -3,6 +3,7 @@ package org.soutalab.facet.shader.compiler;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
+import org.soutalab.facet.vulkan.pack.SpirvReflection;
 
 import java.util.Map;
 import java.util.function.Function;
@@ -110,5 +111,66 @@ class PackSpirvCompilerComputeBindingsTest {
         assertEquals(0, named.get("outImg").binding());
         assertEquals(1, named.get("FacetPackUniforms").binding());
         assertEquals(DescriptorBindingPlan.Kind.UNIFORM_BUFFER, named.get("FacetPackUniforms").kind());
+    }
+
+    @Test
+    void deadEliminationKeepsNamesOnTheirSpelledBindings() {
+        // The Run 4-2 seat (PACK42-SEATS-2026-12-03 seat 2,
+        // VUID-vkCmdDispatch-viewType-07752 / -format-07753):
+        // Complementary's shadowcomp includes a shared header declaring two
+        // dozen-plus sampler2D it never reads, ahead of the 3D samplers and
+        // images its colored-lighting path actually uses. The optimizer
+        // deletes the unused declarations from the SPIR-V, so reflection
+        // describes five descriptors where the source declares thirty -
+        // and a positional pairing then names binding 25's usampler3D
+        // "colortex0", binding a 2D view against a 3D declaration. The
+        // lowered source spells every binding, so the name table must be
+        // read off the spelled numbers, never off positions.
+        StringBuilder glsl = new StringBuilder("""
+                #version 450
+                layout(local_size_x = 1, local_size_y = 1) in;
+                """);
+        for (int i = 0; i < 25; i++) {
+            glsl.append("layout(set = 0, binding = ").append(i)
+                    .append(") uniform sampler2D colortex").append(i).append(";\n");
+        }
+        glsl.append("""
+                layout(set = 0, binding = 25) uniform usampler3D voxel_sampler;
+                layout(set = 0, binding = 26) uniform sampler3D floodfill_sampler;
+                layout(set = 0, binding = 27) uniform sampler3D floodfill_sampler_copy;
+                layout(set = 0, binding = 28, rgba16f) uniform writeonly image3D floodfill_img;
+                layout(set = 0, binding = 29, rgba16f) uniform writeonly image3D floodfill_img_copy;
+                void main() {
+                    uvec4 v = texture(voxel_sampler, vec3(0.0));
+                    vec4 f = texture(floodfill_sampler, vec3(0.0))
+                            + texture(floodfill_sampler_copy, vec3(0.0));
+                    imageStore(floodfill_img, ivec3(0), f);
+                    imageStore(floodfill_img_copy, ivec3(0), vec4(v));
+                }
+                """);
+        PackSpirvCompiler.CompiledProgram compiled =
+                PackSpirvCompiler.SHADERC.compileCompute("dead-elimination", glsl.toString());
+        assertNotNull(compiled);
+        // The premise, pinned rather than assumed: the optimizer really
+        // did delete the 25 unused samplers, so reflection describes five
+        // descriptors, not thirty. If a future compiler stops eliminating
+        // them this fails loudly instead of passing vacuously.
+        assertEquals(5, SpirvReflection.reflect(
+                        PackSpirvCompiler.computeWords(compiled)).descriptors().size(),
+                "the unused samplers are eliminated from the module");
+        Map<String, NamedDescriptorBinding> named = byName(compiled);
+        assertEquals(5, named.size(), "only the surviving descriptors are named: "
+                + named.keySet());
+        assertEquals(25, named.get("voxel_sampler").binding());
+        assertEquals(DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                named.get("voxel_sampler").kind());
+        assertEquals(26, named.get("floodfill_sampler").binding());
+        assertEquals(27, named.get("floodfill_sampler_copy").binding());
+        assertEquals(28, named.get("floodfill_img").binding());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                named.get("floodfill_img").kind());
+        assertEquals(29, named.get("floodfill_img_copy").binding());
+        assertEquals(DescriptorBindingPlan.Kind.STORAGE_IMAGE,
+                named.get("floodfill_img_copy").kind());
     }
 }

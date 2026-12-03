@@ -4357,6 +4357,10 @@ public final class VulkanContext {
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether vertexPipelineStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean vertexPipelineStoresAndAtomicsSupported;
+    /** Whether fragmentStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean fragmentStoresAndAtomicsSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
 
@@ -4479,6 +4483,16 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code shaderCullDistance} enabled}. */
     public boolean shaderCullDistanceEnabled() {
         return this.shaderCullDistanceSupported;
+    }
+
+    /** {@return whether the device was created with {@code vertexPipelineStoresAndAtomics} enabled}. */
+    public boolean vertexPipelineStoresAndAtomicsEnabled() {
+        return this.vertexPipelineStoresAndAtomicsSupported;
+    }
+
+    /** {@return whether the device was created with {@code fragmentStoresAndAtomics} enabled}. */
+    public boolean fragmentStoresAndAtomicsEnabled() {
+        return this.fragmentStoresAndAtomicsSupported;
     }
 
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
@@ -5142,6 +5156,20 @@ public final class VulkanContext {
             // properties can read usable on a device whose creation never enabled it,
             // and sampling it there is still illegal.
             this.textureCompressionBCSupported = supportedFeatures.textureCompressionBC();
+            // Pack shadow programs store into images from the vertex stage
+            // (Complementary's colored-lighting voxelization writes voxel_img /
+            // puddle_img inside shadow.vsh): a vertex-stage storage image that
+            // is not decorated NonWritable is only legal on a device created
+            // with vertexPipelineStoresAndAtomics enabled
+            // (VUID-RuntimeSpirv-NonWritable-06341, measured in the Run 4-2
+            // chain). The feature was never queried or enabled, so every such
+            // program met a device created without it; it now follows the same
+            // query-and-enable discipline as every feature above, and the pack
+            // pipeline factory refuses writable vertex-stage storage where
+            // this answer is no. fragmentStoresAndAtomics rides the same form
+            // for the fragment-stage mirror of the family.
+            this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
+            this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5158,6 +5186,8 @@ public final class VulkanContext {
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
             enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
             enabledFeatures.textureCompressionBC(this.textureCompressionBCSupported);
+            enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
+            enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
