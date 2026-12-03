@@ -4,6 +4,7 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 import org.lwjgl.vulkan.VkDrawIndexedIndirectCommand;
+import org.soutalab.facet.shader.transform.FacetTerrainFetch;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
@@ -80,6 +81,15 @@ class TerrainCullStageContractTest {
     void indexedDrawPreservesBothStreamsTriangleOrderAtNonzeroSlabOffset() {
         int firstQuad = 100_003;
         for (boolean general : new boolean[]{false, true}) {
+            String builtIn = general ? Lane1Shaders.GENERAL_VERTEX : Lane1Shaders.AXIS_VERTEX;
+            String pack = FacetTerrainFetch.headerGlsl(general);
+            String corner = general ? "int corner = gl_VertexIndex & 3;"
+                    : "uint cornerIndex = uint(gl_VertexIndex) & 3u;";
+            for (String vertex : List.of(builtIn, pack)) {
+                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u"));
+                assertFalse(vertex.contains("uint(gl_VertexIndex) / 6u"));
+                assertTrue(vertex.contains(corner));
+            }
             IntBuffer indices = IntBuffer.allocate(12);
             Lane1QuadIndices.fill(indices, 2, general);
             indices.flip();

@@ -192,7 +192,7 @@ class SampledTexelCaptureWiringTest {
                 "the sink reads each staged run back before issuing it");
         assertTrue(frontend.contains("FACET_INDIRECT_READBACK_SUMMARY"),
                 "each sink call ends with the readback summary while armed");
-        assertTrue(frontend.contains("SampledTexelCapture.stagedMatches(staged, i * 4,"),
+        assertTrue(frontend.contains("SampledTexelCapture.stagedMatches(staged, i * words,"),
                 "the readback is compared against the packed command's transform");
     }
 
