@@ -75,12 +75,24 @@ class TranslucentSortContractTest {
     private static final class PackedDraws implements TerrainDrawStage.DrawSink {
         int[] copy = new int[0];
         int count;
+        /** Every command of every draw call since {@link #reset()}, in emission order. */
+        final List<Integer> emitted = new ArrayList<>();
 
         @Override
         public void draw(VulkanCommandStream stream, TerrainPassKind kind, int[] packed,
                          int offset, int commandCount) {
             this.copy = Arrays.copyOfRange(packed, offset * 4, (offset + commandCount) * 4);
             this.count = commandCount;
+            for (int i = 0; i < commandCount; i++) {
+                emitted.add(copy[i * 4 + 2]);
+            }
+        }
+
+        /** Clears the emitted-command record, so the next pass can be read on its own. */
+        void reset() {
+            copy = new int[0];
+            count = 0;
+            emitted.clear();
         }
 
         /** The section slots of the emitted commands, in emission order. */
@@ -236,6 +248,69 @@ class TranslucentSortContractTest {
                 "past one block from the sort origin the plan is rebuilt, runs merged");
         assertEquals(12, drawn.copy[0], "both quads in one slab-ordered run");
         assertEquals(0, drawn.copy[1]);
+    }
+
+    /**
+     * Draws one frame the way a pack with shadow water does: the main translucent pass and
+     * the shadow translucent pass in the same frame, each from its own camera.
+     */
+    private static void drawBothTranslucentPasses(TerrainDrawStage stage, PackedDraws drawn,
+                                                 double mainX, double shadowX, long frameId,
+                                                 List<Integer> mainSlots,
+                                                 List<Integer> shadowSlots) {
+        stage.prepareMainView(new CameraPose(mainX, 8, 8, 0, 0), allInside(), frameId);
+        stage.prepareShadowView(new CameraPose(shadowX, 8, 8, 0, 0), allInside(), 128f, frameId);
+        drawn.reset();
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT,
+                program(), targets());
+        mainSlots.addAll(drawn.emitted);
+        drawn.reset();
+        stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_TRANSLUCENT,
+                program(), targets());
+        shadowSlots.addAll(drawn.emitted);
+    }
+
+    @Test
+    void theMainTranslucentHysteresisSurvivesAShadowPassInTheSameFrame() {
+        // Section centres at x=8 (slot 0) and x=40 (slot 1); the distance bisector is x=24.
+        TerrainWorld world = worldWithTranslucent(new int[][]{{0, 0, 0, 1}, {2, 0, 0, 1}});
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+
+        List<Integer> mainSlots = new ArrayList<>();
+        List<Integer> shadowSlots = new ArrayList<>();
+        drawBothTranslucentPasses(stage, drawn, 23.7, 500.0, 1L, mainSlots, shadowSlots);
+        assertEquals(List.of(1, 0), mainSlots,
+                "main camera at x=23.7: the x=40 section is farther");
+        assertEquals(List.of(0, 1), shadowSlots,
+                "shadow camera at x=500: the x=8 section is farther - the passes sort apart");
+
+        // The next frame drifts the main camera 0.5 blocks across the bisector while the
+        // shadow camera stands still. The shadow pass runs between the two main passes, as
+        // it does in a pack frame; it must not reset the main pass's sort origin, or the
+        // main order would be re-measured on a sub-block drift and flip - which is exactly
+        // the hysteresis the lineage mechanism had and issue #429 section 3 asks for.
+        mainSlots.clear();
+        shadowSlots.clear();
+        drawBothTranslucentPasses(stage, drawn, 24.2, 500.0, 2L, mainSlots, shadowSlots);
+        assertEquals(List.of(1, 0), mainSlots,
+                "a 0.5-block drift keeps the main order, even with a shadow pass in between");
+        assertEquals(List.of(0, 1), shadowSlots, "the shadow pass keeps its own order too");
+
+        // Past one block from its own origin the main pass re-sorts, and only then.
+        mainSlots.clear();
+        shadowSlots.clear();
+        drawBothTranslucentPasses(stage, drawn, 24.9, 500.0, 3L, mainSlots, shadowSlots);
+        assertEquals(List.of(0, 1), mainSlots,
+                "past one block the main pass re-measures and the nearest section comes last");
+        assertEquals(List.of(0, 1), shadowSlots, "the shadow pass still has not moved");
+
+        // One rebuild per pass: the fixed shadow camera never rebuilds again, and the main
+        // pass rebuilt twice (frame 1 and frame 3) in a frame sequence that drew six passes.
+        assertEquals(2, stage.translucentSortRebuilds(TerrainPassKind.MAIN_TRANSLUCENT),
+                "the main order is rebuilt on the first frame and once past one block");
+        assertEquals(1, stage.translucentSortRebuilds(TerrainPassKind.SHADOW_TRANSLUCENT),
+                "the standing shadow camera rebuilds once, not once per frame");
     }
 
     @Test
