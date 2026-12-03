@@ -1196,7 +1196,9 @@ public final class VulkanSwapchain {
                     // only fail, and SDL's error would not name the missing extension. When the
                     // property is absent (a launcher whose SDL does not surface it) this branch
                     // falls through to the SDL_Vulkan_CreateSurface call below, which is SDL's own
-                    // Android backend path.
+                    // Android backend path. The creation itself lives in createAndroidSurface: SDL
+                    // connected this window to EGL at window-creation time, and that branch carries
+                    // the release-and-retry for the in-use result the connection produces.
                     if (!context.hasInstanceExtension("VK_KHR_surface")
                             || !context.hasInstanceExtension("VK_KHR_android_surface")) {
                         reasons.add("Android presentation requires enabled VK_KHR_surface and "
@@ -1208,16 +1210,12 @@ public final class VulkanSwapchain {
                             : org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
                                     "SDL.window.android.window", 0L);
                     if (androidWindow != 0L) {
-                        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
-                                .sType$Default().window(androidWindow);
-                        int result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(
-                                context.instance(), create, null, handle);
-                        if (result != VK_SUCCESS) {
-                            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult "
-                                    + result);
+                        long created = createAndroidSurface(context, androidWindow, properties, stack, handle,
+                                reasons);
+                        if (created == VK_NULL_HANDLE) {
                             return null;
                         }
-                        return new SurfaceAttempt(handle.get(0), "android-raw");
+                        return new SurfaceAttempt(created, "android-raw");
                     }
                 }
                 if (!org.lwjgl.sdl.SDLVulkan.SDL_Vulkan_CreateSurface(sdlWindow, context.instance(), null, handle)) {
@@ -1281,6 +1279,113 @@ public final class VulkanSwapchain {
         }
 
         return new SurfaceAttempt(surface, platform);
+    }
+
+    /**
+     * Whether SDL's EGL surface for the Android window has already been destroyed by
+     * {@link #createAndroidSurface}. The window property keeps returning the stale handle after
+     * the destroy, so the release runs only until it first succeeds; a failed release is retried
+     * by a later attempt, because the creation loop retries anyway.
+     */
+    private static boolean androidEglSurfaceDestroyed;
+
+    /**
+     * The release decision for {@link #createAndroidSurface}, pure so the contract test can pin it:
+     * SDL's EGL surface is destroyed only when the first creation answered
+     * {@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR} - the one result that names the window's existing
+     * connection as the blocker - an EGL surface actually exists to destroy, and no earlier attempt
+     * destroyed it. Any other failure keeps the EGL surface: it is not what stands in the way, and
+     * destroying the window layer's surface over an unrelated failure would trade a named refusal
+     * for a stranger one.
+     */
+    static boolean androidEglReleaseApplies(int firstResult, long sdlEglSurface, boolean alreadyDestroyed) {
+        return firstResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && sdlEglSurface != 0L && !alreadyDestroyed;
+    }
+
+    /**
+     * Creates the Android surface for the window's ANativeWindow, releasing SDL's EGL surface
+     * first when that is what blocks creation.
+     * <p>
+     * SDL creates an EGLSurface on the ANativeWindow at window-creation time whenever the window
+     * carries SDL_WINDOW_OPENGL - SDL_androidwindow.c says so in as many words: "Do not create
+     * EGLSurface for Vulkan window since it will then make the window incompatible with
+     * vkCreateAndroidSurfaceKHR". The loader's window always carries that flag (its GL context is
+     * created with the window), so on Android the native window reaches this branch already
+     * connected to EGL, and vkCreateAndroidSurfaceKHR answers VK_ERROR_NATIVE_WINDOW_IN_USE_KHR
+     * on every attempt (measured on device: the BH-19 probe and all 166 swapchain attempts of the
+     * 2026-12-03 12:07 run). The GL surface is dead weight in this build - every GL entry point is
+     * answered by the GL-less layer and the window-layer swap/make-current are guarded - so when
+     * the in-use result names it as the blocker, this branch unbinds and destroys it through SDL's
+     * own EGL entry points and retries the creation once. The FACET_SURFACE_ANDROID line records
+     * each step's own result, so a run where the window is still in use after the release names a
+     * different holder than SDL's EGL surface instead of guessing.
+     *
+     * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended
+     */
+    private static long createAndroidSurface(VulkanContext context, long androidWindow, int properties,
+                                             MemoryStack stack, LongBuffer handle, List<String> reasons) {
+        long sdlEglSurface = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
+                "SDL.window.android.surface", 0L);
+        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
+                .sType$Default().window(androidWindow);
+        int firstResult = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+        int result = firstResult;
+        String release = "not-needed";
+        String retry = "none";
+        if (androidEglReleaseApplies(firstResult, sdlEglSurface, androidEglSurfaceDestroyed)) {
+            release = releaseSdlEglSurface(sdlEglSurface);
+            result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+            retry = Integer.toString(result);
+        }
+        System.out.println("[Facet] FACET_SURFACE_ANDROID nativeWindow=0x" + Long.toHexString(androidWindow)
+                + " sdlEglSurface=0x" + Long.toHexString(sdlEglSurface)
+                + " firstResult=" + firstResult + " eglRelease=" + release + " retryResult=" + retry);
+        if (result != VK_SUCCESS) {
+            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult " + result);
+            return VK_NULL_HANDLE;
+        }
+        return handle.get(0);
+    }
+
+    /**
+     * Unbinds and destroys the EGLSurface SDL created for the Android window, through the EGL
+     * entry points SDL itself loaded (SDL_EGL_GetProcAddress), so the calls land in the same EGL
+     * implementation that holds the surface. Sets {@link #androidEglSurfaceDestroyed} when the
+     * destroy answers EGL_TRUE. Returns a one-line summary of each call's own result and EGL
+     * error for the FACET_SURFACE_ANDROID line; a step that cannot be taken is named in the
+     * summary rather than thrown, because the surface creation that follows is the caller's
+     * verdict to make. SDL keeps its own (now stale) copy of the handle and destroys it again at
+     * window teardown, where eglDestroySurface answers EGL_BAD_SURFACE and is ignored - the same
+     * shape as any double-destroy EGL absorbs.
+     */
+    private static String releaseSdlEglSurface(long eglSurface) {
+        long destroySurface = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglDestroySurface");
+        long makeCurrent = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglMakeCurrent");
+        long getError = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetError");
+        long display = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetCurrentDisplay();
+        if (display == 0L) {
+            long getDisplay = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetDisplay");
+            if (getDisplay != 0L) {
+                display = org.lwjgl.system.JNI.callPP(0L, getDisplay); // EGL_DEFAULT_DISPLAY
+            }
+        }
+        if (display == 0L || destroySurface == 0L || makeCurrent == 0L) {
+            return "unavailable(display=0x" + Long.toHexString(display)
+                    + " destroySurface=0x" + Long.toHexString(destroySurface)
+                    + " makeCurrent=0x" + Long.toHexString(makeCurrent) + ")";
+        }
+        // Unbind first: a surface still current on this thread is only marked for deletion by
+        // eglDestroySurface, and the native window stays connected until the deletion lands.
+        int unbound = org.lwjgl.system.JNI.callPPPPI(display, 0L, 0L, 0L, makeCurrent);
+        int unbindError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        int destroyed = org.lwjgl.system.JNI.callPPI(display, eglSurface, destroySurface);
+        int destroyError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        if (destroyed == 1) { // EGL_TRUE
+            androidEglSurfaceDestroyed = true;
+        }
+        return "display=0x" + Long.toHexString(display)
+                + " unbind=" + unbound + " unbindEglError=" + unbindError
+                + " destroy=" + destroyed + " destroyEglError=" + destroyError;
     }
 
     /**
