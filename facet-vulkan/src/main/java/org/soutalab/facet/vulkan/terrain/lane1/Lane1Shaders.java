@@ -136,8 +136,11 @@ public final class Lane1Shaders {
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
                 vec3 prevMn = relativeSectionOrigin(d.section, hiz.prevCamSection.xyz, hiz.prevCamFracAndHiZ.xyz);
-                if (!hiZVisible(prevMn, prevMn + 16.0)) return;
-                atomicOr(visibleBits[slot >> 5u], 1u << (slot & 31u));
+                if (!hiZVisible(prevMn, prevMn + 16.0)) {
+                    // Clear only when frustum-visible AND Hi-Z-occluded (buffer pre-filled with ~0u).
+                    atomicAnd(visibleBits[slot >> 5u], ~(1u << (slot & 31u)));
+                    return;
+                }
                 atomicAdd(counts[6], 1u);
                 for (uint layer = 0u; layer < 3u; layer++) {
                     uint range = slot * 12u + layer * 4u;

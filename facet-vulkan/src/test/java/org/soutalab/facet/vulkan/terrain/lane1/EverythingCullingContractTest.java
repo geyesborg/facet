@@ -137,18 +137,60 @@ class EverythingCullingContractTest {
     }
 
     @Test
+    void removeSectionAndTtlPrunePreventStaleStateLeak() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+
+        long[] secKeys = new long[] { OcclusionCullManager.sectionKey(10, 4, 0) };
+        MemorySegment zeroBits = directSegment(16);
+        mgr.drainSectionVisibility(zeroBits, secKeys, 1);
+        mgr.drainSectionVisibility(zeroBits, secKeys, 1);
+        assertFalse(mgr.isSectionVisible(10, 4, 0));
+
+        mgr.removeSection(10, 4, 0);
+        assertTrue(mgr.isSectionVisible(10, 4, 0), "removed section must clear occlusion streak");
+
+        long staleKey = 99L;
+        mgr.queryBoxVisible(staleKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        long[] boxKeys = new long[] { staleKey };
+        MemorySegment dstBoxes = directSegment(OcclusionCullManager.BOX_RECORD_BYTES);
+        mgr.stageBoxQueries(dstBoxes, boxKeys, 0.0, 64.0, 0.0);
+        mgr.drainBoxVisibility(zeroBits, boxKeys, 1);
+        mgr.drainBoxVisibility(zeroBits, boxKeys, 1);
+        assertFalse(mgr.queryBoxVisible(staleKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+
+        // Advance past BOX_TTL_FRAMES (128) on a PRUNE_INTERVAL_FRAMES (64) boundary without touching staleKey.
+        mgr.onFrameBegin(192L, true, false, 0.0, 64.0, 0.0);
+        assertTrue(mgr.queryBoxVisible(staleKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0),
+                "stale entity/TE key must be pruned after TTL so reused IDs never stay occluded");
+    }
+
+    @Test
     void hiZBarriersAreNarrowedAndFrontendAndDriverAreWired() throws IOException {
+        String shaders = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1Shaders.java");
+        assertTrue(shaders.contains("atomicAnd(visibleBits[slot >> 5u], ~(1u << (slot & 31u)));"),
+                "only Hi-Z-occluded sections clear their bit in pre-filled visibleBits");
+
         String frontend = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
         int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
         assertTrue(hiZStart >= 0);
-        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2600));
+        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2800));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
                 "recordHiZBuild must not stall ALL_COMMANDS");
         assertFalse(hiZBody.contains("VK_ACCESS_MEMORY_WRITE_BIT"),
                 "recordHiZBuild must use narrow depth/shader access masks instead of MEMORY_WRITE");
         assertTrue(hiZBody.contains("VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT"),
                 "recordHiZBuild must synchronize specifically against depth attachment writes");
+        assertTrue(hiZBody.contains("VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT"),
+                "recordHiZBuild exit barrier must cover subsequent fragment depth reads");
+
+        int packMainStart = frontend.indexOf("private synchronized void recordMainCullDispatchFromWorld");
+        assertTrue(packMainStart >= 0);
+        String packMainBody = frontend.substring(packMainStart, Math.min(frontend.length(), packMainStart + 1000));
+        assertTrue(packMainBody.contains("this.occlusionManager.clearWorld()"),
+                "pack main cull path must reset occlusionManager so Pack-OFF -> Pack-ON never leaks state");
 
         assertTrue(frontend.contains("cullHiZParams") && frontend.contains("cullVisibleBits")
                 && frontend.contains("boxCullProgram") && frontend.contains("occlusionManager"));
