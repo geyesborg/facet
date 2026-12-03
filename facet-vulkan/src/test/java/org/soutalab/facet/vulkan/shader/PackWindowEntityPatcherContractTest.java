@@ -99,9 +99,9 @@ class PackWindowEntityPatcherContractTest {
      * The supply half of the same contract, end to end through the pack
      * compiler: a mini pack whose entities program reads both ids compiles
      * (under the pre-rework localization this pack failed or routed the
-     * item read at the dead attribute seat), and the compiled fragment
+     * item read at the dead attribute seat), and the compiled vertex
      * module carries the facetDrawData storage buffer at its production
-     * binding — the record the item id's uniform read is lowered onto.
+     * binding — the record the item id's per-draw read is supplied from.
      */
     @Test
     void thePackCompilerRoutesTheItemIdAtTheDrawRecord(
@@ -205,16 +205,15 @@ class PackWindowEntityPatcherContractTest {
                 org.soutalab.facet.shader.features.PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             var spec = compiled.nonTerrainPrograms().program("gbuffers_entities");
             assertTrue(spec.isPresent(), "the entities program did not compile");
-            System.out.println("DEBUG-VSH-DESC " + SpirvReflection
-                    .reflect(spec.get().spirv().vertexWords()).descriptors());
-            System.out.println("DEBUG-FSH-DESC " + SpirvReflection
-                    .reflect(spec.get().spirv().fragmentWords()).descriptors());
+            // The draw supply is a vertex-stage supply: the record array is
+            // bound in the vertex module, and the fragment's reads of the
+            // carried fields arrive through the injected varyings.
             boolean drawRecordBound = SpirvReflection
-                    .reflect(spec.get().spirv().fragmentWords()).descriptors().stream()
+                    .reflect(spec.get().spirv().vertexWords()).descriptors().stream()
                     .anyMatch(d -> d.set() == 0 && d.binding() == PackDrawData.BINDING
                             && d.kind() == SpirvReflection.DescriptorKind.STORAGE_BUFFER);
             assertTrue(drawRecordBound,
-                    "the draw record array is not bound in the entities fragment module");
+                    "the draw record array is not bound in the entities vertex module");
         }
     }
 
