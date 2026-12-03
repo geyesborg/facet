@@ -105,6 +105,11 @@ class PerformanceUpgradesContractTest {
                 "Lane1TerrainFrontend must wire Hi-Z SPD fast path");
         assertTrue(frontend.contains("preparePackMainViewProj") && frontend.contains("recordPackHiZBuild"),
                 "Lane1TerrainFrontend must expose Pack Everything Culling entry points");
+        int setReqStart = frontend.indexOf("public synchronized void setVertexRequirements(");
+        assertTrue(setReqStart >= 0);
+        String setReqBody = frontend.substring(setReqStart, Math.min(frontend.length(), setReqStart + 700));
+        assertTrue(setReqBody.contains("this.descStore = null;"),
+                "setVertexRequirements must invalidate descStore so updated descriptors and DeviceLocalSlabSpace aux uploads flush");
 
         String packExec = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");

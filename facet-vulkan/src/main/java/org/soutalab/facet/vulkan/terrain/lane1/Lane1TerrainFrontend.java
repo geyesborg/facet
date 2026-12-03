@@ -478,6 +478,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.appliedRequirements = requirements != null
                 ? requirements : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
         this.store.setRequirements(this.appliedRequirements, timeline);
+        // TerrainSectionStore.setRequirements rewrites resident SectionDesc entries in place
+        // (and queues auxSpace.flushRange on DeviceLocalSlabSpace) without bumping generation;
+        // invalidate the staging gate so the next supply re-uploads descriptors and flushes.
+        this.descStore = null;
     }
 
     /** Drops every resident section and rebuilds the store over the same slab spaces. */
