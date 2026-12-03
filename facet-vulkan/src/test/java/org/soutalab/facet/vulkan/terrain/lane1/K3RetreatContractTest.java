@@ -88,28 +88,14 @@ class K3RetreatContractTest {
     }
 
     @Test
-    void hiZDefaultsOffOnAllDevicesUntilConsumerExists() {
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU));
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
-                "Hi-Z build has no cull shader consumer yet (R-19), so dGPUs also default off");
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU));
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_CPU));
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault(null, -1));
-        assertTrue(Lane1TerrainFrontend.facet$hiZFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
-                "explicit -Dfacet.lane1.hiZ=true still arms the Hi-Z build");
-        assertTrue(Lane1TerrainFrontend.facet$hiZFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU));
-        assertFalse(Lane1TerrainFrontend.facet$hiZFeatureDefault("false", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU));
-    }
-
-    @Test
     void constructorResolvesBothSwitchesThroughTheDeviceRule() throws IOException {
         String frontend = read(FRONTEND);
         assertTrue(frontend.contains(
                         "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.gpuCull\"),"),
                 "gpuCull resolves through the K3 device rule, not an unconditional default");
         assertTrue(frontend.contains(
-                        "facet$hiZFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
-                "hiZ resolves through the Hi-Z default-off rule until a consumer exists");
+                        "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
+                "hiZ resolves through the K3 device rule now that Everything Culling consumes it");
         assertTrue(frontend.contains("context.deviceType()"),
                 "the resolution reads the selected device's type from the context");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.gpuCull\", \"true\")"),

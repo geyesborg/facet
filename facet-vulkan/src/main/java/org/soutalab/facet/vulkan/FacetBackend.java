@@ -69,6 +69,26 @@ public interface FacetBackend {
     }
 
     /**
+     * {@return whether the given section is visible according to the shared Hi-Z occlusion
+     * pyramid (Everything Culling Step 2, ledger R-19 / R-173)}. Conservative default: true.
+     */
+    default boolean facet$isSectionOcclusionVisible(int sx, int sy, int sz) {
+        return true;
+    }
+
+    /**
+     * Queries whether an individual Lane 2 entity or block entity AABB is visible according to
+     * the shared Hi-Z occlusion pyramid and enqueues it for the next GPU batch test (Everything
+     * Culling Step 3, ledger R-173). Conservative default: true.
+     */
+    default boolean facet$queryBoxOcclusionVisible(long objectKey,
+                                                   double minX, double minY, double minZ,
+                                                   double maxX, double maxY, double maxZ,
+                                                   double vx, double vy, double vz) {
+        return true;
+    }
+
+    /**
      * Hands the Lane 1 store the active pack's terrain vertex requirements
      * (diagnosis T1-2): which auxiliary columns the resident sections carry.
      * The forge driver pushes them when a pack activates, changes or
