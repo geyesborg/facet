@@ -118,8 +118,6 @@ class GrayAlphaImageTest {
     }
 
     private static Object allocate() throws ReflectiveOperationException {
-        var f = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        f.setAccessible(true);
-        return ((sun.misc.Unsafe) f.get(null)).allocateInstance(VulkanTextureRegistry.class);
+        return TestInstances.allocate(VulkanTextureRegistry.class);
     }
 }

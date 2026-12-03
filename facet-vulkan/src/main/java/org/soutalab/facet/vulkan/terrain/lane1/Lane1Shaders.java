@@ -403,10 +403,13 @@ public final class Lane1Shaders {
             layout(location = 4) out vec3 fragDynamicLight;
             layout(location = 5) out vec2 fragLocalUv;
             const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
+            const vec2 CORNERS_FLIP[6] = vec2[](vec2(0,0), vec2(1,0), vec2(1,1), vec2(0,0), vec2(1,1), vec2(0,1));
+            uint aoScore(uint f) {
+                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+            }
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 uvec4 q = quads[quadIndex];
-                vec2 corner = CORNERS[gl_VertexIndex % 6];
                 SectionDesc d = descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u), float((q.x >> 12) & 63u));
                 uint axis = (q.x >> 18) & 3u;
@@ -416,6 +419,22 @@ public final class Lane1Shaders {
                 // UV derive from the same corner, so the rendered image is unchanged and only
                 // the triangle order flips. word0 bit 20 is PackedAxisQuad.negativeFacing.
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                uint localQuad = quadIndex - uint(d.axisOffset / 16u);
+                uint lightBase = uint(d.lightBase) + localQuad * 2u;
+                uint lw0 = auxWords[lightBase];
+                uint lw1 = auxWords[lightBase + 1u];
+                // AO anisotropy fix: choose the quad triangulation diagonal that connects the
+                // brighter pair of opposite corners so an occluded corner does not bleed across
+                // the face centre. Both CORNERS and CORNERS_FLIP share identical CCW winding.
+                uint s0 = aoScore(lw0 & 0xFFFFu);
+                uint s1 = aoScore((lw0 >> 16u) & 0xFFFFu);
+                uint s2 = aoScore(lw1 & 0xFFFFu);
+                uint s3 = aoScore((lw1 >> 16u) & 0xFFFFu);
+                bool useDiag03 = (s0 + s3) > (s1 + s2);
+                bool mirrorU = negativeFacing == (axis == 2u);
+                vec2 corner = (useDiag03 != mirrorU)
+                        ? CORNERS_FLIP[gl_VertexIndex % 6]
+                        : CORNERS[gl_VertexIndex % 6];
                 if (negativeFacing == (axis == 2u)) {
                     corner.x = 1.0 - corner.x;
                 }
@@ -465,9 +484,8 @@ public final class Lane1Shaders {
                 // step/15. The slot follows the post-mirror corner above, i.e. the vertex's
                 // actual position on the face. (word2's per-quad light stays in the record
                 // for the pack path, which computes its own per-vertex light.)
-                uint localQuad = quadIndex - uint(d.axisOffset / 16u);
                 uint slot = uint(corner.x) + 2u * uint(corner.y);
-                uint lightWord = auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
+                uint lightWord = (slot < 2u) ? lw0 : lw1;
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
                 fragColor = vec4(tint * shade * aoFactor, alpha);
@@ -500,10 +518,24 @@ public final class Lane1Shaders {
             layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
             const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
+            const int CORNER_INDEX_FLIP[6] = int[](1, 2, 3, 1, 3, 0);
+            uint aoScore(uint f) {
+                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+            }
             void main() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
-                int corner = CORNER_INDEX[gl_VertexIndex % 6];
                 SectionDesc d = descs[gl_InstanceIndex];
+                uint localQuad = quadIndex - uint(d.generalOffset / 84u);
+                uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
+                uint glw0 = auxWords[glightBase];
+                uint glw1 = auxWords[glightBase + 1u];
+                uint gs0 = aoScore(glw0 & 0xFFFFu);
+                uint gs1 = aoScore((glw0 >> 16u) & 0xFFFFu);
+                uint gs2 = aoScore(glw1 & 0xFFFFu);
+                uint gs3 = aoScore((glw1 >> 16u) & 0xFFFFu);
+                int corner = ((gs0 + gs2) < (gs1 + gs3))
+                        ? CORNER_INDEX_FLIP[gl_VertexIndex % 6]
+                        : CORNER_INDEX[gl_VertexIndex % 6];
                 uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
                                   generalWords[wordBase + uint(corner * 3) + 1u],
@@ -531,10 +563,8 @@ public final class Lane1Shaders {
                 // general quads' words follow all axis quads; the slot is the model corner
                 // index itself. Sums and AO step as in the axis shader (sum/60, step/15).
                 // (The record's per-quad lightWord stays for the pack path.)
-                uint localQuad = quadIndex - uint(d.generalOffset / 84u);
                 uint gslot = uint(corner);
-                uint glightWord = auxWords[uint(d.lightBase)
-                        + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
+                uint glightWord = (gslot < 2u) ? glw0 : glw1;
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
                 // The directional shade is the record's shade word (word 20): the

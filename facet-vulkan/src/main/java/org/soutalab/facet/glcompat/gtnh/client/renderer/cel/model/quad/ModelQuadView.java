@@ -7,17 +7,15 @@ package org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad;
  */
 
 
-import org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.primitive.ModelPrimitiveView;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad.properties.ModelQuadFacing;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.cel.model.quad.properties.ModelQuadFlags;
 
 /**
  * Provides a read-only view of a model quad. For mutable access to a model quad, see {@link ModelQuadViewMutable}.
- * Extends {@link ModelPrimitiveView} for compatibility with the primitive rendering pipeline.
+ * The primitive vertex accessors live here directly (the deprecated ModelPrimitiveView base was folded in).
  */
-public interface ModelQuadView extends ModelPrimitiveView {
+public interface ModelQuadView {
 
-    @Override
     default int getVertexCount() {
         return 4;
     }
@@ -25,7 +23,6 @@ public interface ModelQuadView extends ModelPrimitiveView {
     /**
      * @return The x-position of the vertex at index {@param idx}
      */
-    @Override
     float getX(int idx);
 
     /**

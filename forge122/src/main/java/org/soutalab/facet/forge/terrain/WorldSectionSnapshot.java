@@ -61,6 +61,7 @@ public final class WorldSectionSnapshot {
     private int[] dynMeta = new int[0];
     private int[] dynUvs = new int[0];
     private byte[] dynCullFaces = new byte[0];
+    private byte[] dynLayerFaces = new byte[0];
     private int dynQuadTotal;
     private int[] dynCellOffset;
     private int[] dynCellCount;
@@ -154,7 +155,7 @@ public final class WorldSectionSnapshot {
      * scanner's capture; the lists are copied, never retained.
      */
     public void setDynamicCellQuads(int index, FloatList positions, IntList meta,
-                                    IntList uvs, ByteList cullFaces) {
+                                    IntList uvs, ByteList cullFaces, ByteList layerFaces) {
         int count = cullFaces.size();
         if (count == 0) {
             return;
@@ -176,6 +177,7 @@ public final class WorldSectionSnapshot {
             dynMeta = Arrays.copyOf(dynMeta, capacity * 4);
             dynUvs = Arrays.copyOf(dynUvs, capacity * 4);
             dynCullFaces = Arrays.copyOf(dynCullFaces, capacity);
+            dynLayerFaces = Arrays.copyOf(dynLayerFaces, capacity);
         }
         dynCellOffset[index] = dynQuadTotal;
         dynCellCount[index] = count;
@@ -190,6 +192,7 @@ public final class WorldSectionSnapshot {
         }
         for (int k = 0; k < count; k++) {
             dynCullFaces[dynQuadTotal + k] = cullFaces.getByte(k);
+            dynLayerFaces[dynQuadTotal + k] = layerFaces.getByte(k);
         }
         dynQuadTotal = need;
         dynWritten = true;
@@ -216,6 +219,7 @@ public final class WorldSectionSnapshot {
         out.alpha = (shadeWord >>> 8) & 0xFF;
         System.arraycopy(dynUvs, record * 4, out.uvPacked, 0, 4);
         out.cullFace = dynCullFaces[record];
+        out.layerFace = dynLayerFaces[record];
     }
 
     public int stateAt(int index) {

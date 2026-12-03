@@ -12,7 +12,6 @@ import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
 
 import java.util.Arrays;
-import java.util.List;
 
 /**
  * The Lane 1 draw stage: facet's {@link PackTerrainDriver} (design V040-FINAL-PLAN section 2.3,
@@ -62,17 +61,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             }
             drawPass(stream, kind, layer);
         }
-    }
-
-    /** Compatibility for callers that consume the original per-pass list. */
-    @Deprecated
-    public record DrawCommand(int vertexCount, int firstQuad, int sectionSlot, int layer, boolean general) {
-    }
-
-    @Deprecated
-    @FunctionalInterface
-    public interface LegacyDrawSink {
-        void draw(VulkanCommandStream stream, TerrainPassKind kind, List<DrawCommand> commands);
     }
 
     private final TerrainWorld world;
@@ -186,20 +174,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {
         this.world = world;
         this.drawSink = drawSink;
-    }
-
-    @Deprecated
-    public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, LegacyDrawSink drawSink) {
-        this(world, cullStage, (stream, kind, packed, offset, count) -> {
-            List<DrawCommand> commands = new java.util.ArrayList<>(count);
-            int layer = layerOf(kind);
-            for (int index = 0; index < count; index++) {
-                int base = (offset + index) * 4;
-                commands.add(new DrawCommand(packed[base], packed[base + 1], packed[base + 2],
-                        layer, packed[base + 3] != 0));
-            }
-            drawSink.draw(stream, kind, List.copyOf(commands));
-        });
     }
 
     private java.util.function.IntFunction<org.soutalab.facet.core.shader.TerrainFetchBuffers>

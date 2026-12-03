@@ -19,13 +19,27 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
      * context. This array is read when the coremod loads, before either.
      */
     /**
-     * The earliest Java point this mod controls, and therefore the right place to install the GL-less capabilities.
+     * The earliest Java point this mod controls, and therefore the right place to install the GL-less provider.
      * <p>
      * LWJGL's ICD is write-once, so whoever sets capabilities first supplies the addresses every generated GL class
      * reads; the plugin's {@code onLoad} (7.1 s) is already too late in a 268-mod pack. Measured offline: a set built
      * from this stub's own 427 extension names has {@code GL_ARB_shader_objects=true} and a real
      * {@code glCreateShaderObjectARB} address, while one built from the stub's empty {@code GL_EXTENSIONS} answer has
      * {@code false} and {@code 0x0} - which is the abort the pack legs keep hitting.
+     * <p>
+     * The capabilities themselves are deliberately NOT installed here: they are installed in
+     * {@link #injectData(Map)} instead. FML calls this method before it registers a single one of the
+     * transformers it returns (CoreModManager's {@code FMLPluginWrapper.injectIntoClassLoader} registers
+     * them only after this method returns), and installing the capabilities loads
+     * {@code org.lwjgl.opengl.GLCapabilities} through the transforming loader - a class, once defined,
+     * cannot be re-transformed. Measured on the Android device (2026-12-03, launch 08:02): installing
+     * them here defined GLCapabilities at 08:02:22, one second before
+     * {@link FacetGllessCapsFieldsTransformer} entered the chain, so the class stayed uncompleted (436 of
+     * 459 fields) and lwjgly's generated {@code ContextCapabilities} died on its direct {@code getfield}
+     * of {@code GL_APPLE_aux_depth_stencil} even though the transformer was registered and working for
+     * every class loaded later. {@code injectData} runs in the same wrapper call, immediately after
+     * registration, so the move costs nothing in the inter-coremod race: a coremod sorted before Facet
+     * could already win before, and one sorted after still loses.
      */
     @Override
     public @Nullable String[] getASMTransformerClass() {
@@ -57,7 +71,9 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
             // bridge direction: the pack model cannot see the resource manager, so the
             // game side provides it (hunt H3-05 evidence 4).
             org.soutalab.facet.core.FacetResourceTextureInstaller.install();
-            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.installFirstCapabilities();
+            // No installFirstCapabilities() here: it would define GLCapabilities before
+            // FacetGllessCapsFieldsTransformer is registered (see this method's javadoc).
+            // injectData installs the capabilities, immediately after registration.
         } catch (Throwable error) {
             org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(
                     "FACET_GLSTUB early capabilities install failed: {}", error.toString());
@@ -86,6 +102,19 @@ public class FacetLoadingPlugin implements IFMLLoadingPlugin, IEarlyMixinLoader 
 
     @Override
     public void injectData(Map<String, Object> map) {
+        // The first GLCapabilities load happens here, not in getASMTransformerClass: FML registers the
+        // transformers that method returned immediately before calling injectData (same
+        // FMLPluginWrapper.injectIntoClassLoader call), so the capabilities class is now defined
+        // through the chain that contains FacetGllessCapsFieldsTransformer and gets its pruned fields
+        // completed on builds that prune them (the Android 3.4.1-snapshot build). On a build that
+        // already declares the full set the transform is a pass-through, so desktop launches are
+        // unchanged apart from the install point moving within the same coremod injection.
+        try {
+            org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.installFirstCapabilities();
+        } catch (Throwable error) {
+            org.soutalab.facet.forge.mixin.FacetMixinPlugin.LOGGER.warn(
+                    "FACET_GLSTUB early capabilities install failed: {}", error.toString());
+        }
         Object loader = map.get("classLoader");
         FacetCompetitors.check(loader instanceof ClassLoader cl ? cl : FacetLoadingPlugin.class.getClassLoader());
     }

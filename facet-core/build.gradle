@@ -15,11 +15,14 @@ repositories { mavenCentral() }
 //
 // The module's own sources are Java 25: the FFM MemorySegment/Arena surface is part of the contracts
 // (TerrainPackProgramSet.updateFrameUniforms writes the pack uniform block through a MemorySegment).
-// One deliberate exception: the harness source set stays at release 21, because :common (toolchain 21)
-// and :forge122 (release 21) read HarnessConfig from it and a 21 compiler cannot read release-25 class
-// files. The harness classes ship in their own consumable artifact (the harnessJar configuration
-// below) as well as in this module's jar, so the older modules keep reading exactly the class they
-// read when it lived in :common.
+// 25 is the tree's language-level floor (the current LTS; preS7 unification, final form
+// 2026-12-02) for build and runtime alike, and this module simply sits on it: java.lang.foreign
+// has been a final API since Java 22, so at 25 it needs no preview handling of any kind. The
+// harness source set is release 25 as well - it was held at release 21 only while :forge122
+// compiled at release 21 and read HarnessConfig from it, and that reader is at 25 now too.
+// The harness classes ship in their own consumable artifact (the harnessJar configuration
+// below) as well as in this module's jar, so the consuming modules keep reading exactly the
+// class they read when it lived in :common.
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
@@ -48,11 +51,8 @@ tasks.named('compileTestJava') {
 // Configured after the sourceSets block above: compileHarnessJava only exists once the harness
 // source set is declared, and tasks.named fails the evaluation when the name is not there yet.
 tasks.named('compileHarnessJava') {
-    options.release = 21
+    options.release = 25
     options.encoding = 'UTF-8'
-    javaCompiler = javaToolchains.compilerFor {
-        languageVersion = JavaLanguageVersion.of(21)
-    }
 }
 
 dependencies {
@@ -68,10 +68,10 @@ tasks.named('test') {
     useJUnitPlatform()
 }
 
-// The harness classes alone, at release 21, for the modules on the older side of the Java 25
-// boundary: :common and :forge122 read HarnessConfig from it, and the mod jar embeds this artifact
-// the way it used to embed the class out of :common's modJar. The attributes mirror :common's modJar
-// so the RFG-side consumers resolve it under the same rules.
+// The harness classes alone, at release 25 like the rest of the tree: :forge122 reads
+// HarnessConfig from it, and the mod jar embeds this artifact the way it used to embed the
+// class out of :common's modJar. The attributes mirror :common's modJar so the RFG-side
+// consumers resolve it under the same rules.
 configurations {
     harnessJar {
         canBeConsumed = true

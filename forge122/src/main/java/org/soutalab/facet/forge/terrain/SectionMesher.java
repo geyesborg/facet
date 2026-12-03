@@ -65,6 +65,7 @@ public final class SectionMesher {
 
     private final long[] gridKeyA = new long[256];
     private final long[] gridKeyB = new long[256];
+    private final long[] gridKeyC = new long[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -455,10 +456,12 @@ public final class SectionMesher {
                     }
                     long keyA = gridKeyA[g];
                     long keyB = gridKeyB[g];
+                    long keyC = gridKeyC[g];
                     int width = 1;
                     while (u + width < WorldSectionSnapshot.INNER) {
                         int n = v * 16 + u + width;
-                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                || gridKeyC[n] != keyC) {
                             break;
                         }
                         width++;
@@ -468,7 +471,8 @@ public final class SectionMesher {
                     while (v + height < WorldSectionSnapshot.INNER) {
                         for (int du = 0; du < width; du++) {
                             int n = (v + height) * 16 + u + du;
-                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                    || gridKeyC[n] != keyC) {
                                 break grow;
                             }
                         }
@@ -536,6 +540,23 @@ public final class SectionMesher {
                     keyB |= (long) (data.lightValue(state) & 0xF) << 56;
                 }
                 gridKeyB[g] = keyB;
+                // The unit face's own four corner fields (the values axisCornerFields
+                // would emit for this face alone), packed 16 bits per corner in the
+                // cu + 2 * cv slot order. A merged rectangle carries only its four
+                // outer corners and the GPU interpolates the corner light / AO across
+                // the whole rectangle, where vanilla interpolates per unit face - so
+                // faces may merge only when their unit corner fields agree exactly.
+                // Neighbouring faces share the corner values at their common edge, so
+                // exact agreement forces the field to be constant across the merged
+                // rectangle and the interpolation reproduces vanilla's; a step edge's
+                // darkening then stays within the faces whose corners actually change
+                // instead of stretching into a band across a whole terrace (the
+                // banding seat, DIAG-BANDING-SEAT-2026-12-03).
+                axisCornerFields(snapshot, data, dir, cell[0] - 1, cell[1] - 1, cell[2] - 1, 1, 1);
+                gridKeyC[g] = (cornerFields[0] & 0xFFFFL)
+                        | ((cornerFields[1] & 0xFFFFL) << 16)
+                        | ((cornerFields[2] & 0xFFFFL) << 32)
+                        | ((cornerFields[3] & 0xFFFFL) << 48);
             }
         }
     }
@@ -739,12 +760,13 @@ public final class SectionMesher {
         int eaIndex = WorldSectionSnapshot.index(fx + sax, fy + say, fz + saz);
         int ebIndex = WorldSectionSnapshot.index(fx + sbx, fy + sby, fz + sbz);
         int diagIndex = WorldSectionSnapshot.index(fx + sax + sbx, fy + say + sby, fz + saz + sbz);
-        boolean diagUsed = isTranslucentAt(snapshot, data,
-                fx + sax + TerrainDirs.DX[dir], fy + say + TerrainDirs.DY[dir],
-                fz + saz + TerrainDirs.DZ[dir])
-                || isTranslucentAt(snapshot, data,
-                fx + sbx + TerrainDirs.DX[dir], fy + sby + TerrainDirs.DY[dir],
-                fz + sbz + TerrainDirs.DZ[dir]);
+        // Gate the diagonal sample on the translucency of the two tangent edge cells
+        // themselves (Forge VertexLighterSmoothAo / MC 1.14+ fix for MC-138211). Sampling
+        // one cell further out along dir (ea+dir, eb+dir) caused ceilings/overhangs two
+        // blocks above a floor to force diagUsed=false even when one edge cell was open air,
+        // double-counting the opaque edge's AO and darkening unoccluded corners asymmetrically.
+        boolean diagUsed = data.isTranslucent(snapshot.stateAt(eaIndex))
+                || data.isTranslucent(snapshot.stateAt(ebIndex));
         int center = sampleLight(snapshot, fIndex, emission);
         int ea = sampleLight(snapshot, eaIndex, emission);
         int eb = sampleLight(snapshot, ebIndex, emission);
@@ -932,6 +954,7 @@ public final class SectionMesher {
         int layer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         for (int q = 0; q < count; q++) {
+            quadView.layerFace = -1;
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quadView);
                 // The snapshot record carries no no-greedy flag; the state's own
@@ -966,7 +989,18 @@ public final class SectionMesher {
             // quad normal's dominant axis instead, so a cross quad on a
             // slope read the (sky=0, block=0) interior of the hill its
             // diagonal normal pointed into and rendered pitch black.
-            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
+            // Belt correction (FIX-AO-BELT-LAYER-STATIC-2026-12-03): an
+            // internal quad whose record carries a layer facing - a declared
+            // face whose vanilla shape bit0 held at bake time (planar quad,
+            // flush or full-cube state; the IE conveyor belt's top quad,
+            // declared UP at y=0.13) - takes that facing's cell exactly as a
+            // facing quad does, because vanilla's AmbientOcclusionFace
+            // offsets its centre cell by bit0 regardless of which list the
+            // quad came from. Internal quads without a declared face (cross
+            // plants) record -1 and keep the flat own-cell form above.
+            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
+                    : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
+                            ? quadView.layerFace : -1;
             int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);

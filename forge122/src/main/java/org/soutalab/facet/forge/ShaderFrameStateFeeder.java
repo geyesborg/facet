@@ -73,6 +73,21 @@ public final class ShaderFrameStateFeeder {
     /** Natural logarithm of 2, the halflife smoothing's decay base. */
     private static final double LN_OF_2 = Math.log(2.0);
 
+    /**
+     * Fixed Iris / OptiFine shadow camera retreat distance along the light
+     * direction ({@code translate(0, 0, -100.0f)} in {@code ShadowMatrices}).
+     * Paired with the pack's {@code shadowNearPlane} / {@code shadowFarPlane}
+     * (defaults {@code 0.05f} / {@code 256.0f}), this places the player at
+     * shadow-view {@code z = -100} ({@code ndc_z ≈ -0.219}, distorted
+     * {@code shadowPos.z ≈ 0.478 < 0.5}) regardless of {@code shadowDistance}.
+     * Retreating by {@code shadowDistance} instead pushed the player to
+     * {@code z = -256} (at BSL's default {@code shadowDistance = 256}) or
+     * beyond the far plane (at Ultra's {@code 512}), causing BSL's
+     * {@code IsSampleInShadowmap} ({@code shadowPos.z < 0.5}) to reject every
+     * light-shaft raymarch sample and fall back to unoccluded sunlight in caves.
+     */
+    static final float SHADOW_CAMERA_DISTANCE = 100.0f;
+
     private ShaderFrameStateFeeder() {
     }
 
@@ -534,7 +549,8 @@ public final class ShaderFrameStateFeeder {
                 shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
                 state.shadowIntervalSize);
         CameraPose pose = shadowCameraPose(
-                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, state.shadowDistance);
+                new Vector3d(state.cameraPosition).add(snapDelta), lightDir,
+                SHADOW_CAMERA_DISTANCE);
         // The frustum is built from the projection and the view ROTATION only: its
         // planes are relative to the shadow pose above, the convention the culling
         // stage pairs them under (it shifts section AABBs by -pose). Folding the
@@ -578,7 +594,9 @@ public final class ShaderFrameStateFeeder {
         // place.
         Matrix4f shadowView = shadowViewRotation(celestialAngle, state.sunPathRotation);
         shadowView.translate(
-                -lightDir.x * distance, -lightDir.y * distance, -lightDir.z * distance);
+                -lightDir.x * SHADOW_CAMERA_DISTANCE,
+                -lightDir.y * SHADOW_CAMERA_DISTANCE,
+                -lightDir.z * SHADOW_CAMERA_DISTANCE);
         // Texel snapping (the pack's shadowIntervalSize directive): shift the
         // view's translation by the snapped centre's view-space delta, leaving
         // the rotation untouched. The environment's shadow pose applies the

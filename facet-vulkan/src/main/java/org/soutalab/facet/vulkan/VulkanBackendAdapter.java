@@ -341,7 +341,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 + " guardStall=" + this.lane1GuardStall + " guardTarget=" + this.lane1GuardTarget
                 + " guardPass=" + this.lane1GuardPass + " guardViews=" + this.lane1GuardViews
                 + " guardNotRecording=" + this.lane1GuardNotRecording
+                + " selfOpened=" + this.lane1SelfOpenedFrames
                 + " recordPass=" + this.lane1RecordPasses
+                + " layerSplit=[SOLID:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 0)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 0)
+                + " CUTOUT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 1)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 1)
+                + " TRANSLUCENT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 2)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 2) + "]"
                 + org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.summary();
     }
 
@@ -359,7 +366,37 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     long lane1GuardNotRecording;
 
+    /**
+     * Frames whose recording this entry opened itself (the A2 self-open,
+     * FIX-ANDROID-LAYER8-2026-12-03): the first terrain layer of a frame no
+     * preceding window opened, so the entry took the window instead of
+     * borrowing one. Counted per successful open, not per layer - the later
+     * layers of the same frame find the recording already open.
+     */
+    long lane1SelfOpenedFrames;
+
     long lane1RecordPasses;
+
+    /**
+     * The per-layer split of {@link #lane1RecordPasses} and
+     * {@link #lane1GuardNotRecording} (ordinals as in the drawChunkLayer
+     * mapping: 0 SOLID, 1 CUTOUT, 2 TRANSLUCENT), always counted - the census
+     * line's layerSplit segment. The sink trace keeps the same split per frame
+     * but only while armed; the 2026-12-03 Android run's census showed the
+     * aggregate (one record against two not-recording refusals per frame)
+     * with no way to name which layer recorded, which is the fact that
+     * separates a whole-layer refusal from a recording that presents nothing.
+     * Lazily allocated at the counting seats: the guard contract tests
+     * allocate this adapter without a constructor, so a field initializer
+     * would leave the arrays null exactly where the guards count.
+     */
+    long[] lane1LayerRecordPasses;
+
+    long[] lane1LayerGuardNotRecording;
+
+    private static long lane1LayerCount(long[] counts, int layerOrdinal) {
+        return counts == null ? 0L : counts[layerOrdinal];
+    }
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend facet$lane1() {
         if (this.lane1 == null) {
@@ -512,22 +549,38 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // at frame 187, the entity-phase flushes cover TRANSLUCENT alone until 294, then
         // nothing covers any layer). The flush itself is unchanged - an empty queue
         // starts no recording (Q5-2), so a frame with nothing queued ahead of the terrain
-        // still reaches the guard unopened and is refused and counted there. The terrain
-        // seat opens nothing itself; the window is the queued work's own, opened by the
-        // funnel's ordinary flush, and the terrain borrows the recording it leaves open.
+        // still reaches the guard unopened. The terrain seat used to open nothing
+        // itself - the window was the queued work's own, and the terrain borrowed
+        // the recording it left open. The A2 measurement closed that premise:
+        // in the 2026-12-03 Android run the pack-off frames had no flush ahead of
+        // the first layer at all (the entity phase's flush, which lands between
+        // CUTOUT and TRANSLUCENT, was the only opener), so SOLID and CUTOUT were
+        // refused every frame while TRANSLUCENT recorded - the same shape the
+        // glprobe scene showed past its frame 294. The entry therefore opens
+        // the frame's recording itself when the flush left none (the funnel's
+        // facet$ensureFrameRecordingForTerrain, the beginFrame pair the window
+        // and native-pass seats open with), and the R-100 guard below remains
+        // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
+        if (!this.frameCoordinator.commandState.recording()
+                && this.funnel.facet$ensureFrameRecordingForTerrain()) {
+            this.lane1SelfOpenedFrames++;
+        }
         if (!this.frameCoordinator.commandState.recording()) {
             // R-100: this entry records into the frame's unified buffer on the premise that a
-            // preceding window opened the recording. The pre-terrain flush above has had its
-            // chance to be that window; when it found the queue empty it started nothing, and
-            // the premise genuinely fails for this frame. After a swapchain rebuild is
+            // preceding window opened the recording - or, since the A2 fix above, that this
+            // entry just opened it. Both have had their chance and the buffer is still not
+            // recording: the premise genuinely fails for this frame. After a swapchain rebuild is
             // consumed at the present tail (a present-mode change applied in-world), the
             // first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
             // and vkCmdBeginRenderPass then record natively before beginPass' state check throws
             // and ends the client. Refuse the layer and count it, so the loss is one frame's
-            // terrain, named, instead of the process. Whether the entry may instead open the
-            // recording itself is a design question (Neon window Q5), not this guard's call.
+            // terrain, named, instead of the process.
             this.lane1GuardNotRecording++;
+            if (this.lane1LayerGuardNotRecording == null) {
+                this.lane1LayerGuardNotRecording = new long[3];
+            }
+            this.lane1LayerGuardNotRecording[layerOrdinal]++;
             org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_NOT_RECORDING);
             return;
@@ -595,6 +648,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
                 this.lane1RecordPasses++;
+                if (this.lane1LayerRecordPasses == null) {
+                    this.lane1LayerRecordPasses = new long[3];
+                }
+                this.lane1LayerRecordPasses[layerOrdinal]++;
                 org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(layerOrdinal,
                         this.funnel.frameTarget.colorImage(), framebuffer);
                 // G2-30's named Lane 1 CPU bracket: the regular rewiring of the existing

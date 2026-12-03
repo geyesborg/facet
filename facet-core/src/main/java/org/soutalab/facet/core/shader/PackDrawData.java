@@ -105,6 +105,23 @@ public final class PackDrawData {
      * declaration above them.
      */
     public static String headerGlsl() {
+        return headerGlsl(BY_PLAN_NAME.keySet());
+    }
+
+    /**
+     * As {@link #headerGlsl()}, with the field defines restricted to
+     * {@code definedPlanNames}: the declaration part (struct, push index,
+     * record array) is always whole, but a field the program being lowered
+     * does not carry as a uniform member gets no define. A define is a
+     * whole-source rewrite of its name, so defining a name the program
+     * supplies itself - the entity patcher localizes
+     * {@code currentRenderedItemId} into a plain global it assigns per
+     * vertex - would expand inside that global's own declaration and inside
+     * its assignment, neither of which names the record. The caller (the
+     * window lowering) passes exactly the fields it partitioned out of this
+     * program's block.
+     */
+    public static String headerGlsl(java.util.Set<String> definedPlanNames) {
         StringBuilder header = new StringBuilder();
         header.append("struct FacetDrawDataRecord {\n");
         for (Field field : FIELDS) {
@@ -119,6 +136,9 @@ public final class PackDrawData {
                 .append(", std430) readonly buffer FacetDrawDataBuffer {\n")
                 .append("    FacetDrawDataRecord facetDrawData[];\n};\n");
         for (Field field : FIELDS) {
+            if (!definedPlanNames.contains(field.planName())) {
+                continue;
+            }
             header.append("#define ").append(field.planName())
                     .append(" facetDrawData[facetDrawIndex].").append(field.member())
                     .append('\n');

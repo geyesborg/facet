@@ -2,6 +2,7 @@ package org.soutalab.facet.core;
 
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.net.URL;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class FacetCompetitorsShadowTest {
 
     private static URL url(String form) throws Exception {
-        return new URL(form);
+        return URI.create(form).toURL();
     }
 
     @Test
