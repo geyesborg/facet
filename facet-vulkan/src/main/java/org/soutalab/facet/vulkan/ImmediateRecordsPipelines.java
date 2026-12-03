@@ -83,6 +83,10 @@ final class ImmediateRecordsPipelines {
     private final ConcurrentHashMap<VulkanImmediateParticleRecordsPipeline,
             VulkanImmediateParticleRecordsPipeline> particleArrayPipelines =
             new ConcurrentHashMap<>();
+    /** Bindless array twins of ITEM record-reading pipelines (unlit and lit), keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateItemRecordsPipeline,
+            VulkanImmediateItemRecordsPipeline> itemArrayPipelines =
+            new ConcurrentHashMap<>();
 
     ImmediateRecordsPipelines(Lane2ImmediateRecorder backend) {
         this.b = backend;
@@ -354,6 +358,30 @@ final class ImmediateRecordsPipelines {
     }
 
     /**
+     * {@return the bindless array twin of an ITEM records pipeline (unlit or lit), built on first
+     * use}, or null when no array layout is offered, the pipeline is already an array twin, or
+     * creation fails.
+     */
+    VulkanImmediateItemRecordsPipeline facet$arrayItemPipelineForBatch(
+            VulkanImmediateItemRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateItemRecordsPipeline twin = this.itemArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateItemRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.itemArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
      * {@return the bindless array twin of a base-texture records twin, built on first use}, or
      * null when the twin's variant has no array form (see
      * {@link VulkanImmediateTextureRecordsPipeline#facet$bindlessArrayEligible()}), when no
@@ -435,6 +463,11 @@ final class ImmediateRecordsPipelines {
             released++;
         }
         this.particleArrayPipelines.clear();
+        for (VulkanImmediateItemRecordsPipeline pipeline : this.itemArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.itemArrayPipelines.clear();
         for (VulkanImmediateColourRecordsPipeline pipeline : this.colourPipelines.values()) {
             pipeline.delete();
             released++;
