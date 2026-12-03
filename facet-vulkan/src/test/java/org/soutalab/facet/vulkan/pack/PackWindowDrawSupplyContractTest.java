@@ -96,7 +96,7 @@ class PackWindowDrawSupplyContractTest {
                 "org/soutalab/facet/vulkan/shader/ModGlslTranslator.java");
         assertTrue(translator.contains("translatePackWindow"),
                 "the window lowering entry is missing");
-        assertTrue(translator.contains("PackDrawData.headerGlsl()"),
+        assertTrue(translator.contains("PackDrawData.headerGlsl("),
                 "the window lowering does not emit the draw header");
         assertTrue(translator.contains("PackDrawData.BINDING"),
                 "the window lowering does not reserve the draw seat");

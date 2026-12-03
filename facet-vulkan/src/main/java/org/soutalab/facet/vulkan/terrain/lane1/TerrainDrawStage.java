@@ -259,16 +259,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     @Override
     public void recordShadowCullDispatch(long nativeCommandBuffer, int frameSlot) {
-        org.soutalab.facet.core.shader.ShadowCulling culling = world.shadowCulling();
-        boolean standardShadowFrustum = shadowGateDistance < 0.0f
-                && (culling == null
-                        || (culling.frustumCulling()
-                                && culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.DEFAULT));
-        if (shadowCullDispatcher != null && standardShadowFrustum) {
+        if (shadowCullDispatcher != null) {
             shadowCullDispatcher.accept(nativeCommandBuffer, frameSlot);
         } else {
             disarmShadowIndirect();
         }
+    }
+
+    float shadowGateDistance() {
+        return shadowGateDistance;
     }
 
     public void setIndirectDrawSink(IndirectDrawSink sink) {

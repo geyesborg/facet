@@ -1074,8 +1074,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         // The draw order is exactly the order the per-kind and per-window
         // scopes used to produce; only the brackets merged, from up to five
         // scopes to two.
+        boolean needsShadowDepthSnapshot = attachments.has("shadowtex1");
         attachments.flushBarriers(cmd);
         stream.beginRendering(clear);
+        boolean inScope = true;
         try {
             for (TerrainPassKind kind : pass.terrainKinds()) {
                 if (kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
@@ -1087,13 +1089,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             drawShadowWindow(cmd, load, slot, env, pass, false);
-        } finally {
-            stream.endRendering();
-        }
-        snapshotShadowDepth(cmd);
-        attachments.flushBarriers(cmd);
-        stream.beginRendering(load);
-        try {
+            if (needsShadowDepthSnapshot) {
+                stream.endRendering();
+                inScope = false;
+                snapshotShadowDepth(cmd);
+                attachments.flushBarriers(cmd);
+                stream.beginRendering(load);
+                inScope = true;
+            }
             drawShadowWindow(cmd, load, slot, env, pass, true);
             for (TerrainPassKind kind : pass.terrainKinds()) {
                 if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
@@ -1105,7 +1108,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
         } finally {
-            stream.endRendering();
+            if (inScope) {
+                stream.endRendering();
+            }
         }
     }
 
@@ -2264,7 +2269,6 @@ public final class PackFrameExecutor implements AutoCloseable {
     private WindowStaging[] windowStaging;
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
-    private int handDrawTraceCount;
     private int windowDrawCapacity = WINDOW_DRAWS;
     private long windowFrameSerial;
     private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
@@ -2534,13 +2538,46 @@ public final class PackFrameExecutor implements AutoCloseable {
      * range, at the offset the lowered program's push block declares. False
      * when the material allocation failed (a counted staging skip).
      */
+    // Per-window Set 0 / Set 1 descriptor bind diff: avoids re-resolving and
+    // re-binding identical frame & material descriptor sets on consecutive Lane 2
+    // draws within one window call (reset on every window entry via resetWindowBindDiff).
+    private String diffWindowProgram;
+    private int diffWindowSlot = -1;
+    private PackStageSlice diffWindowSlice;
+    private long diffWindowRingHandle;
+    private long diffWindowLayout;
+    private long diffWindowSet1;
+
+    void resetWindowBindDiff() {
+        diffWindowProgram = null;
+        diffWindowSlot = -1;
+        diffWindowSlice = null;
+        diffWindowRingHandle = 0L;
+        diffWindowLayout = 0L;
+        diffWindowSet1 = 0L;
+    }
+
     boolean bindWindowDrawSets(VkCommandBuffer cmd, String programName, int slot,
                                PackStageSlice slice, PackFrameEnvironment env,
                                PackFrameEnvironment.ResolvedTexture drawTexture,
                                int drawIndex) {
-        bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
-        ProgramInfo info = programs.get(programName);
+        long ringHandle = windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L;
         long layout = descriptors.pipelineLayout(programName);
+        boolean set0Same = programName.equals(diffWindowProgram)
+                && slot == diffWindowSlot
+                && slice == diffWindowSlice
+                && ringHandle == diffWindowRingHandle
+                && layout == diffWindowLayout;
+        if (!set0Same) {
+            bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
+            diffWindowProgram = programName;
+            diffWindowSlot = slot;
+            diffWindowSlice = slice;
+            diffWindowRingHandle = ringHandle;
+            diffWindowLayout = layout;
+            diffWindowSet1 = 0L;
+        }
+        ProgramInfo info = programs.get(programName);
         if (info != null && !info.materialBindings.isEmpty()) {
             List<PackDescriptorManager.Write> writes =
                     resolveMaterialWrites(programName, env, drawTexture);
@@ -2557,29 +2594,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (set == 0L) {
                 return false;
             }
-            if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
-                handDrawTraceCount++;
-                System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
-                        + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
-                        + " drawTexView=0x" + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
-                        + " matBindings=" + info.materialBindings
-                        + " firstWriteBinding=" + first.binding()
-                        + " firstWriteName=" + info.nameByBinding.get(first.binding())
-                        + " firstWriteView=0x" + Long.toHexString(first.imageView())
-                        + " firstWriteSampler=0x" + Long.toHexString(first.sampler())
-                        + " set1=0x" + Long.toHexString(set));
+            if (set != diffWindowSet1) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                            stack.longs(set), null);
+                }
+                diffWindowSet1 = set;
             }
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                        stack.longs(set), null);
-            }
-        } else if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
-            handDrawTraceCount++;
-            System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
-                    + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
-                    + " NO_MATERIAL_BINDINGS drawTexView=0x"
-                    + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
-                    + " allBindings=" + (info != null ? info.nameByBinding : "null"));
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
