@@ -23,7 +23,8 @@ public abstract class OptionEntry<T> {
 
     public enum ConfigTarget {
         VANILLA,
-        FACET
+        FACET,
+        CLEANROOM
     }
 
     private final String nameKey;
