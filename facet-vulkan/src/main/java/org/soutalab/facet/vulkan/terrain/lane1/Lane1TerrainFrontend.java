@@ -153,6 +153,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     }
 
+    /**
+     * Hi-Z pyramid build default: off on all devices until a consumer samples {@code hiZ}
+     * in {@link Lane1Shaders#CULL_COMPUTE} (ledger R-19). Until then, building the full
+     * mip pyramid each frame costs compute dispatches and two {@code ALL_COMMANDS} barriers
+     * with zero culling benefit. An explicit {@code -Dfacet.lane1.hiZ=true} still enables it.
+     */
+    static boolean facet$hiZFeatureDefault(String explicitValue, int deviceType) {
+        if (explicitValue != null) {
+            return DebugProps.parse(explicitValue, false);
+        }
+        return false;
+    }
+
     private final boolean gpuCull;
     private final boolean hiZ;
     /**
@@ -333,7 +346,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.context = context;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType());
-        this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
+        this.hiZ = facet$hiZFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType());
         this.computeQueue = (this.gpuCull || this.hiZ) && supportsCompute(context);
         this.axisSpace = new VulkanSlabSpace(context, AXIS_SLAB_BYTES);

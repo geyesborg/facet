@@ -420,16 +420,32 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int count = 0;
             translucentVisibleCount = 0;
             translucentVisibleHash = 0L;
+            boolean shadowPass = kind.isShadow();
+            double shadowLightDirX = 0.0;
+            double shadowLightDirY = 0.0;
+            double shadowLightDirZ = 0.0;
+            if (shadowPass && culling.cullingActive()
+                    && culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.ADVANCED) {
+                double yaw = Math.toRadians(pose.yawDegrees());
+                double pitch = Math.toRadians(pose.pitchDegrees());
+                double cosPitch = Math.cos(pitch);
+                shadowLightDirX = -Math.sin(yaw) * cosPitch;
+                shadowLightDirY = -Math.sin(pitch);
+                shadowLightDirZ = Math.cos(yaw) * cosPitch;
+            }
+            float shadowDistance = shadowPass ? world.shadowDistance() : 0.0f;
             for (int slot = 0; slot < descriptors.length; slot++) {
                 SectionDesc desc = descriptors[slot];
-                boolean visible = kind.isShadow()
-                        ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
-                                mainFrustum, mainPose, world.shadowDistance(), desc)
-                        : TerrainCullStage.sectionVisible(frustum, pose, desc);
-                if (!visible) {
+                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
                     continue;
                 }
-                if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                boolean visible = shadowPass
+                        ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
+                                mainFrustum, mainPose,
+                                shadowLightDirX, shadowLightDirY, shadowLightDirZ,
+                                shadowDistance, desc)
+                        : TerrainCullStage.sectionVisible(frustum, pose, desc);
+                if (!visible) {
                     continue;
                 }
                 cacheDescs[count] = desc;

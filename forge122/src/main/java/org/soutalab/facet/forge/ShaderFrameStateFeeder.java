@@ -54,6 +54,11 @@ public final class ShaderFrameStateFeeder {
     private static final Matrix4f PREVIOUS_PROJECTION = new Matrix4f();
     /** The frame's raw GL model view, before the CS-1 normalization strips its local translation. */
     private static final Matrix4f RAW_MODEL_VIEW = new Matrix4f();
+    private static final Matrix4f SCRATCH_MAT4_A = new Matrix4f();
+    private static final Matrix4f SCRATCH_MAT4_B = new Matrix4f();
+    private static final Matrix3f SCRATCH_MAT3 = new Matrix3f();
+    private static final Vector3f SCRATCH_VEC3_A = new Vector3f();
+    private static final float[] SCRATCH_MAT4_FLAT = new float[16];
     private static boolean havePrevious;
     private static long lastFrameNanos;
     /** The dimension the previous pair was last fed in; a change snaps the pair. */
@@ -536,7 +541,7 @@ public final class ShaderFrameStateFeeder {
         // view's translation into the planes as well - as projection * the full
         // model view did - displaced the frustum by the light offset a second time
         // (diagnosis T0-4c).
-        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+        Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
                 .mul(shadowRotation);
         return new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
     }
@@ -555,16 +560,16 @@ public final class ShaderFrameStateFeeder {
         // View space (the Iris convention): the frame's own model view carries the
         // world directions; the positions sit at the Iris radius of 100.
         state.sunPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(sunDir)).mul(100.0f));
+                SCRATCH_VEC3_A.set(sunDir)).mul(100.0f));
         state.moonPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(sunDir).negate()).mul(100.0f));
+                SCRATCH_VEC3_A.set(sunDir).negate()).mul(100.0f));
         state.shadowLightPosition.set(sunDir.y >= 0.0f
                 ? state.sunPosition : state.moonPosition);
         state.upPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(0.0f, 1.0f, 0.0f)).mul(100.0f));
+                SCRATCH_VEC3_A.set(0.0f, 1.0f, 0.0f)).mul(100.0f));
 
         float distance = state.shadowDistance;
-        Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
+        Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : sunDir.negate();
         // The view is centred on the world origin with positions relative to the
         // main camera (the Iris shadow form): the Iris rotation sequence carries
         // the frame (see shadowViewRotation) and the eye translation rides on
@@ -578,12 +583,12 @@ public final class ShaderFrameStateFeeder {
         // view's translation by the snapped centre's view-space delta, leaving
         // the rotation untouched. The environment's shadow pose applies the
         // same world-space delta, so culling and shading stay in agreement.
-        Matrix3f shadowRotation = shadowView.get3x3(new Matrix3f());
+        Matrix3f shadowRotation = shadowView.get3x3(SCRATCH_MAT3);
         Vector3d snapDeltaWorld = shadowSnapDeltaWorld(
                 shadowRotation, state.cameraPosition, state.shadowIntervalSize);
         if (snapDeltaWorld.lengthSquared() > 0.0) {
             Vector3f snapDeltaView = shadowRotation.transform(
-                    new Vector3f((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
+                    SCRATCH_VEC3_A.set((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
                             (float) snapDeltaWorld.z));
             shadowView.setTranslation(
                     shadowView.m30() - snapDeltaView.x,
@@ -597,10 +602,10 @@ public final class ShaderFrameStateFeeder {
         // the far plane as twice the distance), and a declared fov switches the
         // orthographic box to a perspective frustum of square aspect.
         Matrix4f shadowProjection = state.shadowFov != null
-                ? new Matrix4f().perspective(
+                ? SCRATCH_MAT4_A.identity().perspective(
                         (float) Math.toRadians(state.shadowFov), 1.0f,
                         state.shadowNearPlane, state.shadowFarPlane)
-                : new Matrix4f().ortho(
+                : SCRATCH_MAT4_A.identity().ortho(
                         -distance, distance, -distance, distance,
                         state.shadowNearPlane, state.shadowFarPlane);
         state.shadowProjection.set(shadowProjection);
@@ -627,25 +632,12 @@ public final class ShaderFrameStateFeeder {
      * or non-finite value and the caller keeps its previous near.
      */
     static float nearPlaneFromProjection(Matrix4f projection) {
-        float[] flat = projection.get(new float[16]);
-        return flat[14] / (flat[10] - 1.0f);
+        return projection.m32() / (projection.m22() - 1.0f);
     }
 
-    /**
-     * The world-space camera position for a frame viewed by the entity whose
-     * interpolated feet stand at (feetX, feetY, feetZ): the feet plus the
-     * translation column of the model view's inverse. The vanilla model view
-     * holds no world translation, so the inverse's translation is the
-     * camera's offset from the feet anchor in world axes (the eye height,
-     * the 0.05 nudge and any third-person boom, rotated back into world
-     * axes); adding the feet turns it into the absolute position the packs
-     * read. Null when the inverse carries a non-finite translation (a
-     * degenerate matrix), in which case the feeder falls back to the view
-     * entity's eye position.
-     */
     static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
             Matrix4fc modelView, double feetX, double feetY, double feetZ) {
-        Matrix4f inverse = new Matrix4f(modelView).invert();
+        Matrix4f inverse = SCRATCH_MAT4_B.set(modelView).invert();
         double x = inverse.m30();
         double y = inverse.m31();
         double z = inverse.m32();
@@ -904,7 +896,7 @@ public final class ShaderFrameStateFeeder {
         float pitch = view.prevRotationPitch + (view.rotationPitch - view.prevRotationPitch) * partialTicks;
         CameraPose mainCamera = new CameraPose(
                 state.cameraPosition.x, state.cameraPosition.y, state.cameraPosition.z, yaw, pitch);
-        Matrix4f combined = new Matrix4f(state.gbufferProjection).mul(state.gbufferModelView);
+        Matrix4f combined = SCRATCH_MAT4_A.set(state.gbufferProjection).mul(state.gbufferModelView);
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
         float shadowDistance = state.shadowDistance;
@@ -999,27 +991,21 @@ public final class ShaderFrameStateFeeder {
         // (a translation's x offset, logically at row 0 / column 3, comes back from
         // get(3, 0)), so rows read that way are the transposed matrix's rows and the
         // extracted frustum ends up around the world origin instead of the camera.
-        float[] flat = m.get(new float[16]);
-        float[][] rows = new float[4][4];
-        for (int row = 0; row < 4; row++) {
-            for (int col = 0; col < 4; col++) {
-                rows[row][col] = flat[col * 4 + row];
-            }
-        }
-        writePlane(planes, FrustumPlanes.LEFT, rows[3], rows[0], 1.0f);
-        writePlane(planes, FrustumPlanes.RIGHT, rows[3], rows[0], -1.0f);
-        writePlane(planes, FrustumPlanes.BOTTOM, rows[3], rows[1], 1.0f);
-        writePlane(planes, FrustumPlanes.TOP, rows[3], rows[1], -1.0f);
-        writePlane(planes, FrustumPlanes.NEAR, rows[3], rows[2], 1.0f);
-        writePlane(planes, FrustumPlanes.FAR, rows[3], rows[2], -1.0f);
+        float[] flat = m.get(SCRATCH_MAT4_FLAT);
+        writePlane(planes, FrustumPlanes.LEFT, flat, 3, 0, 1.0f);
+        writePlane(planes, FrustumPlanes.RIGHT, flat, 3, 0, -1.0f);
+        writePlane(planes, FrustumPlanes.BOTTOM, flat, 3, 1, 1.0f);
+        writePlane(planes, FrustumPlanes.TOP, flat, 3, 1, -1.0f);
+        writePlane(planes, FrustumPlanes.NEAR, flat, 3, 2, 1.0f);
+        writePlane(planes, FrustumPlanes.FAR, flat, 3, 2, -1.0f);
         return FrustumPlanes.of(planes);
     }
 
-    private static void writePlane(float[] out, int plane, float[] row3, float[] rowN, float sign) {
-        float a = row3[0] + sign * rowN[0];
-        float b = row3[1] + sign * rowN[1];
-        float c = row3[2] + sign * rowN[2];
-        float d = row3[3] + sign * rowN[3];
+    private static void writePlane(float[] out, int plane, float[] flat, int row3, int rowN, float sign) {
+        float a = flat[row3] + sign * flat[rowN];
+        float b = flat[4 + row3] + sign * flat[4 + rowN];
+        float c = flat[8 + row3] + sign * flat[8 + rowN];
+        float d = flat[12 + row3] + sign * flat[12 + rowN];
         float length = (float) Math.sqrt(a * a + b * b + c * c);
         if (length > 0.0f) {
             a /= length;

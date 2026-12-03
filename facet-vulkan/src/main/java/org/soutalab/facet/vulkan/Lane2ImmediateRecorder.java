@@ -10071,6 +10071,32 @@ public final class Lane2ImmediateRecorder {
         }
     }
 
+    /** Cold-path helper split out of {@link #submitImmediateBatchBody} to keep bytecode well under HotSpot's 8000B HugeMethodLimit. */
+    private void facet$updateFrameBatchSignature(int formatId, long vertexAddress, int vertexStride, int vertexCount) {
+        long hash = this.frame.frameBatchSignature;
+        hash = (hash ^ formatId) * 1099511628211L;
+        hash = (hash ^ (this.immediateState.boundTextureName())) * 1099511628211L;
+        hash = (hash ^ vertexCount) * 1099511628211L;
+        hash = (hash ^ vertexStride) * 1099511628211L;
+        if (vertexAddress != 0L && vertexCount > 0) {
+            hash = (hash ^ org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress)) * 1099511628211L;
+            hash = (hash ^ org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + (long) vertexStride
+                    * (vertexCount - 1))) * 1099511628211L;
+        }
+        this.frame.frameBatchSignature = hash;
+    }
+
+    /** Cold-path diagnostic logger split out of {@link #submitImmediateBatchBody} to stay under HotSpot's HugeMethodLimit. */
+    private void facet$logBatchSiteSample(int formatId) {
+        this.batchSiteSamples[formatId]++;
+        StackTraceElement[] site = new Throwable().getStackTrace();
+        StringBuilder line = new StringBuilder("[Facet] FACET_BATCH_SITE format=" + formatId + " frames=");
+        for (int i = 1; i < Math.min(site.length, 9); i++) {
+            line.append(site[i].getClassName()).append('.').append(site[i].getMethodName()).append(' ');
+        }
+        System.out.println(line);
+    }
+
     boolean submitImmediateBatchBody(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
                                              int vertexCount, int drawMode, NativeGeometryBuffer retained) {
         if (!this.pendingRawWrites.isEmpty() && !this.immediateWindowBusy) {
@@ -10111,37 +10137,10 @@ public final class Lane2ImmediateRecorder {
             formatId = VulkanImmediateFormats.POSITION_COLOR_TEXGEN;
         }
         if (FRAME_SIGNATURE) {
-            // Repeatability: if a frame's batch traffic is byte-for-byte the previous frame's, its recording could be
-            // reused instead of rebuilt. This hashes what decides a batch - format, state, texture, vertex count and the
-            // first and last vertex's bytes - per frame, and compares the result with the previous frame's.
-            //
-            // Opt-in, because it is the only per-offer work in this method whose answer nothing on the shipped path
-            // reads: the hash feeds one diagnostic counter (identicalFrameSignatures) and costs two memGetInt calls
-            // plus six multiplies on every one of the ~220 offers a frame. The question it was written to answer -
-            // "could a frame's recording be reused" - was answered by the census, and the reuse itself was never built.
-            long hash = this.frame.frameBatchSignature;
-            hash = (hash ^ formatId) * 1099511628211L;
-            hash = (hash ^ (this.immediateState.boundTextureName())) * 1099511628211L;
-            hash = (hash ^ vertexCount) * 1099511628211L;
-            hash = (hash ^ vertexStride) * 1099511628211L;
-            if (vertexAddress != 0L && vertexCount > 0) {
-                hash = (hash ^ org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress)) * 1099511628211L;
-                hash = (hash ^ org.lwjgl.system.MemoryUtil.memGetInt(vertexAddress + (long) vertexStride
-                        * (vertexCount - 1))) * 1099511628211L;
-            }
-            this.frame.frameBatchSignature = hash;
+            facet$updateFrameBatchSignature(formatId, vertexAddress, vertexStride, vertexCount);
         }
         if ((formatId == 1 || formatId == 2) && this.frame.frameId > 300 && this.batchSiteSamples[formatId] < 3) {
-            // Which caller produces the HUD/text batches, once per format: the counters say how many there are and the
-            // formats say they are POSITION_COLOR and POSITION_TEX_COLOR, but not who draws them - and that decides whether
-            // the cost belongs to the font path, the GUI or the world.
-            this.batchSiteSamples[formatId]++;
-            StackTraceElement[] site = new Throwable().getStackTrace();
-            StringBuilder line = new StringBuilder("[Facet] FACET_BATCH_SITE format=" + formatId + " frames=");
-            for (int i = 1; i < Math.min(site.length, 9); i++) {
-                line.append(site[i].getClassName()).append('.').append(site[i].getMethodName()).append(' ');
-            }
-            System.out.println(line);
+            facet$logBatchSiteSample(formatId);
         }
         facet$offerStage(1);
         // The width this batch's group will draw at, for a line batch: the ask as the device honours it
@@ -21466,9 +21465,9 @@ public final class Lane2ImmediateRecorder {
                 stack.ints((int) this.drawRecords.descriptorDynamicOffset()));
         this.drawRecords.noteSetBound();
         if (twin.pushBytes > 0) {
-            vkCmdPushConstants(this.frame.commandBuffer, twin.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                    org.lwjgl.system.MemoryUtil.memByteBuffer(
-                            org.lwjgl.system.MemoryUtil.memAddress(push), twin.pushBytes));
+            org.lwjgl.vulkan.VK10.nvkCmdPushConstants(this.frame.commandBuffer, twin.layout,
+                    VK_SHADER_STAGE_FRAGMENT_BIT, 0, twin.pushBytes,
+                    org.lwjgl.system.MemoryUtil.memAddress(push));
         }
     }
 
@@ -21725,6 +21724,9 @@ public final class Lane2ImmediateRecorder {
         private int boundStateKey = -1;
         /** The line width last issued in this execution; NaN before the first issue. */
         private float issuedLineWidth = Float.NaN;
+        /** Last pushed record index for the current pipeline layout, or -1 before the first push. */
+        private int lastPushedInstance = -1;
+        private long lastPushedLayout;
         private int textureSlot = Integer.MIN_VALUE;
         private boolean textureDropped;
         /** Whether set 0 currently holds the bindless texture array (bound with an array twin). */
@@ -21863,20 +21865,13 @@ public final class Lane2ImmediateRecorder {
                 batchDroppedDraws++;
                 return false;
             }
-            if (this.twin.pushBytes > 0) {
-                // This family's fragment stage reads part of its input from the push range, not from
-                // the record (the colour fragment its alpha reference, colour and fog; the item
-                // fragments the alpha reference, the tint and the fog, and the lit form the displaced
-                // combine reference besides): push this entry's own record bytes - exact per entry,
-                // because entries never span groups (fusion requires a shared record, so a fused
-                // entry is one group's captures of one record). The bytes are read through the
-                // store's own address for the record: the records live in the store's home (the
-                // dedicated records pool since the ring separation), and an address computed in
-                // the frame ring's mapping at the store's offset reads geometry bytes as the
-                // fragment's tint and alpha reference - the panel-background defect's seat.
+            if (this.twin.pushBytes > 0
+                    && (firstInstance != this.lastPushedInstance || this.twin.layout != this.lastPushedLayout)) {
                 long address = drawRecords.recordAddress(firstInstance);
-                vkCmdPushConstants(Lane2ImmediateRecorder.this.frame.commandBuffer, this.twin.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                        org.lwjgl.system.MemoryUtil.memByteBuffer(address, this.twin.pushBytes));
+                org.lwjgl.vulkan.VK10.nvkCmdPushConstants(Lane2ImmediateRecorder.this.frame.commandBuffer,
+                        this.twin.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, this.twin.pushBytes, address);
+                this.lastPushedInstance = firstInstance;
+                this.lastPushedLayout = this.twin.layout;
             }
             vkCmdDrawIndexed(Lane2ImmediateRecorder.this.frame.commandBuffer, indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
             return true;
@@ -22929,8 +22924,15 @@ public final class Lane2ImmediateRecorder {
      * (targetHeight - (y+h)) clipped the wrong band: measured with blend-state's probe, a GL box (0,276,639,84)
      * was applied as 0,360 and the quad vanished, while its image rows are 276..359.
      */
+    private final int[] viewportRectScratch = new int[8];
+
     static int[] facet$viewportScissorRect(int[] viewport, int[] clip, boolean clipEnabled,
             int areaWidth, int areaHeight) {
+        return facet$viewportScissorRectInto(viewport, clip, clipEnabled, areaWidth, areaHeight, new int[8]);
+    }
+
+    static int[] facet$viewportScissorRectInto(int[] viewport, int[] clip, boolean clipEnabled,
+            int areaWidth, int areaHeight, int[] out) {
         int x0 = Math.max(0, viewport[0]);
         int yBottom0 = Math.max(0, viewport[1]);
         int x1 = Math.min(areaWidth, viewport[0] + viewport[2]);
@@ -22957,7 +22959,15 @@ public final class Lane2ImmediateRecorder {
             scissorWidth = Math.max(0, intersectX1 - intersectX0);
             scissorHeight = Math.max(0, intersectY1 - intersectY0);
         }
-        return new int[] {x0, y, width, height, scissorX, scissorY, scissorWidth, scissorHeight};
+        out[0] = x0;
+        out[1] = y;
+        out[2] = width;
+        out[3] = height;
+        out[4] = scissorX;
+        out[5] = scissorY;
+        out[6] = scissorWidth;
+        out[7] = scissorHeight;
+        return out;
     }
 
     /**
@@ -23041,7 +23051,8 @@ public final class Lane2ImmediateRecorder {
         // which is legal and rasterizes nothing.
         int[] clip = group.scissorBox;
         boolean clipEnabled = group.scissorEnabled;
-        int[] rect = facet$viewportScissorRect(viewport, clip, clipEnabled, areaWidth, areaHeight);
+        int[] rect = facet$viewportScissorRectInto(viewport, clip, clipEnabled, areaWidth, areaHeight,
+                this.viewportRectScratch);
         int x0 = rect[0];
         int y = rect[1];
         int width = rect[2];
