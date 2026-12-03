@@ -1529,6 +1529,11 @@ final class DirectGlDrawAssembler {
                 renderTargetId = (int) sinkFbo;
             }
         }
+        long activeSinkHandle = this.shell.programStore.activeGraphicsSinkHandle(program);
+        if (activeSinkHandle == 0L) {
+            noteDrop(DirectGlDropCensus.Reason.PROGRAM_NO_SINK_HANDLE);
+            return;
+        }
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
