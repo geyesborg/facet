@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
@@ -114,7 +115,8 @@ public final class VulkanImmediateItemRecordsPipeline {
     }
 
     private final VulkanContext context;
-    private final long renderPass;
+    private final int colorFormat;
+    private final int depthFormat;
     /**
      * How many colour attachments the pass this pipeline is built against attaches. The blend state is
      * replicated once per attachment when the pipeline is created - the mod-program multi-target form,
@@ -198,11 +200,12 @@ public final class VulkanImmediateItemRecordsPipeline {
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
 
-    private VulkanImmediateItemRecordsPipeline(VulkanContext context, long renderPass, VulkanColorBlendState colorBlend,
+    private VulkanImmediateItemRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
                                            boolean depthTest, boolean depthWrite, int cull,
                                            int depthCompareOp, boolean lit, long recordsSetLayout) {
         this.context = context;
-        this.renderPass = renderPass;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
         this.colorBlend = colorBlend;
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
@@ -223,11 +226,11 @@ public final class VulkanImmediateItemRecordsPipeline {
      * attribute the fixed-function eval shades by, and the block grows to carry the light
      * directions, ambient and diffuse. The unlit variant is the same layout without the eval.
      */
-    public static VulkanImmediateItemRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateItemRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, boolean lit, long recordsSetLayout, int colorAttachments) {
-        if (context == null || renderPass == VK_NULL_HANDLE) {
-            throw new IllegalArgumentException("context and renderPass must be set");
+        if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException("context and color format must be set");
         }
         if (colorBlend == null) {
             throw new IllegalArgumentException("colorBlend must be set");
@@ -235,7 +238,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         if (recordsSetLayout == VK_NULL_HANDLE) {
             throw new IllegalStateException("the records pipeline needs the records set layout");
         }
-        VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(context, renderPass,
+        VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(context, colorFormat, depthFormat,
                 colorBlend, depthTest, depthWrite, cull, depthCompareOp, lit, recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: same transaction as the textured family - a failure in the pipeline stage used to leave the
@@ -258,10 +261,6 @@ public final class VulkanImmediateItemRecordsPipeline {
     }
 
     /** {@return the render pass this pipeline was built for}. */
-    public long facet$renderPass() {
-        return this.renderPass;
-    }
-
     /** {@return this pipeline's Vulkan handle, or 0 when it has none} (the batch draw sink binds it directly). */
     public long facet$handle() {
         return this.pipeline;
@@ -937,8 +936,8 @@ public final class VulkanImmediateItemRecordsPipeline {
                         .pColorBlendState(blend)
                         .pDynamicState(dynamic)
                         .layout(this.pipelineLayout)
-                        .renderPass(this.renderPass)
-                        .subpass(0);
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                this.colorFormat, blendCount, this.depthFormat).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "immediate-item"),
                         "vkCreateGraphicsPipelines(immediate)");

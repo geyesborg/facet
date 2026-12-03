@@ -13,7 +13,7 @@ import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
-import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
@@ -101,7 +101,7 @@ final class MaskedClearDraw {
     private record InPassKey(long renderPass, int attachmentCount, int channelMask, int activeSlot) {
     }
 
-    private record DynamicKey(int colorFormat, int attachmentCount, int channelMask) {
+    private record DynamicKey(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
     }
 
     private final Map<InPassKey, Long> inPassPipelines = new HashMap<>();
@@ -187,6 +187,18 @@ final class MaskedClearDraw {
     void recordInPass(VkCommandBuffer cmd, MemoryStack stack, long renderPass, int attachmentCount,
                       int activeSlot, int channelMask, float[] rgba, int x, int y, int width, int height) {
         long pipeline = inPassPipeline(renderPass, attachmentCount, channelMask, activeSlot);
+        recordDraw(cmd, stack, pipeline, rgba, x, y, width, height);
+    }
+
+    void recordInPassDynamic(VkCommandBuffer cmd, MemoryStack stack, int colorFormat, int attachmentCount,
+                             int depthFormat, int activeSlot, int channelMask, float[] rgba,
+                             int x, int y, int width, int height) {
+        long pipeline = dynamicPipeline(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot);
+        recordDraw(cmd, stack, pipeline, rgba, x, y, width, height);
+    }
+
+    private void recordDraw(VkCommandBuffer cmd, MemoryStack stack, long pipeline, float[] rgba,
+                            int x, int y, int width, int height) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         setViewportAndScissor(cmd, stack, x, y, width, height);
         vkCmdPushConstants(cmd, this.layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
@@ -211,7 +223,7 @@ final class MaskedClearDraw {
      */
     void recordDynamic(VkCommandBuffer cmd, MemoryStack stack, long[] colorViews, int colorFormat,
                        int imageLayout, int channelMask, float[] rgba, int width, int height) {
-        long pipeline = dynamicPipeline(colorFormat, colorViews.length, channelMask);
+        long pipeline = dynamicPipeline(colorFormat, colorViews.length, VK_FORMAT_UNDEFINED, channelMask, -1);
         VkRenderingAttachmentInfo.Buffer attachments = VkRenderingAttachmentInfo.calloc(colorViews.length, stack);
         for (int i = 0; i < colorViews.length; i++) {
             attachments.get(i).sType$Default()
@@ -256,20 +268,20 @@ final class MaskedClearDraw {
         if (cached != null) {
             return cached;
         }
-        long pipeline = buildPipeline(renderPass, 0, attachmentCount,
+        long pipeline = buildPipeline(renderPass, 0, attachmentCount, VK_FORMAT_UNDEFINED,
                 writeMasks(attachmentCount, channelMask, activeSlot));
         this.inPassPipelines.put(key, pipeline);
         return pipeline;
     }
 
-    private long dynamicPipeline(int colorFormat, int attachmentCount, int channelMask) {
-        DynamicKey key = new DynamicKey(colorFormat, attachmentCount, channelMask);
+    private long dynamicPipeline(int colorFormat, int attachmentCount, int depthFormat, int channelMask, int activeSlot) {
+        DynamicKey key = new DynamicKey(colorFormat, attachmentCount, depthFormat, channelMask, activeSlot);
         Long cached = this.dynamicPipelines.get(key);
         if (cached != null) {
             return cached;
         }
-        long pipeline = buildPipeline(0L, colorFormat, attachmentCount,
-                writeMasks(attachmentCount, channelMask, -1));
+        long pipeline = buildPipeline(0L, colorFormat, attachmentCount, depthFormat,
+                writeMasks(attachmentCount, channelMask, activeSlot));
         this.dynamicPipelines.put(key, pipeline);
         return pipeline;
     }
@@ -281,7 +293,7 @@ final class MaskedClearDraw {
      * the target, each with blending off and its write mask from {@code masks} - the write
      * mask is the whole mechanism, so nothing else about the pipeline varies.
      */
-    private long buildPipeline(long renderPass, int colorFormat, int attachmentCount, int[] masks) {
+    private long buildPipeline(long renderPass, int colorFormat, int attachmentCount, int depthFormat, int[] masks) {
         ensureLayoutAndModules();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkPipelineShaderStageCreateInfo.Buffer stages = VkPipelineShaderStageCreateInfo.calloc(2, stack);
@@ -329,22 +341,14 @@ final class MaskedClearDraw {
             if (renderPass != 0L) {
                 create.renderPass(renderPass).subpass(0);
             } else {
-                VkPipelineRenderingCreateInfo rendering =
-                        VkPipelineRenderingCreateInfo.calloc(stack).sType$Default()
-                                .pColorAttachmentFormats(stack.ints(filledFormats(colorFormat, attachmentCount)));
-                create.pNext(rendering.address());
+                create.pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                        colorFormat, attachmentCount, depthFormat).address());
             }
             LongBuffer handle = stack.callocLong(1);
             int result = VulkanContext.createGraphicsPipelines(this.device, info, handle, "masked-clear");
             check(result, "graphics pipeline");
             return handle.get(0);
         }
-    }
-
-    private static int[] filledFormats(int colorFormat, int attachmentCount) {
-        int[] formats = new int[attachmentCount];
-        java.util.Arrays.fill(formats, colorFormat);
-        return formats;
     }
 
     private void ensureLayoutAndModules() {

@@ -154,7 +154,7 @@ final class ModelReplayFastPath {
         int listId;
         int texture;
         /** The render pass the open run's pipeline was created for. */
-        long renderPass;
+        long targetKey;
         int quads;
         int textureIndex;
         int lightmapIndex;
@@ -456,7 +456,7 @@ final class ModelReplayFastPath {
         }
         last.listId = now.listId;
         last.texture = now.texture;
-        last.renderPass = now.renderPass;
+        last.targetKey = now.targetKey;
         last.quads = now.quads;
         last.textureIndex = now.textureIndex;
         last.lightmapIndex = now.lightmapIndex;

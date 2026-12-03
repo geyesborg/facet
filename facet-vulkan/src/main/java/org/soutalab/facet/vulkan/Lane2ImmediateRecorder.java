@@ -9245,7 +9245,7 @@ public final class Lane2ImmediateRecorder {
                 // themselves. The draw path already substitutes the standalone pass for exactly this case
                 // (prepareImmediate and the flush path both use the terrain pass only when there is one), so this is
                 // the draw path's own rule rather than a relaxation of the gate.
-                long renderPass = uiRenderPass();
+                int colorFormat = this.context.facet$frameColorFormat();
                 // Stage 5 S5-3: the probe's vehicle is the record-reading twin now - the gate's position,
                 // its conditions and its failure surface are unchanged (the stage-5 pack's section 3-4);
                 // only the descriptor machinery's host moved, and the twin is built against the record
@@ -9253,7 +9253,8 @@ public final class Lane2ImmediateRecorder {
                 if (!facet$ensureDrawRecords()) {
                     throw new IllegalStateException("the draw-record store could not be created");
                 }
-                this.descriptorProbe = VulkanImmediateParticleRecordsPipeline.create(this.context, renderPass,
+                this.descriptorProbe = VulkanImmediateParticleRecordsPipeline.create(this.context, colorFormat,
+                        VulkanDepthFormat.chosen(),
                         VulkanColorBlendState.of(false, 0, 0,
                                 org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE,
                                 org.lwjgl.vulkan.VK10.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
@@ -13680,52 +13681,36 @@ public final class Lane2ImmediateRecorder {
     }
 
 
-    /**
-     * {@return the key a prepare branch's cache is read under}. Every branch but the particle
-     * family's reads under the prepared key itself; the particle family's key carries the blend
-     * pair the family historically asserted, folded in by multiplication so a particle state and
-     * a colour state never share an entry.
-     * <p>
-     * The render pass the pipeline is built against is folded into every family's key (R-06,
-     * format axis). A pipeline names its creation pass, and the frame colour format's decision
-     * moves once per session - the provisional classic answer first, the latched answer after -
-     * so an entry built in the provisional window must never answer a draw under the pass the
-     * latched decision built. Keyed on the state alone it did exactly that, and the draw bound a
-     * pipeline whose pass declares R8G8B8A8 inside a pass declaring B8G8R8A8
-     * (VUID-vkCmdDrawIndexed-renderPass-02684, a single event on each of the bundle final leg's
-     * runs). The mod programs' caches key on the render pass for exactly this reason
-     * ({@code ModPrograms.ModProgramKey}, {@code PassExecutor.PipelineKey}); here the handle is
-     * mixed into the fold by {@link #facet$immediatePassMix} and folded under the topology bits
-     * in the shape of {@link #facet$pipelineKey} - the bits saved, the fold run with them clear,
-     * the bits restored - so the fold can neither set a topology flag on a batch that lacks it
-     * nor clear one a batch carries, the measured failure the line bit exists to prevent. The price is
-     * duplication: the same state builds once per pass it is drawn under. The live pass
-     * population is the frame pass, the standalone UI pass, the chain-pair variants and the
-     * format-class passes - a handful, bounded by the passes themselves.
-     */
-    static long facet$immediateBranchKey(int format, long key, long pass) {
+    /** Packs the color format, color count (1–8) and core depth format used by the target. */
+    static long facet$immediateTargetKey(int colorFormat, int colorCount, int depthFormat) {
+        return ((long) depthFormat << 48) | ((long) colorCount << 32) | Integer.toUnsignedLong(colorFormat);
+    }
+
+    static int facet$targetColorFormat(long targetKey) {
+        return (int) targetKey;
+    }
+
+    static int facet$targetColorCount(long targetKey) {
+        return (int) ((targetKey >>> 32) & 0xFFFFL);
+    }
+
+    static int facet$targetDepthFormat(long targetKey) {
+        return (int) (targetKey >>> 48);
+    }
+
+    /** Folds the target signature into the prepared state while preserving topology bits. */
+    static long facet$immediateBranchKey(int format, long key, long targetKey) {
         long branch = format == VulkanImmediateFormats.PARTICLE
                 ? key * 31L + (((long) VK_BLEND_FACTOR_SRC_ALPHA) << 20) + VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                 : key;
         long flag = branch & TOPOLOGY_KEY_BITS;
-        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediatePassMix(pass)) & ~TOPOLOGY_KEY_BITS;
+        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~TOPOLOGY_KEY_BITS;
         return mixed | flag;
     }
 
 
-    /**
-     * {@return the render pass handle mixed for the branch key's fold}: a murmur3 finalizer
-     * over the handle, so every bit of the handle reaches the fold. The xor fold the mod
-     * programs' key hashes with is not strong enough here - that hash only buckets a key whose
-     * equals also compares the handle itself, while this fold IS the comparison, and the
-     * handles the validation layer names are not raw pointers on the measured machines: the
-     * bundle leg's 02684 body names 0x350000000035 and 0xa600000000a6, a small id repeated in
-     * both halves, whose xor folds (0x3535, 0xa6a6) carry only the halves' xor - the term's
-     * entropy shrinks to the id's. The finalizer is a bijection on the handle, so two distinct
-     * passes keep distinct fold terms whatever shape the handle takes.
-     */
-    static long facet$immediatePassMix(long pass) {
-        long mix = pass;
+    static long facet$immediateTargetMix(long targetKey) {
+        long mix = targetKey;
         mix ^= mix >>> 33;
         mix *= 0xff51afd7ed558ccdL;
         mix ^= mix >>> 33;
@@ -13755,8 +13740,8 @@ public final class Lane2ImmediateRecorder {
      *
      * @return the built pipeline, or null when the factory declined
      */
-    Object facet$createImmediatePipeline(int format, long key, int[] state, long pass, int targetColors) {
-        return this.recordsPipelines.facet$createPipeline(format, key, state, pass, targetColors);
+    Object facet$createImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        return this.recordsPipelines.facet$createPipeline(format, key, state, targetKey);
     }
 
 
@@ -13764,12 +13749,11 @@ public final class Lane2ImmediateRecorder {
      * {@return the branch's pipeline for this state, building and caching it on a miss} - the
      * synchronous form of the resolution, and the body of every prewarm creation action.
      */
-    Object facet$getOrCreateImmediatePipeline(int format, long key, int[] state, long pass,
-            int targetColors) {
-        long branchKey = facet$immediateBranchKey(format, key, pass);
+    Object facet$getOrCreateImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline == null) {
-            pipeline = facet$createImmediatePipeline(format, key, state, pass, targetColors);
+            pipeline = facet$createImmediatePipeline(format, key, state, targetKey);
             if (pipeline != null) {
                 facet$cacheImmediatePipeline(format, branchKey, pipeline);
             }
@@ -13786,46 +13770,37 @@ public final class Lane2ImmediateRecorder {
      * caller keeps the material out of the prepare cache so the exact pipeline takes over from
      * the next prepare once it lands. Before the warm set has run, or when the async compile
      * has failed for the key, the miss resolves synchronously exactly as it always did. The
-     * fallback serves single-colour targets only: the standard pipeline is built against the
-     * one-colour terrain pass, so a target attaching several colours resolves synchronously
-     * through the exact colour-aware path instead of drawing with a pipeline whose render
-     * pass leaves the extra attachments unused (the pack-scene 02684 residual).
-     * <p>
-     * The standard is read under this draw's own pass, under the same key shape as the exact
-     * key: the warm set warms the standards against the terrain pass, so a miss under another
-     * pass finds no standard there and builds its exact pipeline synchronously - the substitute
-     * is never a pipeline built against a different pass.
+     * fallback serves single-colour targets only. The standard is looked up under the
+     * same attachment signature as the exact pipeline, so other signatures resolve synchronously.
      */
-    Object facet$resolveImmediatePipeline(int format, long key, int[] state, long pass,
-            int targetColors) {
-        long branchKey = facet$immediateBranchKey(format, key, pass);
+    Object facet$resolveImmediatePipeline(int format, long key, int[] state, long targetKey) {
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
         Object pipeline = facet$cachedImmediatePipeline(format, branchKey);
         if (pipeline != null) {
             return pipeline;
         }
         PipelinePrewarm prewarm = this.pipelinePrewarm;
-        if (prewarm != null && this.pipelinePrewarmWarmed && !prewarm.isFailed(key)
-                && prewarm.needsFallback(key) && targetColors <= 1) {
-            facet$requestImmediatePipelinePrewarm(format, key, state, pass, targetColors);
+        if (prewarm != null && this.pipelinePrewarmWarmed && !prewarm.isFailed(branchKey)
+                && prewarm.needsFallback(branchKey) && facet$targetColorCount(targetKey) == 1) {
+            facet$requestImmediatePipelinePrewarm(format, key, state, targetKey);
             Object standard = facet$cachedImmediatePipeline(format, facet$immediateBranchKey(format,
-                    facet$immediateStandardKey(format, key, state), pass));
+                    facet$immediateStandardKey(format, key, state), targetKey));
             if (standard != null) {
                 prewarm.noteFallbackDraw();
                 this.facet$lastPrepareWasFallback = true;
                 return standard;
             }
         }
-        return facet$getOrCreateImmediatePipeline(format, key, state, pass, targetColors);
+        return facet$getOrCreateImmediatePipeline(format, key, state, targetKey);
     }
 
 
     /**
      * Registers the creation action for one not-yet-known key and asks the prewarm to compile
      * it in the background. The state array is the caller's shared scratch, so it is cloned;
-     * the action refuses to run for a world that has since ended (its render pass is gone).
+     * the action refuses to run for a world that has since ended.
      */
-    void facet$requestImmediatePipelinePrewarm(int format, long key, int[] state, long pass,
-            int targetColors) {
+    void facet$requestImmediatePipelinePrewarm(int format, long key, int[] state, long targetKey) {
         PipelinePrewarmCompiler compiler = this.pipelinePrewarmCompiler;
         PipelinePrewarm prewarm = this.pipelinePrewarm;
         if (compiler == null || prewarm == null) {
@@ -13833,9 +13808,10 @@ public final class Lane2ImmediateRecorder {
         }
         final int[] capturedState = state.clone();
         final long generation = this.pipelinePrewarmGeneration;
-        compiler.register(key, k -> generation == this.pipelinePrewarmGeneration
-                && facet$getOrCreateImmediatePipeline(format, key, capturedState, pass, targetColors) != null);
-        prewarm.request(key);
+        long branchKey = facet$immediateBranchKey(format, key, targetKey);
+        compiler.register(branchKey, k -> generation == this.pipelinePrewarmGeneration
+                && facet$getOrCreateImmediatePipeline(format, key, capturedState, targetKey) != null);
+        prewarm.request(branchKey);
     }
 
 
@@ -13906,16 +13882,14 @@ public final class Lane2ImmediateRecorder {
         if (this.pipelinePrewarmWarmed) {
             return;
         }
-        // The terrain pipeline for the current pass is the world's presence: while it is null
-        // the frame is a UI-only screen, whose draws keep the synchronous path - the warm set
-        // is built against the terrain render pass, and this same instance is adopted by the
-        // world renderer when one arrives.
+        // Warm single-color pipelines for the frame's current attachment formats.
         if (this.pipelinePrewarm == null) {
             this.pipelinePrewarmCompiler = new PipelinePrewarmCompiler();
             this.pipelinePrewarm = new PipelinePrewarm(this.pipelinePrewarmCompiler);
             this.context.facet$setPipelinePrewarm(this.pipelinePrewarm);
         }
-        final long pass = uiRenderPass();
+        final long targetKey = facet$immediateTargetKey(this.context.facet$frameColorFormat(),
+                1, VulkanDepthFormat.chosen());
         final long generation = this.pipelinePrewarmGeneration;
         // {format, blend, depthTest, depthWrite, cull, lit, line}: blend 0 opaque, 1 alpha, 2 additive.
         final int[][] standardSet = {
@@ -13951,28 +13925,17 @@ public final class Lane2ImmediateRecorder {
             final int[] state = facet$immediateStandardState(row[1], row[2] != 0, row[3] != 0,
                     row[4] != 0, row[5] != 0);
             final long key = facet$stateKey(format, state) | (row[6] != 0 ? LINE_KEY_BIT : 0L);
-            this.pipelinePrewarmCompiler.register(key, k -> generation == this.pipelinePrewarmGeneration
-                    && facet$getOrCreateImmediatePipeline(format, key, state, pass, 1) != null);
-            this.pipelinePrewarm.registerStartup(key);
+            final long branchKey = facet$immediateBranchKey(format, key, targetKey);
+            this.pipelinePrewarmCompiler.register(branchKey, k -> generation == this.pipelinePrewarmGeneration
+                    && facet$getOrCreateImmediatePipeline(format, key, state, targetKey) != null);
+            this.pipelinePrewarm.registerStartup(branchKey);
         }
         this.pipelinePrewarm.warmUp(Integer.MAX_VALUE);
         this.pipelinePrewarmWarmed = true;
     }
 
 
-    /**
-     * Releases every immediate pipeline the backend built against a render pass, and empties the caches.
-     * <p>
-     * Each of these objects names a render pass at creation: the world's terrain pass for a world frame, the standalone
-     * UI pass for a menu frame. The cache key folds the pass in (see {@link #facet$immediateBranchKey}), but the
-     * entries are the pipeline objects themselves, and an object built against a pass the teardown destroys must not
-     * outlive it - the teardown destroys the passes those objects were built against, and a later world whose
-     * pass lands on the recycled handle would be handed the dead world's pipeline. This is called from the world-leave path and from the backend's own teardown;
-     * because each map is emptied here, the second call finds nothing and releases nothing again, which is what makes
-     * the release exactly-once on both paths.
-     * <p>
-     * The UI pipeline is not part of this: it is built against the standalone UI render pass, which the window keeps.
-     */
+    /** Releases the immediate pipelines and empties their caches on world leave or backend teardown. */
     int facet$releaseImmediatePipelines() {
         // The prewarm stops first: its background compiler creates pipelines into the caches
         // this method is about to empty, against the render pass this world is giving up.
@@ -14560,9 +14523,6 @@ public final class Lane2ImmediateRecorder {
             throw new IllegalStateException("nested immediate command recording");
         }
         if (!supportedImmediateTarget()) throw new IllegalStateException("accepted target disappeared before flush");
-        // Frames can hold UI batches with no terrain pass ever run (the menu screen): the standalone
-        // frame-compatible render pass records them the same way.
-        long renderPassHandle = uiRenderPass();
         if (!this.windowOrderLogged) {
             // The one fact that separates the two remaining candidates for the unoccluded model quads: if a terrain pass has
             // already run in this frame, the depth buffer is populated and the fault is the depth values; if not, the window
@@ -15570,26 +15530,13 @@ public final class Lane2ImmediateRecorder {
     PreparedImmediate prepareImmediate(int format, int textureId, long key, int[] state,
             org.soutalab.facet.vulkan.VulkanGlTexture knownLive, boolean liveKnown) {
         facet$ensurePipelinePrewarm();
-        Object pass = null;
         this.prepareCacheCalls++;
-        // The format class of the target this batch was offered for (QUEUE 404, S4): folded into the key so
-        // the pipeline caches and this cache tell classes apart, and handed to the uncached path so the
-        // pipeline is built against a pass of that class. The batch's group key is not folded - the fold
-        // happens here, at the pipeline boundary only, so groups do not split by class. For the default
-        // class the fold is the identity and the pass choice is the one this code always made (rule R6).
         TargetFormatClass pairClass = facet$currentPairFormatClass();
-        // The target's colour count, from the publication record: a multi-target window's pass
-        // attaches that many colours, and the pipeline is built against that count's pass, so the
-        // count is part of what a prepared material depends on and folds into the key beside the class.
         int targetColors = facet$currentTargetColors();
-        long effectiveKey = facet$pipelineColorKey(facet$pipelineKey(key, pairClass.ordinal()),
-                targetColors);
-        // Keyed by the pass and by the texture's live wrapper key (view + generation), each held per slot. The first
-        // version cleared the whole cache on every pass change and hashed the texture's upload serial - which an
-        // animated atlas moves every tick - so half the asks missed (633,773 hits of 1,305,294 calls, 24,415 resets
-        // in 12,213 frames). A prepared material only depends on the pass's render pass and on the image's view: new
-        // pixels in the same image keep the descriptor valid, and a replaced image changes the wrapper key. A texture
-        // whose mirror is not complete yet is never cached, so the supply inside the uncached path still runs for it.
+        long targetKey = facet$immediateTargetKey(pairClass.vkFormat(), targetColors, VulkanDepthFormat.chosen());
+        long effectiveKey = facet$pipelineColorKey(facet$pipelineKey(key, pairClass.ordinal()), targetColors);
+        // Prepared materials depend on the target signature and texture view generations.
+        // Uploads within a live view keep its descriptor valid.
         //
         // The lookup below is handed to the uncached path rather than made a second time there. Round 6 made the memo
         // store only positive answers, so for a name whose mirror is not complete - the population that is refused
@@ -15604,7 +15551,7 @@ public final class Lane2ImmediateRecorder {
                 : (resolvedKnown ? this.owner.facet$registry().get(textureId) : null);
         if (textureId > 0 && (live == null || !live.hasFullContent())) {
             return prepareImmediateUncached(format, textureId, effectiveKey, state, live, resolvedKnown,
-                    pairClass, targetColors);
+                    targetKey);
         }
         long textureKey = live == null ? 0L : live.key();
         // The lit families' descriptors also name the light map, which a resource reload replaces.
@@ -15613,7 +15560,7 @@ public final class Lane2ImmediateRecorder {
                 ^ (((long) textureId) * 0xC2B2AE3D27D4EB4FL)
                 ^ (effectiveKey * 0x165667B19E3779F9L)
                 ^ (textureKey * 0x27D4EB2F165667C5L)
-                ^ ((long) System.identityHashCode(pass) * 0x94D049BB133111EBL)
+                ^ (targetKey * 0x94D049BB133111EBL)
                 ^ (lightKey * 0xBF58476D1CE4E5B9L);
         int slot = (int) (mix >>> (64 - PREPARE_CACHE_BITS));
         // One array of entries rather than seven parallel arrays. The seven-array form read the same slot index out
@@ -15621,12 +15568,12 @@ public final class Lane2ImmediateRecorder {
         // runs once per slow-path offer (~129 a frame) inside a method the batch-timing census puts at 493 ns. The
         // entry holds the six key fields and the value together, so a hit is one array load and one object.
         PrepareCacheEntry entry = this.prepareCache[slot];
-        if (facet$prepareCacheHit(entry, pass, format, textureId, effectiveKey, textureKey, lightKey)) {
+        if (facet$prepareCacheHit(entry, targetKey, format, textureId, effectiveKey, textureKey, lightKey)) {
             this.prepareCacheHits++;
             return entry.value;
         }
         PreparedImmediate prepared = prepareImmediateUncached(format, textureId, effectiveKey, state, live,
-                resolvedKnown, pairClass, targetColors);
+                resolvedKnown, targetKey);
         // A material the pipeline resolution served through the prewarm's fallback pipeline is
         // transient: storing it would keep the batch on the family's standard pipeline after
         // its exact pipeline lands in the branch cache.
@@ -15637,7 +15584,7 @@ public final class Lane2ImmediateRecorder {
                 entry = new PrepareCacheEntry();
                 this.prepareCache[slot] = entry;
             }
-            entry.pass = pass;
+            entry.targetKey = targetKey;
             entry.format = format;
             entry.textureId = textureId;
             entry.key = effectiveKey;
@@ -15657,7 +15604,7 @@ public final class Lane2ImmediateRecorder {
      * package-private and the class is static and final so the JIT sees plain field loads with no accessor calls.
      */
     static final class PrepareCacheEntry {
-        Object pass;
+        long targetKey;
         int format;
         int textureId;
         long key;
@@ -15677,11 +15624,11 @@ public final class Lane2ImmediateRecorder {
      * pipeline, the texture id and its wrapper key decide the descriptor, and the light map key decides the lit
      * families' descriptor. Dropping any one of them would return a material built for a different draw.
      */
-    static boolean facet$prepareCacheHit(PrepareCacheEntry entry, Object pass, int format, int textureId,
+    static boolean facet$prepareCacheHit(PrepareCacheEntry entry, long targetKey, int format, int textureId,
             long key, long textureKey, long lightKey) {
         return entry != null
                 && entry.value != null
-                && entry.pass == pass
+                && entry.targetKey == targetKey
                 && entry.format == format
                 && entry.textureId == textureId
                 && entry.key == key
@@ -15743,17 +15690,11 @@ public final class Lane2ImmediateRecorder {
      */
     PreparedImmediate prepareImmediateUncached(int format, int textureId, long key, int[] state,
             org.soutalab.facet.vulkan.VulkanGlTexture resolved, boolean resolvedKnown,
-            TargetFormatClass pairClass, int targetColors) {
+            long targetKey) {
         this.facet$lastPrepareWasFallback = false;
         // Split of the 1.09 ms per prepareImmediate call: the pipeline lookup and the texture registry lookup (which
         // can reach OpenGL and mirror an image) against the pipeline/descriptor branch below.
         long prepLookupStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-        // A fallback to the frame's world pipeline was tried here and measured preparePassFallbacks=0: the world
-        // pipeline is absent at the same moments, which is what says those offers belong to the composite path's own
-        // layout rule (FACET_COMPOSITE_LAYOUT_REFUSED) and are not entity models being turned away; only the named
-        // failure reason below is kept, because it is what settled the question. Under the GL-less window the same
-        // absence means a UI-only screen, and those batches must still draw: the standalone frame-compatible
-        // render pass stands in.
         if (BATCH_TIMINGS) this.immediateStatistics.addPrepTerrainPipelineNanos(System.nanoTime() - prepLookupStart);
         // A registry created here was absent when the caller asked, so the caller's value is "no registry" rather
         // than an answer about this name and is not used below.
@@ -15851,27 +15792,12 @@ public final class Lane2ImmediateRecorder {
                     + " (no complete native image or initialized framebuffer attachment)";
             return null;
         }
-        // The pass the pipeline is built against. A target attaching several colours takes that
-        // count's chain pass: render-pass compatibility compares the attachment references
-        // themselves, so a pipeline built against a one-colour pass bound in a multi-target window is
-        // the 02684 mismatch - the window's reference [1] names an attachment while the pipeline's
-        // pass has VK_ATTACHMENT_UNUSED there. The chain form stands in for the window's load/store
-        // frame variant exactly as it does for mod programs, because load and store operations are
-        // not part of compatibility. A one-colour target keeps the choice this code always made: the
-        // frame pass for the frame's class, or - for a pair in any other class (QUEUE 404, S4) - the
-        // class' frame-shaped pass, which is compatible with the pair's one-colour chain pass, so the
-        // same pipeline draws in the window.
-        long pass = targetColors > 1
-                ? chainPairRenderPass(targetColors, pairClass)
-                : pairClass != facet$frameFormatClass()
-                        ? formatClassPipelinePass(pairClass)
-                        : uiRenderPass();
         long prepBranchStart = BATCH_TIMINGS ? System.nanoTime() : 0;
         Object pipeline;
         long descriptor = 0;
         if (format == 5) {
             VulkanImmediateParticleRecordsPipeline value = (VulkanImmediateParticleRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture, this.lightmapTexture), "prepare"); pipeline = value;
         } else if (format == 4) {
             // Which variant each ITEM batch gets, split by stage. The GUI stage is where the hotbar and the inventory
@@ -15886,7 +15812,7 @@ public final class Lane2ImmediateRecorder {
                 if (!this.worldPassActive) this.immediateStatistics.noteItemUnlitGuiGroups();
             }
             VulkanImmediateItemRecordsPipeline value = (VulkanImmediateItemRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             // The lit variant samples the light map on a second binding; the unlit one has only the model texture, so
             // the set is built for the layout this variant declares. A lit batch with no mirrored light map gets
             // descriptor 0 and is refused by name rather than drawn with a zero view (see the pipeline's guard).
@@ -15896,16 +15822,16 @@ public final class Lane2ImmediateRecorder {
             pipeline = value;
         } else if (format == 3) {
             VulkanImmediateBlockRecordsPipeline value = (VulkanImmediateBlockRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture, this.lightmapTexture), "prepare"); pipeline = value;
         } else if (format == VulkanImmediateFormats.POSITION_COLOR_TEXGEN) {
             VulkanImmediateTextureRecordsPipeline value = (VulkanImmediateTextureRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             descriptor = facet$descriptorSet(value.descriptorSetFor(texture), "prepare");
             pipeline = value;
         } else if (format >= 2) {
             VulkanImmediateTextureRecordsPipeline value = (VulkanImmediateTextureRecordsPipeline)
-                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+                    facet$resolveImmediatePipeline(format, key, state, targetKey);
             // BH-29: the lit variants declare the light map at binding 1, so their set is the pair set, as the
             // ITEM family's is. A lit batch whose pair cannot be built gets descriptor 0 and is refused by name
             // below rather than drawn sampling a zero view - POSITION_NORMAL is the one lit format the
@@ -15917,7 +15843,7 @@ public final class Lane2ImmediateRecorder {
             boolean lineBatch = (key & LINE_KEY_BIT) != 0;
             // No computeIfAbsent on the resolution either: it boxed the state key and allocated a capturing lambda
             // per batch. The resolver's explicit lookup, then creation, has the same shape as before.
-            pipeline = facet$resolveImmediatePipeline(format, key, state, pass, targetColors);
+            pipeline = facet$resolveImmediatePipeline(format, key, state, targetKey);
             if (lineBatch) {
                 this.lineBatchesNative++;
             }
