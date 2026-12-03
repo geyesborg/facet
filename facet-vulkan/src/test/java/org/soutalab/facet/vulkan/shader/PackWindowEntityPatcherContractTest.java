@@ -173,10 +173,13 @@ class PackWindowEntityPatcherContractTest {
         java.nio.file.Files.writeString(shaders.resolve("gbuffers_entities.vsh"), """
                 #version 120
                 attribute vec4 mc_Entity;
+                uniform int entityId;
+                uniform int currentRenderedItemId;
                 varying vec2 texcoord;
                 void main() {
                     texcoord = gl_MultiTexCoord0.xy;
-                    gl_Position = ftransform();
+                    gl_Position = ftransform()
+                            + vec4(float(entityId + currentRenderedItemId) * 0.0);
                 }
                 """, utf8);
         java.nio.file.Files.writeString(shaders.resolve("gbuffers_entities.fsh"), """
