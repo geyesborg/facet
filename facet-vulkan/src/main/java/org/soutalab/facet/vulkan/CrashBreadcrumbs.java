@@ -154,13 +154,7 @@ public final class CrashBreadcrumbs {
         }
     }
 
-    /**
-     * Records one operation that needs four numbers. Only {@link #WINDOW_PASS} uses it: the begin's three
-     * numbers plus the generation of the framebuffer being begun - the serial {@code FramebufferCache}
-     * stamped the handle with at creation (0 when the handle did not come from that cache). A handle value
-     * alone cannot say whether the begin named the live framebuffer or a destroyed one whose value the
-     * driver had already recycled; the generation can, which is the hs_err triage's instrument (i).
-     */
+    /** Records a window's color view, depth view, extent and packed attachment signature. */
     public static void note4(int code, long first, long second, long third, long fourth) {
         if (!ENABLED) {
             return;
@@ -204,58 +198,40 @@ public final class CrashBreadcrumbs {
     /** Test hook: where the write-through line goes instead of beside the game. */
     static volatile java.nio.file.Path windowPassFileForTest;
 
-    private static void facet$writeThroughWindowPass(long renderPass, long framebuffer, long extentPacked,
-            long framebufferGeneration) {
+    private static void facet$writeThroughWindowPass(long colorView, long depthView, long extentPacked,
+            long formatAndCount) {
         windowPassSeq++;
-        // The generation is part of the tuple: a framebuffer destroyed and recreated at the same handle value
-        // and extent is a different window for this file's purpose - it is exactly the stale-handle case the
-        // generation was added to identify - so it must rewrite the line, not ride the heartbeat interval.
         boolean changed = !windowPassLineWritten
-                || renderPass != windowPassWrittenFirst
-                || framebuffer != windowPassWrittenSecond
+                || colorView != windowPassWrittenFirst
+                || depthView != windowPassWrittenSecond
                 || extentPacked != windowPassWrittenThird
-                || framebufferGeneration != windowPassWrittenFourth;
+                || formatAndCount != windowPassWrittenFourth;
         long now = System.nanoTime();
         if (!changed && now - windowPassLastWriteNanos < WINDOW_PASS_WRITE_INTERVAL_NANOS) {
             return;
         }
         windowPassLineWritten = true;
-        windowPassWrittenFirst = renderPass;
-        windowPassWrittenSecond = framebuffer;
+        windowPassWrittenFirst = colorView;
+        windowPassWrittenSecond = depthView;
         windowPassWrittenThird = extentPacked;
-        windowPassWrittenFourth = framebufferGeneration;
+        windowPassWrittenFourth = formatAndCount;
         windowPassLastWriteNanos = now;
         try {
             java.nio.file.Path path = windowPassFileForTest != null
                     ? windowPassFileForTest
                     : java.nio.file.Paths.get("facet-last-window-pass.log");
-            java.nio.file.Files.write(path, windowPassLine(windowPassSeq, renderPass, framebuffer, extentPacked,
-                    framebufferGeneration).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            java.nio.file.Files.write(path, windowPassLine(windowPassSeq, colorView, depthView, extentPacked,
+                    formatAndCount).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (RuntimeException | java.io.IOException ignored) {
             // A diagnostic that cannot be written must not change how the pass is recorded.
         }
     }
 
     /** Package-private for the format pin in {@code CrashBreadcrumbsTest}, like {@link #describe}. */
-    static String windowPassLine(long seq, long renderPass, long framebuffer, long extentPacked) {
-        return "facet last window-pass seq=" + seq
-                + " renderPass=0x" + Long.toHexString(renderPass)
-                + " framebuffer=0x" + Long.toHexString(framebuffer)
-                + " extent=" + (extentPacked >>> 32) + "x" + (extentPacked & 0xffffffffL) + "\n";
-    }
-
-    /**
-     * The write-through line with the framebuffer's generation appended (hs_err triage instrument (i)).
-     * A separate overload rather than a changed format: the four-number line above is pinned by its test
-     * and may already sit in reporters' folders; a line carrying a generation says so by having the field.
-     */
-    static String windowPassLine(long seq, long renderPass, long framebuffer, long extentPacked,
-            long framebufferGeneration) {
-        return "facet last window-pass seq=" + seq
-                + " renderPass=0x" + Long.toHexString(renderPass)
-                + " framebuffer=0x" + Long.toHexString(framebuffer)
-                + " extent=" + (extentPacked >>> 32) + "x" + (extentPacked & 0xffffffffL)
-                + " fbGen=" + framebufferGeneration + "\n";
+    static String windowPassLine(long seq, long colorView, long depthView, long extentPacked,
+            long formatAndCount) {
+        return "facet last window seq=" + seq
+                + " " + describe(WINDOW_PASS, colorView, depthView, extentPacked, formatAndCount) + "\n";
     }
 
     /** Prints the ring once, oldest first, naming each operation; the first device loss is the one that matters. */
@@ -330,14 +306,12 @@ public final class CrashBreadcrumbs {
             case FRAMEBUFFER_BIND:
                 return "framebuffer-bind identity=0x" + Long.toHexString(first) + " main=" + (second != 0L);
             case WINDOW_PASS:
-                // The handles a begin is made of, so a loss inside vkCmdBeginRenderPass can say which one may have
-                // been dead: the pass, the framebuffer, and the extent the render area was declared at. The
-                // generation says which creation of that framebuffer handle this was (0 = not a handle the
-                // FramebufferCache stamped), so a recycled handle value is not mistaken for the live one.
-                return "window-pass renderPass=0x" + Long.toHexString(first)
-                        + " framebuffer=0x" + Long.toHexString(second)
+                return "window-pass colorView=0x" + Long.toHexString(first)
+                        + " depthView=0x" + Long.toHexString(second)
                         + " extent=" + (third >>> 32) + "x" + (third & 0xffffffffL)
-                        + " fbGen=" + fourth;
+                        + " colorFormat=" + Lane2ImmediateRecorder.facet$targetColorFormat(fourth)
+                        + " colorCount=" + Lane2ImmediateRecorder.facet$targetColorCount(fourth)
+                        + " depthFormat=" + Lane2ImmediateRecorder.facet$targetDepthFormat(fourth);
             case DESCRIPTOR_BIND:
                 return "descriptor-bind set=0x" + Long.toHexString(first)
                         + " setGen=" + second + " textureKey=0x" + Long.toHexString(third);

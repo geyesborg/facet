@@ -20,8 +20,10 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
-import org.lwjgl.vulkan.VkClearValue;
+import org.lwjgl.vulkan.VK13;
+import org.lwjgl.vulkan.VkRenderingAttachmentInfo;
+import org.lwjgl.vulkan.VkRenderingInfo;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 
@@ -64,14 +66,10 @@ public final class Lane2ImmediateRecorder {
     PresentSwapchain presentSwapchain;
     VulkanBackendAdapter owner;
 
-    /**
-     * The render pass of the window currently recording, 0 between passes. The masked clear
-     * form (a partial-{@code glColorMask} clear) builds its pipeline against the pass its draw
-     * must be compatible with, and the queued-clear replay runs deep inside the group loop,
-     * far from the {@code vkCmdBeginRenderPass} that chose the pass - so the begin site
-     * publishes it here and both pass-end sites clear it.
-     */
-    long openPassRenderPass;
+    // The attachment signature of the open immediate window, also used by its masked clears.
+    int openPassColorFormat;
+    int openPassColorCount;
+    int openPassDepthFormat;
 
     /** The masked clear form's pipelines, created on first use; see {@link MaskedClearDraw}. */
     private MaskedClearDraw maskedClearDraw;
@@ -592,8 +590,8 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * A published name that stands for this image must NOT be moved to the sampling layout before the pass begins. The
      * pass declares {@code GENERAL} for attachment 0, so the transition to {@code SHADER_READ_ONLY_OPTIMAL} recorded
-     * immediately before {@code vkCmdBeginRenderPass} left the image in a layout the pass does not declare - which is
-     * exactly {@code VUID-vkCmdBeginRenderPass-initialLayout-00900}, measured as 20 messages per run and about one per
+     * immediately before {@code vkCmdBeginRendering} left the image in a layout the pass does not declare - which is
+     * exactly {@code an attachment layout mismatch}, measured as 20 messages per run and about one per
      * frame after the first seconds, on a scene with no post chain. The published names and the attachment are the same
      * image ({@code facet$syncPublishedChainOutput} keeps only the names that stand for the attached pair image), so
      * the sampling-side transition at that site was moving the image the pass was about to attach.
@@ -612,7 +610,7 @@ public final class Lane2ImmediateRecorder {
      * Depth image the pass being begun attaches (shared depth for a routed shadow/depth target), or 0 when the pass
      * uses a private depth image. Checked alongside {@link #passAttachedColorImage} so the sampling-side transition
      * never moves the pass's own depth attachment into {@code SHADER_READ_ONLY_OPTIMAL} right before
-     * {@code vkCmdBeginRenderPass} (shadow §3.4 / item 537 wall (c)).
+     * {@code vkCmdBeginRendering} (shadow §3.4 / item 537 wall (c)).
      */
     long passAttachedDepthImage;
 
@@ -16298,21 +16296,18 @@ public final class Lane2ImmediateRecorder {
         this.terrainStatistics.noteImmediateOnlyPasses();
         this.targetRegistry.noteTargetKnown();
         if (this.frame.gpuStalled) {
-            // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRenderPass, vkCmdSetViewport and
+            // The pass-level recording is closed too: with the buffer never begun, vkCmdBeginRendering, vkCmdSetViewport and
             // vkCmdSetScissor were still being recorded into it, which is what the steady-state injection reported.
             org.soutalab.facet.vulkan.FramePassTimings.end("winHead");
             return;
         }
-        long renderPass = uiRenderPass();
-        // The render pass this window's pass is actually begun with. It is the frame pass for every window that
-        // attaches the frame image or one of the owned pairs, and the chain-pair pass for a mod's own framebuffer
-        // (see the chain-identity branch below). Kept apart from {@code renderPass} so the off-target fallback path
-        // still builds its framebuffer against the frame pass: a frame framebuffer begun with the chain-pair pass
-        // would clear and discard the world's depth.
-        long passRenderPass = renderPass;
-        // Which image this pass draws into: the frame's, or one of the two owned pairs. The rule is by identity,
-        // because identity is the only thing that separates the two streams that used to share one image.
-        long framebuffer;
+        int passColorFormat = this.context.facet$frameColorFormat();
+        int passDepthFormat = VulkanDepthFormat.chosen();
+        LongBuffer passColorViews = stack.mallocLong(MaskedClearDraw.MAX_ATTACHMENTS);
+        passColorViews.put(0, this.frameTarget.colorView());
+        int passColorCount = 1;
+        long passDepthView = this.frameTarget.depthStencilView();
+        boolean discardDepth = false;
         // NOT "identity 0 is main". That was tried and it overdraws the frame: routing the default-framebuffer
         // passes into the delivered image makes the game's finished-frame composite - a copy of the image onto
         // itself under the stub - land on top of the world, and the presented frame came out a single colour
@@ -16452,7 +16447,7 @@ public final class Lane2ImmediateRecorder {
                     }
                     // Every other published name gets the same hand-back here, before the clear and the attach: the
                     // sampling transition leaves the pair image in SHADER_READ_ONLY_OPTIMAL, and this pass begins with
-                    // initialLayout GENERAL - which is VUID-vkCmdBeginRenderPass-initialLayout-00900 unless the image is
+                    // initialLayout GENERAL - which is an attachment layout mismatch unless the image is
                     // moved back first. The two VUIDs are one lifecycle: sampled -> read-only, attached -> general.
                     FramePassTimings.begin("winTransition");
                     try {
@@ -16599,34 +16594,22 @@ public final class Lane2ImmediateRecorder {
                         this.wsOffClearNanos += now - this.wsMark;
                         this.wsMark = now;
                     }
-                    // A mod's own framebuffer has no depth attachment, so its pass clears and discards the pair's
-                    // depth instead of loading and storing it. The render pass is compatible with the frame pass'
-                    // pipelines (same attachment formats, samples and subpass references - load and store operations
-                    // are not part of the compatibility rule), so the same immediate and mod-program pipelines draw
-                    // here. The framebuffer cache is keyed by render pass, so this pass gets its own handle.
-                    // The pass is the (count, class) variant of this pair (QUEUE 404, S4): the pair's class
-                    // is followed, never re-resolved here (rule R5). For the default class these are the
-                    // same handles this code always used.
-                    TargetFormatClass pairClass = offTarget.chainPairFormatClass(chainIdentityValue);
                     if (windowColorCount > 1) {
-                        // The multi-target pass for this tuple: attachment count is part of render-pass
-                        // compatibility, so neither the frame pass nor the one-colour chain pass can stand in
-                        // for it, and the pipelines that draw here are the ones built against it (the
-                        // mod-program cache keys on the render pass).
-                        passRenderPass = chainPairRenderPass(windowColorCount, pairClass);
                         offTarget.recordChainPairColorAcquire(chainIdentityValue, this.frame.commandBuffer);
-                        framebuffer = framebufferCache().chainPairMulti(passRenderPass, offTarget,
-                                windowColorCount, this.targetWidth, this.targetHeight);
-                    } else {
-                        passRenderPass = chainPairRenderPass(pairClass);
-                        framebuffer = ensureChainPairFramebuffer(passRenderPass);
                     }
+                    passColorFormat = offTarget.chainPairFormatClass(chainIdentityValue).vkFormat();
+                    passColorCount = windowColorCount;
+                    passDepthView = offTarget.chainPairDepthView(chainIdentityValue);
+                    for (int slot = 0; slot < passColorCount; slot++) {
+                        passColorViews.put(slot, offTarget.chainPairColorViewAt(chainIdentityValue, slot));
+                    }
+                    facet$requireWindowViews(passColorViews, passColorCount, passDepthView);
+                    // Each chain window starts at far depth and discards depth/stencil at close.
+                    discardDepth = true;
                     this.passAttachedColorImage = offTarget.chainPairColorImage(chainIdentityValue);
                     this.passAttachedColorImages = windowAttachedImages;
                     this.passAttachedDepthImage = windowAttachedDepthImage;
-                    // The pass's render area cannot exceed the framebuffer's - a chain pair at the game's
-                    // framebuffer size (the fixture's 256x256) is smaller than the window's, and the render area
-                    // must come from the pair, not from the frame.
+                    // The chain window's rendering extent is the pair's extent.
                     int chainW = offTarget.chainPairWidth(chainIdentityValue);
                     int chainH = offTarget.chainPairHeight(chainIdentityValue);
                     if (chainW > 0 && chainH > 0) {
@@ -16695,7 +16678,9 @@ public final class Lane2ImmediateRecorder {
                                 facet$frameSerial(), this.targetRegistry.currentIdentity());
                         this.defaultPairClears++;
                     }
-                    framebuffer = ensureOffTargetFramebuffer(renderPass);
+                    passColorViews.put(0, offTarget.offTargetColorView());
+                    passDepthView = offTarget.offTargetDepthView();
+                    facet$requireWindowViews(passColorViews, passColorCount, passDepthView);
                     this.passAttachedColorImage = offTarget.offTargetColorImage();
                     this.passAttachedColorImages = null;
                     if (WINDOW_SPLIT) {
@@ -16714,7 +16699,7 @@ public final class Lane2ImmediateRecorder {
                 this.reports.record("off-target pass refused, drawing into the frame image instead: " + describe(error));
                 // The acquire this window skipped has to be recorded here, before the pass that now attaches the
                 // frame image: the image is in GENERAL and the pass declares the attachment layout, which is
-                // VUID-vkCmdBeginRenderPass-initialLayout-00900 without it. The release reads the same field, so the
+                // an attachment layout mismatch without it. The release reads the same field, so the
                 // pair stays matched. Rare by construction (the off-target path is the one that just failed), so the
                 // barrier it costs is not on the measured path.
                 if (!this.frame.windowFrameImageAttached && this.frameTarget instanceof GllessFrameTarget gllessFallback) {
@@ -16735,20 +16720,15 @@ public final class Lane2ImmediateRecorder {
                 this.passAttachedColorImages = null;
                 this.passAttachedDepthImage = 0L;
                 windowSharedDepthUsed = false;
-                // The rest of the pass state the routing reassigned goes back to the frame's with the
-                // framebuffer: passRenderPass (a frame framebuffer begun with the chain-pair pass clears and
-                // discards the world's depth, and a multi-target variant's attachment count does not match the
-                // frame framebuffer's one colour image), passAttachedColorImage (the sampling-side transition
-                // below skips the image this field names, so leaving it on the pair would move the frame image
-                // the fallback actually attaches to SHADER_READ_ONLY ahead of a pass declaring GENERAL -
-                // VUID-vkCmdBeginRenderPass-initialLayout-00900), and the pass extent (the pair's, smaller
-                // than the frame's, would clip the fallback window's draws to the pair's rectangle).
-                // Bughunt 2026-11-21 lane 01, finding 1.
+                // Restore the frame's attachments, extent and depth preservation on fallback.
                 this.passAttachedColorImage = this.frameTarget.colorImage();
-                passRenderPass = renderPass;
+                passColorFormat = this.context.facet$frameColorFormat();
+                passColorCount = 1;
+                passColorViews.put(0, this.frameTarget.colorView());
+                passDepthView = this.frameTarget.depthStencilView();
+                discardDepth = false;
                 passWidth = this.targetWidth;
                 passHeight = this.targetHeight;
-                framebuffer = ensureFramebuffer(renderPass);
             }
             if (WINDOW_SPLIT) {
                 // The interval from the route mark to here is the off-target routing, and it used to be dropped: the
@@ -16759,26 +16739,19 @@ public final class Lane2ImmediateRecorder {
                 // window's `pair` column carry it instead.
                 this.wsOffTargetNanos += this.wsMark - wsOffTargetStart;
             }
-        } else {
-            framebuffer = ensureFramebuffer(renderPass);
         }
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsPairNanos += now - this.wsMark;
             this.wsMark = now;
         }
-        if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
-            // The handles this pass is about to begin against, for the ring the device-loss report dumps: an
-            // address-only fault inside vkCmdBeginRenderPass cannot say whether the pass, the framebuffer or one of its
-            // views was dead, and these numbers plus the frame cache's own note are what identify it (#423, item 372
-            // audit section 5). The extent is the render area's, which a framebuffer too small for would also fault on.
-            org.soutalab.facet.vulkan.CrashBreadcrumbs.note4(
-                    org.soutalab.facet.vulkan.CrashBreadcrumbs.WINDOW_PASS, passRenderPass, framebuffer,
-                    ((long) passWidth << 32) | (passHeight & 0xffffffffL),
-                    facet$framebufferGeneration(framebuffer));
+        if (CrashBreadcrumbs.enabled()) {
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, passColorViews.get(0), passDepthView,
+                    ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
+                    facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
-        org.lwjgl.vulkan.VkRenderPassBeginInfo begin =
-                this.owner.facet$windowBeginInfo(passRenderPass, framebuffer, passWidth, passHeight);
+        VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -16890,8 +16863,10 @@ public final class Lane2ImmediateRecorder {
         this.frame.gpuMark(this.targetRegistry.currentIsMain() ? "win-begin" : "offwin-begin");
         FramePassTimings.begin("winBeginPass");
         BackendCallCounters.noteFboSwitch();
-        vkCmdBeginRenderPass(this.frame.commandBuffer, begin, VK_SUBPASS_CONTENTS_INLINE);
-        this.openPassRenderPass = passRenderPass;
+        VK13.vkCmdBeginRendering(this.frame.commandBuffer, begin);
+        this.openPassColorFormat = passColorFormat;
+        this.openPassColorCount = passColorCount;
+        this.openPassDepthFormat = passDepthFormat;
         FramePassTimings.end("winBeginPass");
         if (this.pendingChainPairClear != 0L) {
             // The pair clear the routing deferred (GllessFrameTarget.Pair.PAIR_CLEAR_IN_PASS): one
@@ -16907,7 +16882,8 @@ public final class Lane2ImmediateRecorder {
                 MaskedClearDraw masked = facet$maskedClearDraw();
                 long maskedBefore = masked.maskedDraws();
                 deferredOwner.recordChainPairDeferredClear(deferredClearIdentity, this.frame.commandBuffer,
-                        passWidth, passHeight, deferredClearColors, passRenderPass, masked);
+                        passWidth, passHeight, deferredClearColors, this.openPassColorFormat,
+                        this.openPassColorCount, this.openPassDepthFormat, masked);
                 if (masked.maskedDraws() != maskedBefore) {
                     // The masked form set the dynamic viewport and scissor to the clear rect,
                     // which the trackers do not describe: invalidate them so the window's own
@@ -16959,9 +16935,9 @@ public final class Lane2ImmediateRecorder {
         org.soutalab.facet.vulkan.FramePassTimings.end("wrecLoop");
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
         FramePassTimings.begin("winPassEnd");
-        vkCmdEndRenderPass(this.frame.commandBuffer);
+        VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
         this.frame.commandState.endPass();
-        this.openPassRenderPass = 0L;
+        facet$resetOpenPassFormats();
         org.soutalab.facet.vulkan.VulkanDisplayListCensus.setRenderPassOpen(false);
         if (offTarget != null && windowSharedDepthUsed && windowDepthKey != 0L) {
             offTarget.recordChainPairAttachRelease(windowChainIdentity, windowDepthKey);
@@ -18656,6 +18632,54 @@ public final class Lane2ImmediateRecorder {
     }
 
 
+    private void facet$resetOpenPassFormats() {
+        this.openPassColorFormat = VK_FORMAT_UNDEFINED;
+        this.openPassColorCount = 0;
+        this.openPassDepthFormat = VK_FORMAT_UNDEFINED;
+    }
+
+    private static void facet$requireWindowViews(LongBuffer colorViews, int colorCount, long depthView) {
+        if (depthView == VK_NULL_HANDLE) {
+            throw new IllegalStateException("Immediate window has no depth attachment view");
+        }
+        for (int slot = 0; slot < colorCount; slot++) {
+            if (colorViews.get(slot) == VK_NULL_HANDLE) {
+                throw new IllegalStateException("Immediate window has no color attachment view at slot " + slot);
+            }
+        }
+    }
+
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth) {
+        int colorCount = colorViews.remaining();
+        facet$requireWindowViews(colorViews, colorCount, depthView);
+        VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
+        for (int slot = 0; slot < colorCount; slot++) {
+            colors.get(slot).sType$Default().imageView(colorViews.get(slot))
+                    .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
+                    .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+        }
+        VkRenderingAttachmentInfo depth = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
+                .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
+                .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
+        if (discardDepth) {
+            depth.clearValue().depthStencil().set(1.0f, 0);
+        }
+        VkRenderingInfo info = VkRenderingInfo.calloc(stack).sType$Default()
+                .layerCount(1).colorAttachmentCount(colorCount).pColorAttachments(colors).pDepthAttachment(depth);
+        info.renderArea().offset().set(0, 0);
+        info.renderArea().extent().set(width, height);
+        if (VulkanDepthFormat.hasStencil(depthFormat)) {
+            VkRenderingAttachmentInfo stencil = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
+                    .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
+                    .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
+            info.pStencilAttachment(stencil);
+        }
+        return info;
+    }
+
     /**
      * Replays the {@code glClear}s a group carries, inside the pass that just drew it.
      * <p>
@@ -18682,16 +18706,14 @@ public final class Lane2ImmediateRecorder {
                 if (!colorBit && !depthBit) {
                     continue;
                 }
-                int maskedAttachments = colorBit
-                        ? facet$maskedQueuedClearAttachments(this.openPassRenderPass) : 0;
-                if (maskedAttachments > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
+                if (colorBit && this.openPassColorCount > 0 && MaskedClearDraw.requiresMaskedForm(clear.channelMask)) {
                     // A partial channel mask cannot ride vkCmdClearAttachments - it would
                     // erase the channels GL masked off. The masked form draws the colour
                     // through a pipeline whose write mask is the channel mask, over the same
                     // extent, naming attachment 0 exactly as the native clear does; the depth
                     // half (if any) stays native beside it.
-                    facet$maskedClearDraw().recordInPass(this.frame.commandBuffer, stack,
-                            this.openPassRenderPass, maskedAttachments, 0,
+                    facet$maskedClearDraw().recordInPassDynamic(this.frame.commandBuffer, stack,
+                            this.openPassColorFormat, this.openPassColorCount, this.openPassDepthFormat, 0,
                             clear.channelMask, clear.rgba, 0, 0, w, h);
                     facet$restorePassViewportScissor(stack);
                     if (depthBit) {
@@ -18710,29 +18732,6 @@ public final class Lane2ImmediateRecorder {
                 }
             }
         }
-    }
-
-
-    /**
-     * {@return how many colour attachments a masked queued clear may name in {@code renderPass},
-     * or 0 when the count is not known exactly}. The masked form's pipeline must declare the
-     * pass' own attachment count, so only the passes whose count this recorder knows take it:
-     * a chain-pair pass answers its count, and every other window pass here is a one-colour
-     * frame pass by construction (the native clear beside it names attachment 0 the same way).
-     * The pure half of the rule is factored out so it can be pinned without a device:
-     * {@link #facet$maskedClearAttachmentCount(boolean, int)}.
-     */
-    int facet$maskedQueuedClearAttachments(long renderPass) {
-        if (renderPass == 0L) {
-            return 0;
-        }
-        return facet$maskedClearAttachmentCount(isChainPairRenderPass(renderPass),
-                chainPairRenderPassColorCount(renderPass));
-    }
-
-    /** The count rule behind {@link #facet$maskedQueuedClearAttachments}: chain-pair passes answer their own count (0 = unknown, no masked form), the rest are one-colour. */
-    static int facet$maskedClearAttachmentCount(boolean chainPairPass, int chainPairColorCount) {
-        return chainPairPass ? chainPairColorCount : 1;
     }
 
 
@@ -18901,7 +18900,7 @@ public final class Lane2ImmediateRecorder {
      * than read from the window. Every other pass passes the frame's extent, which is what this always used.
      */
     void setViewportAndScissor(MemoryStack stack, int areaWidth, int areaHeight) {
-        // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRenderPass: within one command buffer
+        // Both are dynamic state, and dynamic state is not reset by vkCmdBeginRendering: within one command buffer
         // the values a previous window set are still in force. The trackers below already hold what the buffer has
         // (they are reset to their never-matching sentinels at beginCommands), so a window that wants the same
         // viewport and scissor as the last one emits nothing. On the measured scene that is 46 vkCmdSet* calls a
@@ -23257,9 +23256,9 @@ this.frame.frameBufferOpen = false;
             return;
         }
         if (this.frame.commandState.inRenderPass()) {
-            vkCmdEndRenderPass(this.frame.commandBuffer);
+            VulkanDynamicRendering.endRendering(this.frame.commandBuffer);
             this.frame.commandState.endPass();
-            this.openPassRenderPass = 0L;
+            facet$resetOpenPassFormats();
         }
         try {
             this.frame.facet$finishFrameBuffer();

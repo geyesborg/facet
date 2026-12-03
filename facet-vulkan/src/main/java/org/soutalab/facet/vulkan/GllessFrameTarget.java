@@ -3070,17 +3070,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
-     * The deferred clear with the pass it will be recorded in and the masked clear form: a
-     * deferred clear snapshotted under a partial channel mask takes the masked form against
-     * {@code renderPass} instead of erasing every channel natively.
+     * Records a deferred clear using the open window's attachment signature for masked draws.
      *
      * @return whether a clear was waiting
      */
     public boolean recordChainPairDeferredClear(long identity, VkCommandBuffer command, int width, int height,
-            int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+            int colorAttachments, int colorFormat, int openColorCount, int depthFormat, MaskedClearDraw maskedDraw) {
         Pair pair = existingChainPair(identity);
         return pair != null && pair.recordDeferredClearAttachments(command, width, height, colorAttachments,
-                renderPass, maskedDraw);
+                colorFormat, openColorCount, depthFormat, maskedDraw);
     }
 
     /**
@@ -4012,7 +4010,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
                 int colorAttachments) {
-            return recordDeferredClearAttachments(command, width, height, colorAttachments, 0L, null);
+            return recordDeferredClearAttachments(command, width, height, colorAttachments,
+                    VK_FORMAT_UNDEFINED, 0, VK_FORMAT_UNDEFINED, null);
         }
 
         /**
@@ -4023,7 +4022,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * mask, the recording is the native one, unchanged.
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
-                int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+                int colorAttachments, int colorFormat, int openColorCount, int depthFormat, MaskedClearDraw maskedDraw) {
             if (!this.deferredClearPending) {
                 return false;
             }
@@ -4037,7 +4036,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return false;
             }
             int colours = Math.max(1, Math.min(colorAttachments, 1 + this.extraColorCount));
-            boolean masked = maskedDraw != null && renderPass != 0L
+            boolean masked = maskedDraw != null && openColorCount > 0
                     && MaskedClearDraw.requiresMaskedForm(this.deferredChannelMask);
             try (MemoryStack stack = stackPush()) {
                 org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
@@ -4045,7 +4044,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 rect.get(0).rect().extent().set(clearWidth, clearHeight);
                 rect.get(0).baseArrayLayer(0).layerCount(1);
                 if (masked) {
-                    maskedDraw.recordInPass(command, stack, renderPass, colours, -1,
+                    maskedDraw.recordInPassDynamic(command, stack, colorFormat, openColorCount, depthFormat, -1,
                             this.deferredChannelMask, this.deferredClearColour, 0, 0, clearWidth, clearHeight);
                     org.lwjgl.vulkan.VkClearAttachment.Buffer depthOnly =
                             org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
