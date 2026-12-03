@@ -23,8 +23,6 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
-import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 import java.nio.ByteBuffer;

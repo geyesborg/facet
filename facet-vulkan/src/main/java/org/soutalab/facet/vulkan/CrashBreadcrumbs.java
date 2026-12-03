@@ -6,10 +6,8 @@ package org.soutalab.facet.vulkan;
  * <p>
  * A RADV GPUVM fault reports an address and nothing else; the log around it carries whatever diagnostic lines happened
  * to print, which in the measured case were a texture dump and a loading-bar quad rather than the faulting call. This
- * ring records the operations themselves - code, and up to three numbers that mean whatever the code says (a window's target
- * and group count, an upload's GL name and extent, a chain pair's identity, a window's render pass and framebuffer
- * handles) - and formats them only when the device is actually lost. That is why there is no switch to remember in the
- * launcher: three array writes per operation, four for the {@link #note3} form.
+ * ring records each operation as a code and up to four numbers. Window begins record their attachment views,
+ * extent and formats. Formatting happens when the device is lost, with a write-through record for window begins.
  */
 public final class CrashBreadcrumbs {
     /** {@code -Dfacet.vulkan.crashBreadcrumbs=false} turns the ring off; it is on by default. */
@@ -20,13 +18,12 @@ public final class CrashBreadcrumbs {
     private static final long[] FIRST = new long[CAPACITY];
     private static final long[] SECOND = new long[CAPACITY];
     /**
-     * The third number, for the codes that need one (a window's pass, the frame cache's view tuple). Only
-     * {@link #note3} writes it, so a slot held by a two-number note keeps whatever the previous occupant of that
-     * index left there; {@link #describe} reads it only for the codes that record one.
+     * The third number, written by {@link #note3} and {@link #note4}. {@link #describe} reads it only
+     * for codes that record it.
      */
     private static final long[] THIRD = new long[CAPACITY];
     /**
-     * The fourth number, for the one code that needs it ({@link #WINDOW_PASS}'s framebuffer generation). Only
+     * The fourth number, for the one code that needs it ({@link #WINDOW_PASS}'s attachment signature). Only
      * {@link #note4} writes it, on the same terms as {@link #THIRD}: a slot held by a note that records fewer
      * numbers keeps a stale value here, and {@link #describe} reads it only for {@link #WINDOW_PASS}.
      */
@@ -43,12 +40,8 @@ public final class CrashBreadcrumbs {
     public static final int PRESENT = 6;
     public static final int COALESCED_COPY = 7;
     public static final int FRAMEBUFFER_BIND = 8;
-    /** A window's begin: the render pass, the framebuffer, and the extent packed as {@code hi=width, lo=height}. */
+    /** A window's begin: color view, depth view, packed extent and attachment formats. */
     public static final int WINDOW_PASS = 9;
-    /** The frame-target cache answered with an entry built over the two views in the second and third numbers. */
-    public static final int FRAME_CACHE_HIT = 10;
-    /** The frame-target cache had no entry for these views and built one (its handle is the first number). */
-    public static final int FRAME_CACHE_MISS = 11;
     /** A graphics pipeline was created: its generation number, its handle, and its render pass. */
     public static final int PIPELINE_CREATE = 12;
     /** A model display list was replayed natively: the list, the texture it samples, and its state key. */
@@ -149,9 +142,6 @@ public final class CrashBreadcrumbs {
         SECOND[index] = second;
         THIRD[index] = third;
         cursor++;
-        if (code == WINDOW_PASS) {
-            facet$writeThroughWindowPass(first, second, third, 0L);
-        }
     }
 
     /** Records a window's color view, depth view, extent and packed attachment signature. */
@@ -173,13 +163,8 @@ public final class CrashBreadcrumbs {
 
     // ---- the window-pass write-through (item 536) ----------------------------------------------------------
     //
-    // The ring above is only ever read at a device loss, because dump() has no other caller. A native access
-    // violation inside vkCmdBeginRenderPass - the item 536 signature, a guard-page fault in nvoglv64 - kills the
-    // process before any loss is declared, so the ring's record of the fatal window's begin arguments (the pass,
-    // the framebuffer, the extent) dies with it and the crash cannot be told apart from a driver-side fault from
-    // the reporter's files. The latest window-pass tuple is therefore also written through to a one-line file
-    // beside the game, before the begin it describes is recorded: after an AV the file holds the arguments of the
-    // window that was being begun, to be read next to the hs_err.
+    // A native crash during begin rendering can kill the process before the ring is dumped.
+    // Write the latest window's views, extent and attachment signature to a file before recording begin.
     //
     // A window is begun dozens of times a frame, so the file is not rewritten for every one: it is rewritten when
     // the tuple changes, and otherwise at most once per interval as a heartbeat carrying the current sequence
@@ -230,8 +215,17 @@ public final class CrashBreadcrumbs {
     /** Package-private for the format pin in {@code CrashBreadcrumbsTest}, like {@link #describe}. */
     static String windowPassLine(long seq, long colorView, long depthView, long extentPacked,
             long formatAndCount) {
-        return "facet last window seq=" + seq
-                + " " + describe(WINDOW_PASS, colorView, depthView, extentPacked, formatAndCount) + "\n";
+        return "facet last window-pass seq=" + seq
+                + windowPassArguments(colorView, depthView, extentPacked, formatAndCount) + "\n";
+    }
+
+    private static String windowPassArguments(long colorView, long depthView, long extent, long formatAndCount) {
+        return " colorView=0x" + Long.toHexString(colorView)
+                + " depthView=0x" + Long.toHexString(depthView)
+                + " extent=" + (extent >>> 32) + "x" + (extent & 0xffffffffL)
+                + " colorFormat=" + Lane2ImmediateRecorder.facet$targetColorFormat(formatAndCount)
+                + " colorCount=" + Lane2ImmediateRecorder.facet$targetColorCount(formatAndCount)
+                + " depthFormat=" + Lane2ImmediateRecorder.facet$targetDepthFormat(formatAndCount);
     }
 
     /** Prints the ring once, oldest first, naming each operation; the first device loss is the one that matters. */
@@ -306,12 +300,7 @@ public final class CrashBreadcrumbs {
             case FRAMEBUFFER_BIND:
                 return "framebuffer-bind identity=0x" + Long.toHexString(first) + " main=" + (second != 0L);
             case WINDOW_PASS:
-                return "window-pass colorView=0x" + Long.toHexString(first)
-                        + " depthView=0x" + Long.toHexString(second)
-                        + " extent=" + (third >>> 32) + "x" + (third & 0xffffffffL)
-                        + " colorFormat=" + Lane2ImmediateRecorder.facet$targetColorFormat(fourth)
-                        + " colorCount=" + Lane2ImmediateRecorder.facet$targetColorCount(fourth)
-                        + " depthFormat=" + Lane2ImmediateRecorder.facet$targetDepthFormat(fourth);
+                return "window-pass" + windowPassArguments(first, second, third, fourth);
             case DESCRIPTOR_BIND:
                 return "descriptor-bind set=0x" + Long.toHexString(first)
                         + " setGen=" + second + " textureKey=0x" + Long.toHexString(third);
@@ -352,11 +341,6 @@ public final class CrashBreadcrumbs {
                         + " entries=" + total + " frame=" + frameEntries + " deferred=" + (total - frameEntries)
                         + " semaphoreSets=" + semaphoreEntries;
             }
-            case FRAME_CACHE_HIT:
-            case FRAME_CACHE_MISS:
-                return (code == FRAME_CACHE_HIT ? "frame-cache hit framebuffer=0x" : "frame-cache miss framebuffer=0x")
-                        + Long.toHexString(first) + " over color=0x" + Long.toHexString(second)
-                        + " depth=0x" + Long.toHexString(third);
             default:
                 return "op=" + code + " a=" + first + " b=" + second;
         }

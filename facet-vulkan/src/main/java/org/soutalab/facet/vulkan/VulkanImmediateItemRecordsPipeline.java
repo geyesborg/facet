@@ -260,7 +260,6 @@ public final class VulkanImmediateItemRecordsPipeline {
         return this.lit;
     }
 
-    /** {@return the render pass this pipeline was built for}. */
     /** {@return this pipeline's Vulkan handle, or 0 when it has none} (the batch draw sink binds it directly). */
     public long facet$handle() {
         return this.pipeline;

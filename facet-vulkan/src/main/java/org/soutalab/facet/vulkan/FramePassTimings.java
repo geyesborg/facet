@@ -75,7 +75,7 @@ public final class FramePassTimings {
             // the capacity reservations and prepDescBind the descriptor write inside prepDescriptors;
             // prepAcquire is the frame target's acquire barriers, prepRoute the framebuffer lookup plus the
             // depth/bound-target routing decision, and prepPublish the published-texture sampling walk inside
-            // prepBarriers; prepBeginPass is vkCmdBeginRenderPass plus its bookkeeping and prepViewportBind
+            // prepBarriers; prepBeginPass is vkCmdBeginRendering plus its bookkeeping and prepViewportBind
             // the viewport/scissor + pipeline bind + push constants inside prepBegin. The pre-terrain flush
             // keeps its own terrainPreflush name inside prepBegin, so prepBegin minus its children is the
             // flush plus the calloc/timestamp residue. All seven are inclusive INSIDE names: reported, never
@@ -133,7 +133,7 @@ public final class FramePassTimings {
             // per-group work is the part the driver-call probes could not explain (skipping the pushes and the draws
             // changed neither the loop's own timer nor the frame).
             "wrecLoop", "rcPrepared",
-            // The window's two unnamed halves (leg r36win): the prefix before vkCmdBeginRenderPass - the target
+            // The window's two unnamed halves (leg r36win): the prefix before vkCmdBeginRendering - the target
             // resolution, the sampling-side transitions and the begin-info - and the pass close after the group loop.
             // winRecord is 0.5-0.7 ms a frame over 35.8 windows, and winBeginPass plus wrecLoop accounted for only
             // part of it; these two names say which side the rest is on.

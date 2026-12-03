@@ -164,7 +164,7 @@ final class VulkanModelInstances {
         }
     }
 
-    /** One pipeline per render pass and fixed-function state, like the per-group families. */
+    /** One pipeline per attachment signature and fixed-function state, like the per-group families. */
     static final class Pipeline {
         final long handle;
         final long targetKey;
@@ -514,7 +514,7 @@ final class VulkanModelInstances {
         return this.poolEntries.containsKey(listId);
     }
 
-    /** {@return the pipeline for this pass and state}, creating it on first use. */
+    /** {@return the pipeline for these attachments and state}, creating it on first use. */
     Pipeline pipelineFor(long targetKey, long stateKey, VulkanColorBlendState blend, boolean depthTest,
             boolean depthWrite, int cull, int depthCompareOp) {
         PipelineKey key = new PipelineKey(stateKey, targetKey);

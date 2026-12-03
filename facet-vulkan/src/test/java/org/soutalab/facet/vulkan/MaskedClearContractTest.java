@@ -46,17 +46,6 @@ class MaskedClearContractTest {
         assertEquals(0x4100, FramebufferClearState.effectiveClearMask(0x4100));
     }
 
-    @Test
-    void theMaskedFormNeedsAKnownAttachmentCount() {
-        // A chain-pair pass answers its own count; a count of 0 is "unknown" and refuses
-        // the masked form (the seat falls back to the native clear rather than building a
-        // pipeline against the wrong attachment set). Every other window pass is a
-        // one-colour frame pass by construction.
-        assertEquals(3, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(true, 3));
-        assertEquals(0, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(true, 0));
-        assertEquals(1, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(false, 0));
-    }
-
     // ------------------------------------------------------------ (b) partial mask writes only its channels
 
     @Test

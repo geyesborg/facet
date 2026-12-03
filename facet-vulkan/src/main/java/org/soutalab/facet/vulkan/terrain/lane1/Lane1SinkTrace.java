@@ -14,7 +14,7 @@ import org.soutalab.facet.core.DebugProps;
  *       the pack-window suppression and the Lane 2 capture hold (both counted ahead of the
  *       guard family), each guard outcome (the pre-existing guard counters are frame-global;
  *       these are their per-layer counterparts), and the record seat itself, with the frame
- *       target's colour image and the framebuffer the pass bracket opened on.</li>
+ *       target's colour image and the color view the pass bracket opened on.</li>
  *   <li><b>draw stage issuance</b> - {@link TerrainDrawStage}: CPU-path passes with their
  *       command and quad counts, and GPU-cull (indirect) passes.</li>
  *   <li><b>sink staging</b> - {@code Lane1TerrainFrontend.sinkDraw}: runs and commands staged
@@ -157,11 +157,11 @@ public final class Lane1SinkTrace {
 
     /**
      * Adapter seat: the layer reached the record bracket. {@code targetColorImage} is the
-     * frame target's colour image at this moment and {@code framebuffer} the handle
-     * {@code ensureFramebuffer} returned for the pass - the same-frame pair whose divergence
-     * would name a record-target mix-up.
+     * frame target's colour image and {@code colorView} is the attachment view
+     * the terrain pass opened with. The same-frame pair
+     * helps identify a record-target mix-up.
      */
-    public static void noteRecord(int layer, long targetColorImage, long framebuffer) {
+    public static void noteRecord(int layer, long targetColorImage, long colorView) {
         if (!armed || !validLayer(layer)) {
             return;
         }
@@ -169,7 +169,7 @@ public final class Lane1SinkTrace {
             record[layer]++;
             totalRecord[layer]++;
             frameTargetImage = targetColorImage;
-            frameFramebuffer = framebuffer;
+            frameFramebuffer = colorView;
             if (targetSeen && targetColorImage != lastTargetImage) {
                 targetSwitches++;
             }

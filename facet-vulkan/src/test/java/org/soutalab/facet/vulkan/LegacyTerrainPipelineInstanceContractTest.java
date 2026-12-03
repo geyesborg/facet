@@ -10,19 +10,7 @@ import java.nio.file.Paths;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * The legacy-zero pin for {@code VulkanTerrainPipeline}'s instance side.
- * <p>
- * The class used to be two things at once: the static factory for the frame-shaped render passes
- * Lane 2 records into, and a per-terrain-pass graphics pipeline built by a {@code create(...)}
- * factory. The instance side was production-dead - the factory had no callers anywhere in the tree,
- * and every recorder seat that selected a pass held a terrain reference that was null by
- * construction, so every window opened with the standalone frame pass. The instance pipeline, its
- * descriptor machinery, its {@code PassSpec} / {@code VertexLayout} descriptions and the recorder's
- * dead branches were removed; what remains in the class is the render-pass factory alone (itself a
- * migration target for the format-key conversion, tracked separately). These pins keep the removed
- * side from quietly returning.
- */
+/** The old terrain factory only supplies the attachment layout contract. */
 class LegacyTerrainPipelineInstanceContractTest {
 
     private static final String PIPELINE =
@@ -60,22 +48,20 @@ class LegacyTerrainPipelineInstanceContractTest {
         assertFalse(pipeline.contains("VertexLayout"),
                 "the vertex-layout description belonged to the removed instance pipeline");
         assertFalse(pipeline.contains("void createRenderPass("),
-                "the instance render-pass builder must not return (the static factory is createFrameRenderPass)");
+                "the instance render-pass builder must not return");
         assertFalse(pipeline.contains("vkCreateGraphicsPipelines"),
-                "the class builds render passes only; graphics pipelines live with their live owners");
+                "graphics pipelines live with their live owners");
         assertFalse(pipeline.contains("bindTextures"),
                 "the instance descriptor binding API must not return");
     }
 
     @Test
-    void theRenderPassFactoryStays() throws IOException {
+    void theAttachmentLayoutsFollowTheFrameTargetBarriers() throws IOException {
         String pipeline = read(PIPELINE);
-        assertTrue(pipeline.contains("createFrameRenderPass"),
-                "the frame render-pass factory is the class' remaining role");
-        assertTrue(pipeline.contains("createChainPairRenderPass"),
-                "the chain-pair render-pass factory is the class' remaining role");
-        assertTrue(pipeline.contains("vkCreateRenderPass"),
-                "the tree's render-pass creation seat stays here until the format-key migration lands");
+        assertTrue(pipeline.contains("COLOR_ATTACHMENT_LAYOUT = GllessFrameTarget.COLOR_RENDER_LAYOUT"));
+        assertTrue(pipeline.contains("DEPTH_ATTACHMENT_LAYOUT = GllessFrameTarget.DEPTH_RENDER_LAYOUT"));
+        assertFalse(pipeline.contains("VkRenderPass"));
+        assertFalse(pipeline.contains("vkCreateRenderPass"));
     }
 
     @Test
@@ -92,6 +78,6 @@ class LegacyTerrainPipelineInstanceContractTest {
         assertFalse(recorder.contains("drawImmediateIsolationQuad"),
                 "the isolation-quad draw was unreachable behind an always-null guard and must not return");
         assertTrue(recorder.contains("recordImmediateOnlyPass(MemoryStack stack)"),
-                "the immediate-only window records with the standalone frame pass alone");
+                "the immediate window records with dynamic rendering");
     }
 }
