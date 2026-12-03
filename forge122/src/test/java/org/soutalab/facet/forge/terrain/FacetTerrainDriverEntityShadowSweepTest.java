@@ -3,10 +3,9 @@ package org.soutalab.facet.forge.terrain;
 import net.minecraft.entity.Entity;
 import net.minecraft.nbt.NBTTagCompound;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.TestInstances;
 import org.soutalab.facet.vulkan.pack.Lane2CaptureSession;
-import sun.misc.Unsafe;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.IdentityHashMap;
@@ -57,15 +56,9 @@ class FacetTerrainDriverEntityShadowSweepTest {
     }
 
     private static StubEntity stub(boolean accepted) throws Exception {
-        StubEntity entity = (StubEntity) unsafe().allocateInstance(StubEntity.class);
+        StubEntity entity = TestInstances.allocate(StubEntity.class);
         entity.accepted = accepted;
         return entity;
-    }
-
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
     }
 
     private static Set<Entity> drivenSet() {

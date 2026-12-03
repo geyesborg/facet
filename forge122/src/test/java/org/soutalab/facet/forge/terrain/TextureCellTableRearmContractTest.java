@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
+import org.soutalab.facet.vulkan.TestInstances;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -247,11 +248,8 @@ class TextureCellTableRearmContractTest {
     private static WorldClient allocateWorldClient() throws Exception {
         // setWorld only identity-compares the world and clears driver state; no
         // world method is ever called, so an unconstructed instance is enough
-        // (the allocateInstance idiom of the vulkan contract tests).
-        Field unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        sun.misc.Unsafe unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        return (WorldClient) unsafe.allocateInstance(WorldClient.class);
+        // (the TestInstances idiom of the vulkan contract tests).
+        return TestInstances.allocate(WorldClient.class);
     }
 
     // ------------------------------------------------------------------

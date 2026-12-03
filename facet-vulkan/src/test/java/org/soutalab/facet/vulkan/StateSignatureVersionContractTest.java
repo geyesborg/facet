@@ -261,10 +261,7 @@ class StateSignatureVersionContractTest {
      */
     @Test
     void offerStateKeyCacheHandlesValueHitsAndRealMissesWithoutAliasing() throws Exception {
-        java.lang.reflect.Field uf = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        uf.setAccessible(true);
-        sun.misc.Unsafe unsafe = (sun.misc.Unsafe) uf.get(null);
-        Lane2ImmediateRecorder b = (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder b = TestInstances.allocate(Lane2ImmediateRecorder.class);
         Lane2ImmediateState state = new Lane2ImmediateState();
         setBackendField(b, "immediateState", state);
         setBackendField(b, "targetRegistry", new RenderTargetRegistry());
