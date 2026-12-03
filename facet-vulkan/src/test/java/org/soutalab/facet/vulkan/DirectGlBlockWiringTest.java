@@ -76,10 +76,14 @@ class DirectGlBlockWiringTest {
         assertEquals(1, occurrences(store, "registerProgramBlocks(created, blockDescs(compiled))"),
                 "the block table is registered exactly once, at link, beside attribs and resources");
         String assembler = read(DRAW_ASSEMBLER);
-        assertEquals(2, occurrences(assembler, "setProgramBlockBuffers(program.sinkHandle,"),
+        assertEquals(2, occurrences(assembler, "setProgramBlockBuffers("),
                 "the resolved buffers are pushed exactly once per submission: once in the draw"
                         + " submit and once in the compute dispatch (bundle I), which mirrors the"
                         + " draw's two pushes so a rebind since the last dispatch is what the sink sees");
+        assertEquals(1, occurrences(assembler, "setProgramBlockBuffers(activeSinkHandle,"),
+                "the draw submit pushes against the active (ClipControl-aware) graphics sink handle");
+        assertEquals(1, occurrences(assembler, "setProgramBlockBuffers(program.sinkHandle,"),
+                "the compute dispatch pushes against program.sinkHandle");
         assertTrue(assembler.contains("DirectGlBlockBuffers.resolve(program, this.shell.resourceStore)"),
                 "resolution reads the resource store's bindings as they stand for the draw");
     }

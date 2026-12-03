@@ -99,8 +99,9 @@ final class DirectGlFramebufferController {
             return;
         }
         int drawFramebuffer = boundFramebufferId(GL_DRAW_FRAMEBUFFER);
-        long target = ensureSinkFramebuffer(drawFramebuffer);
-        if (drawFramebuffer == 0 || target != 0) {
+        boolean isMain = drawFramebuffer == 0 || boundDrawIsGameMainTarget(drawFramebuffer);
+        long target = isMain ? 0L : ensureSinkFramebuffer(drawFramebuffer);
+        if (isMain || target != 0L) {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
                     this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3]));

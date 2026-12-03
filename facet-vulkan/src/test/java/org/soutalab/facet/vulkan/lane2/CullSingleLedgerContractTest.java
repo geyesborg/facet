@@ -93,4 +93,31 @@ class CullSingleLedgerContractTest {
         assertEquals(Lane2StateMirror.GL_BACK, raster.cullFace());
         assertEquals(RenderStateKey.DEFAULT, this.mirror.register().key());
     }
+
+    @Test
+    void nativeRasterColorMaskAndBlendFuncReachDirectGlStateTracker() {
+        var exec = org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+        var probe = new org.soutalab.facet.core.state.LightStateRegister();
+        try {
+            NativeRasterState.glColorMask(false, false, false, false);
+            assertEquals(0, NativeRasterState.current().colorMask());
+            exec.syncToRegister(probe);
+            assertEquals(0, probe.key().colorWriteMask(),
+                    "NativeRasterState.glColorMask(false,...) must reach DirectGlStateTracker so stencil-only passes do not write colour");
+
+            NativeRasterState.glColorMask(true, true, true, true);
+            assertEquals(0xF, NativeRasterState.current().colorMask());
+            exec.syncToRegister(probe);
+            assertEquals(0xF, probe.key().colorWriteMask());
+
+            NativeRasterState.glBlendFuncSeparate(0x0302, 0x0303, 1, 0);
+            assertEquals(0x0302, NativeRasterState.current().blendSrcRgb());
+            assertEquals(0x0303, NativeRasterState.current().blendDstRgb());
+            assertEquals(0x0302, exec.getInteger(0x80C9)); // GL_BLEND_SRC_RGB
+            assertEquals(0x0303, exec.getInteger(0x80C8)); // GL_BLEND_DST_RGB
+        } finally {
+            NativeRasterState.glColorMask(true, true, true, true);
+            NativeRasterState.glBlendFuncSeparate(1, 0, 1, 0);
+        }
+    }
 }

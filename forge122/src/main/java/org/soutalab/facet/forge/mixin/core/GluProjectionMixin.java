@@ -41,6 +41,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class GluProjectionMixin {
     @Inject(method = "gluPerspective", at = @At("HEAD"), require = 0)
     private static void facet$gluPerspective(float fovy, float aspect, float near, float far, CallbackInfo info) {
+        // R-287 bundle 3: mark the call so the ZERO_TO_ONE raw-matrix
+        // propagation in DirectGlCaptureEntry does not apply this call's own
+        // trailing glMultMatrix to the mirror a second time.
+        org.soutalab.facet.vulkan.lane2.Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.set(Boolean.TRUE);
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
             return;
@@ -50,5 +54,10 @@ public class GluProjectionMixin {
         } catch (Throwable ignored) {
             // The backend records its own diagnostics; nothing here may break vanilla rendering.
         }
+    }
+
+    @Inject(method = "gluPerspective", at = @At("RETURN"), require = 0)
+    private static void facet$gluPerspectiveReturn(float fovy, float aspect, float near, float far, CallbackInfo info) {
+        org.soutalab.facet.vulkan.lane2.Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.remove();
     }
 }

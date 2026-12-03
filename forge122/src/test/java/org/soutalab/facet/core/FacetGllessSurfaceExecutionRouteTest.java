@@ -10,10 +10,14 @@ import org.objectweb.asm.Opcodes;
 import org.soutalab.facet.glcompat.GLSMBuffers;
 import org.soutalab.facet.vulkan.ClipControlState;
 
+import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+
+import org.soutalab.facet.vulkan.lane2.Lane2ImmediateState;
+import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -247,6 +251,125 @@ class FacetGllessSurfaceExecutionRouteTest {
             MemoryUtil.memFree(buffers);
             FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 1, 0);
             FacetGllessHint.glBindBufferBase(GL_UNIFORM_BUFFER, 3, 0);
+        }
+    }
+
+    @Test
+    void rawMatrixPointerNativesRouteToTheHint() {
+        byte[] input = syntheticClass("org/lwjgl/opengl/GL11",
+                new String[] {"nglMultMatrixf", "(J)V"},
+                new String[] {"nglMultMatrixd", "(J)V"},
+                new String[] {"nglLoadMatrixf", "(J)V"},
+                new String[] {"nglLoadMatrixd", "(J)V"});
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL11", input);
+        if (calls == null) {
+            return;
+        }
+        assertTrue(calls.contains(HINT + "glMultMatrixf (J)V"), "nglMultMatrixf routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glMultMatrixd (J)V"), "nglMultMatrixd routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glLoadMatrixf (J)V"), "nglLoadMatrixf routes to hint: " + calls);
+        assertTrue(calls.contains(HINT + "glLoadMatrixd (J)V"), "nglLoadMatrixd routes to hint: " + calls);
+        assertTrue(calls.stream().noneMatch(c -> c.contains("noteUnrouted")),
+                "raw matrix pointer natives must not fall into noteUnrouted: " + calls);
+    }
+
+    @Test
+    void rawMultMatrixfPropagatesOnlyUnderZeroToOneProjection() {
+        ClipControlState.current().resetForTest();
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        mirror.setMatrixMode(0x1701); // GL_PROJECTION
+        mirror.loadIdentity();
+
+        // Infinite-far reversed-Z matrix (FP2 MatrixHelper.reversedZ shape: m[10]=0.0, m[11]=-1.0, m[14]=+0.05)
+        float[] reversedZ = new float[] {
+                0.8f, 0.0f, 0.0f, 0.0f,
+                0.0f, 1.4f, 0.0f, 0.0f,
+                0.0f, 0.0f, 0.0f, -1.0f,
+                0.0f, 0.0f, 0.05f, 0.0f
+        };
+        FloatBuffer buf = MemoryUtil.memAllocFloat(16);
+        try {
+            buf.put(reversedZ).flip();
+            long addr = MemoryUtil.memAddress(buf);
+
+            // 1. In forward-Z (NEGATIVE_ONE_TO_ONE), raw glMultMatrixf must be a no-op on the mirror.
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] projForward = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(1.0f, projForward[10], 1e-6f, "forward-Z mode must leave projection untouched");
+
+            // 2. Enter ZERO_TO_ONE: inside GLU_PERSPECTIVE_ACTIVE it must still be a no-op.
+            FacetGllessHint.glClipControl(ClipControlState.LOWER_LEFT, ClipControlState.ZERO_TO_ONE);
+            Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.set(Boolean.TRUE);
+            try {
+                FacetGllessHint.glMultMatrixf(addr);
+            } finally {
+                Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.remove();
+            }
+            float[] projGuarded = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(1.0f, projGuarded[10], 1e-6f, "GLU_PERSPECTIVE_ACTIVE must guard against double-apply");
+
+            // 3. Under ZERO_TO_ONE + GL_PROJECTION outside gluPerspective, it propagates to the mirror.
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] projReversed = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION);
+            assertEquals(0.0f, projReversed[10], 1e-6f, "reversed-Z m[10] must reach Lane2StateMirror");
+            assertEquals(-1.0f, projReversed[11], 1e-6f, "reversed-Z m[11] must reach Lane2StateMirror");
+            assertEquals(0.05f, projReversed[14], 1e-6f, "reversed-Z m[14] must reach Lane2StateMirror");
+
+            // 4. On GL_MODELVIEW, it must not touch MODELVIEW.
+            mirror.setMatrixMode(0x1700);
+            mirror.loadIdentity();
+            FacetGllessHint.glMultMatrixf(addr);
+            float[] mv = mirror.immediate().matrix(Lane2ImmediateState.MATRIX_MODE_MODELVIEW);
+            assertEquals(1.0f, mv[10], 1e-6f, "MODELVIEW must stay untouched by ZERO_TO_ONE projection route");
+        } finally {
+            MemoryUtil.memFree(buf);
+            ClipControlState.current().resetForTest();
+            mirror.setMatrixMode(0x1701);
+            mirror.loadIdentity();
+            mirror.setMatrixMode(0x1700);
+            mirror.loadIdentity();
+        }
+    }
+
+    @Test
+    void clearStencilAndStencilStateNativesRouteToHintAndReachDirectGlStateTracker() {
+        byte[] input = syntheticClass("org/lwjgl/opengl/GL11C",
+                new String[]{"glClearStencil", "(I)V"},
+                new String[]{"glStencilFunc", "(III)V"},
+                new String[]{"glStencilOp", "(III)V"},
+                new String[]{"glStencilMask", "(I)V"});
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL11C", input);
+        if (calls == null) {
+            return;
+        }
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glClearStencil (I)V"),
+                "glClearStencil must route to FacetGllessHint.glClearStencil, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilFunc (III)V"),
+                "glStencilFunc must route to FacetGllessHint.glStencilFunc, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilOp (III)V"),
+                "glStencilOp must route to FacetGllessHint.glStencilOp, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilMask (I)V"),
+                "glStencilMask must route to FacetGllessHint.glStencilMask, got: " + calls);
+
+        var exec = org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+        int prevClear = exec.getInteger(0x0B91);
+        try {
+            FacetGllessHint.glClearStencil(127);
+            assertEquals(127, exec.getInteger(0x0B91),
+                    "FacetGllessHint.glClearStencil must reach DirectGlStateTracker.clearStencil");
+            FacetGllessHint.glStencilFunc(0x0203, 2, 127); // GL_LEQUAL
+            assertEquals(0x0203, exec.getInteger(0x0B92)); // GL_STENCIL_FUNC
+            assertEquals(2, exec.getInteger(0x0B97));      // GL_STENCIL_REF
+            assertEquals(127, exec.getInteger(0x0B93));    // GL_STENCIL_VALUE_MASK
+            FacetGllessHint.glStencilOp(0x1E00, 0x1E00, 0x1E01); // KEEP, KEEP, REPLACE
+            assertEquals(0x1E01, exec.getInteger(0x0B96)); // GL_STENCIL_PASS_DEPTH_PASS
+            FacetGllessHint.glStencilMask(255);
+            assertEquals(255, exec.getInteger(0x0B98));    // GL_STENCIL_WRITEMASK
+        } finally {
+            FacetGllessHint.glClearStencil(prevClear);
+            FacetGllessHint.glStencilFunc(0x0207, 0, 0xFFFFFFFF);
+            FacetGllessHint.glStencilOp(0x1E00, 0x1E00, 0x1E00);
+            FacetGllessHint.glStencilMask(0xFFFFFFFF);
         }
     }
 

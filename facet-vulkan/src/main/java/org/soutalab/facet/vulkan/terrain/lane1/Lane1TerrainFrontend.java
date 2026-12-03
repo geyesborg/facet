@@ -365,7 +365,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** Refusals at the resident-section cap, split out of {@link #refusedUploads} (D11-a). */
     private int refusedCap;
 
-    private record PipelineKey(long renderPass, int kindOrdinal, boolean general) {
+    private record PipelineKey(long renderPass, int kindOrdinal, boolean general, boolean reversedDepth) {
     }
 
     public Lane1TerrainFrontend(VulkanContext context) {
@@ -2290,6 +2290,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * pipeline state, so the declared value and the built pipeline cannot diverge
      * (BH17-C3: the axis records declared no culling while this seat hardcoded it on).
      */
+    /**
+     * R-287 residual seat 1: whether the pass kind runs under the reversed-depth
+     * compare. Main-view kinds only - shadow kinds keep the forward compare
+     * (their projection and clear stay forward even while FP2's ReversedZ is in
+     * force for the main pass).
+     */
+    static boolean isReversedDepth(int kindOrdinal, int clipDepthMode) {
+        return kindOrdinal < TerrainPassKind.SHADOW_SOLID.ordinal()
+                && clipDepthMode == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+    }
+
+    /** The terrain depth compare for the depth convention in force. */
+    static int depthCompareOp(boolean reversedDepth) {
+        return reversedDepth
+                ? VK10.VK_COMPARE_OP_GREATER_OR_EQUAL
+                : VK10.VK_COMPARE_OP_LESS_OR_EQUAL;
+    }
+
     static int cullModeFor(TerrainStageProgram program) {
         return program.faceCullEnabled()
                 ? VK10.VK_CULL_MODE_BACK_BIT
@@ -2298,7 +2316,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private long pipelineFor(long renderPass, int kindOrdinal, boolean general,
                              TerrainStageProgram program) {
-        PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general);
+        // R-287 residual seat 1: under a live GL_ZERO_TO_ONE clip control (FP2
+        // ReversedZ, enabled per frame inside renderWorldPass) the frame's depth
+        // is cleared to 0.0 and guest depth already spans [0, w], so the terrain
+        // compare must flip to GREATER_OR_EQUAL - with LESS_OR_EQUAL every
+        // fragment (z > 0.0) fails against the 0.0 clear and vanilla terrain
+        // vanishes. The mode is part of the pipeline key because the compare is
+        // baked at creation; the two variants coexist and the bind-time read
+        // picks the one matching the state in force for this pass. Shadow kinds
+        // are excluded (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 bundle 1): the
+        // shadow pass runs its own forward ortho projection and 1.0 clear.
+        boolean reversedDepth = isReversedDepth(kindOrdinal,
+                org.soutalab.facet.vulkan.ClipControlState.current().depthMode());
+        if (reversedDepth) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteLane1ReversedBind();
+        }
+        PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general, reversedDepth);
         Long cached = pipelines.get(key);
         if (cached != null) {
             return cached;
@@ -2361,7 +2394,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     // discarded, where vanilla's LEQUAL lets the later draw win.
                     // Restored by the NEON-R363-DUAL-SPRITE-2026-12-02 ruling;
                     // pinned by TerrainDepthFuncContractTest.
-                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL)
+                    // R-287 residual seat 1: that vanilla form holds only while
+                    // the clip depth mode is NEGATIVE_ONE_TO_ONE. Under
+                    // ZERO_TO_ONE (FP2 ReversedZ) the mirrored compare is
+                    // GREATER_OR_EQUAL - the reversed-depth twin of LEQUAL,
+                    // keeping the coplanar-later-draw-wins semantics.
+                    .depthCompareOp(depthCompareOp(reversedDepth))
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
             AttachmentBlendSpec blendSpec = program.blendSpec().forAttachment(0);

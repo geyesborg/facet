@@ -206,13 +206,35 @@ class GeometryLayoutContractTest {
 
     @Test
     void generalQuadNormalPackingRoundTrips() {
-        int packed = GeneralQuad.packNormal(0.0f, 1.0f, -1.0f);
+        int packed = GeneralQuad.packNormal(0.0f, 1.0f, 0.0f);
         assertEquals(0.0f, GeneralQuad.unpackNormalComponent(packed, 0), 0.002f);
         assertEquals(1.0f, GeneralQuad.unpackNormalComponent(packed, 10), 0.002f);
-        assertEquals(-1.0f, GeneralQuad.unpackNormalComponent(packed, 20), 0.002f);
-        assertThrows(IllegalArgumentException.class, () -> GeneralQuad.packNormal(0f, 2f, 0f));
+        assertEquals(0.0f, GeneralQuad.unpackNormalComponent(packed, 20), 0.002f);
+        int diagonal = GeneralQuad.packNormal(0.0f, 0.70710678f, -0.70710678f);
+        assertEquals(0.70710678f, GeneralQuad.unpackNormalComponent(diagonal, 10), 0.002f);
+        assertEquals(-0.70710678f, GeneralQuad.unpackNormalComponent(diagonal, 20), 0.002f);
         assertThrows(IllegalArgumentException.class,
                 () -> new GeneralQuad(new float[11], 0, 0, 0, 0));
+    }
+
+    @Test
+    void generalQuadNormalPackingToleratesUnnormalisedBakedNormals() {
+        // Neeyo crash (mclo.gs/reAU6Dv): a baked quad whose byte normal carries the -128
+        // code decodes to -128/127 = -1.007874 and used to throw out of the terrain build.
+        int packed = GeneralQuad.packNormal(-1.007874f, 0.0f, 0.0f);
+        assertEquals(-1.0f, GeneralQuad.unpackNormalComponent(packed, 0), 0.002f);
+        assertEquals(0.0f, GeneralQuad.unpackNormalComponent(packed, 10), 0.002f);
+        // An unnormalised input keeps its direction; only its length is discarded.
+        int scaled = GeneralQuad.packNormal(0.0f, 2.0f, 0.0f);
+        assertEquals(1.0f, GeneralQuad.unpackNormalComponent(scaled, 10), 0.002f);
+        int diagonal = GeneralQuad.packNormal(3.0f, 0.0f, 4.0f);
+        assertEquals(0.6f, GeneralQuad.unpackNormalComponent(diagonal, 0), 0.002f);
+        assertEquals(0.8f, GeneralQuad.unpackNormalComponent(diagonal, 20), 0.002f);
+        // Zero-length and non-finite inputs have no direction: canonical up, never a throw.
+        int zero = GeneralQuad.packNormal(0.0f, 0.0f, 0.0f);
+        assertEquals(1.0f, GeneralQuad.unpackNormalComponent(zero, 10), 0.002f);
+        int nan = GeneralQuad.packNormal(Float.NaN, 0.0f, 0.0f);
+        assertEquals(1.0f, GeneralQuad.unpackNormalComponent(nan, 10), 0.002f);
     }
 
     @Test
