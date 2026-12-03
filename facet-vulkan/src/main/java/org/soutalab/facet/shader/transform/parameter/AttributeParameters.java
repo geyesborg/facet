@@ -29,14 +29,15 @@ public class AttributeParameters extends Parameters {
 	 * Whether the vertex stage carries the GL user clip-plane emulation (the
 	 * {@code actinium_ClipPlane} block {@code CommonTransformer} injects: every
 	 * converted vertex program writes all eight {@code gl_ClipDistance} planes
-	 * from live GL state). The emulation only means anything where that state
-	 * is actually fed - the direct-GL route, whose {@code CompatUniformManager}
-	 * uploads the planes - so it defaults on. The pack catalog routes turn it
-	 * off: a pack program's uniforms are the pack's own, the clip-plane
-	 * uniforms are never fed there (the planes would read as disabled and the
-	 * writes as the 0.0 defaults), and the static use the injection creates
-	 * declares eight clip distances a device without
-	 * {@code shaderClipDistance} cannot serve at all. Part of
+	 * from live GL state). It defaults on: the direct-GL route feeds the
+	 * planes for real through {@code CompatUniformManager}, and on the pack
+	 * route the block's unconditional zero writes are the R-358 seat - a
+	 * device that serves clip distances must not be left with unwritten
+	 * ones. The pack compiler turns it off for a device created without
+	 * {@code shaderClipDistance}: the injection's static use declares eight
+	 * clip distances such a device cannot serve at all, and the pack route
+	 * never feeds the plane uniforms, so the writes could only ever have
+	 * been the zero defaults and nothing is lost. Part of
 	 * {@link #hashCode()} and {@link #equals(Object)} like the other
 	 * transform-shaping fields, so the transform cache keeps the two forms
 	 * apart.

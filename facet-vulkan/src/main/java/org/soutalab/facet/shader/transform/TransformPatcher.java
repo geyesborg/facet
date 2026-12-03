@@ -150,18 +150,9 @@ public class TransformPatcher {
 
     public static Map<PatchShaderType, String> patchAttributes(
             String vertex, String geometry, String tessControl, String tessEval, String fragment, InputAvailability inputs) {
-        // The pack catalog seat: clipPlaneEmulation is off here and in every
-        // patchAttributes form below. These programs are the pack's own - their
-        // uniforms are the pack layout's, never the GL state's - so the clip
-        // planes the emulation block writes from would always read disabled,
-        // and the block's static gl_ClipDistance use would declare eight clip
-        // distances a device without shaderClipDistance cannot serve
-        // (FIX-ANDROID-LAYER8-2026-12-03). The direct-GL route keeps the
-        // emulation: there CompatUniformManager feeds the planes for real.
         return transform(vertex, geometry, tessControl, tessEval, fragment,
                 new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
-                        tessControl != null || tessEval != null, inputs, ShaderInstancing.NONE,
-                        false, null, false));
+                        tessControl != null || tessEval != null, inputs, ShaderInstancing.NONE));
     }
 
     public static Map<PatchShaderType, String> patchAttributes(
@@ -178,9 +169,30 @@ public class TransformPatcher {
     public static Map<PatchShaderType, String> patchAttributes(
             String vertex, String geometry, String fragment, InputAvailability inputs,
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+        return patchAttributes(vertex, geometry, fragment, inputs, textureMap, true);
+    }
+
+    /**
+     * The texture-map form with the clip-plane emulation switch
+     * ({@link AttributeParameters#clipPlaneEmulation}). The pack compiler
+     * passes its device's {@code shaderClipDistance} support: on a device
+     * that serves clip distances the injection stays - its unconditional
+     * zero writes are the R-358 seat (Vulkan section 27.1 leaves unwritten
+     * distances undefined, and Intel ANV clips on them) - while on a device
+     * without the feature the injected block's static use is the one thing
+     * that declares eight clip distances and makes the program
+     * undeployable there, and nothing is lost by leaving it out: the pack
+     * route never feeds the clip-plane uniforms, so the writes could only
+     * ever have been the zero defaults (FIX-ANDROID-LAYER8-2026-12-03).
+     */
+    public static Map<PatchShaderType, String> patchAttributes(
+            String vertex, String geometry, String fragment, InputAvailability inputs,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            boolean clipPlaneEmulation) {
         return transform(vertex, geometry, null, null, fragment,
                 new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
-                        false, inputs, ShaderInstancing.NONE, false, textureMap, false));
+                        false, inputs, ShaderInstancing.NONE, false, textureMap,
+                        clipPlaneEmulation));
     }
 
     /**
@@ -194,8 +206,7 @@ public class TransformPatcher {
             String vertex, String geometry, String fragment, InputAvailability inputs,
             ShaderInstancing instancing) {
         return transform(vertex, geometry, null, null, fragment,
-                new AttributeParameters(Patch.ATTRIBUTES, geometry != null, false, inputs, instancing,
-                        false, null, false));
+                new AttributeParameters(Patch.ATTRIBUTES, geometry != null, false, inputs, instancing));
     }
 
     public static Map<PatchShaderType, String> patchFacetTerrain(

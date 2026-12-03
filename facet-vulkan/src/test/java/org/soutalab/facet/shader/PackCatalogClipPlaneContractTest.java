@@ -1,7 +1,9 @@
 package org.soutalab.facet.shader;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.shader.compiler.PackSpirvCompiler;
+import org.soutalab.facet.shader.compiler.SpirvClipCullTrim;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
@@ -15,21 +17,24 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The pack catalog route carries no GL clip-plane emulation
- * (FIX-ANDROID-LAYER8-2026-12-03, seat B2-alpha). The attribute transform
- * used to inject the {@code actinium_ClipPlane[8]} emulation into every
+ * The pack catalog's clip-plane injection follows the device's clip
+ * feature (FIX-ANDROID-LAYER8-2026-12-03, seat B2-alpha). The attribute
+ * transform injects the {@code actinium_ClipPlane[8]} block into every
  * catalog vertex program - eight unconditional gl_ClipDistance writes at
- * main entry - so on a device created without shaderClipDistance (the 11T's
- * Mali: maxClipDistances=0) every catalog program, the pack's shadow
- * program first, declared ClipDistance 8 the pipeline factory's gate had
- * to refuse. The emulation only means anything where glcompat's
- * CompatUniformManager feeds the planes - the direct-GL route, which keeps
- * it; a pack program's uniforms are the pack layout's and never carry
- * those names, so in the catalog the writes were inert zeros whose only
- * effect was the declaration. The catalog parameters now turn the
- * emulation off, and this pins the outcome at both levels: the transformed
- * source holds no injection, and the compiled module declares no clip
- * distance at all.
+ * main entry. On a clip-capable device those zero writes are load-bearing
+ * (the R-358 seat: unwritten distances are undefined, and Intel ANV clips
+ * on them), so the default form keeps them. On a device created without
+ * shaderClipDistance (the 11T's Mali: maxClipDistances=0) the same block
+ * is the one thing that declares ClipDistance 8 in the catalog 'shadow'
+ * program, and the pipeline factory's gate refuses it on every frame -
+ * while the pack route never feeds the plane uniforms, so the writes
+ * could only ever have been the zero defaults. The pack compiler
+ * therefore passes its device's {@code clipDistanceSupported} to the
+ * patch, and this pins both directions: the flagged-off transform holds
+ * no injection, its compiled module carries nothing beyond the compiler's
+ * own single-element default declaration (which the disabled-feature
+ * drop then removes, as it does for every catalog program), and the
+ * default form keeps the zero writes.
  */
 class PackCatalogClipPlaneContractTest {
 
@@ -48,25 +53,44 @@ class PackCatalogClipPlaneContractTest {
             """;
 
     @Test
-    void theCatalogTransformInjectsNoClipPlanes() {
+    void aDeviceWithoutClipDistancesGetsNoInjection() {
         Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                PLAIN_VSH, null, PLAIN_FSH, InputAvailability.ALL);
+                PLAIN_VSH, null, PLAIN_FSH, InputAvailability.ALL, null, false);
         assertNotNull(transformed);
         String vsh = transformed.get(PatchShaderType.VERTEX);
         assertNotNull(vsh);
         assertTrue(vsh.contains("gl_Position"), vsh);
         assertFalse(vsh.contains("actinium_ClipPlane"),
-                "the catalog route must not declare the clip-plane emulation uniforms: " + vsh);
+                "the flagged-off transform must not declare the clip-plane uniforms: " + vsh);
         assertFalse(vsh.contains("gl_ClipDistance"),
-                "the catalog route must not inject gl_ClipDistance writes: " + vsh);
+                "the flagged-off transform must not inject gl_ClipDistance writes: " + vsh);
 
         PackSpirvCompiler.CompiledProgram compiled = PackSpirvCompiler.SHADERC.compileGraphics(
                 "shadow", vsh, transformed.get(PatchShaderType.FRAGMENT), null);
         assertNotNull(compiled);
         SpirvReflection.ClipCullUsage usage =
                 SpirvReflection.clipCullUsage(compiled.spirv().vertexWords());
-        assertEquals(0, usage.clipDistances(),
-                "a catalog program compiled from a clip-free source declares no clip distance");
-        assertFalse(usage.usesClipDistance());
+        assertTrue(usage.clipDistances() <= 1,
+                "no eight-wide declaration survives: the compiler's own default is all that "
+                        + "may remain, got " + usage.clipDistances());
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(
+                compiled.spirv(), false, false);
+        SpirvReflection.ClipCullUsage droppedUsage =
+                SpirvReflection.clipCullUsage(dropped.vertexWords());
+        assertEquals(0, droppedUsage.clipDistances(),
+                "the disabled-feature drop clears the default declaration, as for every "
+                        + "catalog program on this device path");
+        assertFalse(droppedUsage.usesClipDistance());
+    }
+
+    @Test
+    void theDefaultFormKeepsTheZeroWrites() {
+        Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
+                PLAIN_VSH, null, PLAIN_FSH, InputAvailability.ALL, null);
+        assertNotNull(transformed);
+        String vsh = transformed.get(PatchShaderType.VERTEX);
+        assertNotNull(vsh);
+        assertTrue(vsh.contains("gl_ClipDistance[0] = 0.0"),
+                "the R-358 zero initialization stays on the default form: " + vsh);
     }
 }

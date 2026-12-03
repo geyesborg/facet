@@ -1941,8 +1941,14 @@ public final class FacetPackCompiler {
         // without it the catalog programs' custom-texture sampler renames never
         // fire, because AttributeParameters carried a null map and the texture
         // transformer returns immediately on one.
+        // The clip-plane emulation follows the device's clip feature: with it,
+        // the injection's zero writes stay (the R-358 seat); without it, the
+        // injection would declare eight clip distances the device cannot
+        // serve and every catalog program would fail the pipeline gate
+        // (FIX-ANDROID-LAYER8-2026-12-03).
         Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                vsh, gsh, fsh, InputAvailability.ALL, directives.getTextureMap());
+                vsh, gsh, fsh, InputAvailability.ALL, directives.getTextureMap(),
+                caps.clipDistanceSupported());
         if (transformed == null) {
             return Optional.empty();
         }

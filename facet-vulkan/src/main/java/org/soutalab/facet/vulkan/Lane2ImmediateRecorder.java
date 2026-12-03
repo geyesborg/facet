@@ -14253,7 +14253,8 @@ public final class Lane2ImmediateRecorder {
         if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
             return false;
         }
-        if (this.frameTarget == null || this.targetRegistry.replacementInProgress()
+        if (this.frameTarget == null || this.owner == null || this.targetRegistry == null
+                || this.targetRegistry.replacementInProgress()
                 || !this.owner.ensureFrameTarget()) {
             return false;
         }
