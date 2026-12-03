@@ -760,12 +760,13 @@ public final class SectionMesher {
         int eaIndex = WorldSectionSnapshot.index(fx + sax, fy + say, fz + saz);
         int ebIndex = WorldSectionSnapshot.index(fx + sbx, fy + sby, fz + sbz);
         int diagIndex = WorldSectionSnapshot.index(fx + sax + sbx, fy + say + sby, fz + saz + sbz);
-        boolean diagUsed = isTranslucentAt(snapshot, data,
-                fx + sax + TerrainDirs.DX[dir], fy + say + TerrainDirs.DY[dir],
-                fz + saz + TerrainDirs.DZ[dir])
-                || isTranslucentAt(snapshot, data,
-                fx + sbx + TerrainDirs.DX[dir], fy + sby + TerrainDirs.DY[dir],
-                fz + sbz + TerrainDirs.DZ[dir]);
+        // Gate the diagonal sample on the translucency of the two tangent edge cells
+        // themselves (Forge VertexLighterSmoothAo / MC 1.14+ fix for MC-138211). Sampling
+        // one cell further out along dir (ea+dir, eb+dir) caused ceilings/overhangs two
+        // blocks above a floor to force diagUsed=false even when one edge cell was open air,
+        // double-counting the opaque edge's AO and darkening unoccluded corners asymmetrically.
+        boolean diagUsed = data.isTranslucent(snapshot.stateAt(eaIndex))
+                || data.isTranslucent(snapshot.stateAt(ebIndex));
         int center = sampleLight(snapshot, fIndex, emission);
         int ea = sampleLight(snapshot, eaIndex, emission);
         int eb = sampleLight(snapshot, ebIndex, emission);
