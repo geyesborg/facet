@@ -5,18 +5,14 @@ package org.soutalab.facet.vulkan.shader;
 
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.shader.PackDrawData;
-import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
-import org.soutalab.facet.shader.compiler.PackSpirvCompiler;
 import org.soutalab.facet.shader.model.InputAvailability;
 import org.soutalab.facet.shader.transform.PatchShaderType;
 import org.soutalab.facet.shader.transform.TransformPatcher;
 import org.soutalab.facet.vulkan.pack.SpirvReflection;
 
-import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -60,17 +56,6 @@ class PackWindowEntityPatcherContractTest {
             }
             """;
 
-    /** The plan layout of the entities shape: the item id the lowering
-     * must partition out, plus one frame member that stays behind. */
-    private static PackUniformLayout entitiesLayout() {
-        return new PackUniformLayout(List.of(
-                new PackUniformLayout.UniformField("currentRenderedItemId",
-                        PackUniformLayout.UniformType.INT, 0, 4),
-                new PackUniformLayout.UniformField("frameCounter",
-                        PackUniformLayout.UniformType.INT, 4, 4)),
-                16);
-    }
-
     /** A plain (non-uniform) top-level declaration of {@code name}: the
      * localization's injected shape. The surviving uniform spelling
      * contains the same tail, so the check anchors on the declaration not
@@ -111,58 +96,120 @@ class PackWindowEntityPatcherContractTest {
     }
 
     /**
-     * The supply half of the same contract, on a minimal pair: the
-     * entities-shaped pair drags the patcher's full standard-uniform
-     * prologue into the sources, which a hand-built plan layout cannot
-     * mirror, so the window-supply compile runs on sources that declare
-     * only the two ids. After the patch, the supply routes the item id's
-     * uniform read at the draw record — the lowered fragment module
-     * carries the facetDrawData storage buffer at its production binding.
+     * The supply half of the same contract, end to end through the pack
+     * compiler: a mini pack whose entities program reads both ids compiles
+     * (under the pre-rework localization this pack failed or routed the
+     * item read at the dead attribute seat), and the compiled fragment
+     * module carries the facetDrawData storage buffer at its production
+     * binding — the record the item id's uniform read is lowered onto.
      */
     @Test
-    void theWindowSupplyRoutesTheItemIdAtTheDrawRecord() {
-        ModPushConstantLimit.noteDevice(128);
-        try {
-            Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                    MINIMAL_VSH, null, MINIMAL_FSH, InputAvailability.ALL);
-            String vsh = transformed.get(PatchShaderType.VERTEX);
-            String fsh = transformed.get(PatchShaderType.FRAGMENT);
-            assertFalse(declaresPlainGlobal(fsh, "currentRenderedItemId"),
-                    "the item id was localized into a plain global:\\n" + fsh);
-            assertTrue(fsh.contains("uniform int currentRenderedItemId;"),
-                    "the item id must survive the patch as a uniform:\\n" + fsh);
+    void thePackCompilerRoutesTheItemIdAtTheDrawRecord(
+            @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir)
+            throws java.io.IOException {
+        java.nio.file.Path shaders = tempDir.resolve("shaders");
+        java.nio.file.Files.createDirectories(shaders);
+        java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
+        java.nio.file.Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                flip.prepare.colortex0 = false
+                flip.prepare.colortex1 = true
+                flip.composite1.colortex0 = true
+                """, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("block.properties"), """
+                block.10008 = minecraft:water
+                block.10018 = minecraft:leaves
+                """, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("common.glsl"), """
+                vec4 boostColor(vec4 c) {
+                    return c * vec4(1.0);
+                }
+                """, utf8);
+        String terrainVsh = """
+                #version 120
+                attribute vec2 mc_Entity;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    tint = gl_Color;
+                    float entityFlag = mc_Entity.x;
+                    gl_Position = ftransform() + vec4(entityFlag * 0.0, 0.0, 0.0, 0.0);
+                }
+                """;
+        String terrainFsh = """
+                #version 120
+                #include "/common.glsl"
+                uniform sampler2D gtexture;
+                uniform float myDayFactor;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = boostColor(texture2D(gtexture, texcoord) * tint) * myDayFactor;
+                }
+                """;
+        String postVsh = """
+                #version 120
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """;
+        String postFsh = """
+                #version 120
+                uniform sampler2D colortex0;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                }
+                """;
+        java.nio.file.Files.writeString(shaders.resolve("shadow.vsh"), terrainVsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("shadow.fsh"), terrainFsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), terrainVsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), terrainFsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_water.vsh"), terrainVsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_water.fsh"), terrainFsh, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_entities.vsh"), """
+                #version 120
+                attribute vec4 mc_Entity;
+                varying vec2 texcoord;
+                void main() {
+                    texcoord = gl_MultiTexCoord0.xy;
+                    gl_Position = ftransform();
+                }
+                """, utf8);
+        java.nio.file.Files.writeString(shaders.resolve("gbuffers_entities.fsh"), """
+                #version 120
+                uniform sampler2D gtexture;
+                uniform int entityId;
+                uniform int currentRenderedItemId;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(gtexture, texcoord)
+                            + vec4(float(entityId + currentRenderedItemId) * 0.0);
+                }
+                """, utf8);
+        for (String post : new String[]{"prepare", "deferred", "composite", "composite1", "final"}) {
+            java.nio.file.Files.writeString(shaders.resolve(post + ".vsh"), postVsh, utf8);
+            java.nio.file.Files.writeString(shaders.resolve(post + ".fsh"), postFsh, utf8);
+        }
 
-            PackSpirvCompiler.CompiledProgram compiled =
-                    PackSpirvCompiler.SHADERC.compileGraphicsWindowSupply(
-                            "gbuffers_entities", vsh, fsh, null, entitiesLayout());
-            assertNotNull(compiled, "the entities window compile produced no program");
+        org.soutalab.facet.shader.compiler.FacetPackCompiler compiler =
+                new org.soutalab.facet.shader.compiler.FacetPackCompiler();
+        try (org.soutalab.facet.shader.compiler.CompiledShaderPack compiled = compiler.compile(
+                shaders, java.util.Map.of(),
+                org.soutalab.facet.shader.features.PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var spec = compiled.nonTerrainPrograms().program("gbuffers_entities");
+            assertTrue(spec.isPresent(), "the entities program did not compile");
             boolean drawRecordBound = SpirvReflection
-                    .reflect(compiled.spirv().fragmentWords()).descriptors().stream()
+                    .reflect(spec.get().spirv().fragmentWords()).descriptors().stream()
                     .anyMatch(d -> d.set() == 0 && d.binding() == PackDrawData.BINDING
                             && d.kind() == SpirvReflection.DescriptorKind.STORAGE_BUFFER);
             assertTrue(drawRecordBound,
-                    "the draw record array is not bound in the fragment module");
-        } finally {
-            ModPushConstantLimit.forgetDeviceForTest();
+                    "the draw record array is not bound in the entities fragment module");
         }
     }
-
-    private static final String MINIMAL_VSH = """
-            #version 120
-            attribute vec4 mc_Entity;
-            void main() {
-                gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
-            }
-            """;
-
-    private static final String MINIMAL_FSH = """
-            #version 120
-            uniform int entityId;
-            uniform int currentRenderedItemId;
-            void main() {
-                gl_FragColor = vec4(float(entityId + currentRenderedItemId));
-            }
-            """;
 
     /** All eight draw fields declared as uniforms and read: the attribute
      * patch must not turn any of them into a plain global fed from the
