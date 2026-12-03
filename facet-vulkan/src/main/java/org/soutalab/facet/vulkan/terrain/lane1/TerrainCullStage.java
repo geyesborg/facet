@@ -101,8 +101,14 @@ public final class TerrainCullStage {
      * nothing, but must never drop one that can cast into the rendered shadow.
      *
      * <ul>
+     *   <li>Every mode: the shadow volume's own trivial reject runs first. A section
+     *       whose AABB misses the shadow camera's frustum writes no fragment into the
+     *       shadow map, so dropping it cannot change the rendered shadow; it is not
+     *       one of the pack's culling layers and neither the {@code frustum.culling}
+     *       switch nor the DISTANCE mode disables it. The SAFE_ZONE keep below stands
+     *       as its one exception.
      *   <li>Culling inactive (the {@code frustum.culling} switch off, or the DISTANCE
-     *       mode): every section is kept - nothing inside the shadow distance is culled.
+     *       mode): no further culling - every section inside the shadow volume is kept.
      *   <li>DEFAULT: the plain shadow-frustum test.
      *   <li>SAFE_ZONE (reversed): the shadow-frustum test, or the section lies within
      *       {@code voxelDistance} of the main pose (the player) - culling is disabled
@@ -120,12 +126,12 @@ public final class TerrainCullStage {
             FrustumPlanes shadowFrustum, CameraPose shadowPose,
             FrustumPlanes mainFrustum, CameraPose mainPose,
             float shadowDistance, SectionDesc desc) {
-        if (!culling.cullingActive()) {
-            return true;
-        }
         if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
             return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
                     && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
+        }
+        if (!culling.cullingActive()) {
+            return true;
         }
         return switch (culling.mode()) {
             case DEFAULT, DISTANCE, SAFE_ZONE -> true;
@@ -150,12 +156,12 @@ public final class TerrainCullStage {
             FrustumPlanes mainFrustum, CameraPose mainPose,
             double lightDirX, double lightDirY, double lightDirZ,
             float shadowDistance, SectionDesc desc) {
-        if (!culling.cullingActive()) {
-            return true;
-        }
         if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
             return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
                     && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
+        }
+        if (!culling.cullingActive()) {
+            return true;
         }
         return switch (culling.mode()) {
             case DEFAULT, DISTANCE, SAFE_ZONE -> true;

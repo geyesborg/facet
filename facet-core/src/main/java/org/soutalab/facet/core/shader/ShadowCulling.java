@@ -15,8 +15,12 @@ import java.util.Objects;
  * shadow.culling=reversed}) never culls within {@code voxelDistance} of the
  * player and keeps the shadow-frustum culling outside it; {@link Mode#DEFAULT}
  * (undeclared) is the engine's standard shadow-frustum culling. The {@code
- * frustumCulling} switch ({@code frustum.culling}, default on) turns every
- * frustum test in the shadow pass off when false, whatever the mode.
+ * frustumCulling} switch ({@code frustum.culling}, default on) turns the
+ * shadow pass's culling layers off when false, whatever the mode. The shadow
+ * volume's own trivial reject is not one of those layers: a section whose
+ * AABB misses the shadow camera's frustum writes no fragment into the shadow
+ * map, so the terrain seats drop it in every mode (the SAFE_ZONE keep above
+ * stands as the reject's exception), switch or no switch.
  */
 public record ShadowCulling(Mode mode, boolean frustumCulling, float voxelDistance) {
 
@@ -35,7 +39,11 @@ public record ShadowCulling(Mode mode, boolean frustumCulling, float voxelDistan
         Objects.requireNonNull(mode, "mode");
     }
 
-    /** Whether any frustum-based culling runs in the shadow pass at all. */
+    /**
+     * Whether the pack's culling layers run in the shadow pass. The shadow
+     * volume's trivial reject is not a layer and runs regardless (see the
+     * class doc).
+     */
     public boolean cullingActive() {
         return frustumCulling && mode != Mode.DISTANCE;
     }
