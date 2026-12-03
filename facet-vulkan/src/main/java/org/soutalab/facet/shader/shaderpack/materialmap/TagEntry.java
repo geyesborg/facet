@@ -34,7 +34,7 @@ public record TagEntry(NamespacedId id, Map<String, String> propertyPredicates) 
 			if (assignment.length == 2) {
 				predicates.put(assignment[0], assignment[1]);
 			} else {
-				ShaderLogger.LOGGER.warn("Skipping property filter '{}' in material tag '{}'; expected key=value", fields[i], entry);
+				ShaderLogger.LOGGER.warn("Skipping property filter '{}' in material tag '{}'. Expected key=value", fields[i], entry);
 			}
 		}
 		return new TagEntry(id, predicates);
