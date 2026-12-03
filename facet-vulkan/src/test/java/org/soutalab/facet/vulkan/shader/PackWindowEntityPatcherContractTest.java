@@ -71,6 +71,16 @@ class PackWindowEntityPatcherContractTest {
                 16);
     }
 
+    /** A plain (non-uniform) top-level declaration of {@code name}: the
+     * localization's injected shape. The surviving uniform spelling
+     * contains the same tail, so the check anchors on the declaration not
+     * being the uniform one. */
+    private static boolean declaresPlainGlobal(String source, String name) {
+        return java.util.regex.Pattern
+                .compile("(?<!uniform )\\bint " + java.util.regex.Pattern.quote(name) + ";")
+                .matcher(source).find();
+    }
+
     @Test
     void theItemIdSurvivesThePatchAsAUniformAndCompilesThroughTheWindowSupply() {
         ModPushConstantLimit.noteDevice(128);
@@ -86,8 +96,10 @@ class PackWindowEntityPatcherContractTest {
             // ...but the item id is not localized in either stage: no plain
             // global, and nothing reads the repack's none seat for it.
             for (String stage : new String[]{vsh, fsh}) {
-                assertFalse(stage.contains("int currentRenderedItemId;"),
+                assertFalse(declaresPlainGlobal(stage, "currentRenderedItemId"),
                         "the item id was localized into a plain global:\\n" + stage);
+                assertFalse(stage.contains("currentRenderedItemId = iris_entityInfo"),
+                        "the item id was assigned from the entity attribute:\\n" + stage);
                 assertFalse(stage.contains("iris_entityInfo.z"),
                         "the item id was routed at the repack's none seat:\\n" + stage);
             }
@@ -170,9 +182,9 @@ class PackWindowEntityPatcherContractTest {
         // localization's bare-global shape is what the seat-1 failure was
         // made of, so pin its absence, not just the assignment's).
         for (String stage : new String[]{vsh, fsh}) {
-            assertFalse(stage.contains("int renderStage;"),
+            assertFalse(declaresPlainGlobal(stage, "renderStage"),
                     "renderStage was localized into a plain global:\\n" + stage);
-            assertFalse(stage.contains("int currentRenderedItemId;"),
+            assertFalse(declaresPlainGlobal(stage, "currentRenderedItemId"),
                     "currentRenderedItemId was localized into a plain global:\\n" + stage);
         }
         assertTrue(fsh.contains("uniform int renderStage;"),
