@@ -171,3 +171,11 @@ facet.options.zoom_smooth.name=Smooth Zoom
 facet.options.zoom_smooth.tooltip=Smoothly interpolates FOV when entering or leaving zoom.
 facet.options.zoom_cinematic.name=Cinematic Camera
 facet.options.zoom_cinematic.tooltip=Temporarily enables smooth camera movement while holding the Zoom key.
+
+facet.options.groups.distant_lod=Distant LOD (Lane 4)
+facet.options.lod_enabled.name=Distant LOD Terrain
+facet.options.lod_enabled.tooltip=Renders simplified distant terrain beyond the near render distance using Facet's native Lane 4 Vulkan pipeline.
+facet.options.lod_distance.name=LOD Distance
+facet.options.lod_distance.tooltip=Maximum view distance for Lane 4 distant LOD terrain (32, 64, or 128 chunks).
+facet.options.lod_cache_limit.name=LOD Memory Cache
+facet.options.lod_cache_limit.tooltip=Hard upper limit for the CPU columnar LOD cache in MiB.

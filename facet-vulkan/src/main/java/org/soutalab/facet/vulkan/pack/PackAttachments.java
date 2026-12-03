@@ -652,6 +652,11 @@ final class PackAttachments implements AutoCloseable {
         return targets.get(name).read().sampledView;
     }
 
+    /** The attachment image view on the read side of a target (used by Lane 4 Tier 1 compose). */
+    long readAttachmentView(String name) {
+        return targets.get(name).read().view;
+    }
+
     /**
      * Whether the named target's sampled view spans a generated mip chain -
      * the ground truth the sampler LOD pin reads (issue #429 section 8-4):
