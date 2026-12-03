@@ -1630,9 +1630,16 @@ public final class ModGlslTranslator {
                 geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
             }
             StringBuilder gs = new StringBuilder("#version 450\n").append(common);
+            boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
             if (emits) {
+                org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
                 gs.append("void facet_emitVertex() {\n")
-                        .append("    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
+                        // R-287 F1': a guest that set GL_ZERO_TO_ONE clip depth (FP2's
+                        // Reversed-Z) already emits z in [0, w]; the [-1, 1] remap would
+                        // compress it into [0.5, 1] and halve its depth range, so the
+                        // remap is skipped while the ledger is in that mode.
+                        .append(zeroToOne
+                                ? "" : "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
                         .append("    EmitVertex();\n}\n");
             }
             for (Declaration d : geometryIns.values()) {
@@ -1655,6 +1662,10 @@ public final class ModGlslTranslator {
             geometryText = gs.toString();
         }
 
+        boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
+        if (geometryText == null) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
+        }
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    facet_v_regionOffset = facet_regionOffset();\n" : "")
                 .append("    facet_user_main();\n")
@@ -1664,7 +1675,8 @@ public final class ModGlslTranslator {
                 // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only). With a
                 // geometry stage the remap is the geometry stage's (see facet_emitVertex above): remapping
                 // here as well would remap the positions the geometry stage copies through a second time.
-                .append(geometryText == null
+                // Under GL_ZERO_TO_ONE (R-287 F1') guest clip z already spans [0, w], so no remap is injected.
+                .append(geometryText == null && !zeroToOne
                         ? "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n" : "")
                 .append("}\n");
         if (injectFragCoordYFlip) {
@@ -1694,6 +1706,16 @@ public final class ModGlslTranslator {
             java.util.regex.Pattern.compile("\\bdFdyCoarse\\b");
     private static final java.util.regex.Pattern POINT_COORD_TOKEN =
             java.util.regex.Pattern.compile("\\bgl_PointCoord\\b");
+
+    /**
+     * R-287 F1': whether the guest's clip-depth ledger is in {@code GL_ZERO_TO_ONE}
+     * mode, in which case its clip z already spans [0, w] and the [-1, 1] to [0, 1]
+     * remap this translator injects must not run.
+     */
+    static boolean facet$guestDepthAlreadyZeroToOne() {
+        return org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+    }
 
     /** Whether a lowered fragment body reads any window coordinate the borrowed-present flip rewrites. */
     static boolean facet$fragCoordFlipReferenced(String fragmentBody) {

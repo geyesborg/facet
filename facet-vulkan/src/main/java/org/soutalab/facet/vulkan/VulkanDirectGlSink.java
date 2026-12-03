@@ -1181,6 +1181,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private long pipelineFor(DirectGlDrawState state, ExtendedFixedState ext,
                              ProgramRec program, ActiveRenderTargets targets,
                              VertexBindingSpan vertices) {
+        // R-287 F2' instrument: record the effective compareOp this draw resolves
+        // under GL_ZERO_TO_ONE, so a leg can read whether a guest Mixin's depthFunc
+        // inversion (FP2's Reversed-Z) actually reached the tracker.
+        R287DepthCensus.noteEffectiveCompareOp(state.renderState().depthTestEnabled(), ext.depthFunc());
         // The pipeline's colour tuple is the targets' whole format list, in location
         // order (VK_FORMAT_UNDEFINED where a routed location has no attachment): two
         // draws whose outputs land on different points are different pipelines, and a

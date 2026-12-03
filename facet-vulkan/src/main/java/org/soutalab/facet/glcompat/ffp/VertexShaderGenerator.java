@@ -69,6 +69,13 @@ public final class VertexShaderGenerator {
      * is remapped twice.
      */
     private static void emitClipDepthRemap(StringBuilder sb) {
+        // R-287 F1': under GL_ZERO_TO_ONE clip depth the guest position already
+        // spans [0, w]; remapping would compress it into [0.5, 1] of the range.
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            sb.append("  // Clip depth: guest is GL_ZERO_TO_ONE, already Vulkan's [0, 1] - no remap\n");
+            return;
+        }
         sb.append("  // Clip depth: GL [-1, 1] to Vulkan [0, 1]\n");
         sb.append("  gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n");
     }
