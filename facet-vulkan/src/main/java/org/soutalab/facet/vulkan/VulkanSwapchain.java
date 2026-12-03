@@ -1282,24 +1282,25 @@ public final class VulkanSwapchain {
     }
 
     /**
-     * Whether SDL's EGL surface for the Android window has already been destroyed by
-     * {@link #createAndroidSurface}. The window property keeps returning the stale handle after
-     * the destroy, so the release runs only until it first succeeds; a failed release is retried
-     * by a later attempt, because the creation loop retries anyway.
-     */
-    private static boolean androidEglSurfaceDestroyed;
-
-    /**
      * The release decision for {@link #createAndroidSurface}, pure so the contract test can pin it:
-     * SDL's EGL surface is destroyed only when the first creation answered
+     * SDL's EGL surface is released whenever the first creation answered
      * {@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR} - the one result that names the window's existing
-     * connection as the blocker - an EGL surface actually exists to destroy, and no earlier attempt
-     * destroyed it. Any other failure keeps the EGL surface: it is not what stands in the way, and
-     * destroying the window layer's surface over an unrelated failure would trade a named refusal
-     * for a stranger one.
+     * connection as the blocker - and the window property reports an EGL surface handle. There is
+     * deliberately no "already released" suppression. Across an Android surface recreation cycle
+     * (the surface-lost path: the system tears the window's surface down and creates it again) SDL
+     * attaches a fresh EGL surface to the window, and the property cannot tell that surface from
+     * the stale handle of the one destroyed earlier: the 2026-12-03 12:51 run reported the same
+     * handle for the surface destroyed at startup and for the holder that then blocked every one
+     * of the 123 recreation attempts, because the first version of this decision latched after its
+     * first success and answered "not-needed" for the rest of the process. Releasing a stale
+     * handle is harmless - eglDestroySurface answers EGL_FALSE with EGL_BAD_SURFACE and nothing
+     * changes, which the release summary reports honestly as destroy=0 - while releasing a
+     * re-attached live surface is the only way the recreation can proceed. Any other failure keeps
+     * the EGL surface: it is not what stands in the way, and destroying the window layer's surface
+     * over an unrelated failure would trade a named refusal for a stranger one.
      */
-    static boolean androidEglReleaseApplies(int firstResult, long sdlEglSurface, boolean alreadyDestroyed) {
-        return firstResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && sdlEglSurface != 0L && !alreadyDestroyed;
+    static boolean androidEglReleaseApplies(int firstResult, long sdlEglSurface) {
+        return firstResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && sdlEglSurface != 0L;
     }
 
     /**
@@ -1316,9 +1317,13 @@ public final class VulkanSwapchain {
      * 2026-12-03 12:07 run). The GL surface is dead weight in this build - every GL entry point is
      * answered by the GL-less layer and the window-layer swap/make-current are guarded - so when
      * the in-use result names it as the blocker, this branch unbinds and destroys it through SDL's
-     * own EGL entry points and retries the creation once. The FACET_SURFACE_ANDROID line records
-     * each step's own result, so a run where the window is still in use after the release names a
-     * different holder than SDL's EGL surface instead of guessing.
+     * own EGL entry points and retries the creation once. The release is attempted on every
+     * in-use answer, not only the first: a surface loss recreates the window's surface and SDL
+     * re-attaches its EGL surface with it, so a recreation attempt meets the same blocker the
+     * startup attempt did (measured on device, 2026-12-03 12:51 run). The FACET_SURFACE_ANDROID
+     * line records each step's own result, so a run where the window is still in use after a
+     * release that reports destroy=1 names a different holder than SDL's EGL surface instead of
+     * guessing.
      *
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended
      */
@@ -1332,7 +1337,7 @@ public final class VulkanSwapchain {
         int result = firstResult;
         String release = "not-needed";
         String retry = "none";
-        if (androidEglReleaseApplies(firstResult, sdlEglSurface, androidEglSurfaceDestroyed)) {
+        if (androidEglReleaseApplies(firstResult, sdlEglSurface)) {
             release = releaseSdlEglSurface(sdlEglSurface);
             result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
             retry = Integer.toString(result);
@@ -1350,9 +1355,8 @@ public final class VulkanSwapchain {
     /**
      * Unbinds and destroys the EGLSurface SDL created for the Android window, through the EGL
      * entry points SDL itself loaded (SDL_EGL_GetProcAddress), so the calls land in the same EGL
-     * implementation that holds the surface. Sets {@link #androidEglSurfaceDestroyed} when the
-     * destroy answers EGL_TRUE. Returns a one-line summary of each call's own result and EGL
-     * error for the FACET_SURFACE_ANDROID line; a step that cannot be taken is named in the
+     * implementation that holds the surface. Returns a one-line summary of each call's own result
+     * and EGL error for the FACET_SURFACE_ANDROID line; a step that cannot be taken is named in the
      * summary rather than thrown, because the surface creation that follows is the caller's
      * verdict to make. SDL keeps its own (now stale) copy of the handle and destroys it again at
      * window teardown, where eglDestroySurface answers EGL_BAD_SURFACE and is ignored - the same
@@ -1380,9 +1384,6 @@ public final class VulkanSwapchain {
         int unbindError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
         int destroyed = org.lwjgl.system.JNI.callPPI(display, eglSurface, destroySurface);
         int destroyError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
-        if (destroyed == 1) { // EGL_TRUE
-            androidEglSurfaceDestroyed = true;
-        }
         return "display=0x" + Long.toHexString(display)
                 + " unbind=" + unbound + " unbindEglError=" + unbindError
                 + " destroy=" + destroyed + " destroyEglError=" + destroyError;

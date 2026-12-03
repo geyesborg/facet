@@ -21,6 +21,13 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
  * it - the property read, the release through SDL's own EGL entry points, the instrument line -
  * is pinned by source shape, the same discipline as {@link PortabilityWiringTest}, because the
  * mechanism lives inside device-bound methods.
+ * <p>
+ * The decision takes no release history: the 2026-12-03 12:51 run lost the surface in-world,
+ * recreated it once, and then met the in-use result again on all 123 further attempts with
+ * eglRelease=not-needed, because the first decision latched after the startup release succeeded
+ * while SDL had re-attached an EGL surface across the recreation cycle (the property reported
+ * the same handle, 0x718c7f7100, for the destroyed surface and for the new holder, so no
+ * handle-keyed memory can tell them apart either).
  */
 class AndroidSurfaceEglReleaseContractTest {
 
@@ -46,16 +53,26 @@ class AndroidSurfaceEglReleaseContractTest {
 
     @Test
     void releaseAppliesOnlyToTheInUseResultWithALiveEglSurface() {
-        assertTrue(VulkanSwapchain.androidEglReleaseApplies(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, 0x1234L, false),
+        assertTrue(VulkanSwapchain.androidEglReleaseApplies(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, 0x1234L),
                 "the in-use result with an EGL surface present is the one shape the release answers");
-        assertFalse(VulkanSwapchain.androidEglReleaseApplies(VK_SUCCESS, 0x1234L, false),
+        assertFalse(VulkanSwapchain.androidEglReleaseApplies(VK_SUCCESS, 0x1234L),
                 "a created surface needs no release");
-        assertFalse(VulkanSwapchain.androidEglReleaseApplies(-1000000000, 0x1234L, false),
+        assertFalse(VulkanSwapchain.androidEglReleaseApplies(-1000000000, 0x1234L),
                 "an unrelated failure (VK_ERROR_INITIALIZATION_FAILED) must not destroy the EGL surface");
-        assertFalse(VulkanSwapchain.androidEglReleaseApplies(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, 0L, false),
+        assertFalse(VulkanSwapchain.androidEglReleaseApplies(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, 0L),
                 "with no EGL surface there is nothing to release - the holder is someone else");
-        assertFalse(VulkanSwapchain.androidEglReleaseApplies(VK_ERROR_NATIVE_WINDOW_IN_USE_KHR, 0x1234L, true),
-                "a surface already destroyed is not destroyed twice (the property keeps the stale handle)");
+    }
+
+    @Test
+    void releaseDecisionCarriesNoLatch() throws IOException {
+        // The 2026-12-03 12:51 regression: a process-global "already destroyed" latch made the
+        // release one-shot, so the surface-lost recreation looped on the in-use result forever.
+        // The decision is a function of the current attempt only; the latch must not come back.
+        String source = read(SWAPCHAIN);
+        assertFalse(source.contains("androidEglSurfaceDestroyed"),
+                "no already-destroyed latch may gate the release - SDL re-attaches its EGL surface "
+                        + "across a surface recreation cycle, under a handle the property cannot "
+                        + "distinguish from the stale one");
     }
 
     @Test
@@ -63,7 +80,7 @@ class AndroidSurfaceEglReleaseContractTest {
         String source = read(SWAPCHAIN);
         assertTrue(source.contains("\"SDL.window.android.surface\""),
                 "the Android branch must read SDL's own EGLSurface handle from the window properties");
-        assertTrue(source.contains("androidEglReleaseApplies(firstResult, sdlEglSurface, androidEglSurfaceDestroyed)"),
+        assertTrue(source.contains("androidEglReleaseApplies(firstResult, sdlEglSurface)"),
                 "the creation must consult the pinned release decision with the first attempt's result");
         int firstCreation = source.indexOf("int firstResult = KHRAndroidSurface.vkCreateAndroidSurfaceKHR");
         int release = source.indexOf("release = releaseSdlEglSurface(sdlEglSurface);");

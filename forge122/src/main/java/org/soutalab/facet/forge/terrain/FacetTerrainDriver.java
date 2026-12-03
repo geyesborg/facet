@@ -310,6 +310,22 @@ public final class FacetTerrainDriver {
     private final SetupStats setupStats = new SetupStats();
     /** The pass-split report window the setup statistics last drained beside. */
     private long lastStatsWindow;
+
+    /**
+     * FACET_TERRAIN_CENSUS instrument (default off; -Dfacet.vulkan.terrainCensusLog=true):
+     * while a world is set, setupTerrain prints the driver census and the lane 1 diagnostics
+     * summary to stdout once a second, and setWorld prints one engagement line. It exists for
+     * the 2026-12-03 Android run, where the preserved log proved the terrain pass never ran
+     * (terrainPasses=0, lastTerrainPassFrame=-1, lane1 sections never drawn) but carried no line
+     * that could separate the candidate seats: no census line at all means the driver was never
+     * engaged (the RenderGlobal seat upstream); census lines with terrainSetupCalls stuck at 0
+     * mean the same from inside; resident/pending growing while lane1 sections stay 0 puts the
+     * break at the upload seat; lane1 sections present with drawCalls=0 puts it at the draw
+     * guards, which the sink trace segment of the same line names.
+     */
+    private static final boolean TERRAIN_CENSUS_LOG = Boolean.getBoolean("facet.vulkan.terrainCensusLog");
+
+    private long lastTerrainCensusPrintMillis;
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -639,6 +655,9 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        if (TERRAIN_CENSUS_LOG) {
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        }
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -803,6 +822,16 @@ public final class FacetTerrainDriver {
         setupTerrainCalls++;
         if (world == null) {
             return;
+        }
+        if (TERRAIN_CENSUS_LOG) {
+            long now = System.currentTimeMillis();
+            if (now - lastTerrainCensusPrintMillis >= 1000L) {
+                lastTerrainCensusPrintMillis = now;
+                FacetBackend backend = FacetBackends.current();
+                System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()
+                        + (backend == null ? " lane1=[no backend]"
+                                : " lane1=[" + backend.facet$lane1DiagnosticsSummary() + "]"));
+            }
         }
         // The setup statistics print on the pass split's own report cadence: when its
         // closed-window count moves, the accumulated window drains beside its line.
