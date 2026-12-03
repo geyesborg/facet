@@ -193,6 +193,12 @@ public final class VulkanContext {
      */
     private int provisionalFrameColorFormat;
     private int queueFamilyIndex = -1;
+    private int computeQueueFamilyIndex = -1;
+    private boolean dedicatedComputeQueueRequested;
+    private org.soutalab.facet.vulkan.hal.AsyncComputeQueue asyncComputeQueue;
+    private long pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+    private long pendingGraphicsWaitTimelineValue;
+    private int pendingGraphicsWaitTimelineStageMask;
     private String deviceName;
     private String deviceUuid;
     /** The device's own Vulkan API version and type, kept for the driver/contract lines. */
@@ -1386,6 +1392,52 @@ public final class VulkanContext {
         return this.queueFamilyIndex;
     }
 
+    /**
+     * Index of the compute queue family. Equals {@link #queueFamilyIndex()} when the device runs on
+     * the single-queue fallback path (UHD 630, HD 620, Mali r49p1, or disabled by probe flag).
+     */
+    public int computeQueueFamilyIndex() {
+        return this.computeQueueFamilyIndex >= 0 ? this.computeQueueFamilyIndex : this.queueFamilyIndex;
+    }
+
+    /** {@return whether a dedicated async compute queue is active on this device}. */
+    public boolean hasDedicatedComputeQueue() {
+        return this.asyncComputeQueue != null;
+    }
+
+    /** {@return the dedicated async compute queue, or {@code null} on single-queue fallback devices}. */
+    public org.soutalab.facet.vulkan.hal.AsyncComputeQueue asyncComputeQueue() {
+        return this.asyncComputeQueue;
+    }
+
+    /**
+     * Registers a cross-queue timeline semaphore wait to be attached to the next graphics batch flush
+     * ({@link #facet$flushBatchedSubmits()}). Coalesces repeated waits on the same semaphore by taking
+     * the maximum value and OR-ing the destination stage masks.
+     */
+    public void facet$addGraphicsTimelineWait(long semaphore, long value, int dstStageMask) {
+        if (semaphore == VK_NULL_HANDLE || value <= 0L) {
+            return;
+        }
+        if (this.pendingGraphicsWaitTimelineSemaphore == VK_NULL_HANDLE) {
+            this.pendingGraphicsWaitTimelineSemaphore = semaphore;
+            this.pendingGraphicsWaitTimelineValue = value;
+            this.pendingGraphicsWaitTimelineStageMask = dstStageMask;
+        } else if (this.pendingGraphicsWaitTimelineSemaphore == semaphore) {
+            if (value > this.pendingGraphicsWaitTimelineValue) {
+                this.pendingGraphicsWaitTimelineValue = value;
+            }
+            this.pendingGraphicsWaitTimelineStageMask |= dstStageMask;
+        } else {
+            // Different timeline semaphore while one is already pending: flush the current batch first
+            // so each batch carries at most one cross-queue timeline wait cleanly.
+            facet$flushBatchedSubmits();
+            this.pendingGraphicsWaitTimelineSemaphore = semaphore;
+            this.pendingGraphicsWaitTimelineValue = value;
+            this.pendingGraphicsWaitTimelineStageMask = dstStageMask;
+        }
+    }
+
     /** {@return the matched device's VkPhysicalDeviceType, or -1 before selection} */
     public int deviceType() {
         return this.deviceType;
@@ -2303,9 +2355,11 @@ public final class VulkanContext {
      * (T3 design section 5.2, condition (4)).
      */
     public boolean facet$isSubmissionCompleted() {
-        return this.frameTimeline != null
+        boolean graphicsDone = this.frameTimeline != null
                 ? this.frameTimeline.completedValue() == this.frameTimeline.lastAllocatedValue()
                 : this.deferredSubmitsOutstanding == 0;
+        boolean computeDone = this.asyncComputeQueue == null || this.asyncComputeQueue.isIdle();
+        return graphicsDone && computeDone;
     }
 
     /** About 14 KiB of MemoryStack per chunk, leaving room for frames the callers already hold. */
@@ -2334,7 +2388,8 @@ public final class VulkanContext {
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
 
     private Throwable submitChunk(java.util.ArrayList<DeferredSubmit> entries, int from, int to, long fence,
-            long timelineSemaphore, long timelineValue) {
+            long timelineSemaphore, long timelineValue,
+            long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int chunkSize = to - from;
             if (this.submitChunkBarriers.length < chunkSize) {
@@ -2365,45 +2420,70 @@ public final class VulkanContext {
                     pointers.flip();
                     submit.pCommandBuffers(pointers);
                 }
-                if (entry.waitSemaphores != null) {
-                    submit.waitSemaphoreCount(entry.waitSemaphores.length);
+                boolean attachWaitTimeline = i == 0
+                        && waitTimelineSemaphore != VK_NULL_HANDLE
+                        && waitTimelineValue > 0L;
+                boolean attachSignalTimeline = i == groupCount - 1 && timelineValue > 0L;
+                int binaryWaits = entry.waitSemaphores == null ? 0 : entry.waitSemaphores.length;
+                int binarySignals = entry.signalSemaphores == null ? 0 : entry.signalSemaphores.length;
+
+                if (attachWaitTimeline) {
+                    LongBuffer waitHandles = stack.mallocLong(binaryWaits + 1);
+                    IntBuffer waitStageBuf = stack.mallocInt(binaryWaits + 1);
+                    for (int w = 0; w < binaryWaits; w++) {
+                        waitHandles.put(w, entry.waitSemaphores[w]);
+                        waitStageBuf.put(w, entry.waitStages[w]);
+                    }
+                    waitHandles.put(binaryWaits, waitTimelineSemaphore);
+                    waitStageBuf.put(binaryWaits, waitTimelineStageMask);
+                    submit.waitSemaphoreCount(binaryWaits + 1);
+                    submit.pWaitSemaphores(waitHandles);
+                    submit.pWaitDstStageMask(waitStageBuf);
+                } else if (binaryWaits > 0) {
+                    submit.waitSemaphoreCount(binaryWaits);
                     submit.pWaitSemaphores(stack.longs(entry.waitSemaphores));
                     submit.pWaitDstStageMask(stack.ints(entry.waitStages));
                 }
-                if (entry.signalSemaphores != null) {
-                    submit.pSignalSemaphores(stack.longs(entry.signalSemaphores));
-                }
-                if (i == groupCount - 1 && timelineValue > 0L) {
-                    // Stage 2: the batch's timeline signal rides the chunk's last submit info, appended to
-                    // whatever binary signals that info already carries. The values array the timeline info
-                    // requires is one entry per wait and per signal semaphore: binary semaphores take 0, and
-                    // the appended timeline semaphore takes the batch's value. Signalling here - after every
-                    // command buffer of the batch, in queue order - is what lets one counter value confirm
-                    // the whole batch exactly as its shared fence does.
-                    int waits = entry.waitSemaphores == null ? 0 : entry.waitSemaphores.length;
-                    int signals = entry.signalSemaphores == null ? 0 : entry.signalSemaphores.length;
-                    LongBuffer signalHandles = stack.mallocLong(signals + 1);
-                    for (int s = 0; s < signals; s++) {
+
+                if (attachSignalTimeline) {
+                    LongBuffer signalHandles = stack.mallocLong(binarySignals + 1);
+                    for (int s = 0; s < binarySignals; s++) {
                         signalHandles.put(s, entry.signalSemaphores[s]);
                     }
-                    signalHandles.put(signals, timelineSemaphore);
+                    signalHandles.put(binarySignals, timelineSemaphore);
                     submit.pSignalSemaphores(signalHandles);
-                    LongBuffer signalValues = stack.mallocLong(signals + 1);
-                    for (int s = 0; s < signals; s++) {
-                        signalValues.put(s, 0L);
-                    }
-                    signalValues.put(signals, timelineValue);
+                } else if (binarySignals > 0) {
+                    submit.pSignalSemaphores(stack.longs(entry.signalSemaphores));
+                }
+
+                if (attachWaitTimeline || attachSignalTimeline) {
+                    // Single VkTimelineSemaphoreSubmitInfo per VkSubmitInfo (chaining two is a VUID
+                    // violation): binary entries take 0L, timeline entries carry their real value.
                     org.lwjgl.vulkan.VkTimelineSemaphoreSubmitInfo timelineInfo =
                             org.lwjgl.vulkan.VkTimelineSemaphoreSubmitInfo.calloc(stack)
                                     .sType(org.lwjgl.vulkan.VK12
-                                            .VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
-                                    .pSignalSemaphoreValues(signalValues);
-                    if (waits > 0) {
-                        LongBuffer waitValues = stack.mallocLong(waits);
-                        for (int w = 0; w < waits; w++) {
+                                            .VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
+                    int totalWaits = binaryWaits + (attachWaitTimeline ? 1 : 0);
+                    if (totalWaits > 0) {
+                        LongBuffer waitValues = stack.mallocLong(totalWaits);
+                        for (int w = 0; w < binaryWaits; w++) {
                             waitValues.put(w, 0L);
                         }
+                        if (attachWaitTimeline) {
+                            waitValues.put(binaryWaits, waitTimelineValue);
+                        }
                         timelineInfo.pWaitSemaphoreValues(waitValues);
+                    }
+                    int totalSignals = binarySignals + (attachSignalTimeline ? 1 : 0);
+                    if (totalSignals > 0) {
+                        LongBuffer signalValues = stack.mallocLong(totalSignals);
+                        for (int s = 0; s < binarySignals; s++) {
+                            signalValues.put(s, 0L);
+                        }
+                        if (attachSignalTimeline) {
+                            signalValues.put(binarySignals, timelineValue);
+                        }
+                        timelineInfo.pSignalSemaphoreValues(signalValues);
                     }
                     submit.pNext(timelineInfo.address());
                 }
@@ -2442,16 +2522,26 @@ public final class VulkanContext {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
         }
+        long waitTimelineSemaphore = this.pendingGraphicsWaitTimelineSemaphore;
+        long waitTimelineValue = this.pendingGraphicsWaitTimelineValue;
+        int waitTimelineStageMask = this.pendingGraphicsWaitTimelineStageMask;
+        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+        this.pendingGraphicsWaitTimelineValue = 0L;
+        this.pendingGraphicsWaitTimelineStageMask = 0;
         // In chunks: a loading screen can queue hundreds of uploads in one batch (measured on Enigmatica 2 Expert's
         // texture stitch: "OutOfMemoryError: Out of stack space" building one VkSubmitInfo array for all of them on the
         // 64 KiB MemoryStack). Chunks go to the queue in order and only the last arms the shared fence, which the
         // queue signals after every earlier submission - the same completion the single call gave.
         for (int from = 0; from < entries.size(); from += SUBMIT_CHUNK) {
             int to = Math.min(entries.size(), from + SUBMIT_CHUNK);
+            boolean firstChunk = from == 0;
             boolean lastChunk = to == entries.size();
             Throwable failure = submitChunk(entries, from, to, lastChunk ? batch.fence : VK_NULL_HANDLE,
                     lastChunk && batch.timelineValue > 0L ? this.frameTimeline.semaphore() : VK_NULL_HANDLE,
-                    lastChunk ? batch.timelineValue : 0L);
+                    lastChunk ? batch.timelineValue : 0L,
+                    firstChunk ? waitTimelineSemaphore : VK_NULL_HANDLE,
+                    firstChunk ? waitTimelineValue : 0L,
+                    firstChunk ? waitTimelineStageMask : 0);
             if (failure != null) {
                 // A failure after an earlier chunk reached the queue is a device-level error (the same call with the
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
@@ -3363,6 +3453,10 @@ public final class VulkanContext {
                 this.frameLinearRing.delete();
                 this.frameLinearRing = null;
             }
+            if (this.asyncComputeQueue != null) {
+                this.asyncComputeQueue.delete(ringDrained);
+                this.asyncComputeQueue = null;
+            }
             if (this.frameTimeline != null) {
                 this.frameTimeline.delete();
                 this.frameTimeline = null;
@@ -3385,6 +3479,11 @@ public final class VulkanContext {
             this.instance = null;
         }
         this.queueFamilyIndex = -1;
+        this.computeQueueFamilyIndex = -1;
+        this.dedicatedComputeQueueRequested = false;
+        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+        this.pendingGraphicsWaitTimelineValue = 0L;
+        this.pendingGraphicsWaitTimelineStageMask = 0;
         this.deviceName = null;
         this.deviceUuid = null;
     }
@@ -5067,10 +5166,24 @@ public final class VulkanContext {
                 throw new IllegalStateException("The matched Vulkan device " + this.deviceName
                         + " has no queue family that supports both graphics and transfer.");
             }
-            VkDeviceQueueCreateInfo.Buffer queues = VkDeviceQueueCreateInfo.calloc(1, stack);
+            String asyncComputeProbe = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.asyncCompute");
+            int dedicatedComputeCandidate = QueueFamilySelection.chooseDedicatedComputeQueueFamily(
+                    queueFlags, queueCounts, this.queueFamilyIndex);
+            this.dedicatedComputeQueueRequested = dedicatedComputeCandidate >= 0
+                    && QueueFamilySelection.isAsyncComputeEnabledFlag(asyncComputeProbe);
+            this.computeQueueFamilyIndex = this.dedicatedComputeQueueRequested
+                    ? dedicatedComputeCandidate
+                    : this.queueFamilyIndex;
+            VkDeviceQueueCreateInfo.Buffer queues = VkDeviceQueueCreateInfo.calloc(
+                    this.dedicatedComputeQueueRequested ? 2 : 1, stack);
             queues.get(0).sType$Default()
                     .queueFamilyIndex(this.queueFamilyIndex)
                     .pQueuePriorities(stack.floats(1.0f));
+            if (this.dedicatedComputeQueueRequested) {
+                queues.get(1).sType$Default()
+                        .queueFamilyIndex(this.computeQueueFamilyIndex)
+                        .pQueuePriorities(stack.floats(1.0f));
+            }
             List<String> deviceExtensions = new ArrayList<String>();
             // Audit B02: the fd-sharing extensions are enabled only on the interop path. With a GL identity there is a
             // GL image and a GL semaphore to share by fd, and the two extensions are the contract for that; without
@@ -5499,6 +5612,18 @@ public final class VulkanContext {
                 // Stage 2: the frame timeline is born with the device and dies just before it (delete()).
                 this.frameTimeline = new org.soutalab.facet.vulkan.hal.FrameTimeline(this.device);
             }
+            if (this.dedicatedComputeQueueRequested && !this.timelineSemaphoreSupported) {
+                // Cross-queue async compute requires timeline semaphores; fall back to single-queue cleanly.
+                this.dedicatedComputeQueueRequested = false;
+                this.computeQueueFamilyIndex = this.queueFamilyIndex;
+            }
+            System.out.println("[Facet] FACET_ASYNC_COMPUTE mode="
+                    + (this.dedicatedComputeQueueRequested ? "dedicated" : "fallback")
+                    + " graphicsFamily=" + this.queueFamilyIndex
+                    + " computeFamily=" + this.computeQueueFamilyIndex
+                    + " timelineSemaphore=" + this.timelineSemaphoreSupported
+                    + " reason=" + QueueFamilySelection.asyncComputeFallbackReason(
+                            dedicatedComputeCandidate, this.timelineSemaphoreSupported, asyncComputeProbe));
             System.out.println("[Facet] FACET_DEVICE_FEATURES shaderDrawParameters="
                     + this.shaderDrawParametersSupported + " multiDrawIndirect=" + this.multiDrawIndirectSupported
                     + " drawIndirectCount=" + this.drawIndirectCountSupported
@@ -5528,6 +5653,15 @@ public final class VulkanContext {
             LongBuffer poolHandle = stack.mallocLong(1);
             check(vkCreateCommandPool(this.device, pool, null, poolHandle), "vkCreateCommandPool");
             this.commandPool = poolHandle.get(0);
+            if (this.dedicatedComputeQueueRequested) {
+                PointerBuffer computeHandle = stack.mallocPointer(1);
+                vkGetDeviceQueue(this.device, this.computeQueueFamilyIndex, 0, computeHandle);
+                VkQueue computeQueue = new VkQueue(computeHandle.get(0), this.device);
+                this.asyncComputeQueue = new org.soutalab.facet.vulkan.hal.AsyncComputeQueue(
+                        this.device, computeQueue, this.computeQueueFamilyIndex);
+            } else {
+                this.asyncComputeQueue = null;
+            }
         }
     }
 

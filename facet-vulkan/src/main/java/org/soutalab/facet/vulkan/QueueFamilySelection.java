@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan;
 
+import static org.lwjgl.vulkan.VK10.VK_QUEUE_COMPUTE_BIT;
 import static org.lwjgl.vulkan.VK10.VK_QUEUE_GRAPHICS_BIT;
 import static org.lwjgl.vulkan.VK10.VK_QUEUE_TRANSFER_BIT;
 
@@ -63,5 +64,89 @@ final class QueueFamilySelection {
         return (queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0
                 && (queueFlags & VK_QUEUE_TRANSFER_BIT) != 0
                 && queueCount > 0;
+    }
+
+    /**
+     * Chooses a dedicated compute-only queue family for Async Compute (v0.4.1 #10b), or {@code -1}
+     * when the device exposes no dedicated compute engine.
+     * <p>
+     * A qualifying family must:
+     * <ul>
+     *   <li>differ from {@code graphicsFamilyIndex},</li>
+     *   <li>carry {@link VK_QUEUE_COMPUTE_BIT} and NOT {@link VK_QUEUE_GRAPHICS_BIT} (so single-family
+     *       devices like Intel UHD 630 / HD 620 / ARM Mali r49p1 stay on the zero-overhead single-queue
+     *       path, while AMD RADV Navi 24 / RX 6400 selects its ACE compute family), and</li>
+     *   <li>report {@code queueCount > 0}.</li>
+     * </ul>
+     * Among qualifying families, one that also advertises {@link VK_QUEUE_TRANSFER_BIT} is preferred.
+     */
+    static int chooseDedicatedComputeQueueFamily(int[] queueFlags, int[] queueCounts, int graphicsFamilyIndex) {
+        if (queueFlags == null || queueCounts == null) {
+            return -1;
+        }
+        int len = Math.min(queueFlags.length, queueCounts.length);
+        int firstComputeOnly = -1;
+        for (int i = 0; i < len; i++) {
+            if (i == graphicsFamilyIndex || queueCounts[i] <= 0) {
+                continue;
+            }
+            int flags = queueFlags[i];
+            boolean hasCompute = (flags & VK_QUEUE_COMPUTE_BIT) != 0;
+            boolean hasGraphics = (flags & VK_QUEUE_GRAPHICS_BIT) != 0;
+            if (!hasCompute || hasGraphics) {
+                continue;
+            }
+            if ((flags & VK_QUEUE_TRANSFER_BIT) != 0) {
+                return i;
+            }
+            if (firstComputeOnly < 0) {
+                firstComputeOnly = i;
+            }
+        }
+        return firstComputeOnly;
+    }
+
+    /**
+     * Parses the {@code facet.vulkan.asyncCompute} probe flag value. Default (null or empty) is
+     * enabled; explicit {@code false} / {@code off} / {@code 0} forces the single-queue fallback
+     * for A/B paired KPI benchmarking.
+     */
+    static boolean isAsyncComputeEnabledFlag(String probeValue) {
+        if (probeValue == null) {
+            return true;
+        }
+        String trimmed = probeValue.trim();
+        if (trimmed.isEmpty()) {
+            return true;
+        }
+        return !("false".equalsIgnoreCase(trimmed)
+                || "off".equalsIgnoreCase(trimmed)
+                || "0".equals(trimmed));
+    }
+
+    /**
+     * Compatibility guard deciding whether a logical device should activate a dedicated async compute
+     * queue or fall back to the single graphics queue.
+     */
+    static boolean shouldUseDedicatedCompute(int dedicatedComputeFamily,
+            boolean timelineSemaphoreSupported, String probeValue) {
+        return dedicatedComputeFamily >= 0
+                && timelineSemaphoreSupported
+                && isAsyncComputeEnabledFlag(probeValue);
+    }
+
+    /** Human-readable reason string for the {@code FACET_ASYNC_COMPUTE} startup diagnostic line. */
+    static String asyncComputeFallbackReason(int dedicatedComputeFamily,
+            boolean timelineSemaphoreSupported, String probeValue) {
+        if (!isAsyncComputeEnabledFlag(probeValue)) {
+            return "disabled-by-flag";
+        }
+        if (dedicatedComputeFamily < 0) {
+            return "no-dedicated-compute-family";
+        }
+        if (!timelineSemaphoreSupported) {
+            return "no-timeline-semaphore";
+        }
+        return "dedicated";
     }
 }
