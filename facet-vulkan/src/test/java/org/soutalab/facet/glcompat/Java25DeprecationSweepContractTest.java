@@ -16,7 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  * <ol>
  *   <li>{@code memASCII(long, int)} keeps the legacy hibyte String constructor's
  *       byte-exact decode (byte b becomes the char U+00b) after the replacement
- *       with an ISO-8859-1 decode, in both MemoryUtilities copies.</li>
+ *       with an ISO-8859-1 decode, in the bytebuf MemoryUtilities copy. The
+ *       lwjgl2 copy's whole text-codec surface (memASCII included) was removed
+ *       by the cleanroom replacement (PR #463), which turned that copy into a
+ *       thin LWJGL MemoryUtil bridge, so no lwjgl2 decode is left to pin.</li>
  *   <li>The removed deprecated forms stay removed: the hibyte constructor and
  *       its suppressions, the dead {@code memGlobalRefToObject} native
  *       declarations, {@code ThreadDeath} handling, {@code Thread.getId()},
@@ -29,22 +32,6 @@ final class Java25DeprecationSweepContractTest {
 
     private static final byte[] SAMPLE = {'A', (byte) 0x80, (byte) 0xC3, (byte) 0xFF};
     private static final String SAMPLE_DECODED = "A\u0080\u00C3\u00FF";
-
-    @Test
-    void memAsciiKeepsLegacyByteExactDecodeInLwjgl2MemoryUtilities() {
-        ByteBuffer buffer =
-                org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memAlloc(SAMPLE.length);
-        try {
-            buffer.put(SAMPLE).flip();
-            long address =
-                    org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memAddress(buffer);
-            assertEquals(SAMPLE_DECODED,
-                    org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities
-                            .memASCII(address, SAMPLE.length));
-        } finally {
-            org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memFree(buffer);
-        }
-    }
 
     @Test
     void memAsciiKeepsLegacyByteExactDecodeInBytebufMemoryUtilities() {
