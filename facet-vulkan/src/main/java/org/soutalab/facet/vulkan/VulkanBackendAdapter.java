@@ -302,6 +302,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.lane1 != null) {
             this.lane1.clearWorld();
         }
+        if (this.lane4 != null) {
+            this.lane4.clearWorld(this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence());
+        }
         this.lane1PreparedFrame = -1L;
         this.windowBackend = false;
         if (this.framePresentedFromVulkan != 0) {
@@ -318,6 +322,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     // ------------------------------------------------------------------
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend lane1;
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend lane4;
+    private volatile boolean lane4Enabled;
+    private volatile int lane4LodDistanceChunks = 32;
+    private volatile int lane4NearRenderDistanceChunks = 12;
 
     long lane1PreparedFrame = -1L;
 
@@ -425,6 +433,81 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.lane1 = new org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend(this.context);
         }
         return this.lane1;
+    }
+
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend facet$lane4Lazy() {
+        if (this.lane4 == null) {
+            this.lane4 = new org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend(
+                    this.context, this.lane4LodDistanceChunks);
+            this.lane4.setEnabled(this.lane4Enabled);
+        }
+        return this.lane4;
+    }
+
+    @Override
+    public void facet$lane4Configure(boolean enabled, int lodDistanceChunks, int nearRenderDistanceChunks) {
+        this.lane4Enabled = enabled;
+        this.lane4LodDistanceChunks = Math.max(16, Math.min(256, lodDistanceChunks));
+        this.lane4NearRenderDistanceChunks = Math.max(2, nearRenderDistanceChunks);
+        if (this.lane4 != null) {
+            this.lane4.setEnabled(enabled);
+            this.lane4.setLodDistanceChunks(this.lane4LodDistanceChunks);
+        } else if (enabled && this.context != null && this.context.device() != null) {
+            facet$lane4Lazy();
+        }
+    }
+
+    @Override
+    public void facet$lane4SetUndergroundOccluded(boolean occluded) {
+        if (this.lane4 != null) {
+            this.lane4.setUndergroundOccluded(occluded);
+        }
+    }
+
+    @Override
+    public boolean facet$lane4UploadTile(
+            org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw raw) {
+        if (!this.lane4Enabled || this.context == null || this.context.device() == null) {
+            return false;
+        }
+        long seq = this.frameCoordinator.scheduler == null ? 0L
+                : this.frameCoordinator.scheduler.submitSequence();
+        return facet$lane4Lazy().uploadTile(raw, seq);
+    }
+
+    @Override
+    public void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+        if (this.lane4 != null) {
+            this.lane4.updateNearOverlapMask(lodLevel, tileX, tileZ, mask16);
+        }
+    }
+
+    @Override
+    public void facet$lane4RemoveTile(int lodLevel, int tileX, int tileZ) {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.removeTile(lodLevel, tileX, tileZ, seq);
+        }
+    }
+
+    @Override
+    public void facet$lane4ClearWorld() {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.clearWorld(seq);
+        }
+    }
+
+    @Override
+    public org.soutalab.facet.core.lod.PackLodDriver facet$lane4PackDriver() {
+        return this.lane4;
+    }
+
+    @Override
+    public String facet$lane4DiagnosticsSummary() {
+        return this.lane4 == null ? "" : this.lane4.diagnosticsSummary();
     }
 
     @Override
@@ -847,6 +930,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 this.funnel.fog.getFogDensity(), fogMode, this.frameCoordinator.frameId);
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        if (this.lane4 != null) {
+            this.lane4.collectCompleted(
+                    this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        }
     }
 
     public List<String> diagnostics() {
@@ -1401,6 +1488,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.lane1 != null) {
             this.lane1.delete();
             this.lane1 = null;
+        }
+        if (this.lane4 != null) {
+            this.lane4.close();
+            this.lane4 = null;
         }
         if (this.atlasTexture != null) {
             this.atlasTexture.delete();
