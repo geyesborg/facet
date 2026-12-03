@@ -20,24 +20,37 @@ class BindlessCapabilitiesTest {
     }
 
     @Test
-    void fullTierWhenEveryLimitReachesCapacity() {
-        BindlessCapabilities caps = allFeatures(4096, 8192, 4096, 16384);
+    void fullTierWhenEveryLimitReachesCapacityPlusHeadroom() {
+        long fullMin = BindlessTextureTable.CAPACITY + BindlessCapabilities.NON_ARRAY_SAMPLER_HEADROOM;
+        BindlessCapabilities caps = allFeatures(fullMin, 8192, fullMin, 16384);
         assertEquals(BindlessCapabilities.Tier.FULL, caps.tier());
         assertEquals(BindlessTextureTable.CAPACITY, caps.effectiveCapacity());
         assertTrue(caps.supported());
     }
 
     @Test
-    void cappedTierSizesToTheSmallestLimit() {
-        BindlessCapabilities caps = allFeatures(2048, 4096, 1024, 4096);
+    void exact4096LimitCapsBelow4096ToPreserveNonArrayHeadroom() {
+        BindlessCapabilities caps = allFeatures(4096, 4096, 4096, 4096);
         assertEquals(BindlessCapabilities.Tier.CAPPED, caps.tier());
-        assertEquals(1024, caps.effectiveCapacity(), "the sampler per-stage limit binds");
+        assertEquals(4096 - BindlessCapabilities.NON_ARRAY_SAMPLER_HEADROOM, caps.effectiveCapacity(),
+                "non-array sets sharing the pipeline layout keep headroom below the device limit");
         assertTrue(caps.supported());
     }
 
     @Test
-    void disabledBelowTheMinimumUsableCapacity() {
-        BindlessCapabilities caps = allFeatures(4096, 4096, 4096, BindlessCapabilities.MIN_USABLE_CAPACITY - 1);
+    void cappedTierSizesToTheSmallestLimitMinusHeadroom() {
+        BindlessCapabilities caps = allFeatures(2048, 4096, 1024, 4096);
+        assertEquals(BindlessCapabilities.Tier.CAPPED, caps.tier());
+        assertEquals(1024 - BindlessCapabilities.NON_ARRAY_SAMPLER_HEADROOM, caps.effectiveCapacity(),
+                "the sampler per-stage limit minus non-array headroom binds");
+        assertTrue(caps.supported());
+    }
+
+    @Test
+    void disabledBelowTheMinimumUsableCapacityPlusHeadroom() {
+        long justBelow = BindlessCapabilities.MIN_USABLE_CAPACITY
+                + BindlessCapabilities.NON_ARRAY_SAMPLER_HEADROOM - 1;
+        BindlessCapabilities caps = allFeatures(4096 + 64, 4096 + 64, 4096 + 64, justBelow);
         assertEquals(BindlessCapabilities.Tier.DISABLED, caps.tier());
         assertEquals(0, caps.effectiveCapacity());
         assertFalse(caps.supported());

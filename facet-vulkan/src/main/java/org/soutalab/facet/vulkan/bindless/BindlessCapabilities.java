@@ -31,6 +31,15 @@ public final class BindlessCapabilities {
     /** Below this many slots the overhead of an extra bindless layout is not worthwhile. */
     public static final int MIN_USABLE_CAPACITY = 256;
 
+    /**
+     * Sampler/sampled-image slots reserved for non-array descriptor sets sharing the same
+     * {@code VkPipelineLayout} (e.g. {@code InstanceDataStore} set 1 lightmap binding and
+     * shaderpack frame set 0 bindings), so {@code effectiveCapacity + nonArraySamplers} never
+     * exceeds {@code maxPerStageDescriptorUpdateAfterBindSamplers/SampledImages}
+     * (VUID-VkPipelineLayoutCreateInfo-pSetLayouts-03036).
+     */
+    public static final int NON_ARRAY_SAMPLER_HEADROOM = 64;
+
     /** Disabled sentinel used before device probing or on unsupported devices. */
     public static final BindlessCapabilities DISABLED = new BindlessCapabilities(
             Tier.DISABLED, 0, false, false, false, false, false, 0L, 0L, 0L, 0L);
@@ -98,14 +107,15 @@ public final class BindlessCapabilities {
         long bindingLimit = Math.min(
                 Math.min(maxPerStageUpdateAfterBindSampledImages, maxSetUpdateAfterBindSampledImages),
                 Math.min(maxPerStageUpdateAfterBindSamplers, maxSetUpdateAfterBindSamplers));
-        if (!featuresOk || bindingLimit < MIN_USABLE_CAPACITY) {
+        long available = bindingLimit - NON_ARRAY_SAMPLER_HEADROOM;
+        if (!featuresOk || available < MIN_USABLE_CAPACITY) {
             return new BindlessCapabilities(Tier.DISABLED, 0,
                     nonUniformSampledImageIndexing, runtimeDescriptorArray,
                     sampledImageUpdateAfterBind, partiallyBound, updateUnusedWhilePending,
                     maxPerStageUpdateAfterBindSampledImages, maxSetUpdateAfterBindSampledImages,
                     maxPerStageUpdateAfterBindSamplers, maxSetUpdateAfterBindSamplers);
         }
-        int effective = (int) Math.min(BindlessTextureTable.CAPACITY, bindingLimit);
+        int effective = (int) Math.min(BindlessTextureTable.CAPACITY, available);
         Tier tier = effective >= BindlessTextureTable.CAPACITY ? Tier.FULL : Tier.CAPPED;
         return new BindlessCapabilities(tier, effective,
                 nonUniformSampledImageIndexing, runtimeDescriptorArray,
