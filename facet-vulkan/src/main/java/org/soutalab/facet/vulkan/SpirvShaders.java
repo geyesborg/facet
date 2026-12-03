@@ -146,6 +146,12 @@ public final class SpirvShaders {
     /** The record-reading form of {@link #IMMEDIATE_PARTICLE_FRAGMENT}. */
     public static final String IMMEDIATE_PARTICLE_RECORDS_FRAGMENT = "immediate_particle_records.frag";
 
+    /** The bindless array form of {@link #IMMEDIATE_PARTICLE_RECORDS_VERTEX}: diffuse + lightmap indices from the record. */
+    public static final String IMMEDIATE_PARTICLE_ARRAY_VERTEX = "immediate_particle_array.vert";
+
+    /** The bindless array form of {@link #IMMEDIATE_PARTICLE_RECORDS_FRAGMENT}: samples {@code u_Textures[]}. */
+    public static final String IMMEDIATE_PARTICLE_ARRAY_FRAGMENT = "immediate_particle_array.frag";
+
     /** Fragment module for the BLOCK-family immediate geometry, sampling both the texture and the lightmap. */
     public static final String IMMEDIATE_BLOCK_FRAGMENT = "immediate_block.frag";
 
@@ -154,6 +160,12 @@ public final class SpirvShaders {
 
     /** The record-reading form of {@link #IMMEDIATE_BLOCK_FRAGMENT}: the alpha reference arrives per record. */
     public static final String IMMEDIATE_BLOCK_RECORDS_FRAGMENT = "immediate_block_records.frag";
+
+    /** The bindless array form of {@link #IMMEDIATE_BLOCK_RECORDS_VERTEX}: diffuse + lightmap indices from the record. */
+    public static final String IMMEDIATE_BLOCK_ARRAY_VERTEX = "immediate_block_array.vert";
+
+    /** The bindless array form of {@link #IMMEDIATE_BLOCK_RECORDS_FRAGMENT}: samples {@code u_Textures[]}. */
+    public static final String IMMEDIATE_BLOCK_ARRAY_FRAGMENT = "immediate_block_array.frag";
 
     /** Vertex module for textured immediate-mode geometry ({@code DefaultVertexFormats.POSITION_TEX_COLOR}). */
     public static final String IMMEDIATE_TEX_COLOR_VERTEX = "immediate_tex_color.vert";
