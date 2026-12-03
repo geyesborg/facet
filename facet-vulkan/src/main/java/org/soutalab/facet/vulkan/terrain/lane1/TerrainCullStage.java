@@ -58,17 +58,13 @@ public final class TerrainCullStage {
         double maxY = minY + 16.0;
         double maxZ = minZ + 16.0;
         for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
-            boolean allOutside = true;
-            for (int corner = 0; corner < 8; corner++) {
-                double x = (corner & 1) == 0 ? minX : maxX;
-                double y = (corner & 2) == 0 ? minY : maxY;
-                double z = (corner & 4) == 0 ? minZ : maxZ;
-                if (frustum.signedDistance(plane, x, y, z) >= 0.0f) {
-                    allOutside = false;
-                    break;
-                }
-            }
-            if (allOutside) {
+            float a = frustum.coefficient(plane, 0);
+            float b = frustum.coefficient(plane, 1);
+            float c = frustum.coefficient(plane, 2);
+            double px = a >= 0.0f ? maxX : minX;
+            double py = b >= 0.0f ? maxY : minY;
+            double pz = c >= 0.0f ? maxZ : minZ;
+            if (frustum.signedDistance(plane, px, py, pz) < 0.0f) {
                 return false;
             }
         }
@@ -133,8 +129,38 @@ public final class TerrainCullStage {
         }
         return switch (culling.mode()) {
             case DEFAULT, DISTANCE, SAFE_ZONE -> true;
-            case ADVANCED -> canCastIntoView(mainFrustum, mainPose, shadowPose,
-                    shadowDistance, desc);
+            case ADVANCED -> {
+                double yaw = Math.toRadians(shadowPose.yawDegrees());
+                double pitch = Math.toRadians(shadowPose.pitchDegrees());
+                double cosPitch = Math.cos(pitch);
+                yield canCastIntoView(mainFrustum, mainPose,
+                        -Math.sin(yaw) * cosPitch, -Math.sin(pitch), Math.cos(yaw) * cosPitch,
+                        shadowDistance, desc);
+            }
+        };
+    }
+
+    /**
+     * Loop-hoisted overload of {@link #shadowSectionVisible} accepting precomputed shadow light
+     * direction components so callers iterating thousands of sections do not repeat trig per section.
+     */
+    static boolean shadowSectionVisible(
+            org.soutalab.facet.core.shader.ShadowCulling culling,
+            FrustumPlanes shadowFrustum, CameraPose shadowPose,
+            FrustumPlanes mainFrustum, CameraPose mainPose,
+            double lightDirX, double lightDirY, double lightDirZ,
+            float shadowDistance, SectionDesc desc) {
+        if (!culling.cullingActive()) {
+            return true;
+        }
+        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
+            return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
+                    && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
+        }
+        return switch (culling.mode()) {
+            case DEFAULT, DISTANCE, SAFE_ZONE -> true;
+            case ADVANCED -> canCastIntoView(mainFrustum, mainPose,
+                    lightDirX, lightDirY, lightDirZ, shadowDistance, desc);
         };
     }
 
@@ -156,22 +182,17 @@ public final class TerrainCullStage {
     /**
      * The ADVANCED mode's view test: the section's AABB, swept along the light
      * direction by the shadow distance, still intersects the main frustum. Per plane,
-     * the swept set's largest plane value is the AABB's largest value plus the sweep's
+     * the swept set's largest plane value is the AABB's p-vertex value plus the sweep's
      * reach along the plane normal; if even that is negative the swept volume lies
      * entirely outside the plane and no shadow of this section can enter the view.
      * Without a main view to test against, the section is kept.
      */
     private static boolean canCastIntoView(FrustumPlanes mainFrustum, CameraPose mainPose,
-                                           CameraPose shadowPose, float shadowDistance,
-                                           SectionDesc desc) {
+                                           double dirX, double dirY, double dirZ,
+                                           float shadowDistance, SectionDesc desc) {
         if (mainFrustum == null || mainPose == null) {
             return true;
         }
-        double yaw = Math.toRadians(shadowPose.yawDegrees());
-        double pitch = Math.toRadians(shadowPose.pitchDegrees());
-        double dirX = -Math.sin(yaw) * Math.cos(pitch);
-        double dirY = -Math.sin(pitch);
-        double dirZ = Math.cos(yaw) * Math.cos(pitch);
         double minX = desc.sectionX() * 16.0 - mainPose.x();
         double minY = desc.sectionY() * 16.0 - mainPose.y();
         double minZ = desc.sectionZ() * 16.0 - mainPose.z();
@@ -183,13 +204,10 @@ public final class TerrainCullStage {
             float a = mainFrustum.coefficient(plane, 0);
             float b = mainFrustum.coefficient(plane, 1);
             float c = mainFrustum.coefficient(plane, 2);
-            double largest = Double.NEGATIVE_INFINITY;
-            for (int corner = 0; corner < 8; corner++) {
-                double x = (corner & 1) == 0 ? minX : maxX;
-                double y = (corner & 2) == 0 ? minY : maxY;
-                double z = (corner & 4) == 0 ? minZ : maxZ;
-                largest = Math.max(largest, mainFrustum.signedDistance(plane, x, y, z));
-            }
+            double px = a >= 0.0f ? maxX : minX;
+            double py = b >= 0.0f ? maxY : minY;
+            double pz = c >= 0.0f ? maxZ : minZ;
+            double largest = mainFrustum.signedDistance(plane, px, py, pz);
             double reach = a * dirX + b * dirY + c * dirZ;
             if (reach > 0.0) {
                 largest += sweep * reach;
@@ -199,7 +217,6 @@ public final class TerrainCullStage {
             }
         }
         return true;
-
     }
 
     /**

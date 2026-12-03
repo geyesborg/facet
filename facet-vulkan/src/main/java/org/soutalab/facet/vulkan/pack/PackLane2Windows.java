@@ -100,6 +100,29 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private static final int SHADOW_REBASE_AVAILABLE = 1;
     private static final int SHADOW_REBASE_UNAVAILABLE = 2;
 
+    /** Per-frame last-value caches avoiding redundant 4x4 matrix inversions on consecutive identical draws. */
+    private final float[] lastMainProjection = new float[16];
+    private final float[] lastMainProjectionInverse = new float[16];
+    private boolean lastMainProjectionValid;
+    private boolean lastMainProjectionHasInverse;
+    private int mainProjectionInversions;
+
+    private final float[] lastModelView = new float[16];
+    private final float[] lastModelViewInverse = new float[16];
+    private final float[] lastNormalMatrix = new float[9];
+    private boolean lastModelViewValid;
+    private boolean lastModelViewHasInverse;
+    private int modelViewInversions;
+
+    private static boolean mat4Equals(float[] a, float[] b) {
+        for (int i = 0; i < 16; i++) {
+            if (Float.floatToRawIntBits(a[i]) != Float.floatToRawIntBits(b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public PackLane2Windows(Lane2CaptureSession session) {
         this.session = session;
     }
@@ -124,6 +147,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
+        this.lastMainProjectionValid = false;
+        this.lastModelViewValid = false;
     }
 
     /**
@@ -149,6 +174,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
+        this.lastMainProjectionValid = false;
+        this.lastModelViewValid = false;
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -545,11 +572,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private long diffPipeline;
     private int diffWidth = -1;
     private int diffHeight = -1;
+    private long diffVertexBuffer;
+    private long diffVertexOffset = -1L;
 
     private void resetBindDiff() {
         diffPipeline = 0L;
         diffWidth = -1;
         diffHeight = -1;
+        diffVertexBuffer = 0L;
+        diffVertexOffset = -1L;
         if (executor != null) {
             executor.resetWindowBindDiff();
         }
@@ -598,25 +629,27 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
                 payload, input, shadow);
-        PackFrameEnvironment.ResolvedTexture drawTexture = payload.textureView() != 0L
-                ? new PackFrameEnvironment.ResolvedTexture(
-                        payload.textureView(), payload.textureSampler())
-                : null;
-        if (!executor.bindWindowDrawSets(cmd, programName, slot, slice, env,
-                drawTexture, draw.index())) {
-            return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
-        }
         int width = target.renderTargets().width();
         int height = target.renderTargets().height();
         try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+            if (!executor.bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
+                    payload.textureView(), payload.textureSampler(), draw.index())) {
+                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+            }
             if (pipeline != diffPipeline || width != diffWidth || height != diffHeight) {
                 PackPipelineFactory.bindGraphics(cmd, pipeline, width, height);
                 diffPipeline = pipeline;
                 diffWidth = width;
                 diffHeight = height;
             }
-            org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
-                    stack.longs(staged.buffer()), stack.longs(staged.offset()));
+            long vb = staged.buffer();
+            long off = staged.offset();
+            if (vb != diffVertexBuffer || off != diffVertexOffset) {
+                org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
+                        stack.longs(vb), stack.longs(off));
+                diffVertexBuffer = vb;
+                diffVertexOffset = off;
+            }
             org.lwjgl.vulkan.VK10.vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         }
         return null;
@@ -667,11 +700,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // which is where the record started: nextWindowDraw initialised it
         // from the frame block.
         writeInt(record, "renderStage", renderStageOrdinal(input));
-        // The item this draw belongs to, captured inside the rendered-item
-        // bracket around the first-person item render call: the frame block
-        // carries the -1 "no item" value, and only the draw captured while
-        // the item was being rendered may name it - the same per-draw shape
-        // as renderStage above.
         writeInt(record, "currentRenderedItemId", payload.renderedItemId());
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
@@ -690,9 +718,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             }
         }
         writeMatrix(record, "iris_ModelViewMatrix", modelView);
-        if (PackMatrixMath.invert(modelView, scratchInverse, scratchInvertWorkspace)) {
-            writeMatrix(record, "iris_ModelViewMatrixInverse", scratchInverse);
-            writeNormalMatrix(record, "iris_NormalMatrix", scratchInverse);
+        if (resolveModelViewInverse(modelView)) {
+            writeMatrix(record, "iris_ModelViewMatrixInverse", lastModelViewInverse);
+            writeNormalMatrix(record, "iris_NormalMatrix", lastNormalMatrix);
         }
         if (shadow) {
             if (resolveShadowProjection(frame)) {
@@ -706,12 +734,46 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             float[] projection = payload.projection();
             if (projection != null) {
                 writeMatrix(record, "iris_ProjectionMatrix", projection);
-                if (PackMatrixMath.invert(projection, scratchProjectionInverse,
-                        scratchInvertWorkspace)) {
-                    writeMatrix(record, "iris_ProjectionMatrixInverse", scratchProjectionInverse);
+                if (resolveMainProjectionInverse(projection)) {
+                    writeMatrix(record, "iris_ProjectionMatrixInverse", lastMainProjectionInverse);
                 }
             }
         }
+    }
+
+    boolean resolveMainProjectionInverse(float[] projection) {
+        if (lastMainProjectionValid && mat4Equals(projection, lastMainProjection)) {
+            return lastMainProjectionHasInverse;
+        }
+        System.arraycopy(projection, 0, lastMainProjection, 0, 16);
+        mainProjectionInversions++;
+        lastMainProjectionHasInverse = PackMatrixMath.invert(
+                projection, lastMainProjectionInverse, scratchInvertWorkspace);
+        lastMainProjectionValid = true;
+        return lastMainProjectionHasInverse;
+    }
+
+    int mainProjectionInversions() {
+        return mainProjectionInversions;
+    }
+
+    boolean resolveModelViewInverse(float[] modelView) {
+        if (lastModelViewValid && mat4Equals(modelView, lastModelView)) {
+            return lastModelViewHasInverse;
+        }
+        System.arraycopy(modelView, 0, lastModelView, 0, 16);
+        modelViewInversions++;
+        lastModelViewHasInverse = PackMatrixMath.invert(
+                modelView, lastModelViewInverse, scratchInvertWorkspace);
+        if (lastModelViewHasInverse) {
+            PackMatrixMath.normalMatrix(lastModelViewInverse, lastNormalMatrix);
+        }
+        lastModelViewValid = true;
+        return lastModelViewHasInverse;
+    }
+
+    int modelViewInversions() {
+        return modelViewInversions;
     }
 
     /**
@@ -877,17 +939,16 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * {@link PackMatrixMath#normalMatrix}.
      */
     private void writeNormalMatrix(MemorySegment record, String fieldName,
-                                   float[] inverseModelView) {
+                                   float[] normalMatrix) {
         int offset = PackDrawData.offsetOf(fieldName);
         if (offset < 0) {
             return;
         }
-        PackMatrixMath.normalMatrix(inverseModelView, scratchNormal);
         for (int col = 0; col < 3; col++) {
             for (int row = 0; row < 3; row++) {
                 record.set(ValueLayout.JAVA_FLOAT,
                         offset + (long) col * 16 + (long) row * Float.BYTES,
-                        scratchNormal[col * 3 + row]);
+                        normalMatrix[col * 3 + row]);
             }
         }
     }

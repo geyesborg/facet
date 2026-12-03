@@ -179,10 +179,10 @@ final class VulkanOpaqueCopy {
         // All of the scratch is overwritten. UNDEFINED discards prior content, but prior writes still need a
         // memory dependency: a layout transition can itself access memory even when the old content is discarded.
         b.get(0).oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                .srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                .srcAccessMask(0)
                 .dstAccessMask(VK_ACCESS_SHADER_WRITE_BIT);
         BackendCallCounters.noteBarrier();
-        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 0, null, null, b);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout, 0, stack.longs(s.set), null);

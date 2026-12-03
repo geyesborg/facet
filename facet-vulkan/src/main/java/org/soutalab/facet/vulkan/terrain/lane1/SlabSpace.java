@@ -27,4 +27,12 @@ public interface SlabSpace {
 
     /** Byte offset to add to a space-relative offset when addressing {@link #bufferHandle()}. */
     long bufferBaseOffset();
+
+    /**
+     * Publishes a written byte range {@code [offset, offset + length)} to the device side.
+     * Host-visible UMA / ReBAR spaces are write-through no-ops; {@link DeviceLocalSlabSpace}
+     * queues an async {@code vkCmdCopyBuffer} via {@code VulkanContext.uploadToBuffer}.
+     */
+    default void flushRange(long offset, long length) {
+    }
 }

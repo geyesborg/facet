@@ -151,6 +151,10 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
             new HashMap<>();
+    private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> terrainPipelines =
+            new HashMap<>();
+    private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> fullscreenPipelines =
+            new HashMap<>();
 
     // Frame-recording scratch (DS PERF P-8): lists and maps the frame path used
     // to allocate per frame / per stage / per draw, held on the executor and
@@ -220,6 +224,10 @@ public final class PackFrameExecutor implements AutoCloseable {
      * the state, so a frame recorded at an unchanged extent never re-runs
      * them and a resize always does.
      */
+    private static final org.joml.Matrix4f VK_Z_REMAP = new org.joml.Matrix4f()
+            .m22(0.5f).m32(0.5f);
+    private final org.joml.Matrix4f packViewProjScratch = new org.joml.Matrix4f();
+    private final float[] packViewProjArr = new float[16];
     private boolean setupDispatched;
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
@@ -730,6 +738,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
+        VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
+                .mul(pack.frameState().gbufferModelView)
+                .get(packViewProjArr);
+        terrainDriver.prepareMainViewProj(packViewProjArr);
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
@@ -854,6 +866,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // this frame and equal to what the composite programs are
                     // about to read - sample its centre texel for the series.
                     centerDepthSampler.recordSample(cmd, attachments, slot);
+                    recordPackHiZFromDepth(cmd, slot);
                     centerDepthSampleRecorded = true;
                 }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
@@ -873,6 +886,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // A plan whose first post-gbuffer stage is the final (no
                     // composite stage): depthtex0 is equally final here.
                     centerDepthSampler.recordSample(cmd, attachments, slot);
+                    recordPackHiZFromDepth(cmd, slot);
                     centerDepthSampleRecorded = true;
                 }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
@@ -916,6 +930,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // A plan with no composite or final stage still owes the series
             // its sample: depthtex0's content is final by now.
             centerDepthSampler.recordSample(cmd, attachments, slot);
+            recordPackHiZFromDepth(cmd, slot);
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -1417,6 +1432,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                 seatFrameId, seatFrameSlot);
     }
 
+    /** Packs colour formats + depth format + raster state flags into a 64-bit cache key. */
+    static long pipelineFormatKeyOf(List<Integer> colorFormats, int depthFormat, boolean depthWrite,
+                                    boolean faceCull, int depthCompareOrdinal) {
+        long h = 0x9E3779B97F4A7C15L;
+        int n = colorFormats.size();
+        for (int i = 0; i < n; i++) {
+            h = (h ^ colorFormats.get(i)) * 0xBF58476D1CE4E5B9L;
+        }
+        h = (h ^ ((long) n << 32) ^ (depthFormat & 0xFFFFFFFFL)) * 0x94D049BB133111EBL;
+        int flags = (depthWrite ? 1 : 0) | (faceCull ? 2 : 0) | ((depthCompareOrdinal & 0xF) << 2);
+        return h ^ flags;
+    }
+
+    /** Packs fullscreen target formats into a 64-bit cache key without per-pass list/string allocations. */
+    static long fullscreenFormatKeyOf(List<ActiveRenderTargets.RenderTargetView> colors, int depthFormat) {
+        long h = 0x9E3779B97F4A7C15L;
+        int n = colors.size();
+        for (int i = 0; i < n; i++) {
+            h = (h ^ colors.get(i).format()) * 0xBF58476D1CE4E5B9L;
+        }
+        return (h ^ ((long) n << 32) ^ (depthFormat & 0xFFFFFFFFL)) * 0x94D049BB133111EBL;
+    }
+
     private void bindTerrainProgram(VkCommandBuffer cmd, TerrainStageProgram program,
                                     int slot, PackFrameEnvironment env, PackStageSlice slice,
                                     int targetWidth, int targetHeight) {
@@ -1429,24 +1467,35 @@ public final class PackFrameExecutor implements AutoCloseable {
         // them, which was half of the original disconnect (VUID 07831/07832).
         String key = program.generalStream()
                 ? terrainGeneralKey(program.passKind()) : terrainKey(program.passKind());
-        List<Integer> colorFormats = new ArrayList<>();
-        for (int format : program.targetFormats().colorFormats()) {
-            colorFormats.add(format);
-        }
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
-        String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
-                + "/" + program.depthCompareOp();
-        PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
-                cacheKey,
-                program.spirv().vertexWords(), program.spirv().fragmentWords(),
-                program.spirv().geometryWords(),
-                descriptors.pipelineLayout(key),
-                colorFormats, depthFormat, program.blendSpec(),
-                depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
-        long pipeline = pipelines.graphicsPipeline(request);
+        long shapeKey = pipelineFormatKeyOf(program.targetFormats().colorFormats(), depthFormat,
+                program.depthWrite(), program.faceCullEnabled(), program.depthCompareOp().ordinal());
+        it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
+        long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
+        if (pipeline == 0L) {
+            List<Integer> colorFormats = new ArrayList<>();
+            for (int format : program.targetFormats().colorFormats()) {
+                colorFormats.add(format);
+            }
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
+                    + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
+                    + "/" + program.depthCompareOp();
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.spirv().vertexWords(), program.spirv().fragmentWords(),
+                    program.spirv().geometryWords(),
+                    descriptors.pipelineLayout(key),
+                    colorFormats, depthFormat, program.blendSpec(),
+                    depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
+                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
+            pipeline = pipelines.graphicsPipeline(request);
+            if (byShape == null) {
+                byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                terrainPipelines.put(key, byShape);
+            }
+            byShape.put(shapeKey, pipeline);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // The factory's pipelines declare VK_DYNAMIC_STATE_FRONT_FACE: issue the baked base
         // at the bind, as bindGraphics does for the fullscreen seats. These passes render
@@ -1511,30 +1560,40 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             targets = attachments.activeTargets(outputs, true, flipTargets);
         }
-        List<Integer> colorFormats = new ArrayList<>();
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            colorFormats.add(view.format());
-        }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
-        String cacheKey = key + "@" + colorFormats + "/" + depthFormat;
-        PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
-                cacheKey,
-                program.vertexWords(), program.fragmentWords(), null,
-                descriptors.pipelineLayout(key),
-                // The pass' blend state, composed from its blend.* directives in
-                // draw-buffer order (audit EXE-03): the spec is widened to the
-                // attached colour count the same way the non-terrain path widens
-                // its own, so a scope attaching more colours than the program
-                // declares pads with no-write instead of reading past the spec.
-                // Before this the request hardwired null - the factory's opaque
-                // default - and every fullscreen draw overwrote opaquely.
-                // EST-02 (c): the depth comparison is spec-carried; this seat
-                // resolves no program value, so it passes DEFAULT.
-                colorFormats, depthFormat,
-                blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
-        long pipeline = pipelines.graphicsPipeline(request);
+        long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
+        it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
+        long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
+        if (pipeline == 0L) {
+            List<Integer> colorFormats = new ArrayList<>();
+            for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+                colorFormats.add(view.format());
+            }
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat;
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.vertexWords(), program.fragmentWords(), null,
+                    descriptors.pipelineLayout(key),
+                    // The pass' blend state, composed from its blend.* directives in
+                    // draw-buffer order (audit EXE-03): the spec is widened to the
+                    // attached colour count the same way the non-terrain path widens
+                    // its own, so a scope attaching more colours than the program
+                    // declares pads with no-write instead of reading past the spec.
+                    // Before this the request hardwired null - the factory's opaque
+                    // default - and every fullscreen draw overwrote opaquely.
+                    // EST-02 (c): the depth comparison is spec-carried; this seat
+                    // resolves no program value, so it passes DEFAULT.
+                    colorFormats, depthFormat,
+                    blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
+                    false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
+            pipeline = pipelines.graphicsPipeline(request);
+            if (fsByShape == null) {
+                fsByShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                fullscreenPipelines.put(key, fsByShape);
+            }
+            fsByShape.put(fsKey, pipeline);
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (swapchain != null) {
                 // The final stage renders into the shared frame target, whose colour
@@ -1768,6 +1827,19 @@ public final class PackFrameExecutor implements AutoCloseable {
      * debt exists only on allocation frames (the first frame, a resize, an
      * undeclared index's scratch), so the steady-state frame records none.
      */
+    private void recordPackHiZFromDepth(VkCommandBuffer cmd, int slot) {
+        long depthImg = attachments.readImage("depthtex0");
+        if (depthImg != VK_NULL_HANDLE) {
+            int w = attachments.widthOf("depthtex0");
+            int h = attachments.heightOf("depthtex0");
+            int fmt = attachments.formatOf("depthtex0");
+            int layout = attachments.readLayout("depthtex0");
+            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED) {
+                terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot);
+            }
+        }
+    }
+
     private void recordArenaZeroFills(VkCommandBuffer cmd) {
         List<PackSsboArena.PendingZeroFill> fills = ssboArena.drainPendingZeroFills();
         if (fills.isEmpty()) {
@@ -2269,6 +2341,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private WindowStaging[] windowStaging;
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
+    private int handDrawTraceCount;
     private int windowDrawCapacity = WINDOW_DRAWS;
     private long windowFrameSerial;
     private final List<RetiredWindowDrawRing> retiredWindowDrawRings = new ArrayList<>();
@@ -2358,6 +2431,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         windowDrawCursor = 0;
         windowFrameSerial++;
+        java.util.Arrays.fill(windowDrawTemplateSerial, -1L);
         retiredWindowDrawRings.removeIf(retired -> {
             if (windowFrameSerial - retired.retiredAtSerial() > framesInFlight) {
                 retired.ring().close();
@@ -2464,6 +2538,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         return Math.floorMod(slot, framesInFlight) * windowDrawCapacity + localIndex;
     }
 
+    /** Per-(frame, stageSlice) pre-built 336B draw-record templates: populated once per slice per frame. */
+    private final java.lang.foreign.MemorySegment[] windowDrawTemplates =
+            new java.lang.foreign.MemorySegment[SLICE_COUNT];
+    private final long[] windowDrawTemplateSerial = new long[SLICE_COUNT];
+    private int[] windowDrawFieldPlanOffsets;
+
     WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
         if (pack.executionPlan().uniformLayout().blockSizeBytes() <= 0) {
             return null;
@@ -2483,18 +2563,44 @@ public final class PackFrameExecutor implements AutoCloseable {
                 * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
         java.lang.foreign.MemorySegment record = windowDrawRing.slice(offset,
                 org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
-        java.lang.foreign.MemorySegment frame = uniforms.stageSegment(slot, stageSlice);
-        for (org.soutalab.facet.core.shader.PackDrawData.Field field
-                : org.soutalab.facet.core.shader.PackDrawData.FIELDS) {
-            int planOffset = windowUniformFieldOffset(field.planName());
-            if (planOffset >= 0) {
-                java.lang.foreign.MemorySegment.copy(frame, planOffset, record,
-                        field.offsetBytes(), field.sizeBytes());
-            } else {
-                record.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
-            }
-        }
+        java.lang.foreign.MemorySegment template = windowDrawTemplate(slot, stageSlice);
+        java.lang.foreign.MemorySegment.copy(template, 0L, record, 0L,
+                org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
         return new WindowDraw(recordIndex, record);
+    }
+
+    private java.lang.foreign.MemorySegment windowDrawTemplate(int slot, PackStageSlice stageSlice) {
+        int sliceIdx = stageSlice.ordinal();
+        java.lang.foreign.MemorySegment template = windowDrawTemplates[sliceIdx];
+        if (template == null) {
+            template = java.lang.foreign.MemorySegment.ofArray(
+                    new byte[org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES]);
+            windowDrawTemplates[sliceIdx] = template;
+            windowDrawTemplateSerial[sliceIdx] = -1L;
+        }
+        if (windowDrawTemplateSerial[sliceIdx] != windowFrameSerial) {
+            if (windowDrawFieldPlanOffsets == null) {
+                var fields = org.soutalab.facet.core.shader.PackDrawData.FIELDS;
+                windowDrawFieldPlanOffsets = new int[fields.size()];
+                for (int i = 0; i < fields.size(); i++) {
+                    windowDrawFieldPlanOffsets[i] = windowUniformFieldOffset(fields.get(i).planName());
+                }
+            }
+            java.lang.foreign.MemorySegment frame = uniforms.stageSegment(slot, stageSlice);
+            var fields = org.soutalab.facet.core.shader.PackDrawData.FIELDS;
+            for (int i = 0; i < fields.size(); i++) {
+                var field = fields.get(i);
+                int planOffset = windowDrawFieldPlanOffsets[i];
+                if (planOffset >= 0) {
+                    java.lang.foreign.MemorySegment.copy(frame, planOffset, template,
+                            field.offsetBytes(), field.sizeBytes());
+                } else {
+                    template.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
+                }
+            }
+            windowDrawTemplateSerial[sliceIdx] = windowFrameSerial;
+        }
+        return template;
     }
 
     /**
@@ -2547,6 +2653,9 @@ public final class PackFrameExecutor implements AutoCloseable {
     private long diffWindowRingHandle;
     private long diffWindowLayout;
     private long diffWindowSet1;
+    private long diffWindowTexView;
+    private long diffWindowTexSampler;
+    private boolean diffWindowTexValid;
 
     void resetWindowBindDiff() {
         diffWindowProgram = null;
@@ -2555,12 +2664,26 @@ public final class PackFrameExecutor implements AutoCloseable {
         diffWindowRingHandle = 0L;
         diffWindowLayout = 0L;
         diffWindowSet1 = 0L;
+        diffWindowTexView = 0L;
+        diffWindowTexSampler = 0L;
+        diffWindowTexValid = false;
     }
 
     boolean bindWindowDrawSets(VkCommandBuffer cmd, String programName, int slot,
                                PackStageSlice slice, PackFrameEnvironment env,
                                PackFrameEnvironment.ResolvedTexture drawTexture,
                                int drawIndex) {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            return bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
+                    drawTexture != null ? drawTexture.imageView() : 0L,
+                    drawTexture != null ? drawTexture.sampler() : 0L,
+                    drawIndex);
+        }
+    }
+
+    boolean bindWindowDrawSets(VkCommandBuffer cmd, MemoryStack stack, String programName,
+                               int slot, PackStageSlice slice, PackFrameEnvironment env,
+                               long textureView, long textureSampler, int drawIndex) {
         long ringHandle = windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L;
         long layout = descriptors.pipelineLayout(programName);
         boolean set0Same = programName.equals(diffWindowProgram)
@@ -2576,39 +2699,66 @@ public final class PackFrameExecutor implements AutoCloseable {
             diffWindowRingHandle = ringHandle;
             diffWindowLayout = layout;
             diffWindowSet1 = 0L;
+            diffWindowTexValid = false;
         }
         ProgramInfo info = programs.get(programName);
         if (info != null && !info.materialBindings.isEmpty()) {
-            List<PackDescriptorManager.Write> writes =
-                    resolveMaterialWrites(programName, env, drawTexture);
-            if (writes.isEmpty()) {
-                return false;
-            }
-            // Every material write of a program names the same resolved
-            // texture (the atlas spellings all resolve to the one atlas or
-            // the one captured texture), so the first write's handles are
-            // the cache key the whole list stands for.
-            PackDescriptorManager.Write first = writes.get(0);
-            long set = descriptors.materialSet(programName,
-                    first.imageView(), first.sampler(), writes);
-            if (set == 0L) {
-                return false;
-            }
-            if (set != diffWindowSet1) {
-                try (MemoryStack stack = MemoryStack.stackPush()) {
+            boolean sameTexture = set0Same && diffWindowTexValid && diffWindowSet1 != 0L
+                    && textureView == diffWindowTexView
+                    && textureSampler == diffWindowTexSampler;
+            if (!sameTexture) {
+                PackFrameEnvironment.ResolvedTexture drawTexture = textureView != 0L
+                        ? new PackFrameEnvironment.ResolvedTexture(textureView, textureSampler)
+                        : null;
+                List<PackDescriptorManager.Write> writes =
+                        resolveMaterialWrites(programName, env, drawTexture);
+                if (writes.isEmpty()) {
+                    return false;
+                }
+                // Every material write of a program names the same resolved
+                // texture (the atlas spellings all resolve to the one atlas or
+                // the one captured texture), so the first write's handles are
+                // the cache key the whole list stands for.
+                PackDescriptorManager.Write first = writes.get(0);
+                long set = descriptors.materialSet(programName,
+                        first.imageView(), first.sampler(), writes);
+                if (set == 0L) {
+                    return false;
+                }
+                if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+                    handDrawTraceCount++;
+                    System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                            + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                            + " drawTexView=0x" + Long.toHexString(textureView)
+                            + " matBindings=" + info.materialBindings
+                            + " firstWriteBinding=" + first.binding()
+                            + " firstWriteName=" + info.nameByBinding.get(first.binding())
+                            + " firstWriteView=0x" + Long.toHexString(first.imageView())
+                            + " firstWriteSampler=0x" + Long.toHexString(first.sampler())
+                            + " set1=0x" + Long.toHexString(set));
+                }
+                if (set != diffWindowSet1) {
                     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
                             stack.longs(set), null);
+                    diffWindowSet1 = set;
                 }
-                diffWindowSet1 = set;
+                diffWindowTexView = textureView;
+                diffWindowTexSampler = textureSampler;
+                diffWindowTexValid = true;
             }
+        } else if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+            handDrawTraceCount++;
+            System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                    + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                    + " NO_MATERIAL_BINDINGS drawTexView=0x"
+                    + Long.toHexString(textureView)
+                    + " allBindings=" + (info != null ? info.nameByBinding : "null"));
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
-            push.putInt(0, drawIndex);
-            vkCmdPushConstants(cmd, layout,
-                    PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
-                    org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
-        }
+        java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
+        push.putInt(0, drawIndex);
+        vkCmdPushConstants(cmd, layout,
+                PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
+                org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
         return true;
     }
 
