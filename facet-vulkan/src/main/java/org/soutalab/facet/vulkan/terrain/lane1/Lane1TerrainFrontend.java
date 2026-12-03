@@ -1860,14 +1860,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // The records carry the cull decision the pipelines are built with
             // (pipelineFor reads faceCullEnabled and nothing else): the axis stream
             // culls back faces - its winding guarantee (see pipelineFor) makes every
-            // packed quad front-facing from its outward side only - while the general
-            // stream carries arbitrary model geometry and stays double-sided.
+            // packed quad front-facing from its outward side only. The general stream
+            // likewise culls back faces for SOLID and CUTOUT (!translucent), matching
+            // vanilla OpenGL's GL_CULL_FACE and FacetPackCompiler: cross-model plants
+            // (tallgrass, flowers) bake coplanar front/back quad pairs with mirrored
+            // UVs, so leaving culling off causes 1-ULP Z-fighting flicker while moving.
+            // TRANSLUCENT general draws keep culling off so underwater views of the
+            // single-sided top water surface remain visible.
             axisPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(axisWords, fragmentWords), formats, blend,
                     alphaCutoff(kind), !translucent, true, plan);
             generalPrograms[kind] = new TerrainStageProgram(passKind,
                     SpirvModuleBundle.of(generalWords, generalFragmentWords), formats, blend,
-                    alphaCutoff(kind), !translucent, false, plan);
+                    alphaCutoff(kind), !translucent, !translucent, plan);
         }
     }
 

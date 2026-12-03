@@ -304,21 +304,15 @@ class DirectGlMainTargetBracketContractTest {
         // The idiom of DirectGlFrameGateContractTest: a device allocated without its
         // constructor, so the buffer's constructor only stores the reference and nothing on
         // the paths asserted here ever calls natively on it.
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        VkDevice device = (VkDevice) unsafe.allocateInstance(VkDevice.class);
+        VkDevice device = TestInstances.allocate(VkDevice.class);
         return new VkCommandBuffer(1L, device);
     }
 
     /** A held draw's vertex buffer whose host buffer was never created: handle zero, dead. */
     private static Object deadBufferRec() throws Exception {
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        Object hostBuffer = unsafe.allocateInstance(
+        Object hostBuffer = TestInstances.allocate(
                 Class.forName("org.soutalab.facet.vulkan.VulkanHostBuffer"));
-        Object rec = unsafe.allocateInstance(
+        Object rec = TestInstances.allocate(
                 Class.forName("org.soutalab.facet.vulkan.VulkanDirectGlSink$BufferRec"));
         Field buffer = rec.getClass().getDeclaredField("buffer");
         buffer.setAccessible(true);

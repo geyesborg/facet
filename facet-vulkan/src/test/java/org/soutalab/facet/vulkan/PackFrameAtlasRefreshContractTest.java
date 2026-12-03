@@ -2,7 +2,6 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -47,12 +46,6 @@ class PackFrameAtlasRefreshContractTest {
         return Files.readString(path).replace("\r\n", "\n");
     }
 
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
-    }
-
     private static void setField(Object target, Class<?> owner, String name, Object value)
             throws Exception {
         Field field = owner.getDeclaredField(name);
@@ -89,11 +82,8 @@ class PackFrameAtlasRefreshContractTest {
      */
     private static VulkanBackendAdapter backendWithRecordingFrame(
             Lane2ImmediateRecorder funnel) throws Exception {
-        Unsafe unsafe = unsafe();
-        VulkanBackendAdapter backend =
-                (VulkanBackendAdapter) unsafe.allocateInstance(VulkanBackendAdapter.class);
-        FrameCoordinator packFrame =
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class);
+        VulkanBackendAdapter backend = TestInstances.allocate(VulkanBackendAdapter.class);
+        FrameCoordinator packFrame = TestInstances.allocate(FrameCoordinator.class);
         VulkanCommandBufferState recording = new VulkanCommandBufferState(4244L);
         recording.begin();
         setField(packFrame, FrameCoordinator.class, "commandState", recording);
@@ -107,8 +97,7 @@ class PackFrameAtlasRefreshContractTest {
 
     private static Lane2ImmediateRecorder funnelWithCadence(long atlas, long lightmap)
             throws Exception {
-        Lane2ImmediateRecorder funnel = (Lane2ImmediateRecorder) unsafe()
-                .allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder funnel = TestInstances.allocate(Lane2ImmediateRecorder.class);
         setLong(funnel, Lane2ImmediateRecorder.class, "atlasRefreshCountdown", atlas);
         setLong(funnel, Lane2ImmediateRecorder.class, "lightmapRefreshCountdown", lightmap);
         return funnel;

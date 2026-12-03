@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -125,14 +124,12 @@ class GroupQueueMutationStampTest {
     }
 
     private static Lane2ImmediateRecorder newBackend() throws Exception {
-        Unsafe unsafe = unsafe();
-        Lane2ImmediateRecorder backend =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
         setField(Lane2ImmediateRecorder.class, backend, "targetRegistry", new RenderTargetRegistry());
         setField(Lane2ImmediateRecorder.class, backend, "immediateStatistics", new ImmediateStatistics());
         setField(Lane2ImmediateRecorder.class, backend, "immediateGroups", new ArrayList<ImmediateGroup>());
         setField(Lane2ImmediateRecorder.class, backend, "keptImmediateGroups", new ArrayList<ImmediateGroup>());
-        // allocateInstance skips the field initialisers, so the count cache starts at 0/0/0 here - a state the real
+        // Unconstructed allocation skips the field initialisers, so the count cache starts at 0/0/0 here - a state the real
         // backend never has (its initialisers set MIN_VALUE / -1). Without this, a first ask about target 0 reads as a
         // cache hit on an uncomputed 0 and the rebuild scenario below fails for a reason production cannot produce.
         setField(Lane2ImmediateRecorder.class, backend, "cachedCountTarget", Long.valueOf(Long.MIN_VALUE));
@@ -142,19 +139,13 @@ class GroupQueueMutationStampTest {
 
     /** A group for {@code target} whose mesh is non-empty, which is what {@code countGroupsForTarget} requires. */
     private static ImmediateGroup group(long target) throws Exception {
-        VulkanDynamicMesh mesh = (VulkanDynamicMesh) unsafe().allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         setField(VulkanDynamicMesh.class, mesh, "indexCount", Integer.valueOf(6));
         setField(VulkanDynamicMesh.class, mesh, "vertexCount", Integer.valueOf(4));
         ImmediateGroup group = ImmediateGroup.obtain(mesh, new float[16], new float[16],
                 VulkanImmediateFormats.ITEM, 7, 11L, null, target);
         group.batches = 1;
         return group;
-    }
-
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
     }
 
     private static void setField(Class<?> owner, Object target, String name, Object value) throws Exception {

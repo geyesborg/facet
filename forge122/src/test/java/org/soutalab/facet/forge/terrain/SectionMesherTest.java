@@ -1023,6 +1023,49 @@ class SectionMesherTest {
     }
 
     @Test
+    void ceilingOverhangDoesNotDarkenUnoccludedWallCorner() {
+        // Regression for MC-138211-style darkening under ceilings/canopies:
+        // floor block at (8,8,8) UP face (face cell F = (9,10,9) in snapshot) has one
+        // opaque wall neighbour on the west edge (7,9,8) while north (8,9,7) and
+        // west-north diagonal (7,9,7) are open air, AND an opaque ceiling two blocks
+        // above at y=10 (snapshot y=11). The diagonal must still be sampled (eb is
+        // translucent), so the west-north corner stays at AO step 12 (0.8) instead of
+        // double-counting the west wall down to step 9 (0.6).
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 7, 9, 8, STONE);
+        // Opaque ceiling at y=10 (two blocks above the floor's UP face).
+        for (int cx = 7; cx <= 9; cx++) {
+            for (int cz = 7; cz <= 9; cz++) {
+                set(snap, cx, 10, cz, STONE);
+            }
+        }
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        int i = upFaceIndex(out, 8, 8);
+        assertEquals(12, aoStep(cornerField(out, 0, i, false, 0)),
+                "west-north corner must not double-count the west wall under a ceiling");
+        assertEquals(12, aoStep(cornerField(out, 0, i, false, 2)),
+                "west-south corner must match symmetrically");
+        assertEquals(15, aoStep(cornerField(out, 0, i, false, 1)));
+        assertEquals(15, aoStep(cornerField(out, 0, i, false, 3)));
+    }
+
+    @Test
+    void opaqueLCornerBlocksDiagonalLightLeakEvenUnderOpenSky() {
+        // When both tangent edge cells (west and north) are opaque stone, the diagonal
+        // cell behind the L-corner must be blocked (diagUsed=false) even when the cells
+        // above the wall are open air: AO averages (1.0 + 0.2 + 0.2 + 0.2)/4 = 0.4 -> step 6.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 7, 9, 8, STONE);
+        set(snap, 8, 9, 7, STONE);
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        int i = upFaceIndex(out, 8, 8);
+        assertEquals(6, aoStep(cornerField(out, 0, i, false, 0)),
+                "L-corner with two opaque edges must block diagonal air behind the wall");
+    }
+
+    @Test
     void generalQuadCornerLightVaries() {
         WorldSectionSnapshot snap = snapshot();
         set(snap, 3, 4, 5, MODEL);

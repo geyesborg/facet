@@ -2655,11 +2655,35 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (timestampPool == 0L || pendingSpans.isEmpty()) {
             return;
         }
+        // Read only the written prefix of this slot's query range. The frame
+        // writes queries sequentially from index 0 and writeTimestamp stops
+        // one short of MAX_STAGE_QUERIES, so the tail of the range is reset
+        // but never written; a whole-range read without PARTIAL_BIT returns
+        // VK_NOT_READY forever on that unwritten tail and the harvest stays
+        // empty (S7 wave 1 diagnosis, S7-WAVE1-2026-12-03 §2.3). The prefix
+        // length is the largest span end the frame actually recorded, plus
+        // one; every query below it was written by construction.
+        int queryCount = 0;
+        for (String span : pendingSpans) {
+            String[] parts = span.split("\n");
+            int end = Integer.parseInt(parts[2]) - slot * MAX_STAGE_QUERIES;
+            queryCount = Math.max(queryCount, end + 1);
+        }
+        if (queryCount <= 0) {
+            pendingSpansBySlot.remove(slot);
+            return;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            java.nio.LongBuffer results = stack.mallocLong(MAX_STAGE_QUERIES);
+            // With WITH_AVAILABILITY_BIT each result is (value, availability)
+            // at a 16-byte stride; PARTIAL_BIT keeps the call at VK_SUCCESS
+            // even if a prefix query is somehow not ready yet, and the
+            // availability word then decides which spans may be read.
+            java.nio.LongBuffer results = stack.mallocLong(queryCount * 2);
             int result = vkGetQueryPoolResults(context.device(), timestampPool,
-                    slot * MAX_STAGE_QUERIES, MAX_STAGE_QUERIES,
-                    results, 8L, VK_QUERY_RESULT_64_BIT);
+                    slot * MAX_STAGE_QUERIES, queryCount,
+                    results, 16L, VK_QUERY_RESULT_64_BIT
+                            | VK_QUERY_RESULT_PARTIAL_BIT
+                            | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
             if (result != VK_SUCCESS) {
                 return;
             }
@@ -2668,7 +2692,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 String[] parts = span.split("\n");
                 int start = Integer.parseInt(parts[1]) - slot * MAX_STAGE_QUERIES;
                 int end = Integer.parseInt(parts[2]) - slot * MAX_STAGE_QUERIES;
-                long delta = (long) ((results.get(end) - results.get(start)) * timestampPeriodNanos);
+                if (results.get(start * 2 + 1) == 0L || results.get(end * 2 + 1) == 0L) {
+                    continue;
+                }
+                long delta = (long) ((results.get(end * 2) - results.get(start * 2))
+                        * timestampPeriodNanos);
                 if (delta > 0L) {
                     sums.merge(parts[0], delta, Long::sum);
                 }

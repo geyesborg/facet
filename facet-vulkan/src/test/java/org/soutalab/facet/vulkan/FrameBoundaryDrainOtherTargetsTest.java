@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -48,11 +47,7 @@ class FrameBoundaryDrainOtherTargetsTest {
     private static final long OTHER_IDENTITY = 572879803L;
 
     private static Lane2ImmediateRecorder newBackendForDrainTest() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-        Lane2ImmediateRecorder backend =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
 
         setField(backend, "targetRegistry", new RenderTargetRegistry());
         setField(backend, "immediateStatistics", new ImmediateStatistics());
@@ -60,7 +55,7 @@ class FrameBoundaryDrainOtherTargetsTest {
         setField(backend, "fontBatch", new FontBatch());
         setField(backend, "immediateGroups", new ArrayList<ImmediateGroup>());
         setField(backend, "reports", new BackendDiagnostics());
-        // Unsafe allocation skips the field initializers, so the collections the boundary, the drain
+        // Unconstructed allocation skips the field initializers, so the collections the boundary, the drain
         // and the drop touch are installed by hand, as in FrameBoundaryServeBeforeDropTest.
         setField(backend, "postAcceptDroppedByFormat", new int[VulkanImmediateFormats.COUNT]);
         setField(backend, "unflushedTargetDroppedByTarget",
@@ -75,7 +70,7 @@ class FrameBoundaryDrainOtherTargetsTest {
         // boundary exists for (no snapshot since the boundary, no arena, not stalled, no command
         // state - which is also why a served window cannot open in this harness).
         setField(backend, "frame",
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class));
+                TestInstances.allocate(FrameCoordinator.class));
         return backend;
     }
 
@@ -94,11 +89,7 @@ class FrameBoundaryDrainOtherTargetsTest {
      */
     private static void queueGroup(Lane2ImmediateRecorder backend, long identity, int batches)
             throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-        VulkanDynamicMesh mesh =
-                (VulkanDynamicMesh) unsafe.allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         Field vertexCount = VulkanDynamicMesh.class.getDeclaredField("vertexCount");
         vertexCount.setAccessible(true);
         vertexCount.setInt(mesh, 1);

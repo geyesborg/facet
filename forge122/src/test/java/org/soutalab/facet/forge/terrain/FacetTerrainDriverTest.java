@@ -862,7 +862,9 @@ class FacetTerrainDriverTest {
                     oracleDistance(coords.get(a), camX, camY, camZ),
                     oracleDistance(coords.get(b), camX, camY, camZ)));
             Long2LongOpenHashMap starvedPrimitive = new Long2LongOpenHashMap();
-            starved.forEach(starvedPrimitive::put);
+            // Not starvedPrimitive::put as a method reference: sourced from a
+            // Map<Long, Long>, it would bind the deprecated boxed put(Long, Long).
+            starved.forEach((key, until) -> starvedPrimitive.put(key.longValue(), until.longValue()));
             long[] keys = new long[12];
             double[] distances = new double[12];
             int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starvedPrimitive,
