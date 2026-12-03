@@ -240,7 +240,7 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
+    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad across four indexed corners. */
     public static final String AXIS_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + DRAW_LIGHTING + """
