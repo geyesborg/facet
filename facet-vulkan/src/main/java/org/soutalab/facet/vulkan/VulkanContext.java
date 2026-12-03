@@ -3947,12 +3947,36 @@ public final class VulkanContext {
     }
 
     /**
-     * Whether this JVM is running on Android: the java.vendor vocabulary first, with the presence of
-     * {@code android.os.Build} (looked up without initialising it) as the backstop for launchers whose
-     * bundled OpenJDK reports a vendor string that does not name Android.
+     * Android detection on the process environment's zygote vocabulary; String-in so it stays
+     * testable. Every Android app process is forked from the zygote with {@code ANDROID_ROOT} and
+     * {@code ANDROID_DATA} set, and a JVM the app hosts or forks inherits them. No desktop OS sets
+     * either variable, so their presence is an Android signal that does not depend on the JVM
+     * build's property vocabulary or on the Android framework being visible to the JVM's class
+     * loaders.
+     */
+    static boolean isAndroidEnvironment(String androidRoot, String androidData) {
+        return (androidRoot != null && !androidRoot.isEmpty())
+                || (androidData != null && !androidData.isEmpty());
+    }
+
+    /**
+     * Whether this JVM is running on Android. The signals, in order: the java.vendor vocabulary
+     * (an AOSP-bundled JVM names Android there); the process environment's zygote variables (see
+     * {@link #isAndroidEnvironment}); and the presence of {@code android.os.Build} (looked up
+     * without initialising it) for launchers that put the Android framework on the JVM's class
+     * path. The environment signal is the one that carries the launcher family measured on device
+     * on 2026-12-03 (Amethyst's hosted GraalVM/OpenJDK 25): its java.vendor is the literal string
+     * "N/A" and its class loaders cannot see android.os.Build - the JVM is a standalone Linux JVM
+     * created inside the app process - so the first and third signals both read false there while
+     * the process environment carries ANDROID_ROOT=/system and ANDROID_DATA=/data. With all three
+     * reading false, {@link #presentationInstanceExtensions} never selected
+     * VK_KHR_android_surface and the swapchain's Android branch refused every attempt.
      */
     private static boolean androidRuntime() {
         if (isAndroid(System.getProperty("java.vendor", ""))) {
+            return true;
+        }
+        if (isAndroidEnvironment(System.getenv("ANDROID_ROOT"), System.getenv("ANDROID_DATA"))) {
             return true;
         }
         try {
@@ -3981,8 +4005,9 @@ public final class VulkanContext {
             // the bounded escalation crashed the run. The selection itself stays capability-checked:
             // presentationInstanceExtensions only returns extensions the instance advertises.
             java.util.Set<String> available = instanceExtensionNames(stack);
+            boolean android = androidRuntime();
             enabledInstanceExtensions.addAll(presentationInstanceExtensions(available,
-                    isMacintosh(System.getProperty("os.name", "")), androidRuntime()));
+                    isMacintosh(System.getProperty("os.name", "")), android));
             Object messengerInfo = null;
             if (validation) {
                 // Validation is a diagnostic, not a requirement: a machine without the layer or the debug-utils
@@ -4020,6 +4045,12 @@ public final class VulkanContext {
             // Derived from the enabled list itself, so the portability enumeration extension and its
             // enumeration flag are always set as the pair the loader requires (see instanceCreateFlags).
             createInfo.flags(instanceCreateFlags(enabledInstanceExtensions));
+            // One line per instance creation naming the platform verdict and the exact request
+            // list: the 2026-12-03 Android failure (no VK_KHR_android_surface selected) was only
+            // diagnosable from the swapchain's refusal text, which names the pair jointly and
+            // cannot say which half was missing or why.
+            System.out.println("[Facet] FACET_INSTANCE_EXTENSIONS android=" + android
+                    + " available=" + available.size() + " enabled=" + enabledInstanceExtensions);
             PointerBuffer handle = stack.mallocPointer(1);
             check(vkCreateInstance(createInfo, null, handle), "vkCreateInstance");
             this.instance = new VkInstance(handle.get(0), createInfo);
