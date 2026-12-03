@@ -280,7 +280,7 @@ public final class LodDiskStore {
 
         while (s < limit) {
             int seq = readIntLE(src, s);
-            int h = ((seq * 2654435761) >>> (32 - LZ4_HASH_LOG)) & (LZ4_HASH_SIZE - 1);
+            int h = ((seq * 0x9E3779B1) >>> (32 - LZ4_HASH_LOG)) & (LZ4_HASH_SIZE - 1);
             int ref = hashTable[h];
             hashTable[h] = s;
 
