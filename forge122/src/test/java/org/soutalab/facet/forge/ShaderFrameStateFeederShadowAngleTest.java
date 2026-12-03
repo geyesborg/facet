@@ -108,7 +108,8 @@ class ShaderFrameStateFeederShadowAngleTest {
                     ShaderFrameStateFeeder.shadowViewRotation(celestial, 0.0f).get3x3(new Matrix3f()),
                     state.cameraPosition, state.shadowIntervalSize);
             CameraPose expected = ShaderFrameStateFeeder.shadowCameraPose(
-                    new Vector3d(state.cameraPosition).add(snap), light, state.shadowDistance);
+                    new Vector3d(state.cameraPosition).add(snap), light,
+                    ShaderFrameStateFeeder.SHADOW_CAMERA_DISTANCE);
             assertEquals(expected, camera.pose(), "shadow pose at celestial " + celestial);
             Vector3f packLight = ShaderFrameStateFeeder.shadowLightDirectionWorld(state.sunAngle, 0.0f);
             assertTrue(camera.lightDirection().distance(packLight) > 0.5f,
