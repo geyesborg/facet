@@ -323,7 +323,8 @@ public final class FacetTerrainDriver {
      * break at the upload seat; lane1 sections present with drawCalls=0 puts it at the draw
      * guards, which the sink trace segment of the same line names.
      */
-    private static final boolean TERRAIN_CENSUS_LOG = Boolean.getBoolean("facet.vulkan.terrainCensusLog");
+    private static final boolean TERRAIN_CENSUS_LOG =
+            org.soutalab.facet.core.DebugProps.bool("facet.vulkan.terrainCensusLog");
 
     private long lastTerrainCensusPrintMillis;
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
