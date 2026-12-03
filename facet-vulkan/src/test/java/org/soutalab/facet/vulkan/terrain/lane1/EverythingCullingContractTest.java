@@ -1,0 +1,163 @@
+package org.soutalab.facet.vulkan.terrain.lane1;
+
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
+
+import java.io.IOException;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract & unit tests for Everything Culling Steps 1-3 (ledger R-19 / R-173):
+ * shared Hi-Z pyramid barrier narrowing, CULL_COMPUTE Hi-Z + visibility bitset,
+ * OCCLUSION_BOX_COMPUTE batch Lane 2 AABB culling, and OcclusionCullManager
+ * zero-stall hysteresis / velocity padding / exemptions / guard reset.
+ */
+class EverythingCullingContractTest {
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative);
+    }
+
+    private static String read(String repoRelative) throws IOException {
+        return Files.readString(findRepoFile(repoRelative));
+    }
+
+    private static MemorySegment directSegment(int bytes) {
+        return MemorySegment.ofBuffer(ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN));
+    }
+
+    @Test
+    void cullAndBoxShadersCompileToSpirV() {
+        byte[] cullSpirV = ModShaderCompiler.compileCompute(Lane1Shaders.CULL_COMPUTE);
+        assertTrue(cullSpirV.length > 0 && (cullSpirV.length % 4) == 0,
+                "CULL_COMPUTE with Hi-Z UBO and VisibleBits SSBO must compile to valid SPIR-V");
+        byte[] boxSpirV = ModShaderCompiler.compileCompute(Lane1Shaders.OCCLUSION_BOX_COMPUTE);
+        assertTrue(boxSpirV.length > 0 && (boxSpirV.length % 4) == 0,
+                "OCCLUSION_BOX_COMPUTE must compile to valid SPIR-V");
+    }
+
+    @Test
+    void sectionHysteresisAndProximityExemption() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+
+        long[] keys = new long[40];
+        for (int i = 0; i < 40; i++) {
+            keys[i] = OcclusionCullManager.sectionKey(100 + i, 4, 0);
+        }
+        keys[0] = OcclusionCullManager.sectionKey(0, 4, 0);   // camera section (exempt)
+        keys[1] = OcclusionCullManager.sectionKey(1, 4, 1);   // adjacent section (exempt)
+        keys[35] = OcclusionCullManager.sectionKey(10, 4, 0); // distant section in word 1 (unique)
+
+        // All bits 0 = occluded on GPU.
+        MemorySegment bits = directSegment(64);
+        mgr.drainSectionVisibility(bits, keys, 40);
+        // After 1 occluded verdict (< OCCLUDE_HYSTERESIS=2), still visible.
+        assertTrue(mgr.isSectionVisible(10, 4, 0));
+
+        // Second consecutive occluded verdict culls distant section, but camera-adjacent stays visible.
+        mgr.drainSectionVisibility(bits, keys, 40);
+        assertFalse(mgr.isSectionVisible(10, 4, 0));
+        assertTrue(mgr.isSectionVisible(0, 4, 0), "camera section must never be occluded");
+        assertTrue(mgr.isSectionVisible(1, 4, 1), "adjacent section must never be occluded");
+
+        // Single visible bit (bit 35 = word 1, bit 3) immediately resets occlusion streak.
+        bits.set(ValueLayout.JAVA_INT, 4L, 1 << (35 & 31));
+        mgr.drainSectionVisibility(bits, keys, 40);
+        assertTrue(mgr.isSectionVisible(10, 4, 0));
+    }
+
+    @Test
+    void boxVelocityPaddingExemptionsStaggeringAndGuardReset() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+
+        // Near-camera box (<= 6 blocks) is exempt and not queued.
+        assertTrue(mgr.queryBoxVisible(10L, 2.0, 64.0, 0.0, 3.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertEquals(0, mgr.pendingBoxCount());
+
+        // Huge box (> 32 blocks) and infinite box are exempt and not queued.
+        assertTrue(mgr.queryBoxVisible(11L, 30.0, 64.0, 0.0, 70.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertTrue(mgr.queryBoxVisible(12L, Double.NEGATIVE_INFINITY, 0.0, 0.0, Double.POSITIVE_INFINITY, 1.0, 1.0, 0.0, 0.0, 0.0));
+        assertEquals(0, mgr.pendingBoxCount());
+
+        // Distant moving entity is queued with velocity padding: 0.5 + 1.0 * 3.0 = 3.5 blocks.
+        long entityKey = 42L;
+        assertTrue(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 1.0, 0.0, 0.0));
+        assertEquals(1, mgr.pendingBoxCount());
+
+        MemorySegment dstBoxes = directSegment(OcclusionCullManager.BOX_RECORD_BYTES * 4);
+        long[] slotKeys = new long[4];
+        int staged = mgr.stageBoxQueries(dstBoxes, slotKeys, 10.0, 60.0, 0.0);
+        assertEquals(1, staged);
+        assertEquals(entityKey, slotKeys[0]);
+        // minX = 20 - 3.5 - prevCamX(10) = 6.5; maxX = 21 + 3.5 - 10 = 14.5
+        assertEquals(6.5f, dstBoxes.get(ValueLayout.JAVA_FLOAT, 0L), 1e-4f);
+        assertEquals(14.5f, dstBoxes.get(ValueLayout.JAVA_FLOAT, 16L), 1e-4f);
+
+        // Two occluded verdicts cull the entity.
+        MemorySegment bits = directSegment(16);
+        mgr.drainBoxVisibility(bits, slotKeys, 1);
+        assertTrue(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
+        mgr.drainBoxVisibility(bits, slotKeys, 1);
+
+        // Temporal staggering: frame 2 (2 ^ 42 is even -> enqueues), frame 3 (3 ^ 42 is odd -> skips enqueue).
+        mgr.onFrameBegin(2L, true, false, 0.0, 64.0, 0.0);
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertEquals(1, mgr.pendingBoxCount());
+        mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
+
+        mgr.onFrameBegin(3L, true, false, 0.0, 64.0, 0.0);
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertEquals(0, mgr.pendingBoxCount(), "occluded box staggers re-tests on odd parity frames");
+
+        // Camera guard (hiZGuarded = true) immediately resets all occlusion state.
+        mgr.onFrameBegin(4L, true, true, 0.0, 64.0, 0.0);
+        assertFalse(mgr.isOcclusionActive());
+        assertTrue(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+    }
+
+    @Test
+    void hiZBarriersAreNarrowedAndFrontendAndDriverAreWired() throws IOException {
+        String frontend = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
+        assertTrue(hiZStart >= 0);
+        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2600));
+        assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
+                "recordHiZBuild must not stall ALL_COMMANDS");
+        assertFalse(hiZBody.contains("VK_ACCESS_MEMORY_WRITE_BIT"),
+                "recordHiZBuild must use narrow depth/shader access masks instead of MEMORY_WRITE");
+        assertTrue(hiZBody.contains("VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT"),
+                "recordHiZBuild must synchronize specifically against depth attachment writes");
+
+        assertTrue(frontend.contains("cullHiZParams") && frontend.contains("cullVisibleBits")
+                && frontend.contains("boxCullProgram") && frontend.contains("occlusionManager"));
+
+        String driver = read(
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        assertTrue(driver.contains("facet$isSectionOcclusionVisible"),
+                "FacetTerrainDriver must wire coarse section occlusion skip");
+        assertTrue(driver.contains("facet$queryBoxOcclusionVisible"),
+                "FacetTerrainDriver must wire fine Lane 2 AABB occlusion query");
+    }
+}
