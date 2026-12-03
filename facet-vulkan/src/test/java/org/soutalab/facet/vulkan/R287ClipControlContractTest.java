@@ -40,6 +40,15 @@ class R287ClipControlContractTest {
             }
             """;
 
+    private static final String FSH_FOR_GSH = """
+            #version 120
+            varying vec2 texcoord;
+            uniform sampler2D tex;
+            void main() {
+                gl_FragData[0] = texture2D(tex, texcoord);
+            }
+            """;
+
     private static final String GSH = """
             #version 330
             layout(triangles) in;
@@ -88,8 +97,13 @@ class R287ClipControlContractTest {
 
     @Test
     void translatorGeometryEmitRemapFollowsTheLedger() {
+        ModGlslTranslator.Result plain = ModGlslTranslator.translateDirect(VSH, FSH_FOR_GSH, GSH);
+        assertTrue(plain.ok(), () -> "lowering refused: " + plain.failure());
+        assertTrue(plain.geometry().contains(REMAP),
+                "default mode keeps the geometry emit remap");
+
         enterZeroToOne();
-        ModGlslTranslator.Result zto = ModGlslTranslator.translateDirect(VSH, FSH, GSH);
+        ModGlslTranslator.Result zto = ModGlslTranslator.translateDirect(VSH, FSH_FOR_GSH, GSH);
         assertTrue(zto.ok(), () -> "lowering refused: " + zto.failure());
         assertFalse(zto.geometry().contains(REMAP),
                 "ZERO_TO_ONE: the emit wrapper must not remap either");
