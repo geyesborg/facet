@@ -38,6 +38,51 @@ public final class SwapchainCreateArguments {
     public static final int ALPHA_POST_MULTIPLIED = 0x00000004;
     public static final int ALPHA_INHERIT = 0x00000008;
 
+    /** {@code VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR}: the presented image needs no rotation. */
+    public static final int TRANSFORM_IDENTITY = 0x00000001;
+    /** {@code VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR}. */
+    public static final int TRANSFORM_ROTATE_90 = 0x00000002;
+    /** {@code VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR}. */
+    public static final int TRANSFORM_ROTATE_180 = 0x00000004;
+    /** {@code VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR}. */
+    public static final int TRANSFORM_ROTATE_270 = 0x00000008;
+    /** {@code VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_BIT_KHR}. */
+    public static final int TRANSFORM_HORIZONTAL_MIRROR = 0x00000010;
+    /** {@code VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90_BIT_KHR}. */
+    public static final int TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90 = 0x00000020;
+    /** {@code VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_180_BIT_KHR}. */
+    public static final int TRANSFORM_HORIZONTAL_MIRROR_ROTATE_180 = 0x00000040;
+    /** {@code VK_SURFACE_TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270_BIT_KHR}. */
+    public static final int TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270 = 0x00000080;
+    /** {@code VK_SURFACE_TRANSFORM_INHERIT_BIT_KHR}. */
+    public static final int TRANSFORM_INHERIT = 0x00000100;
+
+    /** {@return the name of a single-bit surface transform, for the offer line and the decision's note}. */
+    public static String transformName(int transform) {
+        switch (transform) {
+            case TRANSFORM_IDENTITY:
+                return "IDENTITY";
+            case TRANSFORM_ROTATE_90:
+                return "ROTATE_90";
+            case TRANSFORM_ROTATE_180:
+                return "ROTATE_180";
+            case TRANSFORM_ROTATE_270:
+                return "ROTATE_270";
+            case TRANSFORM_HORIZONTAL_MIRROR:
+                return "HORIZONTAL_MIRROR";
+            case TRANSFORM_HORIZONTAL_MIRROR_ROTATE_90:
+                return "HORIZONTAL_MIRROR_ROTATE_90";
+            case TRANSFORM_HORIZONTAL_MIRROR_ROTATE_180:
+                return "HORIZONTAL_MIRROR_ROTATE_180";
+            case TRANSFORM_HORIZONTAL_MIRROR_ROTATE_270:
+                return "HORIZONTAL_MIRROR_ROTATE_270";
+            case TRANSFORM_INHERIT:
+                return "INHERIT";
+            default:
+                return "0x" + Integer.toHexString(transform);
+        }
+    }
+
     /** {@code 0xFFFFFFFF}: the surface does not dictate the extent, so the request is clamped instead. */
     public static final long EXTENT_UNSPECIFIED = 0xFFFFFFFFL;
 
@@ -53,6 +98,17 @@ public final class SwapchainCreateArguments {
         public int minExtentHeight = 1;
         public int maxExtentWidth = Integer.MAX_VALUE;
         public int maxExtentHeight = Integer.MAX_VALUE;
+        /** The {@code VkSurfaceTransformFlagBitsKHR} bitmask the surface offers for {@code preTransform}. */
+        public int supportedTransforms;
+        /** The surface's current transform: the rotation the presentation engine reports for this surface. */
+        public int currentTransform;
+        /**
+         * Whether this surface is the Android presentation path. Only there does the pre-transform decision
+         * depart from the historical rule (declare {@code currentTransform}): an Android surface whose
+         * current transform is a rotation presents the unrotated frame sideways unless the compositor is
+         * told, through an IDENTITY pre-transform, to apply the rotation itself.
+         */
+        public boolean androidSurface;
         /** Flattened {@code (format, colorSpace)} pairs, in the order the surface listed them. */
         public int[] formats = new int[0];
     }
@@ -66,6 +122,9 @@ public final class SwapchainCreateArguments {
         public int height;
         public int usage;
         public int compositeAlpha;
+        /** The {@code preTransform} to declare: the transform the frame is stated to be already in. */
+        public int preTransform;
+        public String transformNote = "";
         public boolean imageCountClamped;
         public boolean imagesUnlimited;
         public boolean extentFromSurface;
@@ -94,7 +153,9 @@ public final class SwapchainCreateArguments {
                     + (this.formatNote.isEmpty() ? "" : " (" + this.formatNote + ")")
                     + " usage=0x" + Integer.toHexString(this.usage)
                     + (this.droppedUsage.isEmpty() ? "" : " dropped[" + this.droppedUsage + "]")
-                    + " compositeAlpha=0x" + Integer.toHexString(this.compositeAlpha) + " " + this.alphaNote;
+                    + " compositeAlpha=0x" + Integer.toHexString(this.compositeAlpha) + " " + this.alphaNote
+                    + " preTransform=" + transformName(this.preTransform)
+                    + (this.transformNote.isEmpty() ? "" : " (" + this.transformNote + ")");
         }
     }
 
@@ -246,6 +307,40 @@ public final class SwapchainCreateArguments {
         } else {
             result.compositeAlpha = ALPHA_INHERIT;
             result.alphaNote = "INHERIT (OPAQUE not offered)";
+        }
+
+        // --- preTransform: what the create-info declares about the frame's own orientation. The frame is
+        // rendered unrotated into the chosen extent on every path, so the declaration decides whether the
+        // presented image stands upright. Declaring the surface's currentTransform tells the presentation
+        // engine "the frame is already in the surface's rotated frame" - true only for an application that
+        // renders pre-rotated. On desktop that declaration is the historical behaviour and currentTransform
+        // is IDENTITY on every WSI measured, so the desktop rule is kept verbatim. An Android surface is
+        // different (measured on device, Xiaomi 11T / Mali-G77, 2026-12-03): the surface reports
+        // currentExtent 2200x1026 with currentTransform ROTATE_90 - the panel's natural orientation is
+        // portrait - and declaring ROTATE_90 for an unrotated landscape frame presented it rotated 90
+        // degrees, while the launcher's own overlay (not presented through this swapchain) stood upright.
+        // When the surface offers IDENTITY, declaring IDENTITY hands the rotation to the compositor
+        // (SurfaceFlinger), which applies the surface's current transform at composition time, and the
+        // unrotated frame in the current extent presents upright. When IDENTITY is not offered there is
+        // no declaration that makes an unrotated frame upright - the only remaining choice is
+        // currentTransform itself, which keeps the rotated presentation; the note says so rather than
+        // letting the fallback read as a fix (rendering the frame pre-rotated is the other answer, and
+        // it is a renderer change, not a creation argument).
+        if (!surface.androidSurface) {
+            result.preTransform = surface.currentTransform;
+            result.transformNote = "desktop path declares currentTransform, as the create-info did before"
+                    + " this decision moved into the pure function";
+        } else if ((surface.supportedTransforms & TRANSFORM_IDENTITY) != 0) {
+            result.preTransform = TRANSFORM_IDENTITY;
+            result.transformNote = "Android: IDENTITY is offered, so the compositor applies the surface's"
+                    + " current transform (" + transformName(surface.currentTransform) + ") and the frame"
+                    + " rendered unrotated into the current extent presents upright";
+        } else {
+            result.preTransform = surface.currentTransform;
+            result.transformNote = "Android: IDENTITY is not offered (supportedTransforms=0x"
+                    + Integer.toHexString(surface.supportedTransforms) + "), so the declaration falls back"
+                    + " to currentTransform and the unrotated frame still presents rotated - no creation"
+                    + " argument fixes this shape; the frame itself would have to be rendered pre-rotated";
         }
 
         // --- format: a format this renderer can present, from the ones the surface listed. VK_FORMAT_UNDEFINED is
