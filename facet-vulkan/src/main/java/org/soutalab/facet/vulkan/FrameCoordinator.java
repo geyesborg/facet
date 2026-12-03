@@ -1931,6 +1931,28 @@ public void setLastFrameReachedQueue(boolean reached) {
     void facet$flushPendingAtFrameBoundaryBody(long flushStartedNanos) {
         this.funnel.fog.tracePeriodically(this.frameId);
         try {
+            // The present-point drain for targets other than the bound one (white loading screen,
+            // WHITESCREEN-DIAG-2026-12-04 seat B; verdict WHITESCREEN-LEG-VERDICTS-2026-12-04).
+            // The loading screen renders into its own framebuffer and then blits that framebuffer's
+            // colour texture onto the default target; the blit samples the off-target's published
+            // mirror, and the mirror is only filled when the off-target's queued window is served.
+            // Inside launchIntegratedServer's polling loop no frame lifecycle runs - neither
+            // captureWorldSnapshot nor facet$frameBoundary is reached - so the only seat that can
+            // serve the loading identity's window before the blit draws is this swap point, and it
+            // must run BEFORE the bound target's flush below: served after it, the blit has already
+            // sampled the still-empty mirror and presented a white quad for that cycle. The drain
+            // is the same BH-15 serve the frame boundaries use (a pass of the target's own, through
+            // the registry's bind seat, the frame's bind restored), and it is a no-op when no other
+            // target has queued groups, so a normal frame's boundary is unchanged apart from the
+            // other targets' groups being served at the swap point of the frame that accepted them
+            // instead of at the next frame boundary. Its failure degrades to the pre-drain
+            // behaviour for this cycle and is recorded, rather than taking the whole boundary
+            // flush (and its finishFrameBuffer) down with it.
+            try {
+                this.funnel.facet$drainUnflushedTargetGroups();
+            } catch (RuntimeException | LinkageError error) {
+                this.reports.record("present-point target drain failed: " + error);
+            }
             // The boundary's own flush is the frame-end trigger for the window census.
             this.funnel.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
             this.funnel.flushPendingBeforeGlDraw();
