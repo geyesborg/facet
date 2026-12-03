@@ -148,6 +148,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
         final FloatArrayList atlasUvs = new FloatArrayList();
         final IntArrayList needsCorrection = new IntArrayList();
         final ByteArrayList cullFaces = new ByteArrayList();
+        final ByteArrayList layerFaces = new ByteArrayList();
 
         Pool() {
             sprites.setAtlasSize(1024, 1024);
@@ -155,7 +156,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
 
         boolean append(BakedQuad quad) {
             return ForgeBlockFaceData.appendQuad(positions, meta, uvs, atlasUvs,
-                    needsCorrection, sprites, quad, cullFaces, -1);
+                    needsCorrection, sprites, quad, cullFaces, -1, layerFaces, false);
         }
     }
 

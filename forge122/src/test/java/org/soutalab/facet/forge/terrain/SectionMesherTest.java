@@ -58,6 +58,8 @@ class SectionMesherTest {
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadCullFaces = null;
+            /** Per-quad AO layer facing (TerrainDirs index), parallel to quads; null = all -1. */
+            int[] quadLayerFaces = null;
             float ao = 1.0f;
             boolean translucent = false;
             int emission = 0;
@@ -247,6 +249,8 @@ class SectionMesherTest {
             System.arraycopy(uvs, 0, out.uvPacked, 0, 4);
             out.cullFace = rows[state].quadCullFaces != null
                     ? rows[state].quadCullFaces[quadIndex] : -1;
+            out.layerFace = rows[state].quadLayerFaces != null
+                    ? rows[state].quadLayerFaces[quadIndex] : -1;
         }
     }
 

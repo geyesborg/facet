@@ -932,6 +932,7 @@ public final class SectionMesher {
         int layer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         for (int q = 0; q < count; q++) {
+            quadView.layerFace = -1;
             if (dynamic) {
                 snapshot.readDynamicQuad(i, q, quadView);
                 // The snapshot record carries no no-greedy flag; the state's own
@@ -966,7 +967,18 @@ public final class SectionMesher {
             // quad normal's dominant axis instead, so a cross quad on a
             // slope read the (sky=0, block=0) interior of the hill its
             // diagonal normal pointed into and rendered pitch black.
-            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
+            // Belt correction (FIX-AO-BELT-LAYER-STATIC-2026-12-03): an
+            // internal quad whose record carries a layer facing - a declared
+            // face whose vanilla shape bit0 held at bake time (planar quad,
+            // flush or full-cube state; the IE conveyor belt's top quad,
+            // declared UP at y=0.13) - takes that facing's cell exactly as a
+            // facing quad does, because vanilla's AmbientOcclusionFace
+            // offsets its centre cell by bit0 regardless of which list the
+            // quad came from. Internal quads without a declared face (cross
+            // plants) record -1 and keep the flat own-cell form above.
+            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
+                    : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
+                            ? quadView.layerFace : -1;
             int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
