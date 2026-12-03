@@ -80,6 +80,12 @@ final class DirectGlDrawAssembler {
     // The armed GlProbeDrawUvLog line for the draw being assembled, built beside the
     // span and consumed by submit() so the line only prints for a draw that submits.
     private String pendingDrawUvLine;
+    // The GL_DRAW_INDIRECT_BUFFER offset the indirect decoders are decoding
+    // from, carried to the assembleDraw seat for the LightLevelDump pass split
+    // (a multipass family's pass is the call offset over the 20-byte command
+    // stride); -1 outside a decoder. A decoder sets it before its command
+    // loop and clears it on return, so a non-indirect draw never inherits one.
+    private long pendingIndirectBase = -1L;
     // The attribute the most recent repack() failed on, for the drop census context;
     // -1 when that failure was not an attribute bounds failure.
     private int lastRepackAttribIndex = -1;
@@ -990,12 +996,23 @@ final class DirectGlDrawAssembler {
 
     public void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F); // GL_DRAW_INDIRECT_BUFFER
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read: a command buffer whose bytes live
+        // only in the capture mirror (the guest wrote them on the raw route, so
+        // this store holds no record for the name) has no shadow yet, and the raw
+        // read dropped every command at this gate (R-287: fp2's CPU-culling
+        // configuration, whose indirect array is mirror-only by construction).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
+        if (IndirectGateDump.enabled()) {
+            IndirectGateDump.noteGate(this.shell.resourceStore, "arrays", bufferId, buffer,
+                    this.shell.programStore.currentProgram, this.boundVertexArray);
+        }
         if (buffer == null || buffer.shadow == null) {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 16 : stride;
+        this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
             long at = indirect + (long) i * step;
             if (at + 16 > buffer.shadow.capacity()) {
@@ -1031,16 +1048,26 @@ final class DirectGlDrawAssembler {
             int firstInstance = buffer.shadow.getInt((int) at + 12);
             assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance, true);
         }
+        this.pendingIndirectBase = -1L;
     }
 
     public void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // a mirror-only command buffer has no record or shadow here yet, and
+        // the raw read dropped the whole array at this gate (R-287).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
+        if (IndirectGateDump.enabled()) {
+            IndirectGateDump.noteGate(this.shell.resourceStore, "elements", bufferId, buffer,
+                    this.shell.programStore.currentProgram, this.boundVertexArray);
+        }
         if (buffer == null || buffer.shadow == null) {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 20 : stride;
+        this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
             long at = indirect + (long) i * step;
             if (at + 20 > buffer.shadow.capacity()) {
@@ -1064,6 +1091,7 @@ final class DirectGlDrawAssembler {
             assembleDraw(mode, 0, count, true, type,
                     (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance, true);
         }
+        this.pendingIndirectBase = -1L;
     }
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
@@ -1101,7 +1129,10 @@ final class DirectGlDrawAssembler {
 
     public void dispatchComputeIndirect(long offset) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // the same mirror-only command buffer shape, silently returning here.
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
         if (buffer == null || buffer.shadow == null || offset + 12 > buffer.shadow.capacity()) {
             return;
         }
@@ -1337,6 +1368,9 @@ final class DirectGlDrawAssembler {
         if (GlProbeDrawUvLog.enabled()) {
             this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
         }
+        if (LightLevelDump.enabled() || CaptureSpanDump.enabled()) {
+            noteLightLevel(program, attribs, indexed, baseVertex, rangeStart, rangeCount, firstInstance);
+        }
 
         IndexSpan indexSpan = null;
         DrawCommand command;
@@ -1521,6 +1555,167 @@ final class DirectGlDrawAssembler {
             GlProbeDrawUvLog.drawLine(this.pendingDrawUvLine);
             this.pendingDrawUvLine = null;
         }
+    }
+
+    /**
+     * The LightLevelDump census for one draw: the FP2 terrain family's
+     * {@code in_light} values split by the tile's LOD level and the indirect
+     * pass, the split that separates H-SB (dark vertices on tiles the guest
+     * never selected) from H-L (dark on selected surface tiles). The family
+     * is identified by the program's declared attribute names - a program
+     * declaring both {@code in_light} and {@code in_tile_position} - the same
+     * name-based identification the light census used, and the light column
+     * is read in the census's own form: the vertex span the assembler
+     * resolved, from the same base, linearly. The level is the third int
+     * component of the tile attribute's first-instance element (the
+     * component the vertex shader surfaces as {@code tile_position.w}); the
+     * pass is the decoding call's indirect offset over the 20-byte command
+     * stride, or -1 for a non-indirect draw. A column the census cannot read
+     * in the family's form (a generic constant, no shadow, a non-ubyte
+     * column, an out-of-range span) is noted in the unreadable form instead
+     * of being skipped silently.
+     *
+     * <p>The first run of this census (DIAG-R287-DROPCENSUS run 2) printed
+     * nothing at all for a scene whose family draws demonstrably reached
+     * this seat (the glprobe UV readout on the same seat printed the
+     * family's location-2 column: buffer 120, offset 4, stride 12), so the
+     * name check failed silently somewhere the log could not see. The seat
+     * now states each program's shape once through
+     * {@link LightLevelDump#noteShape} - compiled list present or not, the
+     * declared names it carried, the resolved columns, and the
+     * identification used - and when the names are absent it falls back to
+     * the family's established encoding on the resolved columns themselves
+     * (an integer divisor-fed column at location 0, a normalized ubyte pair
+     * at location 2), so the census cannot again come back empty without
+     * the log saying why.
+     */
+    private void noteLightLevel(DirectGlRecords.Program program,
+                                java.util.List<ResolvedAttrib> attribs,
+                                boolean indexed, int baseVertex,
+                                int rangeStart, int rangeCount, int firstInstance) {
+        int prog = this.shell.programStore.currentProgram;
+        if (program.compiled == null) {
+            LightLevelDump.noteShape(prog, "compiled=0");
+            return;
+        }
+        Integer lightLocation = null;
+        Integer tileLocation = null;
+        for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                : program.compiled.attributes()) {
+            if ("in_light".equals(attribute.name())) {
+                lightLocation = attribute.location();
+            } else if ("in_tile_position".equals(attribute.name())) {
+                tileLocation = attribute.location();
+            }
+        }
+        ResolvedAttrib light = null;
+        ResolvedAttrib tile = null;
+        String via;
+        if (lightLocation != null && tileLocation != null) {
+            via = "name";
+            for (ResolvedAttrib attrib : attribs) {
+                if (attrib.index() == lightLocation) {
+                    light = attrib;
+                } else if (attrib.index() == tileLocation) {
+                    tile = attrib;
+                }
+            }
+        } else {
+            for (ResolvedAttrib attrib : attribs) {
+                if (attrib.index() == 0 && attrib.integer() && attrib.divisor() >= 1) {
+                    tile = attrib;
+                } else if (attrib.index() == 2 && attrib.type() == GL_UNSIGNED_BYTE
+                        && attrib.size() >= 2 && attrib.normalized()) {
+                    light = attrib;
+                }
+            }
+            if (tile == null || light == null) {
+                if (LightLevelDump.shapeWanted(prog)) {
+                    LightLevelDump.noteShape(prog, lightLevelShape(program, attribs, "none"));
+                }
+                return;
+            }
+            via = "signature";
+        }
+        if (LightLevelDump.shapeWanted(prog)) {
+            LightLevelDump.noteShape(prog, lightLevelShape(program, attribs, via));
+        }
+        int pass = this.pendingIndirectBase >= 0 ? (int) (this.pendingIndirectBase / 20) : -1;
+        int level = -2;
+        int tileX = 0;
+        int tileZ = 0;
+        if (tile != null && !tile.generic() && tile.divisor() >= 1
+                && tile.type() == 0x1404 && tile.size() >= 3) { // GL_INT
+            DirectGlRecords.Buffer tileRecord = this.shell.resourceStore.buffers.get(tile.buffer());
+            if (tileRecord != null && tileRecord.shadow != null) {
+                long element = (firstInstance & 0xFFFFFFFFL) / tile.divisor();
+                long src = tile.offset() + element * tile.effectiveStride();
+                ByteBuffer shadow = tileRecord.shadow.duplicate();
+                shadow.order(tileRecord.shadow.order());
+                if (src >= 0 && src + 12 <= shadow.capacity()) {
+                    tileX = shadow.getInt((int) src);
+                    tileZ = shadow.getInt((int) src + 4);
+                    level = shadow.getInt((int) src + 8);
+                }
+            }
+        }
+        if (light == null || light.generic() || light.type() != GL_UNSIGNED_BYTE
+                || light.size() < 2 || !light.normalized()) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        DirectGlRecords.Buffer lightRecord = this.shell.resourceStore.buffers.get(light.buffer());
+        if (lightRecord == null || lightRecord.shadow == null) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        ByteBuffer shadow = lightRecord.shadow.duplicate();
+        shadow.order(lightRecord.shadow.order());
+        long srcStart = (long) rangeStart + (indexed ? baseVertex : 0L);
+        long base = light.offset() + srcStart * light.effectiveStride();
+        long[] scan = LightLevelDump.scanLight(shadow, base, light.effectiveStride(), rangeCount);
+        if (scan == null) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, scan[0], scan[1], scan[2], scan[3]);
+        if (CaptureSpanDump.enabled()) {
+            // The same span read against the call-time image the capture
+            // entry recorded: the H-D1/H-D2 split of DIAG-R287-B-LEG section
+            // 6 (lit at hand-over but dark in the shadow, or dark already).
+            long[] cmp = CaptureSpanDump.scanCompare(light.buffer(), shadow, base,
+                    light.effectiveStride(), rangeCount);
+            CaptureSpanDump.noteDraw(prog, pass, light.buffer(), base, cmp);
+        }
+    }
+
+    /** The LightLevelDump shape string for one program: what the seat could see of it. */
+    private String lightLevelShape(DirectGlRecords.Program program,
+                                   java.util.List<ResolvedAttrib> attribs, String via) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("compiled=1 attrs=[");
+        String sep = "";
+        for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                : program.compiled.attributes()) {
+            sb.append(sep).append(attribute.name()).append('@').append(attribute.location());
+            sep = ",";
+        }
+        sb.append("] resolved=[");
+        sep = "";
+        for (ResolvedAttrib attrib : attribs) {
+            sb.append(sep).append(attrib.index())
+                    .append(":t").append(Integer.toHexString(attrib.type()))
+                    .append("/s").append(attrib.size())
+                    .append(attrib.normalized() ? "/n" : "")
+                    .append(attrib.integer() ? "/i" : "")
+                    .append("/d").append(attrib.divisor());
+            sep = ",";
+        }
+        sb.append("] via=").append(via);
+        return sb.toString();
     }
 
     /**
@@ -2090,7 +2285,27 @@ final class DirectGlDrawAssembler {
         }
     }
 
-    /** Expands quad indices (four per quad) into triangle indices (six per quad). */
+    /**
+     * Expands quad indices (four per quad) into triangle indices (six per quad).
+     * <p>
+     * The rotation {@code (d, a, b), (d, b, c)} is the provoking-vertex contract:
+     * GL's default {@code GL_LAST_VERTEX_CONVENTION} makes the quad's fourth vertex
+     * {@code d} the provoking vertex of the whole quad, so every {@code flat}
+     * attribute of both triangles must come from {@code d}. The sink sets no
+     * provoking-vertex state, so Vulkan's default FIRST convention applies and the
+     * first index of each emitted triangle is its provoking vertex - leading both
+     * triangles with {@code d} reproduces the GL convention exactly. The rotation
+     * preserves the original CCW winding (the diagonal moves from a-c to d-b; both
+     * rotations of a planar quad keep its signed area). Pinned by
+     * {@code DirectGlQuadProvokingVertexContractTest} (R-287 S-A).
+     * <p>
+     * Coupling warning: this rotation is only correct while the sink stays on
+     * FIRST. If the sink ever gains provoking-vertex state and is switched to
+     * LAST (e.g. via {@code VK_EXT_provoking_vertex}), the rotated form provokes
+     * from {@code b} instead and breaks. This rotation and the matching one in
+     * {@code QuadConverter} must then be unwound in the same change - the two
+     * seats cannot be decided independently (DIAG-SA-ADJACENT-2026-12-02).
+     */
     private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
         int quads = length / 4;
         if (quads == 0) {
@@ -2100,12 +2315,12 @@ final class DirectGlDrawAssembler {
         for (int q = 0; q < quads; q++) {
             int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
             int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
-            triangles[q * 6] = a;
-            triangles[q * 6 + 1] = b;
-            triangles[q * 6 + 2] = c;
-            triangles[q * 6 + 3] = a;
-            triangles[q * 6 + 4] = c;
-            triangles[q * 6 + 5] = d;
+            triangles[q * 6] = d;
+            triangles[q * 6 + 1] = a;
+            triangles[q * 6 + 2] = b;
+            triangles[q * 6 + 3] = d;
+            triangles[q * 6 + 4] = b;
+            triangles[q * 6 + 5] = c;
         }
         return streamIndices(triangles, triangles.length, subtract, GL_UNSIGNED_INT);
     }

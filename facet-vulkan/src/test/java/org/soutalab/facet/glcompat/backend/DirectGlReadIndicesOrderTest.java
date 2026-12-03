@@ -53,7 +53,9 @@ final class DirectGlReadIndicesOrderTest {
         DirectGlExecutorTest.FakeSink.Draw draw = sink.draws.get(0);
         assertTrue(draw.command().indexed());
         assertEquals(6, draw.command().indexCount());
-        assertStreamedUintIndices(sink, draw.indices(), new int[] {0, 1, 2, 0, 2, 3});
+        // The S-A provoking-vertex rotation (d, a, b), (d, b, c): the values
+        // themselves still stream verbatim, in the rotated positions.
+        assertStreamedUintIndices(sink, draw.indices(), new int[] {3, 0, 1, 3, 1, 2});
     }
 
     @Test
@@ -71,7 +73,7 @@ final class DirectGlReadIndicesOrderTest {
         DirectGlExecutorTest.FakeSink.Draw draw = sink.draws.get(0);
         assertTrue(draw.command().indexed());
         assertEquals(6, draw.command().indexCount());
-        assertStreamedUintIndices(sink, draw.indices(), new int[] {0, 1, 2, 0, 2, 3});
+        assertStreamedUintIndices(sink, draw.indices(), new int[] {3, 0, 1, 3, 1, 2});
     }
 
     @Test

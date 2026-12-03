@@ -25,7 +25,7 @@ plugins {
 
 require(JavaVersion.current().isCompatibleWith(JavaVersion.VERSION_25)) {
     "RetroFuturaGradle 2.0.4 requires JDK 25 or newer to run Gradle. " +
-        "Also provide JDK 21 for mod compilation and JDK 8 for Minecraft preparation."
+        "Also provide JDK 8 for Minecraft preparation."
 }
 
 rootProject.name = "facet-1122"

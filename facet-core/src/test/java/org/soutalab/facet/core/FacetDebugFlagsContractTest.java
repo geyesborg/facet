@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       explicit {@code key=value} entries, typed int/long/string lookups, and defaults.</li>
  *   <li>Direct {@code -Dfacet.*} JVM system properties across {@code facet-core},
  *       {@code facet-vulkan}, and {@code forge122} stay at or below
- *       {@link FacetDebugFlags#MAX_DIRECT_PROPERTIES} (50) and every key is registered in
+ *       {@link FacetDebugFlags#MAX_DIRECT_PROPERTIES} and every key is registered in
  *       {@link FacetDebugFlags#REGISTERED_PROPERTIES}.</li>
  * </ol>
  */

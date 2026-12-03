@@ -238,14 +238,35 @@ public final class GlTrampolines {
      * argument slots. Callers of the real functions supply fewer - the extra slots carry garbage that the dispatcher
      * ignores; callers expecting narrower results (int or nothing) read only the low bits or discard the value
      * entirely. The widest function in the table is {@code glTexImage3D} at ten arguments.
+     * <p>
+     * The descriptor is built on first use, not in a static initializer, and built through
+     * {@link CallbackDescriptors}: the descriptor constructor's shape differs between LWJGL builds, and a
+     * construction failure inside {@code <clinit>} poisons the class for the whole launch (measured on the
+     * Android device, 2026-12-03 - the early stub install died in the static initializer and every later
+     * touch of this class surfaced as {@code NoClassDefFoundError}). Built lazily, the same failure lands at
+     * the one call site that needs a trampoline, with the missing signature named.
      */
-    private static final Callback.Descriptor UNIFORM_DESCRIPTOR = new Callback.Descriptor(
-            GlTrampolineI.class,
-            java.lang.invoke.MethodHandles.lookup(),
-            apiCreateCIF(ffi_type_pointer, new FFIType[] {
-                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
-                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
-                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+    private static volatile Callback.Descriptor uniformDescriptor;
+
+    static Callback.Descriptor uniformDescriptor() {
+        Callback.Descriptor descriptor = uniformDescriptor;
+        if (descriptor == null) {
+            synchronized (GlTrampolines.class) {
+                descriptor = uniformDescriptor;
+                if (descriptor == null) {
+                    descriptor = CallbackDescriptors.create(
+                            GlTrampolineI.class,
+                            java.lang.invoke.MethodHandles.lookup(),
+                            apiCreateCIF(ffi_type_pointer, new FFIType[] {
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+                    uniformDescriptor = descriptor;
+                }
+            }
+        }
+        return descriptor;
+    }
 
     /**
      * One descriptor per declared signature, so the trampoline reads the arguments where the caller actually put
@@ -266,7 +287,8 @@ public final class GlTrampolines {
             key.append((char) ('a' + arg));
         }
         return SIGNATURE_DESCRIPTORS.computeIfAbsent(key.toString(), ignored ->
-                new Callback.Descriptor(trampolineType(args), java.lang.invoke.MethodHandles.lookup(), cifFor(args)));
+                CallbackDescriptors.create(
+                        trampolineType(args), java.lang.invoke.MethodHandles.lookup(), cifFor(args)));
     }
 
     /**
@@ -345,7 +367,7 @@ public final class GlTrampolines {
         /** Supplied by the trampoline instance. */
         @Override
         default Callback.Descriptor getDescriptor() {
-            return UNIFORM_DESCRIPTOR;
+            return uniformDescriptor();
         }
     }
 
@@ -358,19 +380,49 @@ public final class GlTrampolines {
      * {@code -1.6e29}). The CIF declares the floats, so the runtime marshals them where they belong. The shape carries
      * eight slots, which is every float-argument row's width; the dispatcher's wider slots stay zero for these.
      */
-    private static final Callback.Descriptor FLOAT4_DESCRIPTOR = new Callback.Descriptor(
-            GlTrampolineFloatI.class,
-            java.lang.invoke.MethodHandles.lookup(),
-            apiCreateCIF(ffi_type_pointer, new FFIType[] {
-                    ffi_type_float, ffi_type_float, ffi_type_float, ffi_type_float,
-                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+    private static volatile Callback.Descriptor float4Descriptor;
 
-    private static final Callback.Descriptor DOUBLE1_DESCRIPTOR = new Callback.Descriptor(
-            GlTrampolineDoubleI.class,
-            java.lang.invoke.MethodHandles.lookup(),
-            apiCreateCIF(ffi_type_pointer, new FFIType[] {
-                    ffi_type_double, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
-                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+    /** The float shape's descriptor, built on first use like {@link #uniformDescriptor()}. */
+    static Callback.Descriptor float4Descriptor() {
+        Callback.Descriptor descriptor = float4Descriptor;
+        if (descriptor == null) {
+            synchronized (GlTrampolines.class) {
+                descriptor = float4Descriptor;
+                if (descriptor == null) {
+                    descriptor = CallbackDescriptors.create(
+                            GlTrampolineFloatI.class,
+                            java.lang.invoke.MethodHandles.lookup(),
+                            apiCreateCIF(ffi_type_pointer, new FFIType[] {
+                                    ffi_type_float, ffi_type_float, ffi_type_float, ffi_type_float,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+                    float4Descriptor = descriptor;
+                }
+            }
+        }
+        return descriptor;
+    }
+
+    private static volatile Callback.Descriptor double1Descriptor;
+
+    /** The double shape's descriptor, built on first use like {@link #uniformDescriptor()}. */
+    static Callback.Descriptor double1Descriptor() {
+        Callback.Descriptor descriptor = double1Descriptor;
+        if (descriptor == null) {
+            synchronized (GlTrampolines.class) {
+                descriptor = double1Descriptor;
+                if (descriptor == null) {
+                    descriptor = CallbackDescriptors.create(
+                            GlTrampolineDoubleI.class,
+                            java.lang.invoke.MethodHandles.lookup(),
+                            apiCreateCIF(ffi_type_pointer, new FFIType[] {
+                                    ffi_type_double, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer,
+                                    ffi_type_pointer, ffi_type_pointer, ffi_type_pointer, ffi_type_pointer }));
+                    double1Descriptor = descriptor;
+                }
+            }
+        }
+        return descriptor;
+    }
 
     /** The four-float upcall: {@code glClearColor} and the single-float setters share it. */
     @FunctionalInterface
@@ -383,7 +435,7 @@ public final class GlTrampolines {
 
         @Override
         default Callback.Descriptor getDescriptor() {
-            return FLOAT4_DESCRIPTOR;
+            return float4Descriptor();
         }
     }
 
@@ -398,7 +450,7 @@ public final class GlTrampolines {
 
         @Override
         default Callback.Descriptor getDescriptor() {
-            return DOUBLE1_DESCRIPTOR;
+            return double1Descriptor();
         }
     }
 
@@ -408,7 +460,7 @@ public final class GlTrampolines {
         private final LegacyDispatch legacyDispatch;
 
         FacetGlFloatTrampoline(int functionId, Dispatch dispatch, LegacyDispatch legacyDispatch) {
-            super(FLOAT4_DESCRIPTOR);
+            super(float4Descriptor());
             this.functionId = functionId;
             this.dispatch = dispatch;
             this.legacyDispatch = legacyDispatch;
@@ -436,7 +488,7 @@ public final class GlTrampolines {
         private final LegacyDispatch legacyDispatch;
 
         FacetGlDoubleTrampoline(int functionId, Dispatch dispatch, LegacyDispatch legacyDispatch) {
-            super(DOUBLE1_DESCRIPTOR);
+            super(double1Descriptor());
             this.functionId = functionId;
             this.dispatch = dispatch;
             this.legacyDispatch = legacyDispatch;

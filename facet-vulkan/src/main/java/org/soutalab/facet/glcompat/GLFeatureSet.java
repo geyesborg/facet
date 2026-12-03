@@ -1,67 +1,54 @@
 package org.soutalab.facet.glcompat;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
 
-
-/**
- * Simple holder for a set of GL feature flags.
- * Used to track which GL state groups have been modified.
- * Ported from Angelica.
- */
+/** A mutable set of feature bits with an int snapshot. */
 public class GLFeatureSet {
-    private int mask;
+
+    private int bits;
 
     public GLFeatureSet() {
-        this.mask = 0;
+        this(0);
     }
 
     public GLFeatureSet(int mask) {
-        this.mask = mask;
-    }
-
-    public int getMask() {
-        return mask;
-    }
-
-    public void setMask(int mask) {
-        this.mask = mask;
+        bits = mask;
     }
 
     public void add(int feature) {
-        mask |= feature;
+        bits = bits | feature;
     }
 
     public void remove(int feature) {
-        mask &= ~feature;
+        bits = bits & ~feature;
     }
 
+    /** Returns whether any bit in the supplied mask is present. */
     public boolean contains(int feature) {
-        return (mask & feature) != 0;
+        return (feature & bits) != 0;
     }
 
     public void clear() {
-        mask = 0;
+        bits = 0;
     }
 
     public boolean isEmpty() {
-        return mask == 0;
+        return bits == 0;
+    }
+
+    public int getMask() {
+        return bits;
+    }
+
+    public void setMask(int mask) {
+        bits = mask;
     }
 
     @Override
-    public boolean equals(Object o) {
-        if (this == o) return true;
-        if (!(o instanceof GLFeatureSet that)) return false;
-        return mask == that.mask;
+    public boolean equals(Object other) {
+        return other instanceof GLFeatureSet set && set.bits == bits;
     }
 
     @Override
     public int hashCode() {
-        return mask;
+        return Integer.hashCode(bits);
     }
 }

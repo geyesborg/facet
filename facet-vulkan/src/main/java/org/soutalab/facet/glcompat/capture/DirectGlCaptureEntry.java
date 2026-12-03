@@ -14,6 +14,7 @@ import org.lwjgl.system.MemoryUtil;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.DisplayListManager;
 import org.soutalab.facet.glcompat.DirectGlDispatcher;
+import org.soutalab.facet.glcompat.backend.CaptureSpanDump;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.GLSMAttribStack;
 import org.soutalab.facet.glcompat.GLSMBlend;
@@ -1740,6 +1741,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static void bufferDataRoute(int target, long size, long data) {
         DirectGlCaptureEntry entry = installed;
         if (entry != null) {
+            if (CaptureSpanDump.enabled()) {
+                CaptureSpanDump.noteBufferData(entry.boundBuffer(target), size, data);
+            }
             BufferStorageRecord.current().bufferDataFor(entry.boundBuffer(target), size, data);
         }
     }
@@ -3473,6 +3477,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** Writes into the storage {@code glBufferData} allocated, which is what the mirrored meshes are read from. */
     private void bufferSubDataFor(int name, long offset, long size, long data) {
+        // The one funnel every sub-data door passes (target dispatch, named
+        // and transformer routes alike): the capture-span census copies the
+        // payload here, at call time, ahead of the mirror and executor reads.
+        if (CaptureSpanDump.enabled()) {
+            CaptureSpanDump.noteBufferSubData(name, offset, size, data);
+        }
         NativeGeometryBuffer nativeBuffer = NativeGeometryBuffer.find(name);
         if (nativeBuffer != null) {
             if (data != 0L && size > 0 && offset >= 0 && size <= nativeBuffer.byteSize()
@@ -3521,6 +3531,12 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     }
 
     private void bufferData(GlFn fn, long[] c) {
+        // The capture-span census takes its call-time copy before any Facet
+        // read of the payload, so its image is the guest's bytes at the call
+        // itself (DIAG-R287-B-LEG section 6's prescription).
+        if (CaptureSpanDump.enabled()) {
+            CaptureSpanDump.noteBufferData(bufferFor(fn, c), c[1], c[2]);
+        }
         // The seat producer first: the byte store and logical size the mirrors read.
         BufferStorageRecord.current().bufferDataFor(bufferFor(fn, c), c[1], c[2]);
         int target = (int) c[0];

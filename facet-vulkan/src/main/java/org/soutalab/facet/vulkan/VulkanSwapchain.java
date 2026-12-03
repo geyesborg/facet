@@ -8,6 +8,7 @@ import org.lwjgl.glfw.GLFWNativeWayland;
 import org.lwjgl.glfw.GLFWNativeX11;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRAndroidSurface;
 import org.lwjgl.vulkan.KHRWin32Surface;
 import org.lwjgl.vulkan.VkWin32SurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.KHRWaylandSurface;
@@ -20,6 +21,7 @@ import org.lwjgl.vulkan.VkPresentInfoKHR;
 import org.lwjgl.vulkan.VkSurfaceCapabilitiesKHR;
 import org.lwjgl.vulkan.VkSurfaceFormatKHR;
 import org.lwjgl.vulkan.VkSwapchainCreateInfoKHR;
+import org.lwjgl.vulkan.VkAndroidSurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.VkWaylandSurfaceCreateInfoKHR;
 import org.lwjgl.vulkan.VkXlibSurfaceCreateInfoKHR;
 
@@ -961,6 +963,8 @@ public final class VulkanSwapchain {
     public static final class CreationOutcome {
         /** Set when the attempt stopped because the surface pins a 0x0 extent (a minimised window). */
         public boolean awaitingSurfaceSize;
+        /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
+        public boolean windowInUse;
     }
 
     /**
@@ -1016,7 +1020,7 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
         if (attempt == null) {
             return null;
         }
@@ -1042,7 +1046,7 @@ public final class VulkanSwapchain {
      * reason appended when no surface could be created; the caller owns a returned surface.
      */
     private static SurfaceAttempt createSurfaceAttempt(VulkanContext context, long window,
-                                                       List<String> reasons) {
+                                                       List<String> reasons, CreationOutcome outcome) {
         if (FacetWindow.sdl()) {
             String compositor = FacetWindow.sdlCompositor();
             String where = compositor == null ? "sdl" : compositor.toLowerCase(java.util.Locale.ROOT);
@@ -1184,6 +1188,38 @@ public final class VulkanSwapchain {
                         return null;
                     }
                 }
+                if (compositor != null && compositor.equalsIgnoreCase("ANDROID")) {
+                    // Android: the surface wraps the window's ANativeWindow, which SDL exposes as a
+                    // window property. Build it directly from that pointer, the way the Wayland path
+                    // above takes SDL's two pointers and leaves the surface to Vulkan alone, instead
+                    // of asking SDL_Vulkan_CreateSurface to install SDL-side state on the window.
+                    // The extension check comes first for the same reason as the COCOA branch above:
+                    // without VK_KHR_android_surface enabled at instance creation the creation can
+                    // only fail, and SDL's error would not name the missing extension. When the
+                    // property is absent (a launcher whose SDL does not surface it) this branch
+                    // falls through to the SDL_Vulkan_CreateSurface call below, which is SDL's own
+                    // Android backend path. The creation itself lives in createAndroidSurface: SDL
+                    // connected this window to EGL at window-creation time, and that branch carries
+                    // the release-and-retry for the in-use result the connection produces.
+                    if (!context.hasInstanceExtension("VK_KHR_surface")
+                            || !context.hasInstanceExtension("VK_KHR_android_surface")) {
+                        reasons.add("Android presentation requires enabled VK_KHR_surface and "
+                                + "VK_KHR_android_surface instance extensions");
+                        return null;
+                    }
+                    int properties = org.lwjgl.sdl.SDLVideo.SDL_GetWindowProperties(sdlWindow);
+                    long androidWindow = properties == 0 ? 0L
+                            : org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
+                                    "SDL.window.android.window", 0L);
+                    if (androidWindow != 0L) {
+                        long created = createAndroidSurface(context, androidWindow, properties, stack, handle,
+                                reasons, outcome);
+                        if (created == VK_NULL_HANDLE) {
+                            return null;
+                        }
+                        return new SurfaceAttempt(created, "android-raw");
+                    }
+                }
                 if (!org.lwjgl.sdl.SDLVulkan.SDL_Vulkan_CreateSurface(sdlWindow, context.instance(), null, handle)) {
                     reasons.add("SDL_Vulkan_CreateSurface failed for compositor " + compositor
                             + ": " + org.lwjgl.sdl.SDLError.SDL_GetError());
@@ -1248,6 +1284,141 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * The release decision for {@link #createAndroidSurface}, pure so the contract test can pin it:
+     * SDL's EGL surface is released whenever the first creation answered
+     * {@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR} - the one result that names the window's existing
+     * connection as the blocker - and the window property reports an EGL surface handle. There is
+     * deliberately no "already released" suppression. Across an Android surface recreation cycle
+     * (the surface-lost path: the system tears the window's surface down and creates it again) SDL
+     * attaches a fresh EGL surface to the window, and the property cannot tell that surface from
+     * the stale handle of the one destroyed earlier: the 2026-12-03 12:51 run reported the same
+     * handle for the surface destroyed at startup and for the holder that then blocked every one
+     * of the 123 recreation attempts, because the first version of this decision latched after its
+     * first success and answered "not-needed" for the rest of the process. Releasing a stale
+     * handle is harmless - eglDestroySurface answers EGL_FALSE with EGL_BAD_SURFACE and nothing
+     * changes, which the release summary reports honestly as destroy=0 - while releasing a
+     * re-attached live surface is the only way the recreation can proceed. Any other failure keeps
+     * the EGL surface: it is not what stands in the way, and destroying the window layer's surface
+     * over an unrelated failure would trade a named refusal for a stranger one.
+     */
+    static boolean androidEglReleaseApplies(int firstResult, long sdlEglSurface) {
+        return firstResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && sdlEglSurface != 0L;
+    }
+
+    /**
+     * {@return whether a creation that stopped on the in-use result is a wait for the window rather
+     * than a refused creation}. The distinction is the one {@code awaitingSurfaceSize} already draws
+     * for a surface pinning a 0x0 extent: a wait must not feed the creation escalation, because the
+     * state it names clears by itself. After a surface-lost drop the recreation's own teardown has
+     * released everything this process holds on the window - the dropped swapchain's surface is
+     * destroyed by the recreation teardown (see {@link #deleteForSurfaceRecreation()}), and the EGL
+     * release has answered for SDL's surface - so an in-use result that remains names the window
+     * itself still being torn down by the system, which is the state the 2026-12-03 15:03 run met:
+     * the app paused, the surface was lost, and all 124 recreation attempts inside the same second
+     * answered VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with the EGL release reporting destroy=0 (SDL's
+     * surface already dead), until the escalation crashed the process before the window could come
+     * back. Before any surface was lost the same result is a refusal: at startup it names a holder
+     * the release exists to clear, and a holder that survives the release is a defect to surface,
+     * not a state to wait out.
+     */
+    static boolean creationWaitsForWindow(boolean windowInUse, boolean surfaceRecreationPending) {
+        return windowInUse && surfaceRecreationPending;
+    }
+
+    /**
+     * Creates the Android surface for the window's ANativeWindow, releasing SDL's EGL surface
+     * first when that is what blocks creation.
+     * <p>
+     * SDL creates an EGLSurface on the ANativeWindow at window-creation time whenever the window
+     * carries SDL_WINDOW_OPENGL - SDL_androidwindow.c says so in as many words: "Do not create
+     * EGLSurface for Vulkan window since it will then make the window incompatible with
+     * vkCreateAndroidSurfaceKHR". The loader's window always carries that flag (its GL context is
+     * created with the window), so on Android the native window reaches this branch already
+     * connected to EGL, and vkCreateAndroidSurfaceKHR answers VK_ERROR_NATIVE_WINDOW_IN_USE_KHR
+     * on every attempt (measured on device: the BH-19 probe and all 166 swapchain attempts of the
+     * 2026-12-03 12:07 run). The GL surface is dead weight in this build - every GL entry point is
+     * answered by the GL-less layer and the window-layer swap/make-current are guarded - so when
+     * the in-use result names it as the blocker, this branch unbinds and destroys it through SDL's
+     * own EGL entry points and retries the creation once. The release is attempted on every
+     * in-use answer, not only the first: a surface loss recreates the window's surface and SDL
+     * re-attaches its EGL surface with it, so a recreation attempt meets the same blocker the
+     * startup attempt did (measured on device, 2026-12-03 12:51 run). The FACET_SURFACE_ANDROID
+     * line records each step's own result, so a run where the window is still in use after a
+     * release that reports destroy=1 names a different holder than SDL's EGL surface instead of
+     * guessing.
+     *
+     * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended
+     */
+    private static long createAndroidSurface(VulkanContext context, long androidWindow, int properties,
+                                             MemoryStack stack, LongBuffer handle, List<String> reasons,
+                                             CreationOutcome outcome) {
+        long sdlEglSurface = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
+                "SDL.window.android.surface", 0L);
+        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
+                .sType$Default().window(androidWindow);
+        int firstResult = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+        int result = firstResult;
+        String release = "not-needed";
+        String retry = "none";
+        if (androidEglReleaseApplies(firstResult, sdlEglSurface)) {
+            release = releaseSdlEglSurface(sdlEglSurface);
+            result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+            retry = Integer.toString(result);
+        }
+        System.out.println("[Facet] FACET_SURFACE_ANDROID nativeWindow=0x" + Long.toHexString(androidWindow)
+                + " sdlEglSurface=0x" + Long.toHexString(sdlEglSurface)
+                + " firstResult=" + firstResult + " eglRelease=" + release + " retryResult=" + retry);
+        if (result != VK_SUCCESS) {
+            if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+                // The release above has answered for SDL's EGL surface, so a still-in-use window
+                // is held by the window's own state; the caller classifies it through
+                // creationWaitsForWindow (a wait while a surface recreation is pending).
+                outcome.windowInUse = true;
+            }
+            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult " + result);
+            return VK_NULL_HANDLE;
+        }
+        return handle.get(0);
+    }
+
+    /**
+     * Unbinds and destroys the EGLSurface SDL created for the Android window, through the EGL
+     * entry points SDL itself loaded (SDL_EGL_GetProcAddress), so the calls land in the same EGL
+     * implementation that holds the surface. Returns a one-line summary of each call's own result
+     * and EGL error for the FACET_SURFACE_ANDROID line; a step that cannot be taken is named in the
+     * summary rather than thrown, because the surface creation that follows is the caller's
+     * verdict to make. SDL keeps its own (now stale) copy of the handle and destroys it again at
+     * window teardown, where eglDestroySurface answers EGL_BAD_SURFACE and is ignored - the same
+     * shape as any double-destroy EGL absorbs.
+     */
+    private static String releaseSdlEglSurface(long eglSurface) {
+        long destroySurface = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglDestroySurface");
+        long makeCurrent = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglMakeCurrent");
+        long getError = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetError");
+        long display = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetCurrentDisplay();
+        if (display == 0L) {
+            long getDisplay = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetDisplay");
+            if (getDisplay != 0L) {
+                display = org.lwjgl.system.JNI.callPP(0L, getDisplay); // EGL_DEFAULT_DISPLAY
+            }
+        }
+        if (display == 0L || destroySurface == 0L || makeCurrent == 0L) {
+            return "unavailable(display=0x" + Long.toHexString(display)
+                    + " destroySurface=0x" + Long.toHexString(destroySurface)
+                    + " makeCurrent=0x" + Long.toHexString(makeCurrent) + ")";
+        }
+        // Unbind first: a surface still current on this thread is only marked for deletion by
+        // eglDestroySurface, and the native window stays connected until the deletion lands.
+        int unbound = org.lwjgl.system.JNI.callPPPPI(display, 0L, 0L, 0L, makeCurrent);
+        int unbindError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        int destroyed = org.lwjgl.system.JNI.callPPI(display, eglSurface, destroySurface);
+        int destroyError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        return "display=0x" + Long.toHexString(display)
+                + " unbind=" + unbound + " unbindEglError=" + unbindError
+                + " destroy=" + destroyed + " destroyEglError=" + destroyError;
+    }
+
+    /**
      * Creates a surface for the window without building a swapchain, for the BH-19 present probe at
      * device-selection time. The caller owns the returned surface and destroys it with
      * {@code vkDestroySurfaceKHR} once selection has read its answers.
@@ -1255,7 +1426,7 @@ public final class VulkanSwapchain {
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended to {@code reasons}
      */
     static long createProbeSurface(VulkanContext context, long window, List<String> reasons) {
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, new CreationOutcome());
         return attempt == null ? VK_NULL_HANDLE : attempt.surface;
     }
 
@@ -3166,6 +3337,32 @@ public final class VulkanSwapchain {
     }
 
     public void delete() {
+        delete(false);
+    }
+
+    /**
+     * The surface-lost teardown: the form of {@link #delete()} the recreation path must use, because
+     * its contract differs from cleanup's. The drain decision still gates everything a pending
+     * submission may reference - the semaphores, the views and the pre-recorded blits are preserved
+     * on an unconfirmed drain exactly as #368 requires - but the swapchain and its surface are
+     * destroyed regardless of the drain's answer. On this path preserving them is not a safe
+     * state: the caller discards this wrapper and recreates from the window, so a surface that
+     * outlives the drop stays connected to the native window behind a discarded reference, and
+     * every recreation attempt is refused VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with nothing left
+     * that could ever release it. The pair is safe to destroy on a lost surface:
+     * VK_ERROR_SURFACE_LOST_KHR is the presentation engine's own statement that it has disengaged
+     * from the surface - the present that returned it was the last one the engine accepted on it -
+     * and submissions reference the images, the views and the semaphores, never the swapchain or
+     * the surface; only presents do. The wait's non-success, non-device-lost results are memory
+     * errors of the wait call itself, which has no timeout and answers success whenever the queue
+     * is actually idle, so they do not evidence work still running against a surface the system
+     * has already torn down.
+     */
+    public void deleteForSurfaceRecreation() {
+        delete(true);
+    }
+
+    private void delete(boolean surfaceRecreation) {
         // The lending contract ends with the generation, drained or not: a handle lent from these images must
         // never be presented after this object starts tearing them down (lanechat #8830).
         if (this.context.presentEngine() != null) {
@@ -3175,47 +3372,50 @@ public final class VulkanSwapchain {
         // queue before the drain below - the drain only waits for submitted work, and the images,
         // views and transition pool destroyed past it are what the held entries name.
         facet$flushBatchedBeforeDestroy();
-        if (!drainForCleanup("delete")) {
+        boolean drained = drainForCleanup("delete");
+        if (!drained && !surfaceRecreation) {
             // The queue could not be confirmed idle: destroying the pool, the semaphores or the views would free objects
             // a pending submission may still reference. They are held instead (#368), which is a leak at a moment the
             // device is already not answering, and never a use-after-free.
             return;
         }
-        if (!this.freshSemaphorePool.isEmpty()) {
-            for (Long semaphore : this.freshSemaphorePool) {
-                vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+        if (drained) {
+            if (!this.freshSemaphorePool.isEmpty()) {
+                for (Long semaphore : this.freshSemaphorePool) {
+                    vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+                }
+                this.freshSemaphorePool.clear();
             }
-            this.freshSemaphorePool.clear();
-        }
-        if (this.renderFinishedSemaphores != null) {
-            for (long semaphore : this.renderFinishedSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.renderFinishedSemaphores != null) {
+                for (long semaphore : this.renderFinishedSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.renderFinishedSemaphores = null;
             }
-            this.renderFinishedSemaphores = null;
-        }
-        if (this.acquireSemaphores != null) {
-            for (long semaphore : this.acquireSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.acquireSemaphores != null) {
+                for (long semaphore : this.acquireSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.acquireSemaphores = null;
+                this.acquireSemaphoreOwnerImage = null;
+                this.acquireSemaphoreCursor = 0;
             }
-            this.acquireSemaphores = null;
-            this.acquireSemaphoreOwnerImage = null;
-            this.acquireSemaphoreCursor = 0;
-        }
-        if (this.acquireSemaphore != VK_NULL_HANDLE) {
-            // The queue is drained first: the semaphore may still be referenced by a pending present.
-            vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
-            this.acquireSemaphore = VK_NULL_HANDLE;
-        }
-        for (long view : this.views) {
-            if (view != VK_NULL_HANDLE) {
-                vkDestroyImageView(this.context.device(), view, null);
+            if (this.acquireSemaphore != VK_NULL_HANDLE) {
+                // The queue is drained first: the semaphore may still be referenced by a pending present.
+                vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
+                this.acquireSemaphore = VK_NULL_HANDLE;
             }
+            for (long view : this.views) {
+                if (view != VK_NULL_HANDLE) {
+                    vkDestroyImageView(this.context.device(), view, null);
+                }
+            }
+            this.views = new long[0];
+            this.images = new long[0];
+            // The per-image initialization flags live and die with the images they describe (item 515).
+            this.imageInitialized = null;
+            this.imageInitializationFailed = null;
         }
-        this.views = new long[0];
-        this.images = new long[0];
-        // The per-image initialization flags live and die with the images they describe (item 515).
-        this.imageInitialized = null;
-        this.imageInitializationFailed = null;
         if (this.swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(this.context.device(), this.swapchain, null);
             this.swapchain = VK_NULL_HANDLE;
@@ -3227,7 +3427,9 @@ public final class VulkanSwapchain {
             // (bughunt LANE-05 #2).
             this.surface = VK_NULL_HANDLE;
         }
-        discardPreRecorded();
+        if (drained) {
+            discardPreRecorded();
+        }
     }
 
     /**
@@ -3478,6 +3680,13 @@ public final class VulkanSwapchain {
             surfaceOfferValues.minExtentHeight = capabilities.minImageExtent().height();
             surfaceOfferValues.maxExtentWidth = capabilities.maxImageExtent().width();
             surfaceOfferValues.maxExtentHeight = capabilities.maxImageExtent().height();
+            surfaceOfferValues.supportedTransforms = capabilities.supportedTransforms();
+            surfaceOfferValues.currentTransform = capabilities.currentTransform();
+            // The Android answer is the runtime's, not the surface attempt's platform name: a swapchain
+            // rebuilt on a reused surface is named "reused-surface" here, and the pre-transform rule must
+            // not silently revert on exactly the rebuilds an orientation change produces. androidRuntime()
+            // is the same detection instance creation used to enable VK_KHR_android_surface.
+            surfaceOfferValues.androidSurface = VulkanContext.androidRuntime();
             surfaceOfferValues.formats = offeredFormats;
             // The last argument is directPresent: direct present is the only present form (stage 8).
             SwapchainCreateArguments.Result choice =
@@ -3505,6 +3714,8 @@ public final class VulkanSwapchain {
                     + " minExtent=" + surfaceOfferValues.minExtentWidth + "x" + surfaceOfferValues.minExtentHeight
                     + " maxExtent=" + surfaceOfferValues.maxExtentWidth + "x" + surfaceOfferValues.maxExtentHeight
                     + " transform=0x" + Integer.toHexString(capabilities.currentTransform())
+                    + " supportedTransforms=0x" + Integer.toHexString(capabilities.supportedTransforms())
+                    + " preTransform=0x" + Integer.toHexString(choice.preTransform)
                     + " presentModesOffered=[" + this.presentModesOffered + "]"
                     + " offeredFormats=" + availableFormats;
             this.reconciliation = choice.describe();
@@ -3536,7 +3747,10 @@ public final class VulkanSwapchain {
                     .imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .queueFamilyIndexCount(0)
                     .pQueueFamilyIndices(stack.mallocInt(1))
-                    .preTransform(capabilities.currentTransform())
+                    // The pure function's decision (BH-18's seat), not the raw capability: on the Android
+                    // path this is IDENTITY when the surface offers it, so the compositor - not a
+                    // declaration the unrotated frame cannot honour - carries the surface's rotation.
+                    .preTransform(choice.preTransform)
                     .compositeAlpha(compositeAlpha)
                     .presentMode(this.presentMode)
                     .clipped(true)
