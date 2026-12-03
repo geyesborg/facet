@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
@@ -163,10 +164,10 @@ final class VulkanModelInstances {
         }
     }
 
-    /** One pipeline per render pass and fixed-function state, like the per-group families. */
+    /** One pipeline per attachment signature and fixed-function state, like the per-group families. */
     static final class Pipeline {
         final long handle;
-        final long renderPass;
+        final long targetKey;
         /**
          * The front face the rasterizer baked, from the cull state the pipeline was created
          * for. The pipeline declares VK_DYNAMIC_STATE_FRONT_FACE (P21), so this is only the
@@ -175,9 +176,9 @@ final class VulkanModelInstances {
          */
         final int frontFace;
 
-        Pipeline(long handle, long renderPass, int frontFace) {
+        Pipeline(long handle, long targetKey, int frontFace) {
             this.handle = handle;
-            this.renderPass = renderPass;
+            this.targetKey = targetKey;
             this.frontFace = frontFace;
         }
     }
@@ -190,8 +191,9 @@ final class VulkanModelInstances {
     private long descriptorPool = VK_NULL_HANDLE;
     private long recordsSet = VK_NULL_HANDLE;
     private long pipelineLayout = VK_NULL_HANDLE;
-    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Pipeline> pipelines =
-            new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+    private record PipelineKey(long stateKey, long targetKey) {}
+
+    private final java.util.Map<PipelineKey, Pipeline> pipelines = new java.util.HashMap<>();
 
     private int segment;
     private int used;
@@ -512,14 +514,14 @@ final class VulkanModelInstances {
         return this.poolEntries.containsKey(listId);
     }
 
-    /** {@return the pipeline for this pass and state}, creating it on first use. */
-    Pipeline pipelineFor(long renderPass, long stateKey, VulkanColorBlendState blend, boolean depthTest,
+    /** {@return the pipeline for these attachments and state}, creating it on first use. */
+    Pipeline pipelineFor(long targetKey, long stateKey, VulkanColorBlendState blend, boolean depthTest,
             boolean depthWrite, int cull, int depthCompareOp) {
-        long key = stateKey * 31L + renderPass;
+        PipelineKey key = new PipelineKey(stateKey, targetKey);
         Pipeline pipeline = this.pipelines.get(key);
         if (pipeline == null) {
-            pipeline = new Pipeline(createPipeline(renderPass, blend, depthTest, depthWrite, cull, depthCompareOp),
-                    renderPass, VulkanCullState.vkFrontFace(cull));
+            pipeline = new Pipeline(createPipeline(targetKey, blend, depthTest, depthWrite, cull, depthCompareOp),
+                    targetKey, VulkanCullState.vkFrontFace(cull));
             this.pipelines.put(key, pipeline);
         }
         return pipeline;
@@ -792,7 +794,7 @@ final class VulkanModelInstances {
         }
     }
 
-    private long createPipeline(long renderPass, VulkanColorBlendState colorBlend, boolean depthTest,
+    private long createPipeline(long targetKey, VulkanColorBlendState colorBlend, boolean depthTest,
             boolean depthWrite, int cull, int depthCompareOp) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.MODEL_INSTANCE_VERTEX);
@@ -837,12 +839,15 @@ final class VulkanModelInstances {
                         .sType$Default().depthTestEnable(depthTest).depthWriteEnable(depthWrite)
                         .depthCompareOp(depthCompareOp);
                 VkPipelineColorBlendAttachmentState.Buffer blendAttachment =
-                        VkPipelineColorBlendAttachmentState.calloc(1, stack);
-                blendAttachment.get(0).blendEnable(colorBlend.blend())
-                        .srcColorBlendFactor(colorBlend.srcColor()).dstColorBlendFactor(colorBlend.dstColor())
-                        .colorBlendOp(colorBlend.colorOp()).srcAlphaBlendFactor(colorBlend.srcAlpha())
-                        .dstAlphaBlendFactor(colorBlend.dstAlpha()).alphaBlendOp(colorBlend.alphaOp())
-                        .colorWriteMask(colorBlend.writeMask());
+                        VkPipelineColorBlendAttachmentState.calloc(
+                                Lane2ImmediateRecorder.facet$targetColorCount(targetKey), stack);
+                for (int i = 0; i < blendAttachment.capacity(); i++) {
+                    blendAttachment.get(i).blendEnable(colorBlend.blend())
+                            .srcColorBlendFactor(colorBlend.srcColor()).dstColorBlendFactor(colorBlend.dstColor())
+                            .colorBlendOp(colorBlend.colorOp()).srcAlphaBlendFactor(colorBlend.srcAlpha())
+                            .dstAlphaBlendFactor(colorBlend.dstAlpha()).alphaBlendOp(colorBlend.alphaOp())
+                            .colorWriteMask(colorBlend.writeMask());
+                }
                 VkPipelineColorBlendStateCreateInfo blend = VkPipelineColorBlendStateCreateInfo.calloc(stack)
                         .sType$Default().logicOpEnable(false).pAttachments(blendAttachment);
                 VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack).sType$Default()
@@ -853,7 +858,11 @@ final class VulkanModelInstances {
                 create.get(0).sType$Default().pStages(stages).pVertexInputState(vertexInput)
                         .pInputAssemblyState(assembly).pViewportState(viewport).pRasterizationState(raster)
                         .pMultisampleState(multisample).pDepthStencilState(depth).pColorBlendState(blend)
-                        .pDynamicState(dynamic).layout(this.pipelineLayout).renderPass(renderPass).subpass(0);
+                        .pDynamicState(dynamic).layout(this.pipelineLayout)
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                Lane2ImmediateRecorder.facet$targetColorFormat(targetKey),
+                                blendAttachment.capacity(),
+                                Lane2ImmediateRecorder.facet$targetDepthFormat(targetKey)).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "model-instances"),
                         "model instance pipeline");

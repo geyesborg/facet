@@ -6,9 +6,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import it.unimi.dsi.fastutil.ints.IntIterator;
-import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.soutalab.facet.core.DebugProps;
 
@@ -374,53 +371,6 @@ public final class RenderTargetRegistry {
         return this.targetKnown;
     }
 
-    /**
-     * Per pair slot: every framebuffer the slot holds, keyed by the render pass each was built for, and how many
-     * were created. One handle per render pass rather than one handle per slot: passes that alternate two render
-     * passes used to replace the single cached entry every pass, and each replacement paid a device-idle wait to
-     * retire the old handle - measured as ~5 settleGpu calls per frame on leg ind2-amd. Compatible framebuffers are
-     * all over the same attachments, so keeping them only costs handles.
-     */
-    private final Long2LongOpenHashMap[] pairFramebuffers =
-            new Long2LongOpenHashMap[ImageSlot.values().length];
-    private final int[] pairFramebufferCreationCounts = new int[ImageSlot.values().length];
-
-    /** {@return the pair slot's framebuffer built for this render pass, or 0 when it has none}. */
-    public long pairFramebuffer(ImageSlot slot, long renderPass) {
-        Long2LongOpenHashMap entry = this.pairFramebuffers[slot.ordinal()];
-        return entry == null ? 0L : entry.get(renderPass);
-    }
-
-    /** {@return every framebuffer handle the slot holds}, for the destroy paths. */
-    public java.util.Collection<Long> pairFramebufferHandles(ImageSlot slot) {
-        Long2LongOpenHashMap entry = this.pairFramebuffers[slot.ordinal()];
-        return entry == null ? java.util.Collections.<Long>emptyList() : entry.values();
-    }
-
-    /** {@return how many framebuffers were created for the slot}. */
-    public int pairFramebufferCreations(ImageSlot slot) {
-        return this.pairFramebufferCreationCounts[slot.ordinal()];
-    }
-
-    /** Records a framebuffer for (slot, renderPass), counting it when it adds a new handle. */
-    public void notePairFramebuffer(ImageSlot slot, long handle, long renderPass) {
-        int ord = slot.ordinal();
-        Long2LongOpenHashMap entry = this.pairFramebuffers[ord];
-        if (entry == null) {
-            entry = new Long2LongOpenHashMap();
-            this.pairFramebuffers[ord] = entry;
-        }
-        if (!entry.containsKey(renderPass)) {
-            this.pairFramebufferCreationCounts[ord]++;
-        }
-        entry.put(renderPass, handle);
-    }
-
-    /** Forgets the slot's framebuffers, after they have been destroyed. */
-    public void clearPairFramebuffer(ImageSlot slot) {
-        this.pairFramebuffers[slot.ordinal()] = null;
-    }
-
     // ---------------------------------------------------------------- per-identity chain-pair records
     //
     // The chain pair is one image per framebuffer identity now (it used to be a single image every non-main
@@ -428,117 +378,21 @@ public final class RenderTargetRegistry {
     // of legs bisect4/5 and the command-buffer fixture's missing quad of leg fboalias-amd). The records a slot
     // used to hold therefore key by the identity that owns the pair.
 
-    /** identity -> render pass -> framebuffer, for the chain pairs. */
-    private final Long2ObjectOpenHashMap<Long2LongOpenHashMap> chainPairFramebuffers =
-            new Long2ObjectOpenHashMap<Long2LongOpenHashMap>();
-    private long lastChainFbIdentity = Long.MIN_VALUE;
-    private long lastChainFbRenderPass = Long.MIN_VALUE;
-    private long lastChainFbHandle;
-    private final Long2IntOpenHashMap chainPairFramebufferCreationCounts = new Long2IntOpenHashMap();
     /** identity -> {frame serial of its last clear, the content identity it then held}. */
     private final Long2ObjectOpenHashMap<long[]> chainPairClears = new Long2ObjectOpenHashMap<long[]>();
     /** identity -> {layout, generation noted at}. */
     private final Long2ObjectOpenHashMap<long[]> chainPairLayouts = new Long2ObjectOpenHashMap<long[]>();
 
-    /** {@return the identity's chain-pair framebuffer built for this render pass, or 0 when it has none}. */
-    public long chainPairFramebuffer(long identity, long renderPass) {
-        if (identity == this.lastChainFbIdentity && renderPass == this.lastChainFbRenderPass
-                && this.lastChainFbHandle != 0L) {
-            return this.lastChainFbHandle;
-        }
-        Long2LongOpenHashMap entry = this.chainPairFramebuffers.get(identity);
-        long handle = entry == null ? 0L : entry.get(renderPass);
-        if (handle != 0L) {
-            this.lastChainFbIdentity = identity;
-            this.lastChainFbRenderPass = renderPass;
-            this.lastChainFbHandle = handle;
-        }
-        return handle;
-    }
-
-    /** {@return every framebuffer handle one identity's chain pair holds}. */
-    public java.util.Collection<Long> chainPairFramebufferHandles(long identity) {
-        Long2LongOpenHashMap entry = this.chainPairFramebuffers.get(identity);
-        return entry == null ? java.util.Collections.<Long>emptyList() : entry.values();
-    }
-
-    /** {@return every framebuffer handle every chain pair holds}, for the destroy-all paths. */
-    public java.util.Collection<Long> allChainPairFramebufferHandles() {
-        java.util.List<Long> handles = new ArrayList<Long>();
-        for (Long2LongOpenHashMap entry : this.chainPairFramebuffers.values()) {
-            it.unimi.dsi.fastutil.longs.LongIterator it = entry.values().iterator();
-            while (it.hasNext()) {
-                handles.add(Long.valueOf(it.nextLong()));
-            }
-        }
-        return handles;
-    }
-
-    /** {@return how many framebuffers one identity's chain pair has created}. */
-    public int chainPairFramebufferCreations(long identity) {
-        return this.chainPairFramebufferCreationCounts.get(identity);
-    }
-
-    /** {@return how many framebuffers every chain pair has created in total}, for the summary line. */
-    public int chainPairFramebufferCreationsTotal() {
-        int total = 0;
-        IntIterator it = this.chainPairFramebufferCreationCounts.values().iterator();
-        while (it.hasNext()) {
-            total += it.nextInt();
-        }
-        return total;
-    }
-
-    /** Records a framebuffer for (identity, renderPass), counting it when it adds a new handle. */
-    public void noteChainPairFramebuffer(long identity, long handle, long renderPass) {
-        Long2LongOpenHashMap entry = this.chainPairFramebuffers.get(identity);
-        if (entry == null) {
-            entry = new Long2LongOpenHashMap();
-            this.chainPairFramebuffers.put(identity, entry);
-        }
-        if (!entry.containsKey(renderPass)) {
-            this.chainPairFramebufferCreationCounts.addTo(identity, 1);
-        }
-        entry.put(renderPass, handle);
-        this.lastChainFbIdentity = identity;
-        this.lastChainFbRenderPass = renderPass;
-        this.lastChainFbHandle = handle;
-    }
-
-    /** Forgets one identity's chain-pair framebuffers, after they have been destroyed. */
-    public void clearChainPairFramebuffer(long identity) {
-        this.chainPairFramebuffers.remove(identity);
-        if (this.lastChainFbIdentity == identity) {
-            this.lastChainFbIdentity = Long.MIN_VALUE;
-            this.lastChainFbRenderPass = Long.MIN_VALUE;
-            this.lastChainFbHandle = 0L;
-        }
-    }
-
     /** Drops per-target bookkeeping once its owner has deleted the framebuffer. */
     public void forgetChainPair(long identity) {
         this.chainPairClears.remove(identity);
         this.chainPairLayouts.remove(identity);
-        this.chainPairFramebufferCreationCounts.remove(identity);
         this.aliases.remove(identity);
         if (this.lastAliasIdentity == identity) {
             this.lastAliasIdentity = Long.MIN_VALUE;
             this.lastAlias = null;
         }
-        if (this.lastChainFbIdentity == identity) {
-            this.lastChainFbIdentity = Long.MIN_VALUE;
-            this.lastChainFbRenderPass = Long.MIN_VALUE;
-            this.lastChainFbHandle = 0L;
-        }
         this.framebufferNames.int2LongEntrySet().removeIf(entry -> entry.getLongValue() == identity);
-    }
-
-    /** Forgets every chain-pair framebuffer, after they have been destroyed. */
-    public void clearAllChainPairFramebuffers() {
-        this.chainPairFramebuffers.clear();
-        this.lastChainFbIdentity = Long.MIN_VALUE;
-        this.lastChainFbRenderPass = Long.MIN_VALUE;
-        this.lastChainFbHandle = 0L;
     }
 
     /** {@return the frame serial the identity's chain pair was last cleared in}, or a value no serial can equal. */
