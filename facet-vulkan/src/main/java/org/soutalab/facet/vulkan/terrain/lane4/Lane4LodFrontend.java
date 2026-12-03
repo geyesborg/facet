@@ -332,7 +332,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         if (!isLodActive() || colorTargetView == 0L || depthtex1View == 0L || width <= 0 || height <= 0) {
             return;
         }
-        VkCommandBuffer cmd = new VkCommandBuffer(cmdStream.nativeHandle(), context.device());
+        VkCommandBuffer cmd = new VkCommandBuffer(cmdStream.nativeCommandBuffer(), context.device());
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         long lmView = boundLightmapViews[slot] != 0L ? boundLightmapViews[slot] : depthtex1View;
         long dSampler = depthtex1Sampler != 0L ? depthtex1Sampler : lightmapSampler;

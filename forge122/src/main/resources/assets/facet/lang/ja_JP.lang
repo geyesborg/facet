@@ -161,3 +161,11 @@ facet.options.zoom_smooth.name=スムーズズーム
 facet.options.zoom_smooth.tooltip=ズームの開始・解除時に FOV を滑らかに補間します。
 facet.options.zoom_cinematic.name=シネマティックカメラ
 facet.options.zoom_cinematic.tooltip=ズームキー押下中のみ滑らかなカメラ移動を有効にします。
+
+facet.options.groups.distant_lod=遠景 LOD（Lane 4）
+facet.options.lod_enabled.name=遠景 LOD 地形
+facet.options.lod_enabled.tooltip=Facet ネイティブの Lane 4 Vulkan 経路で近景描画距離より遠くの地形を簡略描画します。
+facet.options.lod_distance.name=LOD 描画距離
+facet.options.lod_distance.tooltip=Lane 4 遠景 LOD の最大描画距離（32 / 64 / 128 チャンク）。
+facet.options.lod_cache_limit.name=LOD メモリキャッシュ上限
+facet.options.lod_cache_limit.tooltip=CPU 側の柱状 LOD キャッシュの上限（MiB）。
