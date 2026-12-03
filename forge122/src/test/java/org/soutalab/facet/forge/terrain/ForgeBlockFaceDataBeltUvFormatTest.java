@@ -178,12 +178,12 @@ class ForgeBlockFaceDataBeltUvFormatTest {
         Pool pool = new Pool();
         TextureAtlasSprite belt = beltSprite();
         assertTrue(pool.append(shortUvBeltQuad(null)));
-        assertEquals(0, pool.meta.get(0));
+        assertEquals(0, pool.meta.getInt(0));
         assertEquals(List.of(0), pool.needsCorrection);
         ForgeBlockFaceData.resetRescueCensus();
         ForgeBlockFaceData.correctMisdeclaredSprites(pool.sprites, pool.meta, pool.uvs,
                 pool.atlasUvs, pool.needsCorrection, (u, v) -> belt);
-        assertEquals(pool.sprites.indexFor(belt), pool.meta.get(0));
+        assertEquals(pool.sprites.indexFor(belt), pool.meta.getInt(0));
         // candidates, noFiniteUv, registered, fallbackUnavailable, fallbackRejected, rescued
         assertArrayEquals(new int[]{1, 0, 0, 0, 0, 1},
                 ForgeBlockFaceData.rescueCensusSnapshot());
@@ -193,7 +193,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
     void quadWithNoUvElementAndNoSpriteIsCountedNotSilent() {
         Pool pool = new Pool();
         assertTrue(pool.append(noUvQuad(null)));
-        assertEquals(0, pool.meta.get(0));
+        assertEquals(0, pool.meta.getInt(0));
         assertEquals(List.of(0), pool.needsCorrection);
         ForgeBlockFaceData.resetRescueCensus();
         ForgeBlockFaceData.correctMisdeclaredSprites(pool.sprites, pool.meta, pool.uvs,
@@ -201,7 +201,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
                 (u, v) -> {
                     throw new AssertionError("a centroid-less candidate consults no source");
                 });
-        assertEquals(0, pool.meta.get(0));
+        assertEquals(0, pool.meta.getInt(0));
         assertArrayEquals(new int[]{1, 1, 0, 0, 0, 0},
                 ForgeBlockFaceData.rescueCensusSnapshot());
     }
@@ -211,7 +211,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
         Pool pool = new Pool();
         TextureAtlasSprite stone = stoneSprite();
         assertTrue(pool.append(noUvQuad(stone)));
-        assertEquals(pool.sprites.indexFor(stone), pool.meta.get(0));
+        assertEquals(pool.sprites.indexFor(stone), pool.meta.getInt(0));
         assertTrue(pool.needsCorrection.isEmpty());
     }
 

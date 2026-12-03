@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Field;
 import java.net.MalformedURLException;
+import java.net.URI;
 import java.net.URL;
 import java.util.HashSet;
 import java.util.Set;
@@ -127,7 +128,7 @@ class FacetCompetitorsKnownTableContractTest {
 
     private static URL markerUrl(String resource) {
         try {
-            return new URL("file:/instance/mods/competitor.jar/" + resource);
+            return URI.create("file:/instance/mods/competitor.jar/" + resource).toURL();
         } catch (MalformedURLException e) {
             throw new AssertionError(e);
         }
