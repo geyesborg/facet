@@ -102,20 +102,21 @@ class Lane1FaceCullContractTest {
                 "exactly one construction - the axis family's - declares faceCullEnabled=true:"
                         + " the axis winding guarantee is what back-face culling relies on");
         assertEquals(1, occurrences(frontend,
-                        "alphaCutoff(kind), !translucent, false, plan);"),
-                "exactly one construction - the general family's - declares faceCullEnabled=false:"
-                        + " arbitrary model geometry stays double-sided");
+                        "alphaCutoff(kind), !translucent, !translucent, plan);"),
+                "exactly one construction - the general family's - declares faceCullEnabled=!translucent:"
+                        + " SOLID and CUTOUT cull back faces (preventing cross-model grass/flower coplanar"
+                        + " Z-fighting), while TRANSLUCENT stays double-sided for underwater surface views");
         int axis = frontend.indexOf("axisPrograms[kind] = new TerrainStageProgram");
         int general = frontend.indexOf("generalPrograms[kind] = new TerrainStageProgram");
         assertTrue(axis >= 0 && general > axis,
                 "both family constructions are present, axis first");
         assertTrue(frontend.substring(axis, general)
                         .contains("alphaCutoff(kind), !translucent, true, plan);"),
-                "the culling declaration belongs to the axis construction, not the general one");
+                "the unconditional culling declaration belongs to the axis construction");
         assertTrue(frontend.substring(general,
                         frontend.indexOf(");", general) + 2)
-                        .contains("alphaCutoff(kind), !translucent, false, plan);"),
-                "the double-sided declaration belongs to the general construction");
+                        .contains("alphaCutoff(kind), !translucent, !translucent, plan);"),
+                "the !translucent culling declaration belongs to the general construction");
     }
 
     @Test

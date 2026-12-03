@@ -211,15 +211,33 @@ public final class FacetTerrainFetch {
             };
             const vec2 facet_CORNERS[6] = vec2[](
                     vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(0, 1), vec2(1, 0), vec2(1, 1));
+            const vec2 facet_CORNERS_FLIP[6] = vec2[](
+                    vec2(0, 0), vec2(1, 0), vec2(1, 1), vec2(0, 0), vec2(1, 1), vec2(0, 1));
+            uint facet_aoScore(uint f) {
+                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+            }
+            uint facet_axisSlot;
             void facet_fetchTerrain() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
                 uvec4 q = facet_quads[quadIndex];
-                vec2 corner = facet_CORNERS[gl_VertexIndex % 6];
                 FacetSectionDesc d = facet_descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u),
                         float((q.x >> 12) & 63u));
                 uint axis = (q.x >> 18) & 3u;
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
+                uint localQuad = quadIndex - uint(d.axisOffset.x / 16u);
+                uint lightBase = uint(d.lightBase) + localQuad * 2u;
+                uint lw0 = facet_auxWords[lightBase];
+                uint lw1 = facet_auxWords[lightBase + 1u];
+                uint s0 = facet_aoScore(lw0 & 0xFFFFu);
+                uint s1 = facet_aoScore((lw0 >> 16u) & 0xFFFFu);
+                uint s2 = facet_aoScore(lw1 & 0xFFFFu);
+                uint s3 = facet_aoScore((lw1 >> 16u) & 0xFFFFu);
+                bool useDiag03 = (s0 + s3) > (s1 + s2);
+                bool mirrorU = negativeFacing == (axis == 2u);
+                vec2 corner = (useDiag03 != mirrorU)
+                        ? facet_CORNERS_FLIP[gl_VertexIndex % 6]
+                        : facet_CORNERS[gl_VertexIndex % 6];
                 if (negativeFacing == (axis == 2u)) {
                     corner.x = 1.0 - corner.x;
                 }
@@ -243,9 +261,9 @@ public final class FacetTerrainFetch {
                         ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u),
                                 float((q.w >> 16) & 255u)) / 255.0
                         : vec3(1.0);
-                uint localQuad = quadIndex - uint(d.axisOffset.x / 16u);
                 uint slot = uint(corner.x) + 2u * uint(corner.y);
-                uint lightWord = facet_auxWords[uint(d.lightBase) + localQuad * 2u + (slot >> 1u)];
+                facet_axisSlot = slot;
+                uint lightWord = (slot < 2u) ? lw0 : lw1;
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
                 // The baked vertex-colour alpha byte is split across the record
@@ -300,16 +318,8 @@ public final class FacetTerrainFetch {
                     return vec4(0.0);
                 }
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
-                uvec4 q = facet_quads[quadIndex];
-                vec2 corner = facet_CORNERS[gl_VertexIndex % 6];
-                uint axis = (q.x >> 18) & 3u;
-                bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
-                if (negativeFacing == (axis == 2u)) {
-                    corner.x = 1.0 - corner.x;
-                }
                 uint localQuad = quadIndex - uint(d.axisOffset.x / 16u);
-                uint slot = uint(corner.x) + 2u * uint(corner.y);
-                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + slot];
+                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + facet_axisSlot];
                 return facet_unpackMidBlock(packed);
             }
             vec4 facet_fetchTangent() {
@@ -335,6 +345,11 @@ public final class FacetTerrainFetch {
                 vec4 facet_textureRects[];
             };
             const int facet_CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
+            const int facet_CORNER_INDEX_FLIP[6] = int[](1, 2, 3, 1, 3, 0);
+            uint facet_aoScore(uint f) {
+                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+            }
+            int facet_generalCorner;
             float facet_unpackNormalComponent(int packed, int shift) {
                 int raw = (packed >> shift) & 0x3FF;
                 int signedValue = raw >= 512 ? raw - 1024 : raw;
@@ -342,8 +357,19 @@ public final class FacetTerrainFetch {
             }
             void facet_fetchTerrain() {
                 uint quadIndex = uint(gl_VertexIndex) / 6u;
-                int corner = facet_CORNER_INDEX[gl_VertexIndex % 6];
                 FacetSectionDesc d = facet_descs[gl_InstanceIndex];
+                uint localQuad = quadIndex - uint(d.generalOffset.x / 84u);
+                uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
+                uint glw0 = facet_auxWords[glightBase];
+                uint glw1 = facet_auxWords[glightBase + 1u];
+                uint gs0 = facet_aoScore(glw0 & 0xFFFFu);
+                uint gs1 = facet_aoScore((glw0 >> 16u) & 0xFFFFu);
+                uint gs2 = facet_aoScore(glw1 & 0xFFFFu);
+                uint gs3 = facet_aoScore((glw1 >> 16u) & 0xFFFFu);
+                int corner = ((gs0 + gs2) < (gs1 + gs3))
+                        ? facet_CORNER_INDEX_FLIP[gl_VertexIndex % 6]
+                        : facet_CORNER_INDEX[gl_VertexIndex % 6];
+                facet_generalCorner = corner;
                 uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(facet_generalWords[wordBase + uint(corner * 3)],
                         facet_generalWords[wordBase + uint(corner * 3) + 1u],
@@ -365,10 +391,8 @@ public final class FacetTerrainFetch {
                         ? vec3(float((flags >> 8) & 255), float((flags >> 16) & 255),
                                 float((flags >> 24) & 255)) / 255.0
                         : vec3(1.0);
-                uint localQuad = quadIndex - uint(d.generalOffset.x / 84u);
                 uint gslot = uint(corner);
-                uint glightWord = facet_auxWords[uint(d.lightBase)
-                        + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
+                uint glightWord = (gslot < 2u) ? glw0 : glw1;
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
                 int shadeWord = floatBitsToInt(facet_generalWords[wordBase + 20u]);
@@ -410,10 +434,10 @@ public final class FacetTerrainFetch {
                 if (d.midBlockBase < 0) {
                     return vec4(0.0);
                 }
-                int corner = facet_CORNER_INDEX[gl_VertexIndex % 6];
                 uint localQuad = uint(d.axisCount)
                         + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
-                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + uint(corner)];
+                uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u
+                        + uint(facet_generalCorner)];
                 return facet_unpackMidBlock(packed);
             }
             vec2 facet_unpackLocalUv(int corner) {
