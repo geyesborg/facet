@@ -141,6 +141,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] quadMeta;          // pool: texture, normalPacked, tintIndex, shade|(alpha<<8) per quad
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
     private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
+    private final byte[] quadLayerFaces;   // pool: AO layer facing per quad (ModelQuadView.layerFace)
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
         this.sprites = sprites;
@@ -184,6 +185,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadMeta = tables.quadMeta;
         this.quadUvs = tables.quadUvs;
         this.quadCullFaces = tables.quadCullFaces;
+        this.quadLayerFaces = tables.quadLayerFaces;
     }
 
     /**
@@ -334,6 +336,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         FloatArrayList atlasUvs = new FloatArrayList();
         IntArrayList needsCorrection = new IntArrayList();
         ByteArrayList cullFaces = new ByteArrayList();
+        ByteArrayList layerFaces = new ByteArrayList();
         // The escape census counts inside fillRow, so its reset precedes the loop
         // (the rescue census below counts after the loop and resets there instead).
         resetAxisCellEscapeCensus();
@@ -345,7 +348,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 continue;
             }
             fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces,
-                    packSettings);
+                    layerFaces, packSettings);
         }
         resetRescueCensus();
         correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
@@ -356,6 +359,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.quadMeta = meta.toIntArray();
         tables.quadUvs = uvs.toIntArray();
         tables.quadCullFaces = cullFaces.toByteArray();
+        tables.quadLayerFaces = layerFaces.toByteArray();
         // Resolve only the distinct model tint indices used by this state; the
         // section scanner reads the finished rows without walking model quads.
         IntArrayList indices = new IntArrayList();
@@ -976,7 +980,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
-                                ByteList cullFaces,
+                                ByteList cullFaces, ByteList layerFaces,
                                 @org.jetbrains.annotations.Nullable
                                 org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         Block block = state.getBlock();
@@ -1107,7 +1111,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceGeneral[id * 6 + dir] = true;
                     for (BakedQuad quad : quads) {
                         if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                                cullFaces, dir)) {
+                                cullFaces, dir, layerFaces, state.isFullCube())) {
                             written++;
                         }
                     }
@@ -1157,7 +1161,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         for (int qi = 0; qi < all.size(); qi++) {
             BakedQuad quad = all.get(qi);
             if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                    cullFaces, allCull.get(qi))) {
+                    cullFaces, allCull.get(qi), layerFaces, state.isFullCube())) {
                 written++;
                 if (liquid && quad.getSprite() != null
                         && "missingno".equals(quad.getSprite().getIconName())) {
@@ -1667,7 +1671,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     static boolean appendQuad(FloatList positions, IntList meta, IntList uvs,
                                       FloatList atlasUvs, IntList needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
-                                      ByteList cullFaces, int cullFace) {
+                                      ByteList cullFaces, int cullFace,
+                                      ByteList layerFaces, boolean fullCube) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
         int positionOffset = -1;
@@ -1769,7 +1774,48 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         recordPoolQuad(quad, needsCorrection.size() > correctionMark ? "flagged" : "plain",
                 hasUv, censusCentroidU, censusCentroidV);
         cullFaces.add((byte) cullFace);
+        layerFaces.add((byte) vanillaLayerFace(quad, positions, poolIndex, fullCube));
         return true;
+    }
+
+    /**
+     * Vanilla's AO layer choice for one quad, reproduced from
+     * {@code BlockModelRenderer.AmbientOcclusionFace} (shape bit0, the centre
+     * cell's offset flag): the centre cell offsets to the declared-face
+     * neighbour exactly when the quad is planar on its declared face's axis
+     * (the axis' min equals its max over the four corners) and either the
+     * quad lies flush with the cell boundary the facing points at (max above
+     * 0.9999 for a positive facing, min below 0.0001 for a negative one) or
+     * the quad's state is a full cube. Returns the declared face's
+     * {@link TerrainDirs} index when bit0 holds, -1 otherwise - including a
+     * quad with no declared face at all (the cross/plant form, whose flat
+     * own-cell layer is the 2026-11-29 synthesis ruling's section 4-1 shape).
+     * Only bit0 is reproduced: bit1 (the weighted branch) is a separate
+     * ledger row and the belt residual does not need it (the belt quad is
+     * tangent-full, bit1 = 0). {@code positions} is the record list the quad
+     * was just appended to, at record index {@code poolIndex}.
+     * Package-private for the contract test.
+     */
+    static int vanillaLayerFace(BakedQuad quad, FloatList positions, int poolIndex,
+                                boolean fullCube) {
+        EnumFacing face = quad.getFace();
+        if (face == null) {
+            return -1;
+        }
+        int dir = face.getIndex();
+        int axis = TerrainDirs.AXIS[dir];
+        float min = Float.POSITIVE_INFINITY;
+        float max = Float.NEGATIVE_INFINITY;
+        for (int c = 0; c < 4; c++) {
+            float v = positions.getFloat(poolIndex * 12 + c * 3 + axis);
+            min = Math.min(min, v);
+            max = Math.max(max, v);
+        }
+        if (min != max) {
+            return -1;
+        }
+        boolean flush = TerrainDirs.NEGATIVE[dir] ? min < 1.0e-4f : max > 0.9999f;
+        return flush || fullCube ? dir : -1;
     }
 
     /**
@@ -2024,6 +2070,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         out.noGreedyWhenPack = noGreedy[state];
         System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
         out.cullFace = quadCullFaces[poolIndex];
+        out.layerFace = quadLayerFaces[poolIndex];
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -2039,6 +2086,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final FloatArrayList dynAtlasUvs = new FloatArrayList();
     private final IntArrayList dynNeedsCorrection = new IntArrayList();
     private final ByteArrayList dynCullFaces = new ByteArrayList();
+    private final ByteArrayList dynLayerFaces = new ByteArrayList();
 
     // The capture's cost share, published for the driver's setup-statistics line:
     // fills accumulate into the statics and the driver drains them beside the tint
@@ -2077,18 +2125,19 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     static int appendModelQuads(IBakedModel model, IBlockState state, AtlasSpriteIndex sprites,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
-                                ByteList cullFaces) {
+                                ByteList cullFaces, ByteList layerFaces) {
         int written = 0;
+        boolean fullCube = state.isFullCube();
         for (BakedQuad quad : safeQuads(model, state, null)) {
             if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                    cullFaces, -1)) {
+                    cullFaces, -1, layerFaces, fullCube)) {
                 written++;
             }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
             for (BakedQuad quad : safeQuads(model, state, facing)) {
                 if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                        cullFaces, facing.getIndex())) {
+                        cullFaces, facing.getIndex(), layerFaces, fullCube)) {
                     written++;
                 }
             }
@@ -2135,8 +2184,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             dynAtlasUvs.clear();
             dynNeedsCorrection.clear();
             dynCullFaces.clear();
+            dynLayerFaces.clear();
             written = appendModelQuads(model, extended, sprites, dynPositions, dynMeta,
-                    dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces);
+                    dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces);
             if (written > 0) {
                 // The same post-pass the pool build runs, over the cell's local
                 // lists (its indices are list-relative by construction). Its
@@ -2146,7 +2196,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 correctMisdeclaredSprites(sprites, dynMeta, dynUvs, dynAtlasUvs,
                         dynNeedsCorrection);
                 snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
-                        dynCullFaces);
+                        dynCullFaces, dynLayerFaces);
                 // The state's tint-index set is discovered here, from the
                 // captured records - the table build must not query the model
                 // for it (see the fillRow bypass), and each record carries its
@@ -2325,6 +2375,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] quadMeta;
         int[] quadUvs;
         byte[] quadCullFaces;
+        byte[] quadLayerFaces;
 
         void allocate() {
             resolvesActual = new boolean[size];

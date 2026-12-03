@@ -115,10 +115,13 @@ class SectionMesherGeneralLightContractTest {
 
     @Test
     void internalQuadCornerFieldsAreFlatOwnCellWithUnoccludedAo() {
-        // Synthesis ruling section 4-1: an internal (cross) quad's corner
-        // fields are the flat own-cell form - light sums of four times the
-        // own cell's light and an AO step of 15 (unoccluded) - however dark
-        // or occluding the neighbours below and on the slope are.
+        // Synthesis ruling section 4-1: an internal (cross) quad WITH NO
+        // DECLARED FACE (this stub records no layer facing) has flat
+        // own-cell corner fields - light sums of four times the own cell's
+        // light and an AO step of 15 (unoccluded) - however dark or
+        // occluding the neighbours below and on the slope are. An internal
+        // quad whose declared face's shape bit0 held at bake time is the
+        // belt form below, not this one.
         WorldSectionSnapshot snap = snapshot();
         set(snap, 8, 8, 8, PLANT);
         light(snap, 8, 8, 8, 15, 3);
@@ -189,6 +192,57 @@ class SectionMesherGeneralLightContractTest {
             assertEquals(44, skySum(field),
                     "corner " + c + " reads the EAST face cell's tangent plane");
             assertEquals(15, aoStep(field), "corner " + c + " AO step");
+        }
+    }
+
+    /** The IE conveyor belt's top quad: null-list (cullFace -1), declared UP, planar at y=0.13. */
+    private static final float[] BELT_QUAD = {
+            0, 0.13f, 0, 0, 0.13f, 1, 1, 0.13f, 1, 1, 0.13f, 0};
+
+    private static SectionMesherTest.Stub beltStub() {
+        SectionMesherTest.Stub stub = new SectionMesherTest.Stub();
+        SectionMesherTest.Stub.Row row = stub.rows[PLANT];
+        row.fullCube = true;
+        row.occludes = false;
+        row.quads = new float[][]{BELT_QUAD};
+        row.quadCullFaces = new int[]{-1};
+        row.quadLayerFaces = new int[]{TerrainDirs.UP};
+        row.quadNormals = new int[]{GeneralQuad.packNormal(0, 1, 0)};
+        return stub;
+    }
+
+    @Test
+    void beltQuadTakesDeclaredFaceCellLightNotOwnCellLight() {
+        // FIX-AO-BELT-LAYER-STATIC-2026-12-03: vanilla's AmbientOcclusionFace
+        // offsets the centre cell by shape bit0 even for a null-list quad, so
+        // the belt quad (declared UP, planar, full-cube state) is lit from
+        // the cell above - the pre-fix form read its own cell's stored light
+        // and rendered the belt about 0.63x as bright as the GL reference.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 2, 1);
+        light(snap, 8, 9, 8, 15, 3);
+        int word = meshLightWord(snap, beltStub());
+        assertEquals(lightWord(15, 3), word,
+                "a bit0 internal quad takes its declared face's cell light");
+    }
+
+    @Test
+    void beltQuadCornerFieldsSampleAroundDeclaredFaceCell() {
+        // The corner fields follow the same layer: sampled around the UP
+        // cell (centre 15/3, every neighbour dark - and a zero sample falls
+        // back to the centre, so the sums are four times the UP cell), not
+        // the flat own-cell form the cross-quad pin above holds.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 2, 1);
+        light(snap, 8, 9, 8, 15, 3);
+        MeshBuffers out = meshOut(snap, beltStub());
+        for (int c = 0; c < 4; c++) {
+            int field = cornerField(out, c);
+            assertEquals(60, skySum(field), "corner " + c + " sky sum is four times the UP cell");
+            assertEquals(12, blockSum(field), "corner " + c + " block sum is four times the UP cell");
+            assertEquals(15, aoStep(field), "corner " + c + " AO step is unoccluded");
         }
     }
 
