@@ -4,9 +4,11 @@
 package org.soutalab.facet.vulkan.pack;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A minimal SPIR-V reflection reader for the pack executor: entry-point interface variables
@@ -41,6 +43,7 @@ public final class SpirvReflection {
     private static final int DECORATION_BLOCK = 2;
     private static final int DECORATION_BUFFER_BLOCK = 3;
     private static final int DECORATION_BUILT_IN = 11;
+    private static final int DECORATION_NON_WRITABLE = 24;
     private static final int DECORATION_LOCATION = 30;
     private static final int DECORATION_BINDING = 33;
     private static final int DECORATION_DESCRIPTOR_SET = 34;
@@ -501,6 +504,91 @@ public final class SpirvReflection {
             }
         }
         return new ClipCullUsage(clipCapability, cullCapability, clip, cull);
+    }
+
+    /**
+     * {@return whether the module declares a writable storage descriptor}: a
+     * storage image or storage buffer variable that does not carry the
+     * {@code NonWritable} decoration. A separate walk from {@link #reflect} for
+     * the same reason as {@link #clipCullUsage}: that one keeps only what the
+     * format assembly consumes, and this one exists so the pipeline factory
+     * can gate a vertex-processing stage against
+     * {@code vertexPipelineStoresAndAtomics} before the module reaches the
+     * driver - a writable storage variable in a vertex or geometry stage on a
+     * device created without the feature is
+     * VUID-RuntimeSpirv-NonWritable-06341's shape (Complementary's
+     * colored-lighting voxelization, whose {@code voxel_img} / {@code puddle_img}
+     * vertex stores measured four hits per fixture GPU in the Run 4-2 chain).
+     * Only descriptor variables (a set/binding decoration present) are read;
+     * a {@code NonWritable} decoration on the variable is the declaration
+     * that the stage never writes, and it answers the gate on its own.
+     */
+    public static boolean declaresWritableStorage(int[] words) {
+        Map<Integer, Integer> imageSampled = new LinkedHashMap<>();
+        Map<Integer, Integer> typeKinds = new LinkedHashMap<>();
+        Map<Integer, Integer> pointerPointee = new LinkedHashMap<>();
+        Map<Integer, Integer> arrayElement = new LinkedHashMap<>();
+        Map<Integer, Integer> structDecorations = new LinkedHashMap<>();
+        Set<Integer> boundVariables = new HashSet<>();
+        Set<Integer> nonWritable = new HashSet<>();
+        Map<Integer, int[]> variables = new LinkedHashMap<>(); // id -> [resultTypeId, storageClass]
+
+        int i = 5; // skip header
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0) {
+                break;
+            }
+            switch (opcode) {
+                case OP_TYPE_IMAGE -> {
+                    typeKinds.put(words[i + 1], OP_TYPE_IMAGE);
+                    imageSampled.put(words[i + 1], wordCount >= 8 ? words[i + 7] : 0);
+                }
+                case OP_TYPE_SAMPLER -> typeKinds.put(words[i + 1], OP_TYPE_SAMPLER);
+                case OP_TYPE_SAMPLED_IMAGE -> typeKinds.put(words[i + 1], OP_TYPE_SAMPLED_IMAGE);
+                case OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY -> {
+                    typeKinds.put(words[i + 1], opcode);
+                    arrayElement.put(words[i + 1], words[i + 2]);
+                }
+                case OP_TYPE_STRUCT -> typeKinds.put(words[i + 1], OP_TYPE_STRUCT);
+                case OP_TYPE_POINTER -> pointerPointee.put(words[i + 1], words[i + 3]);
+                case OP_DECORATE -> {
+                    int target = words[i + 1];
+                    int decoration = words[i + 2];
+                    if (decoration == DECORATION_BLOCK || decoration == DECORATION_BUFFER_BLOCK) {
+                        structDecorations.put(target, decoration);
+                    } else if (decoration == DECORATION_BINDING) {
+                        boundVariables.add(target);
+                    } else if (decoration == DECORATION_NON_WRITABLE) {
+                        nonWritable.add(target);
+                    }
+                }
+                case OP_VARIABLE -> variables.put(words[i + 2], new int[]{words[i + 1], words[i + 3]});
+                default -> {
+                }
+            }
+            i += wordCount;
+        }
+
+        for (Map.Entry<Integer, int[]> entry : variables.entrySet()) {
+            int id = entry.getKey();
+            int storage = entry.getValue()[1];
+            if (storage != STORAGE_UNIFORM_CONSTANT && storage != STORAGE_UNIFORM
+                    && storage != STORAGE_STORAGE_BUFFER) {
+                continue;
+            }
+            if (!boundVariables.contains(id) || nonWritable.contains(id)) {
+                continue;
+            }
+            int pointee = pointerPointee.getOrDefault(entry.getValue()[0], -1);
+            DescriptorKind kind = descriptorKind(pointee, typeKinds, arrayElement,
+                    structDecorations, storage, imageSampled);
+            if (kind == DescriptorKind.STORAGE_IMAGE || kind == DescriptorKind.STORAGE_BUFFER) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The declared element count of one type: an array's constant length, a vector's width, else 1. */
