@@ -765,7 +765,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         terrainDriver.supplyFrameDescriptors(slot);
         // P1-1 / R-369 (§1 S5-A): dispatch GPU compute culling for both main and shadow
         // views outside any rendering scope so both stages execute via dual-buffer
-        // vkCmdDrawIndirectCount.
+        // vkCmdDrawIndexedIndirectCount.
         terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         boolean hasShadow = pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
