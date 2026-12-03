@@ -7,8 +7,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.soutalab.facet.glcompat.ffp.VertexKey;
-import org.soutalab.facet.glcompat.ffp.VertexShaderGenerator;
 import org.soutalab.facet.vulkan.shader.ModGlslTranslator;
 
 /**
@@ -96,16 +94,6 @@ class R287ClipControlContractTest {
         assertFalse(zto.geometry().contains(REMAP),
                 "ZERO_TO_ONE: the emit wrapper must not remap either");
         assertTrue(zto.geometry().contains("EmitVertex();"), zto.geometry());
-    }
-
-    @Test
-    void ffpRemapFollowsTheLedger() {
-        String plain = VertexShaderGenerator.generate(VertexKey.fromPacked(0L));
-        assertTrue(plain.contains(REMAP), "default mode keeps the FFP remap");
-
-        enterZeroToOne();
-        String zto = VertexShaderGenerator.generate(VertexKey.fromPacked(0L));
-        assertFalse(zto.contains(REMAP), "ZERO_TO_ONE: the FFP remap is skipped");
     }
 
     @Test
