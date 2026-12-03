@@ -77,6 +77,11 @@ import java.util.Map;
  *   <li><b>Store state.</b> The store's refusal counters and current generation,
  *   attached to this summary's tail by the frontend at the print seat.</li>
  * </ul>
+ * The R-143 attribution reading adds, beside the path counts, the mesher's per-build
+ * general emissions keyed by (state, textureIndex) with emitted/culled counts
+ * ({@code emittedGeneral}): the path census alone could not say which texture index
+ * a watched state's emitted quads carried, so a state whose pool quads are correct
+ * yet whose residency samples the missing sprite stayed unattributable.
  */
 public final class SectionQuadCensus {
 
@@ -84,8 +89,21 @@ public final class SectionQuadCensus {
     private static final int TOP_ENTRIES = 16;
 
     /** The watched section keys, sorted for binary search: the gate runs per section event, so it stays allocation-free. */
-    private static volatile long[] WATCHED = parseWatchSpec(
-            System.getProperty("facet.debug.quadCensusSections", ""));
+    private static volatile long[] WATCHED = parseWatchSpec(watchSpecProperty());
+
+    /**
+     * The watch-list property's own value (empty unless set). Read as a direct
+     * property, not through the consolidated probes list: the spec itself is
+     * comma-bearing ({@code x,y,z} triples), and the probes tokenizer splits on
+     * commas, so the R-352 consolidation silently disarmed this instrument -
+     * the knob was set in leg after leg and no section was ever watched
+     * (LEG-R143-CENSUS-2026-12-02 section 3). The key is registered in
+     * {@code FacetDebugFlags.REGISTERED_PROPERTIES} and read directly, the
+     * pre-consolidation arming form.
+     */
+    private static String watchSpecProperty() {
+        return System.getProperty("facet.debug.quadCensusSections", "");
+    }
 
     /** Parses a watch spec into the sorted key array the gate binary-searches. */
     private static long[] parseWatchSpec(String spec) {
@@ -99,7 +117,7 @@ public final class SectionQuadCensus {
 
     /** Test seam: restores the watch list to the property value (empty unless set). */
     public static void resetWatchedForTest() {
-        WATCHED = parseWatchSpec(System.getProperty("facet.debug.quadCensusSections", ""));
+        WATCHED = parseWatchSpec(watchSpecProperty());
     }
 
     /** Slab aggregation per section key: aggKey -> quad count. */
@@ -112,6 +130,9 @@ public final class SectionQuadCensus {
     private static final Map<Long, long[]> STAMPS = new HashMap<>();
     /** Path counts per section key: stateId -> {axis, general}. */
     private static final Map<Long, Map<Integer, long[]>> PATHS = new HashMap<>();
+    /** R-143 attribution: per watched section, the mesher's general emissions keyed by
+     * (state &lt;&lt; 32 | textureIndex) with {emitted, culled} counts. */
+    private static final Map<Long, Map<Long, int[]>> EMITTED_GENERAL = new HashMap<>();
     /** Presented re-read aggregation per section key: aggKey -> quad count. */
     private static final Map<Long, Map<Long, Integer>> PRESENTED = new HashMap<>();
     /** Total axis quads in the presented re-read, per section key. */
@@ -340,6 +361,22 @@ public final class SectionQuadCensus {
         PATHS.put(key(x, y, z), copy);
     }
 
+    /**
+     * Records one build's general-emission attribution for a watched section:
+     * (state, textureIndex) -&gt; {emitted, culled} (R-143: the path census counts a
+     * watched state's emissions but cannot say which texture index the emitted quads
+     * carried, so a state whose pool quads are correct yet whose residency samples
+     * the missing sprite could not be attributed to a chain link).
+     */
+    public static synchronized void noteEmittedGeneral(int x, int y, int z,
+                                                       Map<Long, int[]> counts) {
+        Map<Long, int[]> copy = new HashMap<>();
+        for (Map.Entry<Long, int[]> entry : counts.entrySet()) {
+            copy.put(entry.getKey(), entry.getValue().clone());
+        }
+        EMITTED_GENERAL.put(key(x, y, z), copy);
+    }
+
     /** Drops every reading of a section (the store removed it). */
     public static synchronized void clearSection(int x, int y, int z) {
         long k = key(x, y, z);
@@ -348,6 +385,7 @@ public final class SectionQuadCensus {
         SLAB_TOTALS.remove(k);
         STAMPS.remove(k);
         PATHS.remove(k);
+        EMITTED_GENERAL.remove(k);
         PRESENTED.remove(k);
         PRESENTED_TOTALS.remove(k);
         COMMANDS.remove(k);
@@ -444,6 +482,31 @@ public final class SectionQuadCensus {
                     out.append("state=").append(states.get(i))
                             .append(" axis=").append(counts[0])
                             .append(" general=").append(counts[1]);
+                }
+                out.append(']');
+            }
+            Map<Long, int[]> emitted = EMITTED_GENERAL.get(k);
+            if (emitted == null) {
+                out.append(" emittedGeneral=[absent]");
+            } else {
+                out.append(" emittedGeneral=[");
+                List<Map.Entry<Long, int[]>> entries = new ArrayList<>(emitted.entrySet());
+                entries.sort((a, b) -> {
+                    int byTotal = Integer.compare(b.getValue()[0] + b.getValue()[1],
+                            a.getValue()[0] + a.getValue()[1]);
+                    return byTotal != 0 ? byTotal : Long.compare(a.getKey(), b.getKey());
+                });
+                int shown = Math.min(entries.size(), TOP_ENTRIES);
+                for (int i = 0; i < shown; i++) {
+                    if (i > 0) {
+                        out.append(' ');
+                    }
+                    long packed = entries.get(i).getKey();
+                    int[] counts = entries.get(i).getValue();
+                    out.append("state=").append((int) (packed >> 32))
+                            .append(" tex=").append((int) packed)
+                            .append(" out=").append(counts[0])
+                            .append(" culled=").append(counts[1]);
                 }
                 out.append(']');
             }

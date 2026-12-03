@@ -80,6 +80,12 @@ final class DirectGlDrawAssembler {
     // The armed GlProbeDrawUvLog line for the draw being assembled, built beside the
     // span and consumed by submit() so the line only prints for a draw that submits.
     private String pendingDrawUvLine;
+    // The GL_DRAW_INDIRECT_BUFFER offset the indirect decoders are decoding
+    // from, carried to the assembleDraw seat for the LightLevelDump pass split
+    // (a multipass family's pass is the call offset over the 20-byte command
+    // stride); -1 outside a decoder. A decoder sets it before its command
+    // loop and clears it on return, so a non-indirect draw never inherits one.
+    private long pendingIndirectBase = -1L;
     // The attribute the most recent repack() failed on, for the drop census context;
     // -1 when that failure was not an attribute bounds failure.
     private int lastRepackAttribIndex = -1;
@@ -799,9 +805,10 @@ final class DirectGlDrawAssembler {
         };
     }
 
-    /** One enabled per-vertex attribute, resolved against its binding. */
+    /** One enabled attribute, resolved against its binding; divisor &gt; 0 marks a per-instance attribute. */
     private record ResolvedAttrib(int index, int buffer, int size, int type, boolean normalized,
-                                  boolean integer, int stride, long offset, boolean generic) {
+                                  boolean integer, int stride, long offset, boolean generic,
+                                  int divisor) {
         int byteSize() {
             return size * typeSize(type);
         }
@@ -818,7 +825,7 @@ final class DirectGlDrawAssembler {
          * finds at an undescribed location (BH11-6).
          */
         static ResolvedAttrib genericColumn(int index, int size) {
-            return new ResolvedAttrib(index, 0, size, GL_FLOAT, false, false, 0, 0L, true);
+            return new ResolvedAttrib(index, 0, size, GL_FLOAT, false, false, 0, 0L, true, 0);
         }
     }
 
@@ -855,9 +862,8 @@ final class DirectGlDrawAssembler {
         java.util.Collections.sort(indices);
         for (int index : indices) {
             DirectGlRecords.Attrib attrib = vao.attribs.get(index);
-            if (!attrib.enabled || attrib.divisor > 0) {
-                continue; // divisor attributes fall out of the layout; an instanced draw
-                // carrying one is refused at the head gate in assembleDraw
+            if (!attrib.enabled) {
+                continue;
             }
             int buffer = attrib.buffer;
             long offset = attrib.offset;
@@ -873,7 +879,7 @@ final class DirectGlDrawAssembler {
                 }
             }
             out.add(new ResolvedAttrib(index, buffer, attrib.size, attrib.type, attrib.normalized,
-                    attrib.integer, stride, offset, false));
+                    attrib.integer, stride, offset, false, attrib.divisor));
         }
         this.cachedAttribsVao = vao;
         this.cachedAttribsVersion = vao.attribsVersion;
@@ -990,12 +996,23 @@ final class DirectGlDrawAssembler {
 
     public void multiDrawArraysIndirect(int mode, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F); // GL_DRAW_INDIRECT_BUFFER
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read: a command buffer whose bytes live
+        // only in the capture mirror (the guest wrote them on the raw route, so
+        // this store holds no record for the name) has no shadow yet, and the raw
+        // read dropped every command at this gate (R-287: fp2's CPU-culling
+        // configuration, whose indirect array is mirror-only by construction).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
+        if (IndirectGateDump.enabled()) {
+            IndirectGateDump.noteGate(this.shell.resourceStore, "arrays", bufferId, buffer,
+                    this.shell.programStore.currentProgram, this.boundVertexArray);
+        }
         if (buffer == null || buffer.shadow == null) {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 16 : stride;
+        this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
             long at = indirect + (long) i * step;
             if (at + 16 > buffer.shadow.capacity()) {
@@ -1031,16 +1048,26 @@ final class DirectGlDrawAssembler {
             int firstInstance = buffer.shadow.getInt((int) at + 12);
             assembleDraw(mode, first, count, false, 0, 0L, null, instances, 0, firstInstance, true);
         }
+        this.pendingIndirectBase = -1L;
     }
 
     public void multiDrawElementsIndirect(int mode, int type, long indirect, int drawcount, int stride) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // a mirror-only command buffer has no record or shadow here yet, and
+        // the raw read dropped the whole array at this gate (R-287).
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
+        if (IndirectGateDump.enabled()) {
+            IndirectGateDump.noteGate(this.shell.resourceStore, "elements", bufferId, buffer,
+                    this.shell.programStore.currentProgram, this.boundVertexArray);
+        }
         if (buffer == null || buffer.shadow == null) {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
         int step = stride == 0 ? 20 : stride;
+        this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
             long at = indirect + (long) i * step;
             if (at + 20 > buffer.shadow.capacity()) {
@@ -1064,6 +1091,7 @@ final class DirectGlDrawAssembler {
             assembleDraw(mode, 0, count, true, type,
                     (long) firstIndex * typeSize(type), null, instances, baseVertex, firstInstance, true);
         }
+        this.pendingIndirectBase = -1L;
     }
 
     public void dispatchCompute(int numGroupsX, int numGroupsY, int numGroupsZ) {
@@ -1081,8 +1109,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
@@ -1100,7 +1129,10 @@ final class DirectGlDrawAssembler {
 
     public void dispatchComputeIndirect(long offset) {
         Integer bufferId = this.shell.resourceStore.boundBuffers.get(0x8F3F);
-        DirectGlRecords.Buffer buffer = bufferId == null ? null : this.shell.resourceStore.buffers.get(bufferId);
+        // recordWithShadow, not a raw map read (see multiDrawArraysIndirect):
+        // the same mirror-only command buffer shape, silently returning here.
+        DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
+                : this.shell.resourceStore.recordWithShadow(bufferId);
         if (buffer == null || buffer.shadow == null || offset + 12 > buffer.shadow.capacity()) {
             return;
         }
@@ -1179,13 +1211,15 @@ final class DirectGlDrawAssembler {
             return;
         }
         if (instanceCount > 1 && hasDivisorAttrib()) {
-            // The sink's vertex input is per-vertex only, so an enabled divisor
-            // attribute falls out of the layout resolvedAttribs builds and the shader
-            // would read an undefined value for it on every instance - silent
+            // The sink's vertex input is per-vertex only, so a divisor attribute's
+            // per-instance stepping cannot be expressed once more than one instance
+            // is in flight: the repack can materialize the single element one
+            // instance selects (the instanceCount == 1 broadcast below), but a
+            // second instance would read the first instance's value - silent
             // corruption, not a degraded draw. The arrays side refuses instanced
             // draws wholesale for the same root cause (DirectGlExecutor); here the
-            // servable subset (no divisor attributes) still draws, and only the
-            // corrupting shape is refused - counted under the same reason.
+            // servable subset (no divisor attributes, or one instance) still draws,
+            // and only the corrupting shape is refused - counted under the same reason.
             noteDrop(DirectGlDropCensus.Reason.INSTANCED_DRAW_REFUSED);
             return;
         }
@@ -1195,8 +1229,10 @@ final class DirectGlDrawAssembler {
             return;
         }
         boolean anyGeneric = false;
+        boolean anyDivisor = false;
         for (ResolvedAttrib attrib : attribs) {
             anyGeneric |= attrib.generic();
+            anyDivisor |= attrib.divisor() > 0;
         }
         if (GlProbeDiscriminatorLog.firstPlayback(this.boundVertexArray)) {
             // The glprobe seat-A discriminator's playback observation, read before the
@@ -1243,9 +1279,11 @@ final class DirectGlDrawAssembler {
             canonicalStride += attrib.byteSize();
         }
         // A generic column exists only in the repack arrangement (it is synthesized
-        // per draw from the current generic values), so its presence settles the
-        // arrangement question before the canonical test runs.
-        boolean canonical = !anyGeneric && isCanonical(attribs, canonicalStride);
+        // per draw from the current generic values), and a divisor column likewise
+        // (it is broadcast per draw from the one element the instance selects), so
+        // either one's presence settles the arrangement question before the
+        // canonical test runs.
+        boolean canonical = !anyGeneric && !anyDivisor && isCanonical(attribs, canonicalStride);
         if (canonical && !this.shell.resourceStore.ensureBufferInSink(attribs.get(0).buffer())) {
             noteDrop(DirectGlDropCensus.Reason.ATTRIB_BUFFER_UNREADY,
                     attribs.get(0).index(), attribs.get(0).buffer());
@@ -1307,7 +1345,7 @@ final class DirectGlDrawAssembler {
             // baseVertex != 0 draw (every live fp2 indirect command carries its
             // slot's vertex base) the GPU addressed span positions the copy had
             // never written. Unindexed draws have baseVertex 0 and are unchanged.
-            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes);
+            span = repack(attribs, rangeStart + baseVertex, rangeCount, declaredTypes, firstInstance);
             if (span == null) {
                 if (indirectOriginated) {
                     // The bounds check itself is unchanged - the range is still
@@ -1329,6 +1367,9 @@ final class DirectGlDrawAssembler {
         }
         if (GlProbeDrawUvLog.enabled()) {
             this.pendingDrawUvLine = describeDrawUv(attribs, rangeStart, rangeCount);
+        }
+        if (LightLevelDump.enabled() || CaptureSpanDump.enabled()) {
+            noteLightLevel(program, attribs, indexed, baseVertex, rangeStart, rangeCount, firstInstance);
         }
 
         IndexSpan indexSpan = null;
@@ -1456,8 +1497,11 @@ final class DirectGlDrawAssembler {
         if (fboId != 0) {
             DirectGlRecords.Framebuffer fbo = this.shell.framebufferController.framebuffers.get(fboId);
             if (fbo != null) {
-                for (int unit : program.samplerUnits) {
-                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, GL_TEXTURE_2D));
+                for (int i = 0; i < program.samplerUnits.length; i++) {
+                    int unit = program.samplerUnits[i];
+                    int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
+                            ? program.samplerTargets[i] : GL_TEXTURE_2D;
+                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, target));
                     if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
                         noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
@@ -1487,8 +1531,9 @@ final class DirectGlDrawAssembler {
         if (program.samplerUnits.length > 0) {
             long[] samplerTextures = new long[program.samplerUnits.length];
             for (int i = 0; i < samplerTextures.length; i++) {
-                if (!"sampler2D".equals(program.compiled.samplers().get(i).type())) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], GL_TEXTURE_2D));
+                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+                if (target == 0) continue;
+                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
                 if (name != null) {
                     long texture = this.shell.framebufferController.sinkTextureId(name);
                     samplerTextures[i] = texture == 0 ? name : texture;
@@ -1510,6 +1555,167 @@ final class DirectGlDrawAssembler {
             GlProbeDrawUvLog.drawLine(this.pendingDrawUvLine);
             this.pendingDrawUvLine = null;
         }
+    }
+
+    /**
+     * The LightLevelDump census for one draw: the FP2 terrain family's
+     * {@code in_light} values split by the tile's LOD level and the indirect
+     * pass, the split that separates H-SB (dark vertices on tiles the guest
+     * never selected) from H-L (dark on selected surface tiles). The family
+     * is identified by the program's declared attribute names - a program
+     * declaring both {@code in_light} and {@code in_tile_position} - the same
+     * name-based identification the light census used, and the light column
+     * is read in the census's own form: the vertex span the assembler
+     * resolved, from the same base, linearly. The level is the third int
+     * component of the tile attribute's first-instance element (the
+     * component the vertex shader surfaces as {@code tile_position.w}); the
+     * pass is the decoding call's indirect offset over the 20-byte command
+     * stride, or -1 for a non-indirect draw. A column the census cannot read
+     * in the family's form (a generic constant, no shadow, a non-ubyte
+     * column, an out-of-range span) is noted in the unreadable form instead
+     * of being skipped silently.
+     *
+     * <p>The first run of this census (DIAG-R287-DROPCENSUS run 2) printed
+     * nothing at all for a scene whose family draws demonstrably reached
+     * this seat (the glprobe UV readout on the same seat printed the
+     * family's location-2 column: buffer 120, offset 4, stride 12), so the
+     * name check failed silently somewhere the log could not see. The seat
+     * now states each program's shape once through
+     * {@link LightLevelDump#noteShape} - compiled list present or not, the
+     * declared names it carried, the resolved columns, and the
+     * identification used - and when the names are absent it falls back to
+     * the family's established encoding on the resolved columns themselves
+     * (an integer divisor-fed column at location 0, a normalized ubyte pair
+     * at location 2), so the census cannot again come back empty without
+     * the log saying why.
+     */
+    private void noteLightLevel(DirectGlRecords.Program program,
+                                java.util.List<ResolvedAttrib> attribs,
+                                boolean indexed, int baseVertex,
+                                int rangeStart, int rangeCount, int firstInstance) {
+        int prog = this.shell.programStore.currentProgram;
+        if (program.compiled == null) {
+            LightLevelDump.noteShape(prog, "compiled=0");
+            return;
+        }
+        Integer lightLocation = null;
+        Integer tileLocation = null;
+        for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                : program.compiled.attributes()) {
+            if ("in_light".equals(attribute.name())) {
+                lightLocation = attribute.location();
+            } else if ("in_tile_position".equals(attribute.name())) {
+                tileLocation = attribute.location();
+            }
+        }
+        ResolvedAttrib light = null;
+        ResolvedAttrib tile = null;
+        String via;
+        if (lightLocation != null && tileLocation != null) {
+            via = "name";
+            for (ResolvedAttrib attrib : attribs) {
+                if (attrib.index() == lightLocation) {
+                    light = attrib;
+                } else if (attrib.index() == tileLocation) {
+                    tile = attrib;
+                }
+            }
+        } else {
+            for (ResolvedAttrib attrib : attribs) {
+                if (attrib.index() == 0 && attrib.integer() && attrib.divisor() >= 1) {
+                    tile = attrib;
+                } else if (attrib.index() == 2 && attrib.type() == GL_UNSIGNED_BYTE
+                        && attrib.size() >= 2 && attrib.normalized()) {
+                    light = attrib;
+                }
+            }
+            if (tile == null || light == null) {
+                if (LightLevelDump.shapeWanted(prog)) {
+                    LightLevelDump.noteShape(prog, lightLevelShape(program, attribs, "none"));
+                }
+                return;
+            }
+            via = "signature";
+        }
+        if (LightLevelDump.shapeWanted(prog)) {
+            LightLevelDump.noteShape(prog, lightLevelShape(program, attribs, via));
+        }
+        int pass = this.pendingIndirectBase >= 0 ? (int) (this.pendingIndirectBase / 20) : -1;
+        int level = -2;
+        int tileX = 0;
+        int tileZ = 0;
+        if (tile != null && !tile.generic() && tile.divisor() >= 1
+                && tile.type() == 0x1404 && tile.size() >= 3) { // GL_INT
+            DirectGlRecords.Buffer tileRecord = this.shell.resourceStore.buffers.get(tile.buffer());
+            if (tileRecord != null && tileRecord.shadow != null) {
+                long element = (firstInstance & 0xFFFFFFFFL) / tile.divisor();
+                long src = tile.offset() + element * tile.effectiveStride();
+                ByteBuffer shadow = tileRecord.shadow.duplicate();
+                shadow.order(tileRecord.shadow.order());
+                if (src >= 0 && src + 12 <= shadow.capacity()) {
+                    tileX = shadow.getInt((int) src);
+                    tileZ = shadow.getInt((int) src + 4);
+                    level = shadow.getInt((int) src + 8);
+                }
+            }
+        }
+        if (light == null || light.generic() || light.type() != GL_UNSIGNED_BYTE
+                || light.size() < 2 || !light.normalized()) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        DirectGlRecords.Buffer lightRecord = this.shell.resourceStore.buffers.get(light.buffer());
+        if (lightRecord == null || lightRecord.shadow == null) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        ByteBuffer shadow = lightRecord.shadow.duplicate();
+        shadow.order(lightRecord.shadow.order());
+        long srcStart = (long) rangeStart + (indexed ? baseVertex : 0L);
+        long base = light.offset() + srcStart * light.effectiveStride();
+        long[] scan = LightLevelDump.scanLight(shadow, base, light.effectiveStride(), rangeCount);
+        if (scan == null) {
+            LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, -1, 0, 0, 0);
+            CaptureSpanDump.noteUnreadable(prog, pass);
+            return;
+        }
+        LightLevelDump.noteDraw(prog, pass, level, tileX, tileZ, scan[0], scan[1], scan[2], scan[3]);
+        if (CaptureSpanDump.enabled()) {
+            // The same span read against the call-time image the capture
+            // entry recorded: the H-D1/H-D2 split of DIAG-R287-B-LEG section
+            // 6 (lit at hand-over but dark in the shadow, or dark already).
+            long[] cmp = CaptureSpanDump.scanCompare(light.buffer(), shadow, base,
+                    light.effectiveStride(), rangeCount);
+            CaptureSpanDump.noteDraw(prog, pass, light.buffer(), base, cmp);
+        }
+    }
+
+    /** The LightLevelDump shape string for one program: what the seat could see of it. */
+    private String lightLevelShape(DirectGlRecords.Program program,
+                                   java.util.List<ResolvedAttrib> attribs, String via) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("compiled=1 attrs=[");
+        String sep = "";
+        for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                : program.compiled.attributes()) {
+            sb.append(sep).append(attribute.name()).append('@').append(attribute.location());
+            sep = ",";
+        }
+        sb.append("] resolved=[");
+        sep = "";
+        for (ResolvedAttrib attrib : attribs) {
+            sb.append(sep).append(attrib.index())
+                    .append(":t").append(Integer.toHexString(attrib.type()))
+                    .append("/s").append(attrib.size())
+                    .append(attrib.normalized() ? "/n" : "")
+                    .append(attrib.integer() ? "/i" : "")
+                    .append("/d").append(attrib.divisor());
+            sep = ",";
+        }
+        sb.append("] via=").append(via);
+        return sb.toString();
     }
 
     /**
@@ -1609,6 +1815,22 @@ final class DirectGlDrawAssembler {
     }
 
     /**
+     * The element a divisor (per-instance) attribute fetches for one instance
+     * of a draw, in the GL 4.6 form (the DrawArraysOneInstance /
+     * DrawElementsOneInstance definition): {@code floor(instance / divisor) +
+     * baseinstance}, where {@code instance} is the instance's ordinal within
+     * the draw - the loop variable of the spec's equivalence expansion - not
+     * the instance ID. The base instance is added after the division; it is
+     * never itself divided. The repack serves only ordinal 0 (the head gate
+     * admits a divisor attribute only for a single-instance draw), so its
+     * element is always the base instance; the general form is kept here so
+     * the formula's shape stays pinned in one place.
+     */
+    static long divisorElementIndex(long baseInstance, long instanceOrdinal, int divisor) {
+        return baseInstance + instanceOrdinal / divisor;
+    }
+
+    /**
      * Re-packs the touched vertex range into the streaming buffer in canonical order:
      * attributes in ascending location order, each in its padded {@link #slotBytes}
      * slot (pad bytes zero), at the packed stride - the arrangement
@@ -1617,7 +1839,8 @@ final class DirectGlDrawAssembler {
      */
     private VertexBindingSpan repack(java.util.List<ResolvedAttrib> attribs,
                                      int rangeStart, int rangeCount,
-                                     java.util.Map<Integer, String> declaredTypes) {
+                                     java.util.Map<Integer, String> declaredTypes,
+                                     int firstInstance) {
         this.lastRepackAttribIndex = -1;
         this.lastRepackAttribBuffer = -1;
         this.lastRepackOffset = -1L;
@@ -1632,13 +1855,64 @@ final class DirectGlDrawAssembler {
         long needed = (long) packedStride * rangeCount;
         ByteBuffer stream = streamScratch(true, needed);
         if (stream == null) {
+            // The slice is past the servable bound (streamScratch refused it):
+            // the drop context names the range, like a bounds refusal's does -
+            // the attribute fields stay at their -1 reset, as this refusal is
+            // not an attribute's.
+            this.lastRepackRangeStart = rangeStart;
+            this.lastRepackRangeCount = rangeCount;
             return null;
+        }
+        // Per-instance (divisor) attributes reach the repack only under the head
+        // gate's instanceCount == 1 guarantee, so every vertex of the draw reads
+        // the one element the single instance selects. GL 4.6 defines that
+        // element as floor(instance / divisor) + baseinstance, where instance is
+        // the instance's ordinal within the draw - so for the one instance this
+        // repack serves (ordinal 0) the element is the base instance itself,
+        // whatever the divisor (the indirect field is unsigned, so it is read
+        // unsigned). Dividing the base instance by the divisor instead was the
+        // pre-fix reading: it coincides at divisor 1, which is why fp2's
+        // divisor-1 input never exposed it, and it silently selects a lower
+        // element - and passes the bounds check below against that lower
+        // element - for every divisor above 1. The repack materializes the
+        // selected element as a constant column - the generic column's shape,
+        // with a buffer behind it - bounds-checked once here: an element past
+        // the shadow is the same refusal the per-vertex range earns below,
+        // counted the same way. Checking the attribute against the draw's vertex
+        // range instead was fp2's (B2): its position attribute rides a small
+        // per-level table while the range names bake-arena slots, so every far
+        // tile was refused on an extent its attribute never spans.
+        long[] broadcastSrc = null;
+        for (int a = 0; a < attribs.size(); a++) {
+            ResolvedAttrib attrib = attribs.get(a);
+            if (attrib.generic() || attrib.divisor() <= 0) {
+                continue;
+            }
+            if (broadcastSrc == null) {
+                broadcastSrc = new long[attribs.size()];
+                java.util.Arrays.fill(broadcastSrc, -1L);
+            }
+            DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
+            long element = divisorElementIndex(firstInstance & 0xFFFFFFFFL, 0L, attrib.divisor());
+            long src = attrib.offset() + element * attrib.effectiveStride();
+            if (src < 0 || src + attrib.byteSize() > buffer.shadow.capacity()) {
+                this.lastRepackAttribIndex = attrib.index();
+                this.lastRepackAttribBuffer = attrib.buffer();
+                this.lastRepackOffset = attrib.offset();
+                this.lastRepackStride = attrib.effectiveStride();
+                this.lastRepackShadowCapacity = buffer.shadow.capacity();
+                this.lastRepackRangeStart = rangeStart;
+                this.lastRepackRangeCount = rangeCount;
+                return null;
+            }
+            broadcastSrc[a] = src;
         }
         for (int v = 0; v < rangeCount; v++) {
             int srcVertex = rangeStart + v;
             int dstBase = v * packedStride;
             int cursor = dstBase;
-            for (ResolvedAttrib attrib : attribs) {
+            for (int a = 0; a < attribs.size(); a++) {
+                ResolvedAttrib attrib = attribs.get(a);
                 if (attrib.generic()) {
                     // The constant column: every vertex of the draw reads the
                     // location's generic value, written in the stream's own
@@ -1652,7 +1926,8 @@ final class DirectGlDrawAssembler {
                 }
                 DirectGlRecords.Buffer buffer = this.shell.resourceStore.buffers.get(attrib.buffer());
                 ByteBuffer shadow = buffer.shadow.duplicate();
-                long src = attrib.offset() + (long) srcVertex * attrib.effectiveStride();
+                long src = broadcastSrc != null && broadcastSrc[a] >= 0 ? broadcastSrc[a]
+                        : attrib.offset() + (long) srcVertex * attrib.effectiveStride();
                 // src < 0 is the same refusal as an overrun: the range start now
                 // carries baseVertex, which a guest may legally make negative
                 // (indices compensating), and a negative source is never readable.
@@ -1677,6 +1952,14 @@ final class DirectGlDrawAssembler {
         }
         stream.position(0);
         StreamSlice slice = claimStreamSlice(true, needed);
+        if (slice == null) {
+            // Refused at the ring claim (the scratch's bound and the claim's
+            // bound are the same, so this is the belt to the staging check's
+            // braces): same drop shape as the staging refusal above.
+            this.lastRepackRangeStart = rangeStart;
+            this.lastRepackRangeCount = rangeCount;
+            return null;
+        }
         this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
                 MemorySegment.ofBuffer(stream).asSlice(0L, needed));
         return new VertexBindingSpan(slice.bufferId(), slice.offsetBytes(), packedStride,
@@ -1690,8 +1973,67 @@ final class DirectGlDrawAssembler {
     private static final long STREAM_RING_ALIGNMENT = 256L;
     private static final long STREAM_RING_MIN_BYTES = 1L << 16;
 
+    /**
+     * The largest ring the growth in {@link #claimStreamSlice} will build. Past
+     * this size a full ring is retired and replaced by a fresh ring of the same
+     * size instead of a doubled one, so the ring's resident size is bounded no
+     * matter how much a scene streams over a session. The unbounded doubling
+     * this caps walked the capacities up the powers of two until a growth asked
+     * the device for exactly 2^32 bytes - past maxMemoryAllocationSize
+     * (2^32 - 4 on the measured RX 6400) - and the device was lost two frames
+     * later (leg-fp2-b2-reaccept, 2026-12-02: the far-tile draws B2 un-refused
+     * repack every frame, and the ring ate the session's streamed bytes without
+     * ever reusing a slice). A slice larger than the cap still sizes its own
+     * ring (the max with the aligned slice in {@link #freshStreamRingCapacity});
+     * the cap binds the growth, never the slice.
+     */
+    private static final long STREAM_RING_MAX_BYTES = 1L << 28;
+
+    /**
+     * The largest single streamed slice that is served at all. The CPU staging
+     * is int-indexed end to end (the scratch's capacity cast, the repack's int
+     * cursors), so a slice at or past 2 GiB cannot even be packed correctly;
+     * and a multi-GiB single device allocation is the device-loss family the
+     * ring cap above exists to stay clear of (the measured device limit is
+     * 2^32 - 4, and the 2^32 allocation there "succeeded" and killed the
+     * device at submit time). A slice past this bound is refused - counted by
+     * the caller's drop census like every other unservable draw, and printed
+     * once per tag by {@link #streamSliceRefused} - instead of being
+     * staged corruptly or handed to the device.
+     */
+    private static final long STREAM_SLICE_MAX_BYTES = (1L << 31) - 1;
+
     private static long alignStreamSlice(long bytes) {
         return (bytes + STREAM_RING_ALIGNMENT - 1) & -STREAM_RING_ALIGNMENT;
+    }
+
+    /**
+     * The capacity of the ring that replaces a full one: the current capacity
+     * doubled, bounded by {@link #STREAM_RING_MAX_BYTES}, floored by
+     * {@link #STREAM_RING_MIN_BYTES}, and never smaller than the slice that
+     * forced the growth (so an oversized slice still gets a ring of its own
+     * size, and the growth after it settles back to the cap).
+     */
+    static long freshStreamRingCapacity(long capacity, long aligned) {
+        long doubled = Math.min(capacity * 2, STREAM_RING_MAX_BYTES);
+        return Math.max(aligned, Math.max(STREAM_RING_MIN_BYTES, doubled));
+    }
+
+    /**
+     * Whether a streamed slice of {@code bytes} is past
+     * {@link #STREAM_SLICE_MAX_BYTES}; a refusal is printed (bounded per tag by
+     * the log limiter on System.out) so the record names the size that was
+     * refused, beside the caller's counted drop.
+     */
+    private static boolean streamSliceRefused(boolean vertex, long bytes) {
+        if (bytes <= STREAM_SLICE_MAX_BYTES) {
+            return false;
+        }
+        System.out.println("[Facet] FACET_STREAM_SLICE_REFUSED stream="
+                + (vertex ? "vertex" : "index") + " bytes=" + bytes
+                + " limit=" + STREAM_SLICE_MAX_BYTES
+                + " (a single streamed slice past the servable bound; the draw is dropped and counted)");
+        return true;
     }
 
     /**
@@ -1702,20 +2044,31 @@ final class DirectGlDrawAssembler {
      * rewrite the first draw's data in place before it executes (glprobe seat 3).
      * The original shape enforced that with one sink buffer per upload, retired by
      * the next; the ring enforces the same invariant with offsets - slices are
-     * bump-allocated and never reused for the ring's whole life, and a ring that
-     * fills up is retired whole and replaced by a larger one. Retiring is safe
+     * bump-allocated and never reused while their ring lives, and a ring that
+     * fills up is retired whole and replaced by a fresh one: larger while the
+     * growth is under {@link #STREAM_RING_MAX_BYTES}, the same size at the cap
+     * (the ring recycles; see the cap's documentation for the 2^32 allocation
+     * the unbounded growth produced). Retiring is safe
      * mid-frame - the sink defers the freed range past the frame's timeline
      * completion. What the ring removes is the per-draw cost the one-buffer shape
      * paid: a vkCreateBuffer plus a fresh slab allocation (64KiB minimum) on every
      * streamed draw (R4-17).
+     *
+     * @return the claimed slice, or null when the slice itself is past
+     *         {@link #STREAM_SLICE_MAX_BYTES} and refused; the callers turn the
+     *         null into their counted drop, the same shape as a repack bounds
+     *         refusal
      */
     private StreamSlice claimStreamSlice(boolean vertex, long bytes) {
         long id = vertex ? this.streamVertexSinkId : this.streamIndexSinkId;
         long capacity = vertex ? this.streamVertexRingCapacity : this.streamIndexRingCapacity;
         long cursor = vertex ? this.streamVertexRingCursor : this.streamIndexRingCursor;
         long aligned = alignStreamSlice(Math.max(bytes, 1L));
+        if (streamSliceRefused(vertex, aligned)) {
+            return null;
+        }
         if (id == 0L || cursor + aligned > capacity) {
-            long freshCapacity = Math.max(aligned, Math.max(STREAM_RING_MIN_BYTES, capacity * 2));
+            long freshCapacity = freshStreamRingCapacity(capacity, aligned);
             long fresh = this.shell.sink().bufferOps().createStreamBuffer(freshCapacity, 0);
             if (id != 0L) {
                 this.shell.sink().bufferOps().destroyBuffer(id);
@@ -1742,11 +2095,22 @@ final class DirectGlDrawAssembler {
      * The reusable CPU staging one streamed upload is packed into, grown
      * geometrically. Safe to share across uploads because the sink's writeBuffer
      * copies out of the segment before the next upload is packed.
+     *
+     * @return the staging buffer, or null when {@code needed} is past
+     *         {@link #STREAM_SLICE_MAX_BYTES}: the staging is int-indexed (the
+     *         capacity cast below, and the repack's cursors), so a larger slice
+     *         cannot be packed at all and is refused here, before any staging
+     *         is allocated - the growth is capped at the same bound, so the
+     *         doubling of a large resident scratch cannot wrap the cast either
      */
     private ByteBuffer streamScratch(boolean vertex, long needed) {
+        if (streamSliceRefused(vertex, needed)) {
+            return null;
+        }
         ByteBuffer scratch = vertex ? this.streamVertexScratch : this.streamIndexScratch;
         if (scratch == null || scratch.capacity() < needed) {
-            long capacity = Math.max(needed, scratch == null ? 0L : scratch.capacity() * 2L);
+            long capacity = Math.min(STREAM_SLICE_MAX_BYTES,
+                    Math.max(needed, scratch == null ? 0L : scratch.capacity() * 2L));
             scratch = ByteBuffer.allocateDirect((int) capacity).order(ByteOrder.nativeOrder());
             if (vertex) {
                 this.streamVertexScratch = scratch;
@@ -1786,6 +2150,11 @@ final class DirectGlDrawAssembler {
         boolean wide = glType == GL_UNSIGNED_INT;
         long bytes = (long) length * (wide ? 4 : 2);
         ByteBuffer shadow = streamScratch(false, bytes);
+        if (shadow == null) {
+            // Past the servable slice bound (streamScratch refused it): the
+            // callers turn the null into the counted INDEX_SPAN_FAILED drop.
+            return null;
+        }
         for (int i = 0; i < length; i++) {
             int value = values[offset + i];
             if (wide) {
@@ -1796,6 +2165,11 @@ final class DirectGlDrawAssembler {
         }
         shadow.position(0);
         StreamSlice slice = claimStreamSlice(false, bytes);
+        if (slice == null) {
+            // Refused at the ring claim: same null shape as the staging
+            // refusal above, counted by the callers the same way.
+            return null;
+        }
         this.shell.sink().bufferOps().writeBuffer(slice.bufferId(), slice.offsetBytes(),
                 MemorySegment.ofBuffer(shadow).asSlice(0L, bytes));
         return new IndexSpan(slice.bufferId(), slice.offsetBytes(), length,
@@ -1911,7 +2285,27 @@ final class DirectGlDrawAssembler {
         }
     }
 
-    /** Expands quad indices (four per quad) into triangle indices (six per quad). */
+    /**
+     * Expands quad indices (four per quad) into triangle indices (six per quad).
+     * <p>
+     * The rotation {@code (d, a, b), (d, b, c)} is the provoking-vertex contract:
+     * GL's default {@code GL_LAST_VERTEX_CONVENTION} makes the quad's fourth vertex
+     * {@code d} the provoking vertex of the whole quad, so every {@code flat}
+     * attribute of both triangles must come from {@code d}. The sink sets no
+     * provoking-vertex state, so Vulkan's default FIRST convention applies and the
+     * first index of each emitted triangle is its provoking vertex - leading both
+     * triangles with {@code d} reproduces the GL convention exactly. The rotation
+     * preserves the original CCW winding (the diagonal moves from a-c to d-b; both
+     * rotations of a planar quad keep its signed area). Pinned by
+     * {@code DirectGlQuadProvokingVertexContractTest} (R-287 S-A).
+     * <p>
+     * Coupling warning: this rotation is only correct while the sink stays on
+     * FIRST. If the sink ever gains provoking-vertex state and is switched to
+     * LAST (e.g. via {@code VK_EXT_provoking_vertex}), the rotated form provokes
+     * from {@code b} instead and breaks. This rotation and the matching one in
+     * {@code QuadConverter} must then be unwound in the same change - the two
+     * seats cannot be decided independently (DIAG-SA-ADJACENT-2026-12-02).
+     */
     private IndexSpan quadIndices(int[] quadVertices, int length, int subtract) {
         int quads = length / 4;
         if (quads == 0) {
@@ -1921,12 +2315,12 @@ final class DirectGlDrawAssembler {
         for (int q = 0; q < quads; q++) {
             int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
             int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
-            triangles[q * 6] = a;
-            triangles[q * 6 + 1] = b;
-            triangles[q * 6 + 2] = c;
-            triangles[q * 6 + 3] = a;
-            triangles[q * 6 + 4] = c;
-            triangles[q * 6 + 5] = d;
+            triangles[q * 6] = d;
+            triangles[q * 6 + 1] = a;
+            triangles[q * 6 + 2] = b;
+            triangles[q * 6 + 3] = d;
+            triangles[q * 6 + 4] = b;
+            triangles[q * 6 + 5] = c;
         }
         return streamIndices(triangles, triangles.length, subtract, GL_UNSIGNED_INT);
     }

@@ -683,7 +683,7 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
      * {@code -Dfacet.glless.callerCensus=true} makes every rewritten native also record who called it;
      * see the emitter and {@code FacetGllessHint.noteCaller}.
      */
-    private static final boolean CALLER_CENSUS = DebugProps.bool("facet.glless.callerCensus");
+    private static final boolean CALLER_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.glless.callerCensus");
 
     /** The raw GL raster ABI is forwarded as typed arguments, with no per-call array or libffi trampoline. */
     private static boolean emitNativeRasterAdapter(MethodVisitor method, String name, String descriptor) {
@@ -2334,6 +2334,14 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 5);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glVertexAttribPointer", "(IIIZIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(II)V".equals(descriptor) && name.endsWith("glVertexAttribDivisor")) {
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                method.visitVarInsn(Opcodes.ILOAD, 1);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glVertexAttribDivisor", "(II)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

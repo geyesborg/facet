@@ -58,6 +58,8 @@ class SectionMesherTest {
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadCullFaces = null;
+            /** Per-quad AO layer facing (TerrainDirs index), parallel to quads; null = all -1. */
+            int[] quadLayerFaces = null;
             float ao = 1.0f;
             boolean translucent = false;
             int emission = 0;
@@ -247,6 +249,8 @@ class SectionMesherTest {
             System.arraycopy(uvs, 0, out.uvPacked, 0, 4);
             out.cullFace = rows[state].quadCullFaces != null
                     ? rows[state].quadCullFaces[quadIndex] : -1;
+            out.layerFace = rows[state].quadLayerFaces != null
+                    ? rows[state].quadLayerFaces[quadIndex] : -1;
         }
     }
 
@@ -389,6 +393,71 @@ class SectionMesherTest {
         assertTrue(tops.stream().anyMatch(q -> q.alpha() == 128 && q.extentU() == 1));
     }
 
+    /** The UP quads of the y=0 stone row built by the corner-key tests (corner plane y=1). */
+    private static List<PackedAxisQuad> rowTops(MeshBuffers out) {
+        List<PackedAxisQuad> tops = new ArrayList<>();
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.axis() == 1 && !q.negativeFacing() && q.minY() == 1) {
+                tops.add(q);
+            }
+        }
+        return tops;
+    }
+
+    @Test
+    void greedyMergeStopsAtCornerAoBoundary() {
+        // A row of four stone tops under uniform flat light and texture. A stone in
+        // the air layer east of the row lowers only the easternmost top face's corner
+        // AO (its east corners average the occluder's 0.2 in place of air's 1.0). The
+        // flat merge keys agree across the whole row, so without the corner key all
+        // four tops would merge and the GPU would stretch that one face's darkening
+        // across the merged rectangle - the terrace banding seat
+        // (DIAG-BANDING-SEAT-2026-12-03).
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        set(snap, 8, 1, 4, STONE);
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tops = rowTops(out);
+        assertEquals(2, tops.size(),
+                "the corner-AO-different end face must not merge with the uniform row");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 3),
+                "the three uniform faces still merge together");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 1),
+                "the AO-different face stays a unit quad");
+
+        // Control: the same row with no occluder has uniform corner fields on every
+        // face and merges into a single quad, exactly as before the corner key.
+        WorldSectionSnapshot flat = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(flat, x, 0, 4, STONE);
+        }
+        List<PackedAxisQuad> flatTops = rowTops(mesh(flat, new Stub(), MesherOptions.PACK_OFF));
+        assertEquals(1, flatTops.size(), "uniform corner fields must still merge");
+        assertEquals(4, flatTops.get(0).extentU());
+    }
+
+    @Test
+    void greedyMergeStopsAtCornerLightBoundary() {
+        // Darken only the east edge cell of the easternmost top face (the snapshot
+        // cell above the empty cell east of the row): no face's flat light, texture
+        // or tint changes, but that face's east corner sky sums drop from 60 to 52,
+        // so the corner key must split it off the merge.
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        snap.skyLight()[WorldSectionSnapshot.index(9, 2, 5)] = 7;
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tops = rowTops(out);
+        assertEquals(2, tops.size(),
+                "the corner-light-different end face must not merge with the uniform row");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 3));
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 1));
+    }
+
     @Test
     void greedyStopsAtTextureAndLightBoundaries() {
         WorldSectionSnapshot snap = snapshot();
@@ -414,9 +483,18 @@ class SectionMesherTest {
             }
         }
         // Darken the sky light of the cells above the eastern half's top faces.
+        // The darkened slab spans the full snapshot width in z and the east apron
+        // column, so every corner sample a dark-half face takes is dark too: each
+        // half is corner-uniform in its interior, and only the two columns beside
+        // the light boundary carry mixed corner fields.
         for (int x = 8; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
                 dark.skyLight()[WorldSectionSnapshot.index(x + 1, 2, z + 1)] = 7;
+            }
+        }
+        for (int sx = 9; sx < WorldSectionSnapshot.SIZE; sx++) {
+            for (int sz = 0; sz < WorldSectionSnapshot.SIZE; sz++) {
+                dark.skyLight()[WorldSectionSnapshot.index(sx, 2, sz)] = 7;
             }
         }
         MeshBuffers byLight = mesh(dark, new Stub(), MesherOptions.PACK_OFF);
@@ -427,7 +505,11 @@ class SectionMesherTest {
                 darkTops++;
             }
         }
-        assertEquals(2, darkTops, "different face light must not merge");
+        // No quad crosses the light boundary. Under the corner merge key the two
+        // boundary columns (whose unit corner fields mix lit and dark samples)
+        // also split off their uniform interiors, so the floor emits 4 tops:
+        // lit interior, lit boundary column, dark boundary column, dark interior.
+        assertEquals(4, darkTops, "different face light must not merge");
     }
 
     /** Total face area (in unit faces) of one texture's quads in a layer - greedy-proof counting. */
@@ -646,6 +728,11 @@ class SectionMesherTest {
         stub.rows[STONE2].texture = 10;
         stub.rows[STONE2].emission = 3;
         WorldSectionSnapshot snap = snapshot();
+        // Saturate the block light so the corner fields of both cubes agree (the
+        // corner sampler floors the block channel at the face block's own
+        // emission, which would otherwise split the pair on the corner merge key
+        // and hide the emission key's own effect, which is what this test is for).
+        java.util.Arrays.fill(snap.blockLight(), (byte) 15);
         set(snap, 8, 8, 8, STONE);
         set(snap, 9, 8, 8, STONE2);
         MeshBuffers merged = mesh(snap, stub, MesherOptions.PACK_OFF);

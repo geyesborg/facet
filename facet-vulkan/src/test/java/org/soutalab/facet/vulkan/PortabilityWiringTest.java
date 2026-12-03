@@ -48,8 +48,11 @@ class PortabilityWiringTest {
     @Test
     void instanceCreationConsultsThePlatformAndDerivesItsFlagsFromTheEnabledList() throws IOException {
         String source = read(CONTEXT);
+        assertTrue(source.contains("boolean android = androidRuntime();"),
+                "createInstance must take the Android answer once, for the selection and the"
+                        + " FACET_INSTANCE_EXTENSIONS line alike");
         assertTrue(source.contains("presentationInstanceExtensions(available,\n"
-                + "                    isMacintosh(System.getProperty(\"os.name\", \"\")))"),
+                + "                    isMacintosh(System.getProperty(\"os.name\", \"\")), android)"),
                 "createInstance must pass the platform answer into the extension selection");
         assertTrue(source.contains("createInfo.flags(instanceCreateFlags(enabledInstanceExtensions))"),
                 "createInstance must derive its flags from the enabled extension list");

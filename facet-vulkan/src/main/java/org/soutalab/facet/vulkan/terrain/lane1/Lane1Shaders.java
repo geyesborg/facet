@@ -93,6 +93,89 @@ public final class Lane1Shaders {
             }
             """;
 
+    /**
+     * Shadow-view GPU compute cull absorbing all {@code shadow.culling} modes
+     * ({@code DEFAULT}, {@code DISTANCE}, {@code SAFE_ZONE}, {@code ADVANCED}),
+     * {@code frustum.culling}, and {@code shadowDistanceRenderMul} distance gating.
+     */
+    public static final String SHADOW_CULL_COMPUTE = "#version 450\n"
+            + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
+            + COMMON + """
+            layout(local_size_x = 64) in;
+            layout(std430, set = 0, binding = 0) readonly buffer Descs { SectionDesc descs[]; };
+            layout(std430, set = 0, binding = 1) writeonly buffer Commands { uint commands[]; };
+            layout(std430, set = 0, binding = 2) buffer Counters { uint counts[8]; };
+            layout(std140, set = 0, binding = 3) uniform ShadowCullParams {
+                vec4 shadowPlanes[6];
+                vec4 sweptMainPlanes[6];
+                ivec4 shadowCamSection;
+                vec4 shadowCamFrac;
+                ivec4 mainCamSection;
+                vec4 mainCamFrac;
+            } u;
+            layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
+            layout(push_constant) uniform ShadowCullPush {
+                uint sectionCount;
+                uint regionStride;
+                uint flags;
+                uint reserved;
+            } pc;
+            const uint FLAG_FRUSTUM_ACTIVE = 1u;
+            const uint FLAG_SAFE_ZONE = 2u;
+            const uint FLAG_ADVANCED_SWEEP = 4u;
+            const uint FLAG_DISTANCE_GATE = 8u;
+            bool planesVisible(vec3 mn, vec3 mx, vec4 planes[6]) {
+                for (int i = 0; i < 6; i++) {
+                    vec3 p = vec3(planes[i].x >= 0.0 ? mx.x : mn.x,
+                                  planes[i].y >= 0.0 ? mx.y : mn.y,
+                                  planes[i].z >= 0.0 ? mx.z : mn.z);
+                    if (dot(planes[i].xyz, p) + planes[i].w < 0.0) return false;
+                }
+                return true;
+            }
+            void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
+                if (quadCount == 0u) return;
+                uint index = atomicAdd(counts[region], 1u);
+                uint base = (region * pc.regionStride + index) * 4u;
+                commands[base + 0u] = quadCount * 6u;
+                commands[base + 1u] = 1u;
+                commands[base + 2u] = firstQuad * 6u;
+                commands[base + 3u] = slot;
+            }
+            void main() {
+                uint slot = gl_GlobalInvocationID.x;
+                if (slot >= pc.sectionCount) return;
+                SectionDesc d = descs[slot];
+                vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
+                vec3 mx = mn + 16.0;
+                if ((pc.flags & FLAG_FRUSTUM_ACTIVE) != 0u) {
+                    if (!planesVisible(mn, mx, u.shadowPlanes)) {
+                        if ((pc.flags & FLAG_SAFE_ZONE) == 0u) return;
+                        vec3 mMin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                        vec3 mMax = mMin + 16.0;
+                        vec3 dv = max(vec3(0.0), max(mMin, -mMax));
+                        if (dot(dv, dv) > u.mainCamFrac.w) return;
+                    } else if ((pc.flags & FLAG_ADVANCED_SWEEP) != 0u) {
+                        vec3 mMin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                        vec3 mMax = mMin + 16.0;
+                        if (!planesVisible(mMin, mMax, u.sweptMainPlanes)) return;
+                    }
+                }
+                if ((pc.flags & FLAG_DISTANCE_GATE) != 0u) {
+                    vec3 center = mn + 8.0;
+                    if (dot(center, center) > u.shadowCamFrac.w) return;
+                }
+                atomicAdd(counts[6], 1u);
+                for (uint layer = 0u; layer < 3u; layer++) {
+                    uint range = slot * 12u + layer * 4u;
+                    emitCommand(layer * 2u, ranges[range + 1u],
+                            uint(d.axisOffset / 16u) + ranges[range], slot);
+                    emitCommand(layer * 2u + 1u, ranges[range + 3u],
+                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                }
+            }
+            """;
+
     /** Full-resolution depth seed followed by MAX reduction for each mip. */
     public static final String HIZ_COMPUTE = "#version 450\n" + """
             layout(local_size_x = 8, local_size_y = 8) in;
@@ -303,11 +386,14 @@ public final class Lane1Shaders {
                         + (uint(d.axisCount) + localQuad) * 2u + (gslot >> 1u)];
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((gfield >> 12) & 15u) / 15.0;
-                // The directional shade is the record's baked shade word (word 20):
-                // the grey FaceBakery wrote into the quad's vertex colour, captured at
-                // table build - 255 for shade:false elements (vanilla cross plants),
-                // which a derivation from the geometric normal cannot express (their
-                // 45-degree normals took the west/east 0.6 in the pre-fix form).
+                // The directional shade is the record's shade word (word 20): the
+                // diffuse factor of the game's own terrain lighter, computed at table
+                // build from the quad's shade flag and corner normal - 255 for
+                // shade:false elements (vanilla cross plants), and the facing table's
+                // values on axis faces. The baked vertex colour is not the source: the
+                // runtime's bake writes it white for every quad (measured by the R-363
+                // shade census), so the old capture from it read a factor of 1.0
+                // everywhere and the directional shade was lost whole.
                 int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);
                 float shade = float(shadeWord & 255) / 255.0;
                 // The shade word's second byte is the baked vertex-colour alpha

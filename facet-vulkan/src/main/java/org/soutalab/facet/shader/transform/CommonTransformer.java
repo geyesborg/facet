@@ -102,7 +102,7 @@ public class CommonTransformer {
 		root.renameAndWrapShadow("shadow2DLod", "textureLod");
 		AdaptiveShadowBoundsTransformer.transform(root, parameters.type);
 
-		if (parameters instanceof AttributeParameters attributes) {
+		if (parameters instanceof AttributeParameters attributes && attributes.clipPlaneEmulation) {
 			injectClipDistances(root, attributes);
 		}
 	}
@@ -172,6 +172,15 @@ public class CommonTransformer {
 			return;
 		}
 		root.injectVariable("uniform bool actinium_ClipPlanesEnabled;");
+		// Vulkan 1.3 §27.1: any static use of BuiltIn ClipDistance enables all declared clip
+		// planes unconditionally; reading unwritten gl_ClipDistance[0..7] when
+		// actinium_ClipPlanesEnabled is false is undefined behavior and clips away 100% of
+		// non-terrain geometry on Intel ANV (UHD 630). Always initialize all 8 distances to 0.0
+		// at main() entry before the conditional clip-plane dot products.
+		root.prependMain(
+			"{ gl_ClipDistance[0] = 0.0; gl_ClipDistance[1] = 0.0; gl_ClipDistance[2] = 0.0; gl_ClipDistance[3] = 0.0; "
+			+ "gl_ClipDistance[4] = 0.0; gl_ClipDistance[5] = 0.0; gl_ClipDistance[6] = 0.0; gl_ClipDistance[7] = 0.0; }"
+		);
 		root.appendMain(
 			"{ if (actinium_ClipPlanesEnabled) { vec4 _cp_ep = iris_ModelViewMatrix * iris_Vertex; "
 			+ "gl_ClipDistance[0] = dot(actinium_ClipPlane[0], _cp_ep); "

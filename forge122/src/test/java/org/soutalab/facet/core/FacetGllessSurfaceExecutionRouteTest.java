@@ -116,6 +116,24 @@ class FacetGllessSurfaceExecutionRouteTest {
     }
 
     @Test
+    void vertexAttribDivisorRoutesToTheHint() {
+        // fp2's (B2): the render index sets divisor 1 on its per-instance
+        // position attribute through GL33.glVertexAttribDivisor, and the call
+        // used to fall to the counted unrouted fallback, so the backend never
+        // learned the attribute was per-instance and bounds-checked it as
+        // per-vertex (FIX-FP2-B2-BINDING-2026-12-02).
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL33C",
+                syntheticClass("org/lwjgl/opengl/GL33C",
+                        new String[] {"glVertexAttribDivisor", "(II)V"}));
+        if (calls == null) {
+            return;
+        }
+        assertEquals(1, Collections.frequency(calls, HINT + "glVertexAttribDivisor (II)V"),
+                "glVertexAttribDivisor routes to the hint's divisor entry");
+        assertNoUnrouted(calls);
+    }
+
+    @Test
     void indexedBindingNativesRouteToTheHint() {
         List<String> base = transformAndCollect("org.lwjgl.opengl.GL30C",
                 syntheticClass("org/lwjgl/opengl/GL30C",

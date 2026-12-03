@@ -9,8 +9,8 @@ package org.soutalab.facet.glcompat;
  */
 
 
-import org.soutalab.facet.glcompat.debug.GLSMDebug;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug;
+import org.soutalab.facet.glcompat.debug.DrawDiagnostics;
+import org.soutalab.facet.glcompat.debug.PerfSampler;
 import org.soutalab.facet.glcompat.ffp.VAOManager;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
@@ -33,13 +33,26 @@ import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memPutSho
  * Shared quad-to-triangle EBO for core profile GL_QUADS emulation.
  *
  * <p>Maintains a single growable element buffer with pre-computed indices mapping
- * GL_QUADS vertex order to GL_TRIANGLES: {@code (0,1,3, 1,2,3)} per quad.
- * Uses {@code GL_LAST_VERTEX_CONVENTION} winding (Mesa {@code do_quad} LAST path)
- * so both emitted triangles share the quad's provoking vertex (v3).
+ * GL_QUADS vertex order to GL_TRIANGLES: {@code (3,0,1, 3,1,2)} per quad.
+ * The sink executes with Vulkan's default FIRST provoking-vertex convention
+ * and offers no LAST state, so each triangle is rotated to lead with v3:
+ * under FIRST both emitted triangles then provoke from v3, which reproduces
+ * GL's {@code GL_LAST_VERTEX_CONVENTION} semantics (the quad's fourth vertex
+ * supplies the flat attributes) by construction. The rotation is a cyclic
+ * permutation of Mesa {@code do_quad}'s LAST-path triangles
+ * {@code (0,1,3), (1,2,3)}, so the b→d diagonal, coverage and winding are
+ * unchanged.
+ *
+ * <p>Coupling warning: this rotation is only correct while the sink stays on
+ * FIRST. If the sink ever gains provoking-vertex state and is switched to
+ * LAST (e.g. via {@code VK_EXT_provoking_vertex}), the rotated form provokes
+ * from the wrong vertex and breaks. This rotation and the matching one in
+ * {@code DirectGlDrawAssembler.quadIndices} must then be unwound in the same
+ * change - the two seats cannot be decided independently
+ * (DIAG-SA-ADJACENT-2026-12-02).
  */
 public final class QuadConverter {
     public static final int INDEX_TYPE = GL11.GL_UNSIGNED_INT;
-    private static final boolean DEBUG_DRAW_LOGS = Boolean.getBoolean("actinium.glsm.verboseDrawLogs");
 
     private static int eboId;
     private static int maxQuads;
@@ -68,15 +81,17 @@ public final class QuadConverter {
         long ptr = memAddress0(indexData);
         for (int i = 0; i < newMaxQuads; i++) {
             final int base = i * 4;
-            // GL_LAST_VERTEX_CONVENTION: both triangles share v3 as provoking vertex
-            // Triangle 1: 0, 1, 3
-            memPutInt(ptr, base);
-            memPutInt(ptr + 4, base + 1);
-            memPutInt(ptr + 8, base + 3);
-            // Triangle 2: 1, 2, 3
-            memPutInt(ptr + 12, base + 1);
-            memPutInt(ptr + 16, base + 2);
-            memPutInt(ptr + 20, base + 3);
+            // Rotated so v3 leads both triangles: under the sink's FIRST
+            // provoking convention v3 then provokes for both, reproducing
+            // GL_LAST_VERTEX_CONVENTION semantics (see class javadoc).
+            // Triangle 1: 3, 0, 1
+            memPutInt(ptr, base + 3);
+            memPutInt(ptr + 4, base);
+            memPutInt(ptr + 8, base + 1);
+            // Triangle 2: 3, 1, 2
+            memPutInt(ptr + 12, base + 3);
+            memPutInt(ptr + 16, base + 1);
+            memPutInt(ptr + 20, base + 2);
             ptr += 24;
         }
 
@@ -110,8 +125,8 @@ public final class QuadConverter {
      * @param vertexCount number of vertices (must be multiple of 4)
      */
     public static synchronized void drawQuadsAsTriangles(int first, int vertexCount) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ARRAYS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
         assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
         assert vertexCount % 4 == 0 : "QuadConverter: vertexCount (" + vertexCount + ") must be a multiple of 4";
         final int quadCount = vertexCount / 4;
@@ -122,15 +137,13 @@ public final class QuadConverter {
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
         // Index offset: first vertex / 4 quads * 6 indices * 4 bytes per int
         final long indexOffset = (long) (first / 4) * 6 * 4;
-        if (DEBUG_DRAW_LOGS) {
-            GLSMDebug.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
-        }
+        DrawDiagnostics.logQuadConversion(first, vertexCount, eboId, prevEbo, indexOffset);
         EXECUTOR.drawElements(GL11.GL_TRIANGLES, quadCount * 6, INDEX_TYPE, indexOffset);
         if (prevEbo != eboId) {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ARRAYS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ARRAYS, perfStart);
         }
     }
 
@@ -138,8 +151,8 @@ public final class QuadConverter {
      * Convert an instanced GL_QUADS glDrawArrays call to indexed GL_TRIANGLES.
      */
     public static synchronized void drawQuadsAsTrianglesInstanced(int first, int vertexCount, int primcount) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ARRAYS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ARRAYS) : 0L;
         assert first % 4 == 0 : "QuadConverter: first (" + first + ") must be a multiple of 4";
         assert vertexCount % 4 == 0 : "QuadConverter: vertexCount (" + vertexCount + ") must be a multiple of 4";
         final int quadCount = vertexCount / 4;
@@ -152,7 +165,7 @@ public final class QuadConverter {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         }
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ARRAYS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ARRAYS, perfStart);
         }
     }
 
@@ -167,8 +180,8 @@ public final class QuadConverter {
      * @param bytesPerIndex  bytes per index element
      */
     private static void uploadAndDraw(ByteBuffer dst, int triIndexCount, int indexType, int bytesPerIndex) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_SCRATCH_UPLOAD_DRAW) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_SCRATCH_UPLOAD_DRAW) : 0L;
         final int needed = triIndexCount * bytesPerIndex;
         final int prevEbo = GLStateManager.getBoundEBO();
 
@@ -192,7 +205,7 @@ public final class QuadConverter {
         GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEbo);
         memFree(dst);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_SCRATCH_UPLOAD_DRAW, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_SCRATCH_UPLOAD_DRAW, perfStart);
         }
     }
 
@@ -205,11 +218,11 @@ public final class QuadConverter {
      * @param offset     byte offset into the currently bound EBO
      */
     public static synchronized void drawQuadElementsAsTriangles(int indexCount, int type, long offset) {
-        final boolean perfDebugEnabled = GLSMPerfDebug.isEnabled();
-        final long perfStart = perfDebugEnabled ? GLSMPerfDebug.begin(GLSMPerfDebug.Stage.QUAD_ELEMENTS) : 0L;
+        final boolean perfDebugEnabled = PerfSampler.isEnabled();
+        final long perfStart = perfDebugEnabled ? PerfSampler.begin(PerfSampler.Stage.QUAD_ELEMENTS) : 0L;
         if (indexCount == 0) {
             if (perfDebugEnabled) {
-                GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ELEMENTS, perfStart);
+                PerfSampler.end(PerfSampler.Stage.QUAD_ELEMENTS, perfStart);
             }
             return;
         }
@@ -246,20 +259,22 @@ public final class QuadConverter {
                     c = memGetByte(p + 2) & 0xFF; d = memGetByte(p + 3) & 0xFF;
                 }
             }
-            // GL_LAST_VERTEX_CONVENTION: (a,b,d), (b,c,d)
+            // Rotated (d,a,b), (d,b,c): v3 leads both triangles, so under the
+            // sink's FIRST provoking convention v3 provokes for both
+            // (GL_LAST_VERTEX_CONVENTION semantics; see class javadoc).
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);
-            memPutInt(dstAddr + o + 4, b);
-            memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b);
-            memPutInt(dstAddr + o + 16, c);
-            memPutInt(dstAddr + o + 20, d);
+            memPutInt(dstAddr + o, d);
+            memPutInt(dstAddr + o + 4, a);
+            memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d);
+            memPutInt(dstAddr + o + 16, b);
+            memPutInt(dstAddr + o + 20, c);
         }
 
         memFree(src);
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
         if (perfDebugEnabled) {
-            GLSMPerfDebug.end(GLSMPerfDebug.Stage.QUAD_ELEMENTS, perfStart);
+            PerfSampler.end(PerfSampler.Stage.QUAD_ELEMENTS, perfStart);
         }
     }
 
@@ -281,8 +296,9 @@ public final class QuadConverter {
             final int base = basePos + i * 4;
             final int a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);     memPutInt(dstAddr + o + 4, b);  memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b); memPutInt(dstAddr + o + 16, c); memPutInt(dstAddr + o + 20, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -306,8 +322,9 @@ public final class QuadConverter {
             final int base = basePos + i * 4;
             final short a = indices.get(base), b = indices.get(base + 1), c = indices.get(base + 2), d = indices.get(base + 3);
             final long o = (long) i * 12;
-            memPutShort(dstAddr + o, a);     memPutShort(dstAddr + o + 2, b);  memPutShort(dstAddr + o + 4, d);
-            memPutShort(dstAddr + o + 6, b); memPutShort(dstAddr + o + 8, c);  memPutShort(dstAddr + o + 10, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutShort(dstAddr + o, d);     memPutShort(dstAddr + o + 2, a);  memPutShort(dstAddr + o + 4, b);
+            memPutShort(dstAddr + o + 6, d); memPutShort(dstAddr + o + 8, b);  memPutShort(dstAddr + o + 10, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_SHORT, 2);
@@ -346,8 +363,9 @@ public final class QuadConverter {
                 default -> { memFree(dst); return; }
             }
             final long o = (long) i * 24;
-            memPutInt(dstAddr + o, a);     memPutInt(dstAddr + o + 4, b);  memPutInt(dstAddr + o + 8, d);
-            memPutInt(dstAddr + o + 12, b); memPutInt(dstAddr + o + 16, c); memPutInt(dstAddr + o + 20, d);
+            // Rotated (d,a,b), (d,b,c) — v3 leads; see class javadoc.
+            memPutInt(dstAddr + o, d);     memPutInt(dstAddr + o + 4, a);  memPutInt(dstAddr + o + 8, b);
+            memPutInt(dstAddr + o + 12, d); memPutInt(dstAddr + o + 16, b); memPutInt(dstAddr + o + 20, c);
         }
 
         uploadAndDraw(dst, triIndexCount, GL11.GL_UNSIGNED_INT, 4);
@@ -379,9 +397,13 @@ public final class QuadConverter {
 
     /**
      * Read {@code quadCount} quads from {@code srcAddr} and emit 6 triangle indices
-     * per quad at {@code dstAddr} using {@code GL_LAST_VERTEX_CONVENTION}:
-     * {@code (a,b,d), (b,c,d)}. v3 is the provoking vertex for both triangles;
-     * diagonal runs b→d. Matches Mesa's {@code do_quad} LAST path.
+     * per quad at {@code dstAddr} as {@code (d,a,b), (d,b,c)}: each triangle is
+     * rotated to lead with v3 so that, under the sink's FIRST provoking-vertex
+     * convention, v3 provokes for both triangles — reproducing
+     * {@code GL_LAST_VERTEX_CONVENTION} semantics by construction. The rotation
+     * is a cyclic permutation of Mesa's {@code do_quad} LAST-path triangles
+     * {@code (a,b,d), (b,c,d)}; the diagonal still runs b→d and winding is
+     * unchanged.
      *
      * <p>Caller allocates dst of size {@code quadCount * 6 * sizeof(dstType)}.
      *
@@ -405,12 +427,12 @@ public final class QuadConverter {
             final int c = readIndex(srcAddr, srcType, i * 4 + 2) - minVtx;
             final int d = readIndex(srcAddr, srcType, i * 4 + 3) - minVtx;
             final int o = i * 6;
-            writeIndex(dstAddr, dstType, o,     a);
-            writeIndex(dstAddr, dstType, o + 1, b);
-            writeIndex(dstAddr, dstType, o + 2, d);
-            writeIndex(dstAddr, dstType, o + 3, b);
-            writeIndex(dstAddr, dstType, o + 4, c);
-            writeIndex(dstAddr, dstType, o + 5, d);
+            writeIndex(dstAddr, dstType, o,     d);
+            writeIndex(dstAddr, dstType, o + 1, a);
+            writeIndex(dstAddr, dstType, o + 2, b);
+            writeIndex(dstAddr, dstType, o + 3, d);
+            writeIndex(dstAddr, dstType, o + 4, b);
+            writeIndex(dstAddr, dstType, o + 5, c);
         }
     }
 

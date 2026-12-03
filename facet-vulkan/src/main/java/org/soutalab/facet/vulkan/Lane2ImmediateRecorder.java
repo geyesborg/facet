@@ -336,7 +336,7 @@ public final class Lane2ImmediateRecorder {
      * a ShaderGroup group pair, whose class the post chain's generation trace reports instead, QUEUE 395).
      */
     static final TargetFormatClass FORCED_TARGET_FORMAT_CLASS = facet$parseForcedTargetFormatClass(
-            System.getProperty("facet.vulkan.targetFormatClass", "default"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.targetFormatClass", "default"));
 
 
     /** {@return the class a {@code facet.vulkan.targetFormatClass} value names}, or null for no forcing. */
@@ -692,7 +692,7 @@ public final class Lane2ImmediateRecorder {
     int gameClearLatchLog;
 
     static final int GAME_CLEAR_LATCH_LINES =
-            Integer.getInteger("facet.clearlatch.lines", 6).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.clearlatch.lines", 6).intValue();
 
     String lastOffTargetFailure = "none";
 
@@ -746,7 +746,7 @@ public final class Lane2ImmediateRecorder {
 
     /** Test-only ({@code -Dfacet.vulkan.worldMatrixCensus=true}): print the world model-view once per run. */
     static final boolean WORLD_MATRIX_CENSUS =
-            DebugProps.bool("facet.vulkan.worldMatrixCensus");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.worldMatrixCensus");
 
     boolean worldMatrixCensusDone;
 
@@ -762,7 +762,7 @@ public final class Lane2ImmediateRecorder {
      * a per-frame count of batches in that size band, with the state each was offered under, is what tells those two
      * apart without a second guess.
      */
-    static final boolean SKY_CENSUS = DebugProps.bool("facet.vulkan.skyCensus");
+    static final boolean SKY_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyCensus");
 
     /**
      * {@code -Dfacet.vulkan.skyPoison=true}: draws the sky plane's group in magenta.
@@ -772,7 +772,7 @@ public final class Lane2ImmediateRecorder {
      * magenta in both frames means the plane reaches the image and the difference is in its shading; magenta in one
      * frame only means the draw is issued but its pixels are not there.
      */
-    static final boolean SKY_POISON = DebugProps.bool("facet.vulkan.skyPoison");
+    static final boolean SKY_POISON = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyPoison");
 
     /**
      * {@code -Dfacet.vulkan.skyNoFog=true}: draws the sky plane's group with the fog selector cleared.
@@ -781,7 +781,7 @@ public final class Lane2ImmediateRecorder {
      * a fully fogged plane is the fog colour whatever its own colour is. Clearing the selector can: an unfogged plane
      * is the sky colour, so a frame that stays the fog colour is a frame whose plane never reached the image.
      */
-    static final boolean SKY_NO_FOG = DebugProps.bool("facet.vulkan.skyNoFog");
+    static final boolean SKY_NO_FOG = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyNoFog");
 
     /**
      * {@code -Dfacet.vulkan.skyNoDepth=true}: draws the sky plane's group with the depth test off.
@@ -791,7 +791,7 @@ public final class Lane2ImmediateRecorder {
      * draw of the frame, so anything left in the depth attachment is in front of it. This switch answers whether that
      * is what happens, without changing anything else about the draw.
      */
-    static final boolean SKY_NO_DEPTH = DebugProps.bool("facet.vulkan.skyNoDepth");
+    static final boolean SKY_NO_DEPTH = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyNoDepth");
 
     /**
      * {@code -Dfacet.debug.lineNoDepth=true}: draws the selection outline's strip with the depth test off.
@@ -819,7 +819,7 @@ public final class Lane2ImmediateRecorder {
     }
 
     static final int SKY_CENSUS_LIMIT =
-            Integer.getInteger("facet.vulkan.skyCensusLines", 200).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.skyCensusLines", 200).intValue();
 
     final SelectionMatrixDump selectionMatrixDump = SelectionMatrixDump.enabled()
             ? new SelectionMatrixDump(true, System.out::println) : null;
@@ -844,7 +844,7 @@ public final class Lane2ImmediateRecorder {
      * colour is the fog colour, so "not drawn" and "drawn fully fogged" are the same pixels.
      */
     static final int SKY_GROUP_LIMIT =
-            Integer.getInteger("facet.vulkan.skyGroupLines", 80).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.skyGroupLines", 80).intValue();
 
     String skyGroupStateThisFrame;
 
@@ -877,10 +877,10 @@ public final class Lane2ImmediateRecorder {
      * The band is the picture's top rows, which are the image's last rows: the frame image is in GL texture order (row 0
      * is the picture's bottom), the same order {@code readImageRectangle} returns.
      */
-    static final long SKY_FRAME_PROBE = Long.getLong("facet.vulkan.skyFrameProbe", -1L).longValue();
+    static final long SKY_FRAME_PROBE = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.skyFrameProbe", -1L).longValue();
 
     static final int SKY_FRAME_PROBE_LIMIT =
-            Integer.getInteger("facet.vulkan.skyFrameProbeLimit", 24).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.skyFrameProbeLimit", 24).intValue();
 
     int skyFrameProbeLines;
 
@@ -1260,7 +1260,7 @@ public final class Lane2ImmediateRecorder {
      * asked for, and because the flush runs a frame later. Defaulting to off keeps vanilla's own correct image while
      * that is finished; {@code -Dfacet.vulkan.immediate=true} turns it on for measurements.
      */
-    static final boolean IMMEDIATE_DRAWING_ENABLED = DebugProps.bool("facet.vulkan.immediate", true);
+    static final boolean IMMEDIATE_DRAWING_ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.immediate", true);
 
 
     /** Total time spent inside submitImmediateBatch, so the hot path's cost is measured rather than asserted. */
@@ -1737,7 +1737,7 @@ public final class Lane2ImmediateRecorder {
      * <p>
      * Off by default: seven clock pairs per window is 14 reads, and the shipping path pays none of them.
      */
-    static final boolean WINDOW_SPLIT = DebugProps.bool("facet.vulkan.windowSplit");
+    static final boolean WINDOW_SPLIT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.windowSplit");
 
     long wsRouteNanos;
 
@@ -2200,7 +2200,7 @@ public final class Lane2ImmediateRecorder {
      * (completion condition (b) is about not needing GL reads, not about assuming they agree).
      */
     static final boolean COMPARE_BOUND_TEXTURE =
-            DebugProps.bool("facet.vulkan.compareBoundTexture");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.compareBoundTexture");
 
     void compareBoundTextureWithGl(int mirrored) {
         if (!COMPARE_BOUND_TEXTURE) {
@@ -2390,7 +2390,7 @@ public final class Lane2ImmediateRecorder {
 
     /** How many of the boundary drops reach the record; the rest are in the counters. */
     static final int UNFLUSHED_TARGET_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.unflushedTargetLog", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.unflushedTargetLog", 8).intValue();
 
 
 
@@ -2601,7 +2601,7 @@ public final class Lane2ImmediateRecorder {
     }
 
     /** Inject a wait failure after this many waits; 0 disables. See the comment in waitForIdle. */
-    static final int FAIL_IDLE_AFTER = Integer.getInteger("facet.vulkan.failIdleAfter", 0).intValue();
+    static final int FAIL_IDLE_AFTER = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.failIdleAfter", 0).intValue();
 
     /** The texture matrix the currently open group was accepted under; {@code null} for identity. */
     float[] currentGroupTexMatrix;
@@ -2623,15 +2623,15 @@ public final class Lane2ImmediateRecorder {
     int currentGroupBlendDst = -1;
 
     static final boolean LIGHT_BIND_DIAGNOSTICS =
-            DebugProps.bool("facet.vulkan.lightDiagnostics");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.lightDiagnostics");
 
     int lightBindPrints;
 
     /** Set for reference captures: load the mod, run the fixture, install nothing, let OpenGL draw. */
-    static final boolean REFERENCE_RENDER = DebugProps.bool("facet.vulkan.referenceRender");
+    static final boolean REFERENCE_RENDER = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.referenceRender");
 
     static final boolean TEXTURE_DIAGNOSTICS =
-            DebugProps.bool("facet.vulkan.textureDiagnostics");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics");
 
     final it.unimi.dsi.fastutil.ints.IntOpenHashSet diagnosedTextures =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
@@ -2711,7 +2711,7 @@ public final class Lane2ImmediateRecorder {
 
     /** Diagnostic only: reading GL back per batch to compare against the mirror. Off in the normal path. */
     static final boolean MATRIX_DIAGNOSTICS =
-            DebugProps.bool("facet.vulkan.matrixDiagnostics");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.matrixDiagnostics");
 
     /**
      * Diagnostic only: the per-group projected NDC bounds that {@link #reportGroupBounds} computes.
@@ -2726,10 +2726,10 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dfacet.vulkan.groupBoundsCount=<n>} raises the six-sample cap.
      */
     static final boolean GROUP_BOUNDS_DIAGNOSTICS =
-            DebugProps.bool("facet.vulkan.groupBounds");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.groupBounds");
 
     static final int GROUP_BOUNDS_FORMAT =
-            Integer.getInteger("facet.vulkan.groupBoundsFormat", -1).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.groupBoundsFormat", -1).intValue();
 
     /**
      * The layouts {@link #reportGroupBounds} reports, from {@code groupBoundsFormat} as a comma-separated list.
@@ -2746,7 +2746,7 @@ public final class Lane2ImmediateRecorder {
             return null;
         }
         boolean[] wanted = new boolean[VulkanImmediateFormats.COUNT + 1];
-        for (String part : System.getProperty("facet.vulkan.groupBoundsFormat", "").split(",")) {
+        for (String part : org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.groupBoundsFormat", "").split(",")) {
             try {
                 int id = Integer.parseInt(part.trim());
                 if (id >= 0 && id < wanted.length) {
@@ -2769,7 +2769,7 @@ public final class Lane2ImmediateRecorder {
     }
 
     static final int GROUP_BOUNDS_LIMIT =
-            Integer.getInteger("facet.vulkan.groupBoundsCount", 200).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.groupBoundsCount", 200).intValue();
 
     /**
      * First frame {@code FACET_GROUP_BOUNDS} reports, so the bounded line budget reaches the frame under test.
@@ -2780,14 +2780,14 @@ public final class Lane2ImmediateRecorder {
      * checked before the cap for the same reason the format filter is.
      */
     static final long GROUP_BOUNDS_MIN_FRAME =
-            Long.getLong("facet.vulkan.groupBoundsMinFrame", 0L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.groupBoundsMinFrame", 0L).longValue();
 
     /**
      * Whether {@code FACET_GROUP_BOUNDS} reports only the groups created inside the HUD's drawing function.
      * {@code -Dfacet.vulkan.groupBoundsGuiOnly=true}; see its filter in {@code reportGroupBounds}.
      */
     static final boolean GROUP_BOUNDS_GUI_ONLY =
-            DebugProps.bool("facet.vulkan.groupBoundsGuiOnly");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.groupBoundsGuiOnly");
 
     /**
      * How many frames report the groups created inside the HUD's own drawing function.
@@ -2805,7 +2805,7 @@ public final class Lane2ImmediateRecorder {
      * projection that puts them outside it".
      */
     static final int HUD_CAPTURE_FRAMES =
-            Integer.getInteger("facet.vulkan.hudCaptureFrames", 0).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.hudCaptureFrames", 0).intValue();
 
     /**
      * First frame {@code FACET_HUD_GROUP} reports, so the bounded budget reaches the world.
@@ -2816,7 +2816,7 @@ public final class Lane2ImmediateRecorder {
      * as {@code groupBoundsMinFrame}.
      */
     static final long HUD_CAPTURE_MIN_FRAME =
-            Long.getLong("facet.vulkan.hudCaptureMinFrame", 0L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.hudCaptureMinFrame", 0L).longValue();
 
     /** Frames {@link #HUD_CAPTURE_FRAMES} has already reported, and the last frame it reported. */
     int hudCaptureFramesReported;
@@ -2835,11 +2835,11 @@ public final class Lane2ImmediateRecorder {
      * so the flush cost can be fitted rather than guessed. It draws nothing and changes nothing.
      */
     static final int HUD_P0_FRAMES =
-            Integer.getInteger("facet.vulkan.hudP0Frames", 0).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.hudP0Frames", 0).intValue();
 
     /** First frame {@code FACET_HUD_P0} reports; same loading-phase reason as {@link #HUD_CAPTURE_MIN_FRAME}. */
     static final long HUD_P0_MIN_FRAME =
-            Long.getLong("facet.vulkan.hudP0MinFrame", 0L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.hudP0MinFrame", 0L).longValue();
 
     /** The frame the P0 census is accumulating, its accumulator, and how many frames it has reported. */
     long hudP0FrameId = -1L;
@@ -2892,18 +2892,18 @@ public final class Lane2ImmediateRecorder {
      * is in was drawn with. Off by default, and {@code -Dfacet.vulkan.enqFormat=<id>} narrows it to one layout.
      */
     static final boolean ENQ_ALL_GROUPS =
-            DebugProps.bool("facet.vulkan.enqAll");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.enqAll");
 
     static final int ENQ_FORMAT =
-            Integer.getInteger("facet.vulkan.enqFormat", -1).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.enqFormat", -1).intValue();
 
     /** Lines of {@code FACET_DRAW_SITE}, the draw-moment companion of {@code FACET_IMMEDIATE_ENQ}. */
     static final int DRAW_SITE_LIMIT =
-            Integer.getInteger("facet.vulkan.drawSiteLines", 16).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.drawSiteLines", 16).intValue();
 
     /** First frame {@code FACET_DRAW_SITE} reports, so a world-frame draw site is reachable with a bounded line count. */
     static final long DRAW_SITE_MIN_FRAME =
-            Long.getLong("facet.vulkan.drawSiteMinFrame", 0L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.drawSiteMinFrame", 0L).longValue();
 
     /**
      * Whether {@code FACET_DRAW_SITE} is on, from {@code -Dfacet.vulkan.drawSite=true}.
@@ -2915,19 +2915,19 @@ public final class Lane2ImmediateRecorder {
      * and its own format filter leave the enqueue lines alone and change no default.
      */
     static final boolean DRAW_SITE_ENABLED =
-            DebugProps.bool("facet.vulkan.drawSite");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.drawSite");
 
     /** One layout's draws, from {@code -Dfacet.vulkan.drawSiteFormat=<id>}; negative means every layout. */
     static final int DRAW_SITE_FORMAT =
-            Integer.getInteger("facet.vulkan.drawSiteFormat", -1).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.drawSiteFormat", -1).intValue();
 
     /** Lines of {@code FACET_WINDOW_DRAW}, the identity -> image line. */
     static final int WINDOW_DRAW_LIMIT =
-            Integer.getInteger("facet.vulkan.windowDrawLines", 6).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.windowDrawLines", 6).intValue();
 
     /** First frame {@code FACET_WINDOW_DRAW} reports, for the same reason as {@link #DRAW_SITE_MIN_FRAME}. */
     static final long WINDOW_DRAW_MIN_FRAME =
-            Long.getLong("facet.vulkan.windowDrawMinFrame", 0L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.windowDrawMinFrame", 0L).longValue();
 
     int crossPassComparisonsSkipped;
 
@@ -3185,10 +3185,10 @@ public final class Lane2ImmediateRecorder {
      * remaining group-unit difference between the invisible highlight and its visible neighbours. Four lines per side:
      * the RGB-only write mask (the highlight's) and the full mask (its neighbours', which are visible).
      */
-    static final boolean DRAW_STATE_CENSUS = DebugProps.bool("facet.vulkan.drawStateCensus");
+    static final boolean DRAW_STATE_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.drawStateCensus");
 
     static final long DRAW_STATE_MIN_FRAME =
-            Long.getLong("facet.vulkan.drawStateMinFrame", 8L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.drawStateMinFrame", 8L).longValue();
 
     int drawStateCensusRgbOnly;
 
@@ -3421,10 +3421,10 @@ public final class Lane2ImmediateRecorder {
 
     /**
      * A per-texture descriptor captured with a group: the set, the cache key it was prepared
-     * under (in the owning twin's own keying - the texture key for the texture family and an
-     * unlit item, the (texture, lightmap) pair key for a lit item, a block and a particle),
-     * and the record-reading twin that owns the cache, which the eviction check and the
-     * rebuild go through.
+     * under (in the owning twin's own keying - the texture key for an unlit textured pipeline
+     * and an unlit item, the (texture, lightmap) pair key for a lit textured pipeline, a lit
+     * item, a block and a particle), and the record-reading twin that owns the cache, which
+     * the eviction check and the rebuild go through.
      */
     private static final class BatchTextureBinding {
         long descriptor;
@@ -3456,12 +3456,15 @@ public final class Lane2ImmediateRecorder {
 
         /**
          * Rebuilds the set against the texture's current wrapper, in the family's own form:
-         * the texture family and an unlit item take the texture alone; a lit item, a block
-         * and a particle take the drain's light map as the second binding.
+         * an unlit textured pipeline and an unlit item take the texture alone; a lit textured
+         * pipeline, a lit item, a block and a particle take the drain's light map as the
+         * second binding. R-383: the textured family used to take the texture alone even when
+         * lit, which produced a set whose light-map binding was never written.
          */
         long facet$rebuild(VulkanGlTexture current, VulkanGlTexture lightmap) {
             if (this.twin instanceof VulkanImmediateTextureRecordsPipeline value) {
-                return value.descriptorSetFor(current);
+                return value.lit() ? value.descriptorSetFor(current, lightmap)
+                        : value.descriptorSetFor(current);
             }
             if (this.twin instanceof VulkanImmediateItemRecordsPipeline value) {
                 return value.lit() ? value.descriptorSetFor(current, lightmap)
@@ -3476,14 +3479,14 @@ public final class Lane2ImmediateRecorder {
     }
 
     /** {@code -Dfacet.vulkan.pumpBeforePresent=true}: service SDL's queue immediately before the present. */
-    static final boolean PUMP_BEFORE_PRESENT = DebugProps.bool("facet.vulkan.pumpBeforePresent");
+    static final boolean PUMP_BEFORE_PRESENT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pumpBeforePresent");
 
     /** Frame-target recreations refused because a recording was open; each is retried on the next recording. */
     long frameTargetRecreationDeferred;
 
     /** {@code -Dfacet.vulkan.debugFullscreenAfterFrames=N}: ask SDL for fullscreen on the Nth present (debug only). */
     static final int DEBUG_FULLSCREEN_AFTER_FRAMES =
-            Integer.getInteger("facet.vulkan.debugFullscreenAfterFrames", -1);
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.debugFullscreenAfterFrames", -1);
 
     int debugFramesPresented;
 
@@ -3496,9 +3499,9 @@ public final class Lane2ImmediateRecorder {
      * compositor never produces it by itself - its output matches the window it opened.
      */
     static final int DEBUG_RESIZE_AFTER_FRAMES =
-            Integer.getInteger("facet.vulkan.debugResizeAfterFrames", -1);
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.debugResizeAfterFrames", -1);
 
-    static final String DEBUG_RESIZE_TO = System.getProperty("facet.vulkan.debugResizeTo", "");
+    static final String DEBUG_RESIZE_TO = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.debugResizeTo", "");
 
     int debugFramesSeen;
 
@@ -3541,7 +3544,7 @@ public final class Lane2ImmediateRecorder {
     static final boolean FRAME_STATS = HarnessConfig.bool("frameStats", false);
 
     /** Read once: these are consulted on frame and loading paths, not at startup only. */
-    static final boolean HANDOFF_TIMINGS = DebugProps.bool("facet.vulkan.handoffTimings");
+    static final boolean HANDOFF_TIMINGS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.handoffTimings");
 
     static final String FRAME_DUMP_DIR = HarnessConfig.path("frameDumpDir");
 
@@ -3572,7 +3575,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dfacet.vulkan.windowDiag=true}: report what SDL and the Display shim say the window is, once a second. */
-    static final boolean WINDOW_DIAG = DebugProps.bool("facet.vulkan.windowDiag");
+    static final boolean WINDOW_DIAG = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.windowDiag");
 
     int windowDiagFrames;
 
@@ -3665,14 +3668,14 @@ public final class Lane2ImmediateRecorder {
 
     /** {@code -Dfacet.vulkan.alphaTest=false} turns the immediate path's alpha test off, for measurements. */
     static final boolean ALPHA_TEST_ENABLED = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.alphaTest", "true"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.alphaTest", "true"));
 
     /**
      * {@code -Dfacet.vulkan.positionNormalDepthTest=false} builds the POSITION_NORMAL pipeline with its depth test
      * off, for the one measurement that separates a depth rejection from a lost draw.
      */
     static final boolean POSITION_NORMAL_DEPTH_TEST =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.positionNormalDepthTest", "true"));
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.positionNormalDepthTest", "true"));
 
     /**
      * The one-flag controls for BH-07 and BH-10. Each substitutes the value the pipeline baked before the finding was
@@ -3682,13 +3685,13 @@ public final class Lane2ImmediateRecorder {
      * only a controlled leg can show the difference at all.
      */
     static final boolean IMMEDIATE_BLEND_ALPHA = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.immediateBlendAlpha", "true"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendAlpha", "true"));
 
     static final boolean IMMEDIATE_BLEND_EQUATION = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.immediateBlendEquation", "true"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateBlendEquation", "true"));
 
     static final boolean IMMEDIATE_COLOR_MASK = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.immediateColorMask", "true"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateColorMask", "true"));
 
     /**
      * How the game's {@code glScissor} box becomes the image's rows.
@@ -3709,7 +3712,7 @@ public final class Lane2ImmediateRecorder {
      * comparison in front of the same shader and see whether the selector is honoured.
      */
     static final int ALPHA_FUNC_OVERRIDE =
-            Integer.getInteger("facet.vulkan.alphaFuncOverride", 0).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.alphaFuncOverride", 0).intValue();
 
     int currentGroupTexture;
 
@@ -3810,11 +3813,11 @@ public final class Lane2ImmediateRecorder {
      * the pass exactly as before (u_ShadowEnabled 0).
      */
     static final boolean TERRAIN_SHADOW_LOOKUP =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.terrainShadow", "true"));
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.terrainShadow", "true"));
 
     /** Fraction of the sky light a shadowed fragment loses, {@code -Dfacet.vulkan.terrainShadowDarkness}. */
     static final float TERRAIN_SHADOW_DARKNESS = facet$shadowDarkness(
-            System.getProperty("facet.vulkan.terrainShadowDarkness"));
+            org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.terrainShadowDarkness"));
 
     final Matrix4f terrainShadowMatrix = new Matrix4f();
 
@@ -4024,7 +4027,7 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dfacet.native.modelInstances=false}, and only on a device with the shared texture array.
      */
     static final boolean MODEL_INSTANCES =
-            !"false".equalsIgnoreCase(System.getProperty("facet.native.modelInstances"));
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.native.modelInstances"));
 
     VulkanModelInstances modelInstances;
 
@@ -4105,7 +4108,7 @@ public final class Lane2ImmediateRecorder {
      * The switch is also the attribution instrument: {@code -Dfacet.vulkan.immediateFormats=3} accepts only the
      * BLOCK family, so a difference can be pinned to one pipeline at a time.
      */
-    static final String ACCEPTED_FORMATS = System.getProperty("facet.vulkan.immediateFormats", VulkanImmediateFormats.DEFAULT_ACCEPTED);
+    static final String ACCEPTED_FORMATS = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.immediateFormats", VulkanImmediateFormats.DEFAULT_ACCEPTED);
 
 
     /**
@@ -4187,7 +4190,7 @@ public final class Lane2ImmediateRecorder {
      * frame, one per frame measures pixel-identical to GL on both GPUs.
      */
     static final boolean IMMEDIATE_WINDOWS_ENABLED =
-            DebugProps.bool("facet.vulkan.immediateWindows", true);
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.immediateWindows", true);
 
     /**
      * Lab switch: let the frame's own GL composite be skipped once Vulkan has put the frame on the swapchain.
@@ -4198,7 +4201,7 @@ public final class Lane2ImmediateRecorder {
      * existed. The condition is a recorded fact - a frame really was presented from Vulkan - not a name or a counter.
      */
     static final boolean SKIP_GL_COMPOSITE =
-            DebugProps.bool("facet.vulkan.skipGlComposite");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skipGlComposite");
 
     /**
      * Whether the frame's final composite is the present path's job rather than an immediate batch.
@@ -4229,23 +4232,23 @@ public final class Lane2ImmediateRecorder {
      * a system-property lookup + boxing on every offered batch (~300/frame on a busy scene).
      */
     static final int REFUSE_IMMEDIATE_FORMAT =
-            Integer.getInteger("facet.vulkan.refuseImmediateFormat", -1).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.refuseImmediateFormat", -1).intValue();
 
-    static final boolean REFUSE_TERRAIN_PASS = DebugProps.bool("facet.vulkan.refuseTerrainPass");
+    static final boolean REFUSE_TERRAIN_PASS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.refuseTerrainPass");
 
     static final int PRESENTED_DUMP_EVERY =
             HarnessConfig.integer("presentedDumpEvery", 40);
 
-    static final boolean CHAIN_FRAME_DUMP = DebugProps.bool("facet.vulkan.chainFrameDump");
+    static final boolean CHAIN_FRAME_DUMP = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.chainFrameDump");
 
     /**
      * {@code -Dfacet.debug.dumpPairsAtPresent=N}: at present N, write every chain pair (each mod or vanilla
      * framebuffer's own image) at its own extent into the game directory, to see where a framebuffer chain loses
      * its picture. Off (0) by default.
      */
-    static final int DUMP_PAIRS_AT_PRESENT = Integer.getInteger("facet.debug.dumpPairsAtPresent", 0).intValue();
+    static final int DUMP_PAIRS_AT_PRESENT = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.dumpPairsAtPresent", 0).intValue();
 
-    static final int CHAIN_FRAME_DUMPS = Integer.getInteger("facet.vulkan.chainFrameDumps", 1).intValue();
+    static final int CHAIN_FRAME_DUMPS = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.chainFrameDumps", 1).intValue();
 
 
     /** {@return a few numbers that tell a perspective projection from an orthographic one}. */
@@ -4260,7 +4263,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dfacet.debug.sampleWindowImages=true}: read back the mean of each large window's textures. */
-    static final boolean SAMPLE_WINDOW_IMAGES = DebugProps.bool("facet.debug.sampleWindowImages");
+    static final boolean SAMPLE_WINDOW_IMAGES = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.sampleWindowImages");
 
     int textureVertexDumps;
 
@@ -4268,7 +4271,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dfacet.debug.vertexDumpTexture=23}: dump the vertices of a group sampling that texture. */
-    static final int VERTEX_DUMP_TEXTURE = Integer.getInteger("facet.debug.vertexDumpTexture", -1).intValue();
+    static final int VERTEX_DUMP_TEXTURE = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.vertexDumpTexture", -1).intValue();
 
 
     /** {@code -Dfacet.debug.dumpTextureIds=23}: write those textures' images to the temp directory once. */
@@ -4279,7 +4282,7 @@ public final class Lane2ImmediateRecorder {
     final it.unimi.dsi.fastutil.ints.IntOpenHashSet dumpedTextureIds = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
 
     static it.unimi.dsi.fastutil.ints.IntOpenHashSet dumpTextureIds() {
-        String spec = System.getProperty("facet.debug.dumpTextureIds");
+        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.dumpTextureIds");
         if (spec == null || spec.trim().isEmpty()) {
             return null;
         }
@@ -4303,7 +4306,7 @@ public final class Lane2ImmediateRecorder {
     static final it.unimi.dsi.fastutil.ints.Int2IntMap REPLACE_TEXTURE_IDS = replaceTextureIds();
 
     static it.unimi.dsi.fastutil.ints.Int2IntMap replaceTextureIds() {
-        String spec = System.getProperty("facet.debug.replaceTextures");
+        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.replaceTextures");
         if (spec == null || spec.trim().isEmpty()) {
             return null;
         }
@@ -4327,7 +4330,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** {@code -Dfacet.debug.windowCensus=true}: name every window a menu frame draws. */
-    static final boolean WINDOW_CENSUS = DebugProps.bool("facet.debug.windowCensus");
+    static final boolean WINDOW_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.windowCensus");
 
     int windowCensusLines;
 
@@ -4336,7 +4339,7 @@ public final class Lane2ImmediateRecorder {
     static final it.unimi.dsi.fastutil.ints.IntOpenHashSet SKIP_TEXTURE_IDS = skipTextureIds();
 
     static it.unimi.dsi.fastutil.ints.IntOpenHashSet skipTextureIds() {
-        String spec = System.getProperty("facet.debug.skipTextures");
+        String spec = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.skipTextures");
         if (spec == null || spec.trim().isEmpty()) {
             return null;
         }
@@ -4370,6 +4373,7 @@ public final class Lane2ImmediateRecorder {
     org.soutalab.facet.vulkan.GllessFrameTarget.RecordingSnapshot windowRecordingSnapshot;
 
     boolean immediateWindowBusy;
+    long abandonedFrameId = Long.MIN_VALUE;
 
     long countersFrameId = -1;
 
@@ -4459,7 +4463,7 @@ public final class Lane2ImmediateRecorder {
      * with {@code -Dfacet.vulkan.cpuSplit=true} and reports it as an instrumented run, which is the distinction
      * OPT-01's acceptance asks for.
      */
-    public static final boolean CPU_SPLIT = DebugProps.bool("facet.vulkan.cpuSplit");
+    public static final boolean CPU_SPLIT = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.cpuSplit");
 
 
     /**
@@ -4495,7 +4499,7 @@ public final class Lane2ImmediateRecorder {
     int whiteTextureGlId;
 
     /** Opt-in: the per-target flush-entry census, whose lines only the end-of-run diagnostics read. */
-    static final boolean FLUSH_ENTRY_CENSUS = DebugProps.bool("facet.vulkan.flushEntryCensus");
+    static final boolean FLUSH_ENTRY_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.flushEntryCensus");
 
     /** Per target: groups present at flush entry and flush entries, to separate "never queued" from "not drawn". */
     final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap flushEntryGroupsByTarget =
@@ -4655,14 +4659,14 @@ public final class Lane2ImmediateRecorder {
 
     /** Bounded lines of {@code FACET_MIRROR_DRAW} (the panorama's descriptor/mirror line). */
     static final int MIRROR_DRAW_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.mirrorDrawLog", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorDrawLog", 8).intValue();
 
     int mirrorDrawLogs;
 
 
     /** Bounded lines of {@code FACET_CHAIN_CLEAR}. */
     static final int CHAIN_CLEAR_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.chainClearLog", 12).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.chainClearLog", 12).intValue();
 
     int chainPairClearLogs;
 
@@ -4753,59 +4757,23 @@ public final class Lane2ImmediateRecorder {
      * and painted 0.8% of the 256x256 box per frame, so the copy never repainted its rectangle and the menu's
      * background stayed the blur's own fixed point. The world was unaffected because its projection follows another
      * perspective rather than the GUI's ortho - which is exactly why the symptom looked like "the menu only".
+     * <p>
+     * The same inheritance struck a second time as R-360, in the remaining seats: {@code applyDerivedProjection}
+     * (the glu builder) and {@code frustum} zeroed the scratch only under a bisect switch
+     * ({@code facet.vulkan.scratchZero}, default {@code perspective,ortho}), so the projection they installed kept
+     * the GUI ortho's [12], [13] and [15]. Vanilla masked it because {@code Project.gluPerspective} follows the
+     * derived call and {@code perspective()} overwrites all sixteen elements unconditionally; with fp2 installed,
+     * its {@code @Redirect} replaces that call with a raw {@code glMultMatrix} the mirror never routes, so the
+     * polluted projection survived into the hand pass and Alex's first-person right arm was divided by
+     * {@code w = -z + 1} into the middle-left of the screen (DIAG-R360-SEAT-2026-12-02: position, scale, tilt and
+     * depth band all match the polluted matrix numerically). The switch is therefore retired: <b>every builder
+     * zeroes the scratch unconditionally</b>, the only form in which the sixteen-element rule holds by
+     * construction rather than by a property's default. The round-226 caution that kept {@code frustum} and the glu
+     * builder out of the old default predates round 248's {@link #SELF_COMPOSITE_SKIP}; no consumer is measured to
+     * depend on inherited residue.
      */
     final float[] matrixScratch = new float[16];
 
-
-    /** The builders whose scratch matrix is zeroed before the write, resolved once from the property. */
-    static final java.util.Set<String> SCRATCH_ZERO_BUILDERS = scratchZeroBuilders();
-
-
-    /**
-     * Which builders clear the shared scratch before writing it, from {@code -Dfacet.vulkan.scratchZero} as a comma
-     * list of {@code ortho}, {@code perspective}, {@code frustum} and {@code glu}.
-     * <p>
-     * <b>Both directions of the inheritance are measured now; only one of them is in the default.</b> A perspective
-     * built after an ortho kept the ortho's {@code [12]}, {@code [13]} and {@code [15]} - the main menu's panorama was
-     * divided by {@code w = -x + y - 0.101z + 1} (round 226, jar f9d64a91e) - and, in the other direction, an
-     * <b>ortho</b> built after a perspective keeps its {@code [11] = -1}: a GL projection's {@code [11]} is the z term
-     * of <em>w</em>, which is -1 for a perspective and 0 for an orthographic projection, so the GUI's ortho came out
-     * with {@code w = 1 - z}. Every GUI vertex is a pre-transformed quad in GUI space with {@code z} around -2000
-     * (OPT-18b bakes the model-view into the vertices and records an identity model-view), so the divide collapsed each
-     * quad to the screen centre: measured on leg r212-world-hud20/21 (jar 5d83e1df6482d825), every one of frame 130's
-     * 23 HUD groups reports {@code ndc x[-0.00..0.00] y[-0.00..0.00]} with a correct ortho
-     * ({@code m00=0.005 m11=-0.008}), the vignette's vertices {@code [0,240,-2090; 427,240,-2090; 427,0,-2090;
-     * 0,0,-2090]} all clip to {@code (0,0,0.5,2091)} - {@code cw = 2091 = 1 - z} - and leg r212-world-hud19's
-     * per-window readbacks of frame 130 show the frame image's hotbar band and crosshair patch unchanged across all
-     * seven windows, so the draws rasterised nothing. The captured matrix confirms both halves at once: the remap in
-     * {@code closeCurrentImmediateGroup} turns the inherited {@code [11] = -1} into {@code m22 = -0.501} and
-     * {@code m32 = -0.5}, which is what the bounds line printed.
-     * <p>
-     * The property remains the bisect instrument: {@code frustum} and {@code glu} are deliberately not in the default,
-     * because zeroing all four turned every presented frame black in round 226 and neither has been measured to need
-     * it. <b>{@code ortho} is in the default as of round 248</b>, together with {@link #SELF_COMPOSITE_SKIP} and for a
-     * stated reason: with the ortho repaired the HUD's quads project correctly - leg r212-world-hud23/26
-     * (jar 578fbee77c33d8f4 / 3cc28cb1a40e0c32) reports {@code proj=[m00=0.005 m11=-0.008 m22=0.0 m32=-0.5]} and frame
-     * 140's window 5 moves the frame image's hotbar band from the world's colour to the hotbar's own
-     * {@code (66,54,41)} - and the game's finished-frame composite then paints that same image black unless it is
-     * dropped, which the skip does by name. The two together are the measured pair: the leg with both reports
-     * {@code presentedMean=71.3}, {@code hotbarBand=(72,60,49)} at the present, and a presented PNG carrying the
-     * hotbar, the crosshair and the HUD text over the world (distinct 11932, was 2440 before the HUD and 1 with the
-     * ortho repair alone).
-     */
-    static boolean scratchZeroWanted(String builder) {
-        return SCRATCH_ZERO_BUILDERS.contains(builder.toLowerCase(java.util.Locale.ROOT));
-    }
-
-    static java.util.Set<String> scratchZeroBuilders() {
-        java.util.Set<String> wanted = new java.util.HashSet<String>();
-        for (String part : System.getProperty("facet.vulkan.scratchZero", "perspective,ortho").split(",")) {
-            if (!part.trim().isEmpty()) {
-                wanted.add(part.trim().toLowerCase(java.util.Locale.ROOT));
-            }
-        }
-        return wanted;
-    }
 
     final float[] glProjection = new float[16];
 
@@ -5202,7 +5170,7 @@ public final class Lane2ImmediateRecorder {
      * {@code FACET_FOG_CAPTURE} in the report; a run whose captured and live selectors agree prints nothing.
      */
     static final int FOG_CAPTURE_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.fogCaptureLog", 4).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.fogCaptureLog", 4).intValue();
 
     int fogCaptureDriftLogged;
 
@@ -5545,7 +5513,7 @@ public final class Lane2ImmediateRecorder {
      * atlas keeps its first frame. It measures the ceiling of the animation path on tick frames (the aligned profile
      * r69prof put it at 85 samples against Celeritas's 31); never an acceptance configuration.
      */
-    static final String SKIP_ANIMATED = System.getProperty("facet.vulkan.skipAnimatedUploads", "");
+    static final String SKIP_ANIMATED = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.skipAnimatedUploads", "");
 
     /** {@code true} or {@code all}: return before anything. */
     static final boolean SKIP_ANIMATED_UPLOADS = "true".equals(SKIP_ANIMATED) || "all".equals(SKIP_ANIMATED);
@@ -6159,9 +6127,8 @@ public final class Lane2ImmediateRecorder {
         this.worldPassActive = false;
         this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
-        if (scratchZeroWanted("ortho")) {
-            java.util.Arrays.fill(matrix, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note).
+        java.util.Arrays.fill(matrix, 0.0F);
         // The OpenGL ortho matrix, written column-major, exactly as glOrtho builds it.
         matrix[0] = (float) (2.0 / (right - left));
         matrix[5] = (float) (2.0 / (top - bottom));
@@ -6400,9 +6367,10 @@ public final class Lane2ImmediateRecorder {
         // BH3-4: same missing dirty mark as perspective() - see there.
         this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
-        if (scratchZeroWanted("frustum")) {
-            java.util.Arrays.fill(matrix, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note). This
+        // builder writes {0,5,8,9,10,11,14} only, so without the fill the GUI ortho's [12], [13] and [15] rode
+        // into the multiplied projection exactly as they did in applyDerivedProjection (R-360).
+        java.util.Arrays.fill(matrix, 0.0F);
         matrix[0] = (float) ((2.0 * near) / width);
         matrix[5] = (float) ((2.0 * near) / height);
         matrix[8] = (float) ((right + left) / width);
@@ -6420,7 +6388,7 @@ public final class Lane2ImmediateRecorder {
 
 
     /** Opt-in trace of the matrix multiplies the mirror receives; see {@link #multiplyMatrix}. */
-    static final boolean MATRIX_TRACE = DebugProps.bool("facet.vulkan.matrixTrace");
+    static final boolean MATRIX_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.matrixTrace");
 
     static int matrixTraceDumps;
 
@@ -7989,7 +7957,7 @@ public final class Lane2ImmediateRecorder {
 
     /** Distinct identities {@code FACET_TARGET_IMAGE} has reported; see {@link #facet$noteTargetIdentity}. */
     static final int TARGET_IMAGE_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.targetImageLines", 12).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.targetImageLines", 12).intValue();
 
     /**
      * Whether the per-group target-identity census runs at all: {@code targetStageTextures}/{@code targetStageFormats}
@@ -7999,7 +7967,7 @@ public final class Lane2ImmediateRecorder {
      * {@code -Dfacet.vulkan.targetCensus=true} or a diagnostics run turns it back on.
      */
     static final boolean TARGET_CENSUS_ENABLED =
-            DebugProps.bool("facet.vulkan.targetCensus") || VulkanDiagnostics.enabled();
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.targetCensus") || VulkanDiagnostics.enabled();
 
     final java.util.Set<Long> tracedTargetIdentities = new java.util.HashSet<Long>();
 
@@ -9766,15 +9734,19 @@ public final class Lane2ImmediateRecorder {
             this.derivedProjectionRefusals++;
             return;
         }
+        // BH3-4's contract, which this entry alone missed: a projection installed here must reach the snapshot
+        // refresh even when no other matrix call intervenes before the next captured batch. The refusal return
+        // above changes no state and owes no dirty, like its siblings.
+        this.matricesDirty = true;
         float radians = (float) Math.toRadians(fovDegrees * 0.5F);
         float f = 1.0F / (float) Math.tan(radians);
         float[] frustum = this.matrixScratch;
-        // The panorama's projection: this is the one that inherited the GUI ortho's [12], [13] and [15] and divided
-        // the cube by w = -x + y - 0.101z + 1 (round 226). See matrixScratch's note for the contract and
-        // scratchZeroWanted for the bisect when a consumer turns out to depend on the inherited values.
-        if (scratchZeroWanted("glu")) {
-            java.util.Arrays.fill(frustum, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note). This
+        // builder writes {0,5,10,11,14} only; with the fill gated on the retired bisect switch, the GUI ortho's
+        // [12], [13] and [15] survived into the world projection - the panorama's w = -x + y - 0.101z + 1 in
+        // round 226, and R-360's floating first-person arm once fp2 removed the gluPerspective overwrite that
+        // used to mask it.
+        java.util.Arrays.fill(frustum, 0.0F);
         frustum[0] = f / aspect;
         frustum[5] = f;
         frustum[10] = (far + near) / (near - far);
@@ -10674,6 +10646,14 @@ public final class Lane2ImmediateRecorder {
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
                     // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
                     && this.currentGroupDrawMode == drawMode
+                    // R-118: a primitive-stream mode (strip, fan, polygon, quad strip, line strip/loop) is
+                    // one continuous stream over its vertex list, so a second batch of the mode appended to
+                    // a group that already holds one is not drawn as two batches - the non-quad draw
+                    // re-expands the group's whole vertex list under the one mode and bridges the seam
+                    // (the font wedge: two TRIANGLE_STRIP runs drawn as one strip). A stream-mode offer
+                    // therefore only ever joins a group that holds no batch yet; the slow predicate below
+                    // carries the same term.
+                    && !(VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)
                     // The point size's term, on the draw mode's: a draw record carries one size per group,
                     // so a point batch offered under another size cannot join the open group either. The
                     // comparison is unconditional because a non-point offer reads 1.0 on both sides.
@@ -10884,6 +10864,8 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("draw-mode");
                 } else if (facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)) {
                     this.mergeRefusal("point-size");
+                } else if (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0) {
+                    this.mergeRefusal("stream-boundary");
                 } else {
                     this.mergeRefusal("fog-or-light");
                 }
@@ -10921,7 +10903,13 @@ public final class Lane2ImmediateRecorder {
                     || (affineRelevant && this.groupChange.facet$textureAffineMoved())
                     || (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved())
                     || this.groupChange.facet$fogMoved()
-                    || lightParamsMoved) {
+                    || lightParamsMoved
+                    // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
+                    // batch offered to a group that already holds a batch starts a new group, so a group's
+                    // vertex list is always a single primitive stream and the draw side's whole-list
+                    // re-expansion stays faithful to the batches that were offered. Last in the chain
+                    // because it is the only term that reads the group's batch count rather than state.
+                    || (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)) {
                 // Which term refused the open group, counted. Asked only where a group is actually created (a few
                 // hundred times a frame, not per offer), and asked with the same live state the predicate just read.
                 // Behind the merge census flag: the classification repeats the predicate's matrix, colour, affine and
@@ -11479,7 +11467,8 @@ public final class Lane2ImmediateRecorder {
                     // abandoning it keeps the next beginFrame() from reporting an open frame instead of the failure.
 // An abandoned frame is not "the frame is still recording": the flag must not route the
 // next beginCommands into the buffer whose recording the abandon just discards.
-this.frame.frameBufferOpen = false;
+        this.frame.frameBufferOpen = false;
+                    this.abandonedFrameId = this.frame.frameId;
                     this.frameTarget.abandonFrame("immediate window submit failure");
                     // The abandoned frame's pack seat closes with it (D7 seat ruling:
                     // endNativeFrame on every exit path, abandon included).
@@ -12303,7 +12292,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** {@code -Dfacet.debug.noAffineBake}, read once: the pre-transform check asks it per offer. */
-    static final boolean NO_AFFINE_BAKE = DebugProps.bool("facet.debug.noAffineBake");
+    static final boolean NO_AFFINE_BAKE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.noAffineBake");
 
 
     /**
@@ -13149,7 +13138,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** Opt-in: which call site opens each window flush, so the count can be attacked at its cause. */
-    static final boolean FLUSH_REASON_CENSUS = DebugProps.bool("facet.vulkan.flushReasonCensus");
+    static final boolean FLUSH_REASON_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.flushReasonCensus");
 
     final java.util.Map<String, Integer> flushReasons = new java.util.HashMap<String, Integer>();
 
@@ -14043,7 +14032,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dfacet.vulkan.presentUnbindFlushGuard=false}.
      */
     static final boolean PRESENT_UNBIND_FLUSH_GUARD =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.presentUnbindFlushGuard", "true"));
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.presentUnbindFlushGuard", "true"));
 
 
     /** Set across {@code bindFramebuffer(0L, false)} while leaving the main framebuffer. */
@@ -14235,6 +14224,48 @@ this.frame.frameBufferOpen = false;
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("terrainPreflush");
         }
+    }
+
+    /**
+     * Opens the frame's recording for the terrain entry when no preceding
+     * window opened it (the A2 seat, FIX-ANDROID-LAYER8-2026-12-03). The pair
+     * is the one every other opener uses - the target's {@code beginFrame}
+     * bookkeeping, then the coordinator's {@code beginFrame}, which continues
+     * into an already-open buffer and otherwise picks the slot, resets and
+     * begins - the same two calls {@code facet$executeNativePasses} makes for
+     * its standalone segments and {@code flushImmediateWindow} makes at its
+     * head. The recording stays open for the rest of the frame: the terrain
+     * pass is a mid-frame segment, and the frame's ordinary close (the
+     * present path) ends what this opened, exactly as it ends a window's.
+     * <p>
+     * The refusals mirror the other openers': an abandoned frame is not
+     * resurrected (R-160's rule, the same check the window flush makes), a
+     * framebuffer replacement in progress opens nothing (the pack frame
+     * begin's rule), and a begin that throws - a stalled slot, a nested
+     * recording the coordinator refuses - is recorded and reported as a
+     * closed window, so the terrain entry's own guard stays the seat that
+     * refuses the layer. Returns whether the frame is recording afterwards.
+     */
+    boolean facet$ensureFrameRecordingForTerrain() {
+        if (this.frame.commandState != null && this.frame.commandState.recording()) {
+            return true;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return false;
+        }
+        if (this.frameTarget == null || this.owner == null || this.targetRegistry == null
+                || this.targetRegistry.replacementInProgress()
+                || !this.owner.ensureFrameTarget()) {
+            return false;
+        }
+        try {
+            this.frameTarget.beginFrame();
+            this.frame.beginFrame(false);
+        } catch (RuntimeException | LinkageError error) {
+            this.reports.record("terrain frame open failed: " + describe(error));
+            return false;
+        }
+        return this.frame.commandState != null && this.frame.commandState.recording();
     }
 
 
@@ -14443,6 +14474,9 @@ this.frame.frameBufferOpen = false;
         int windowTrigger = this.pendingWindowTrigger;
         this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_GL_DRAW;
         if (this.immediateWindowBusy) return;
+        // R-160: once the current frame has been abandoned, suppress re-opening/resetting
+        // command buffers for subsequent window flushes within the same frame.
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) return;
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             org.soutalab.facet.vulkan.CrashBreadcrumbs.note(org.soutalab.facet.vulkan.CrashBreadcrumbs.WINDOW,
                     this.targetRegistry.currentIdentity(), this.immediateGroups.size());
@@ -14999,7 +15033,8 @@ this.frame.frameBufferOpen = false;
                         }
 // An abandoned frame is not "the frame is still recording": the flag must not route the
 // next beginCommands into the buffer whose recording the abandon just discards.
-this.frame.frameBufferOpen = false;
+                        this.frame.frameBufferOpen = false;
+                        this.abandonedFrameId = this.frame.frameId;
                         // The abandoned frame's pack seat closes with it (D7 seat ruling:
                         // endNativeFrame on every exit path, abandon included).
                         org.soutalab.facet.vulkan.pack.ShaderPackRuntime.endNativeFrame(
@@ -15641,7 +15676,7 @@ this.frame.frameBufferOpen = false;
      * live population, above 12 the arrays are larger than the win is worth.
      */
     static final int PREPARE_CACHE_BITS =
-            Math.max(6, Math.min(12, Integer.getInteger("facet.vulkan.prepareCacheBits", 10).intValue()));
+            Math.max(6, Math.min(12, org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.prepareCacheBits", 10).intValue()));
 
     static final int PREPARE_CACHE_SIZE = 1 << PREPARE_CACHE_BITS;
 
@@ -16070,7 +16105,7 @@ this.frame.frameBufferOpen = false;
      * frame parity and accumulating the *same* in-process timers per arm compares the two inside one leg, where both
      * see the same machine state. The label only names the experiment in the summary.
      */
-    static final String AB_PARITY_LABEL = System.getProperty("facet.debug.abParity", "");
+    static final String AB_PARITY_LABEL = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.abParity", "");
 
 
     /** Whether the current frame is the baseline arm of the parity A/B. */
@@ -16235,7 +16270,7 @@ this.frame.frameBufferOpen = false;
      * runs, the RADV GPUVM fault behind the tester's black screen.
      */
     static final boolean RETIRE_RECORDING_GUARD =
-            DebugProps.bool("facet.vulkan.retireRecordingGuard", true);
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.retireRecordingGuard", true);
 
     boolean facet$recordingOpen() {
         return RETIRE_RECORDING_GUARD && (this.frame.frameBufferOpen || this.immediateWindowBusy);
@@ -17588,7 +17623,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dfacet.vulkan.uiTest=true}; a measurement switch, never a mode. (The switch's name predates the
      * removal of the UI test quad it originally also gated.)
      */
-    static final boolean UI_TEST = DebugProps.bool("facet.vulkan.uiTest");
+    static final boolean UI_TEST = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.uiTest");
 
     final boolean uiTestEnabled = UI_TEST;
 
@@ -17598,7 +17633,7 @@ this.frame.frameBufferOpen = false;
      * white" and "no draw that reached the image" are distinguishable on an image that starts white.
      * {@code -Dfacet.vulkan.frameClearMark=true}; a measurement switch, never a mode.
      */
-    static final boolean FRAME_CLEAR_MARK = DebugProps.bool("facet.vulkan.frameClearMark");
+    static final boolean FRAME_CLEAR_MARK = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.frameClearMark");
 
     /** The frame whose marker clear has been recorded, so the mark is once per frame. */
     long frameClearMarkFrame = -1L;
@@ -17619,17 +17654,18 @@ this.frame.frameBufferOpen = false;
      * "written and then painted over", which no end-of-frame dump can.
      */
     static final long FRAME_AT_WINDOW_FRAME =
-            Long.getLong("facet.vulkan.frameAtWindowFrame", -1L).longValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.frameAtWindowFrame", -1L).longValue();
 
     /** How many window boundaries that frame reports; {@code -Dfacet.vulkan.frameAtWindowLines}, default 8. */
     static final int FRAME_AT_WINDOW_LINES =
-            Integer.getInteger("facet.vulkan.frameAtWindowLines", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.frameAtWindowLines", 8).intValue();
 
     /**
      * Whether the game's finished-frame composite is dropped when it samples the image it is drawn into.
      * <p>
      * {@code -Dfacet.vulkan.skipSelfComposite=false} turns the drop off; it is <b>on by default as of round 248</b>,
-     * together with {@code ortho} in {@link #scratchZeroWanted}, because the two are one contract: the ortho repair is
+     * together with the ortho builder's scratch zeroing (unconditional since R-360), because the two are one
+     * contract: the ortho repair is
      * what makes the composite's full-screen quad draw at all, and without the drop that quad paints the frame image
      * black. The draw is {@code Minecraft.runGameLoop}'s {@code unbindFramebuffer()} + {@code framebufferRender}
      * ({@code Minecraft.java:1234-1237}), which runs after {@code EntityRenderer.updateCameraAndRender} - i.e. after
@@ -17651,14 +17687,14 @@ this.frame.frameBufferOpen = false;
      * published colour name under identity 0 matches.
      */
     static final boolean SELF_COMPOSITE_SKIP =
-            !"false".equalsIgnoreCase(System.getProperty("facet.vulkan.skipSelfComposite", "true"));
+            !"false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.skipSelfComposite", "true"));
 
     /**
      * Whether every textured group's descriptor is rebuilt at the draw from the registry's current wrapper.
      * {@code -Dfacet.vulkan.rebuildDescriptors=true}; separates the set the prepare wrote from the set the draw binds.
      */
     static final boolean REBUILD_DESCRIPTORS_AT_DRAW =
-            DebugProps.bool("facet.vulkan.rebuildDescriptors");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.rebuildDescriptors");
 
     /**
      * Whether the first presents report the frame image's and the pair's centre patch.
@@ -17670,15 +17706,15 @@ this.frame.frameBufferOpen = false;
      * same full-screen composite, so "the hotbar band is the world's colour" was measured on a frame that had no hotbar
      * in any image. {@code -Dfacet.vulkan.presentPatchMinPresent} aims it at the world's own presents.
      */
-    static final boolean PRESENT_PATCH_TRACE = DebugProps.bool("facet.vulkan.presentPatch");
+    static final boolean PRESENT_PATCH_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.presentPatch");
 
     /** How many presents report the patch line; {@code -Dfacet.vulkan.presentPatchLines}. */
     static final int PRESENT_PATCH_LINES =
-            Integer.getInteger("facet.vulkan.presentPatchLines", 8).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.presentPatchLines", 8).intValue();
 
     /** The first present (1-based) that reports it; {@code -Dfacet.vulkan.presentPatchMinPresent}. */
     static final int PRESENT_PATCH_MIN_PRESENT =
-            Integer.getInteger("facet.vulkan.presentPatchMinPresent", 1).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.presentPatchMinPresent", 1).intValue();
 
     int presentPatchLogs;
 
@@ -17687,7 +17723,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dfacet.vulkan.pairProbeClear=true}; a measurement switch that makes the pair unmistakable to the draw
      * that samples it, never a mode.
      */
-    static final boolean PAIR_PROBE_CLEAR = DebugProps.bool("facet.vulkan.pairProbeClear");
+    static final boolean PAIR_PROBE_CLEAR = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.pairProbeClear");
 
     long pairProbeClearFrame = -1L;
 
@@ -19288,7 +19324,7 @@ this.frame.frameBufferOpen = false;
      * {@code -Dfacet.vulkan.frameSignature=true}: per-frame batch-traffic hash, for the "could a recording be reused"
      * census. Off by default - see the hashing site for why the shipped path does not pay for it.
      */
-    static final boolean FRAME_SIGNATURE = DebugProps.bool("facet.vulkan.frameSignature");
+    static final boolean FRAME_SIGNATURE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.frameSignature");
 
 
     /** How many call-site samples were printed per format; three are enough to name the producer. */
@@ -19469,7 +19505,7 @@ this.frame.frameBufferOpen = false;
      * Measurement switch: counts this frame's immediate groups by the state that decides whether they could share one
      * command, and how many of them draw from the frame arena. Off by default.
      */
-    static final boolean MERGE_CENSUS = DebugProps.bool("facet.vulkan.mergeCensus");
+    static final boolean MERGE_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.mergeCensus");
 
     /**
      * {@code -Dfacet.vulkan.splashCensus=true}: resolve each format-2 group's mirror source at the draw.
@@ -19479,13 +19515,13 @@ this.frame.frameBufferOpen = false;
      * answers to the loading-screen question, which is closed, so the shipping path does not pay a hash under the
      * registry's monitor on every format-2 group of every window for them.
      */
-    static final boolean SPLASH_CENSUS = DebugProps.bool("facet.vulkan.splashCensus");
+    static final boolean SPLASH_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.splashCensus");
 
     /** {@code -Dfacet.debug.retainedCensus=true}: how much of a frame is retained geometry, and how it repeats. */
-    static final boolean RETAINED_CENSUS = DebugProps.bool("facet.debug.retainedCensus");
+    static final boolean RETAINED_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.retainedCensus");
 
     /** {@code -Dfacet.debug.drawKeyCensus=true}: the distinct material keys a frame uses and how often they alternate. */
-    static final boolean DRAW_KEY_CENSUS = DebugProps.bool("facet.debug.drawKeyCensus");
+    static final boolean DRAW_KEY_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.drawKeyCensus");
 
     /** {@code -Dfacet.debug.groupCensus=true}: the drawn groups' families and depth/blend state, for the ordering scope. */
     static final boolean GROUP_CENSUS = DebugProps.bool("facet.debug.groupCensus");
@@ -19496,7 +19532,7 @@ this.frame.frameBufferOpen = false;
     long groupCensusMain;
 
     /** {@code -Dfacet.debug.bufferCensus=true}: how many distinct buffers a frame's groups draw from. */
-    static final boolean BUFFER_CENSUS = DebugProps.bool("facet.debug.bufferCensus");
+    static final boolean BUFFER_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.bufferCensus");
 
     final java.util.Set<Long> bufferCensusVertexBuffers = new java.util.HashSet<Long>();
 
@@ -19543,14 +19579,14 @@ this.frame.frameBufferOpen = false;
     int retainedCensusLargest;
 
     /** {@code -Dfacet.debug.itemCensus=true}: name the groups the item pipeline draws, up to a bound. */
-    static final boolean ITEM_CENSUS = DebugProps.bool("facet.debug.itemCensus");
+    static final boolean ITEM_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.itemCensus");
 
-    static final int ITEM_CENSUS_LIMIT = Integer.getInteger("facet.debug.itemCensusLimit", 40);
+    static final int ITEM_CENSUS_LIMIT = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.itemCensusLimit", 40);
 
     int itemCensus;
 
     /** Keys the census run by pipeline alone, the ceiling a shared-descriptor design would reach (section 11.5). */
-    static final boolean CENSUS_BY_PIPELINE = DebugProps.bool("facet.vulkan.mergeCensusPipelines");
+    static final boolean CENSUS_BY_PIPELINE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.mergeCensusPipelines");
 
     /** Refusals by the term that actually fired, filled only when {@link #MERGE_CENSUS} is on. */
     final java.util.Map<String, Integer> mergeRefusals = new java.util.TreeMap<>();
@@ -19579,7 +19615,7 @@ this.frame.frameBufferOpen = false;
     }
 
     /** Diagnostic only: refuses every merge, so one offer is one draw - the other end of the design. */
-    static final boolean NO_MERGE = DebugProps.bool("facet.vulkan.noMerge");
+    static final boolean NO_MERGE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.noMerge");
 
 
     /**
@@ -19592,7 +19628,7 @@ this.frame.frameBufferOpen = false;
      * one that keeps the whole block from matching, and is then worth removing rather than caching.
      */
     static final boolean PUSH_COMPONENT_CENSUS =
-            DebugProps.bool("facet.debug.pushComponentCensus");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.pushComponentCensus");
 
     /** Component slots: projection, modelView, fog, lightParams, lightmapCoords, state, colour, texMatrix. */
     static final int PUSH_COMPONENTS = 12;
@@ -19637,7 +19673,7 @@ this.frame.frameBufferOpen = false;
      * lookup back with a cheaper identity than this hash.
      */
     static final boolean BATCH_REUSE_CENSUS =
-            DebugProps.bool("facet.vulkan.batchReuseCensus");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.batchReuseCensus");
 
 
     /**
@@ -19693,7 +19729,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** The GL name whose uploads {@code FACET_UPLOAD_CALLER} reports without the sixteen-line bound, or -1. */
-    static final int UPLOAD_CALLER_ID = Integer.getInteger("facet.vulkan.uploadCallerId", -1).intValue();
+    static final int UPLOAD_CALLER_ID = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.uploadCallerId", -1).intValue();
 
     public static int uploadCallerId() {
         return UPLOAD_CALLER_ID;
@@ -19725,7 +19761,7 @@ this.frame.frameBufferOpen = false;
     int modelMatrixLines;
 
     /** The bound for that line: it is per model list per frame, so it needs a cap even in a diagnostics run. */
-    static final int MODEL_MATRIX_LINES = Integer.getInteger("facet.vulkan.modelMatrixLines", 200);
+    static final int MODEL_MATRIX_LINES = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.modelMatrixLines", 200);
 
 
 
@@ -19825,7 +19861,7 @@ this.frame.frameBufferOpen = false;
      * that attributed 237,005 groups to the terrain entry and 55 to the game's clear is recorded in the issue and in
      * this method's call site - and it is one property away when the question comes back.
      */
-    static final boolean DRAW_SITE_CENSUS = DebugProps.bool("facet.vulkan.drawSiteCensus");
+    static final boolean DRAW_SITE_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.drawSiteCensus");
 
 
     /** Hashes each push-block component for this group, at its ordinal in the frame. */
@@ -20070,7 +20106,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** {@code -Dfacet.debug.drawBench=N}: measure N bind+draw calls on the last mesh of a window. */
-    static final int DRAW_BENCH = Integer.getInteger("facet.debug.drawBench", 0);
+    static final int DRAW_BENCH = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.drawBench", 0);
 
     transient VulkanDynamicMesh lastDrawnMesh;
 
@@ -20089,16 +20125,16 @@ this.frame.frameBufferOpen = false;
 
     // Read once: this hook runs on every frame boundary, and a System.getProperty per frame is a map lookup inside
     // the frame cost for a property that cannot change after startup.
-    static final String DEBUG_ANNOUNCE_REPEAT = System.getProperty("facet.debug.announceRepeat", "");
+    static final String DEBUG_ANNOUNCE_REPEAT = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.announceRepeat", "");
 
-    static final String DEBUG_ANNOUNCE_GROWTH = System.getProperty("facet.debug.announceGrowth", "");
+    static final String DEBUG_ANNOUNCE_GROWTH = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.announceGrowth", "");
 
-    static final String DEBUG_ANNOUNCE_LARGE = System.getProperty("facet.debug.announceLarge", "");
+    static final String DEBUG_ANNOUNCE_LARGE = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.announceLarge", "");
 
     static final boolean DEBUG_ANNOUNCE_ANY = !DEBUG_ANNOUNCE_REPEAT.isEmpty()
             || !DEBUG_ANNOUNCE_GROWTH.isEmpty() || !DEBUG_ANNOUNCE_LARGE.isEmpty();
 
-    static final boolean DEBUG_ATLAS_QUAD = DebugProps.bool("facet.debug.drawAtlasQuad");
+    static final boolean DEBUG_ATLAS_QUAD = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.drawAtlasQuad");
 
     boolean debugAnnounceDone;
 
@@ -20532,7 +20568,7 @@ this.frame.frameBufferOpen = false;
 
 
     /** Draws only this display list, for isolating one list (0 = all). */
-    static final int MODEL_ONLY_LIST = Integer.getInteger("facet.vulkan.modelDrawOnlyList", 0).intValue();
+    static final int MODEL_ONLY_LIST = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.modelDrawOnlyList", 0).intValue();
 
 
     /**
@@ -20698,21 +20734,37 @@ this.frame.frameBufferOpen = false;
 
 
     /**
-     * {@return whether the descriptor a queued item, block or particle group was prepared with is no longer
-     * the set its pipeline's cache holds for the group's key} - the sibling families' shape of the textured
-     * family's eviction case in {@link #drawPendingImmediate}.
+     * {@return whether the descriptor a queued group was prepared with is no longer the set its
+     * pipeline's cache holds for the group's key} - the one eviction query every textured family is
+     * asked in {@link #drawPendingImmediate}.
      * <p>
-     * Their caches are keyed by the pair key {@code (texture key * 31) + light map key} - the item family's
-     * unlit variant by the texture key alone - because the light map is refreshed every few frames and a set
-     * written against its previous view must not be served for the new one. The key is therefore recomputed
-     * from the wrappers current at the draw, which makes the query answer "evicted" in the two cases that both
-     * need the rebuild it gates: the entry was evicted and its set retired (the completion-gated free does not
-     * count the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
-     * since the group was prepared and the cache under the current pair key names a different set, or none.
-     * The map stays the single authority, exactly as for the textured family.
+     * The pair-keyed caches are keyed by {@code (texture key * 31) + light map key} - a lit textured
+     * pipeline, a lit item, a block and a particle - and the unlit variants by the texture key alone,
+     * because the light map is refreshed every few frames and a set written against its previous view
+     * must not be served for the new one. The key is therefore recomputed from the wrappers current
+     * at the draw, which makes the query answer "evicted" in the two cases that both need the rebuild
+     * it gates: the entry was evicted and its set retired (the completion-gated free does not count
+     * the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
+     * since the group was prepared and the cache under the current pair key names a different set, or
+     * none. The map stays the single authority.
+     * <p>
+     * R-383: this query used to cover only the item, block and particle families, while the drain
+     * asked a lit textured pipeline's cache under the plain texture key inline. A pair set is never
+     * stored under that key, so every lit textured group (the painting, the fireballs, the fishing
+     * line) answered "evicted" on every drain and was rebuilt - with the one-texture call, which
+     * writes binding 0 alone - and the rebuilt set was then bound under a layout that declares the
+     * light map at binding 1: VUID-vkCmdDrawIndexed-None-08114, "u_Lightmap ... has never been
+     * updated", and light that arrived late, partially, or not at all depending on the run. The
+     * textured family is asked here now, under its own keying, beside the families it was split from.
      */
     boolean facet$siblingSetEvicted(PreparedImmediate prepared, VulkanGlTexture currentTexture) {
         long lightmapKey = this.lightmapTexture == null ? 0L : this.lightmapTexture.key();
+        if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
+            long cacheKey = texturePipeline.lit()
+                    ? (currentTexture.key() * 31L) + lightmapKey
+                    : currentTexture.key();
+            return !texturePipeline.facet$setStillCached(prepared.descriptor, cacheKey);
+        }
         if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
             long cacheKey = itemPipeline.lit()
                     ? (currentTexture.key() * 31L) + lightmapKey
@@ -20953,13 +21005,17 @@ this.frame.frameBufferOpen = false;
 
     /**
      * {@return the descriptor cache key a batch texture binding is checked and rebuilt under}:
-     * the texture key for the texture family and an unlit item (their caches are keyed by it);
-     * the (texture, lightmap) pair key for a lit item, a block and a particle, recomputed from
-     * the wrappers current at the drain, exactly as {@link #facet$siblingSetEvicted}
-     * recomputes it.
+     * the texture key for an unlit textured pipeline and an unlit item (their caches are keyed
+     * by it); the (texture, lightmap) pair key for a lit textured pipeline, a lit item, a block
+     * and a particle, recomputed from the wrappers current at the drain, exactly as
+     * {@link #facet$siblingSetEvicted} recomputes it.
+     * <p>
+     * R-383: the textured family used to be answered with the plain texture key unconditionally,
+     * so a lit textured twin's binding was checked under a key its pair sets are never stored
+     * under - the same false "evicted" the drain answered, one path over.
      */
     long facet$batchTextureCacheKey(Object twin, PreparedImmediate prepared, int textureSlot) {
-        if (twin instanceof VulkanImmediateTextureRecordsPipeline) {
+        if (twin instanceof VulkanImmediateTextureRecordsPipeline textureTwin && !textureTwin.lit()) {
             return prepared.textureKey;
         }
         if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin && !itemTwin.lit()) {
@@ -22218,25 +22274,31 @@ this.frame.frameBufferOpen = false;
                     // unrecorded use, so the flush would bind a freed set - the flush-boundary crash a
                     // reporter's pack reproduces through Xaero's raw framebuffer registration. The cache map
                     // is the authority on whether the prepared set is still the live one for its key, so an
-                    // evicted set takes the same rebuild path as a moved key. The item, block and particle
-                    // families keep the same cache shape behind their own maps, so the same question is asked
-                    // of them through facet$siblingSetEvicted, with the pair key their caches are keyed by.
+                    // evicted set takes the same rebuild path as a moved key. Every family keeps the
+                    // same cache shape behind its own map, so the same question is asked of all of them
+                    // through facet$siblingSetEvicted, with the key each cache is keyed by - the pair
+                    // key for a lit textured pipeline, a lit item, a block and a particle (R-383: the
+                    // textured family used to be asked inline here under the plain texture key, which
+                    // a lit pipeline's pair sets are never stored under).
                     boolean evicted = !forced && currentTexture != null
                             && currentTexture.key() == prepared.textureKey
-                            && ((prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline evictionPipeline
-                                    && !evictionPipeline.facet$setStillCached(prepared.descriptor, prepared.textureKey))
-                                || facet$siblingSetEvicted(prepared, currentTexture));
+                            && facet$siblingSetEvicted(prepared, currentTexture);
                     if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey)) {
-                        // The rebuild has to know which family the group belongs to. The textured family needs only its
-                        // own texture; a lit ITEM group - the model path's batch - declares a second binding for the
-                        // light map, so rebuilding it with the one-texture call would produce a set the pipeline cannot
-                        // sample and a descriptor-validity error. That is why the model groups were refused here while
-                        // every other family was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every
-                        // entity and held-item group retired at this line in the frame it was enqueued. The lit variant
-                        // is rebuilt with the same light map the prepare used.
+                        // The rebuild has to know which family the group belongs to, and whether it is lit.
+                        // A lit group - a lit ITEM group (the model path's batch) or a lit textured group
+                        // (the painting, the fireballs, the fishing line) - declares a second binding for the
+                        // light map, so rebuilding it with the one-texture call would produce a set whose
+                        // binding 1 was never written, bound under a layout that samples it: the
+                        // descriptor-validity error VUID-vkCmdDrawIndexed-None-08114 names exactly that
+                        // (R-383). That is why the model groups were refused here while every other family
+                        // was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every entity
+                        // and held-item group retired at this line in the frame it was enqueued. A lit
+                        // variant is rebuilt with the same light map the prepare used.
                         long rebuilt;
                         if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
-                            rebuilt = texturePipeline.descriptorSetFor(currentTexture);
+                            rebuilt = texturePipeline.lit()
+                                    ? texturePipeline.descriptorSetFor(currentTexture, this.lightmapTexture)
+                                    : texturePipeline.descriptorSetFor(currentTexture);
                         } else if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
                             rebuilt = itemPipeline.lit()
                                     ? itemPipeline.descriptorSetFor(currentTexture, this.lightmapTexture)

@@ -79,7 +79,6 @@ final class PackPipelineFactory implements AutoCloseable {
     private final VulkanContext context;
     private final Map<Integer, Long> shaderModules = new LinkedHashMap<>();
     private final Map<String, Long> pipelines = new LinkedHashMap<>();
-    private PackGpuBuffer quadBuffer;
     /** The frame the executor is recording, for the creation record's frame field. */
     private volatile long frameId = -1L;
     /** The active pack's name, for the creation record's pack field. */
@@ -229,6 +228,41 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     /**
+     * The vertex-storage gate, the same doctrine as
+     * {@link #validateClipCullUsage}: a request whose vertex-processing
+     * stages (vertex, plus geometry when the program carries one) declare a
+     * writable storage image or buffer - a storage descriptor without the
+     * {@code NonWritable} decoration - is refused here, in Java, when the
+     * device was created without {@code vertexPipelineStoresAndAtomics}
+     * enabled. Serving it anyway hands the driver a module its device does
+     * not serve: the validation layer answers
+     * VUID-RuntimeSpirv-NonWritable-06341 (four hits per fixture GPU in the
+     * Run 4-2 chain, Complementary's {@code voxel_img} / {@code puddle_img}
+     * vertex stores), and the unvalidated path is the device-lost family the
+     * same chain measured. The device fact arrives as a parameter - this
+     * gate touches no device, so it is unit-testable as it stands. Failing
+     * here rides the executor's existing program-fallback path; the process
+     * does not die.
+     */
+    static void validateVertexStorageWrites(GraphicsRequest request,
+            boolean vertexPipelineStoresAndAtomicsEnabled) {
+        if (vertexPipelineStoresAndAtomicsEnabled) {
+            return;
+        }
+        boolean writable = SpirvReflection.declaresWritableStorage(request.vertexWords())
+                || (request.geometryWords() != null
+                        && SpirvReflection.declaresWritableStorage(request.geometryWords()));
+        if (writable) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares a writable storage image or buffer in a vertex-processing"
+                    + " stage but the device was created without"
+                    + " vertexPipelineStoresAndAtomics enabled; creating the pipeline"
+                    + " would hand the driver a module its device does not serve"
+                    + " (VUID 06341 shape)");
+        }
+    }
+
+    /**
      * The blend spec a pipeline may actually be created with: the request's own
      * spec when the device was created with {@code independentBlend} enabled (or
      * the spec is already uniform across its attachments), and the spec
@@ -294,27 +328,14 @@ final class PackPipelineFactory implements AutoCloseable {
         }
     }
 
-    /** The constant fullscreen quad (triangle strip): position vec4 + texcoord vec4 per vertex. */
-    long quadBuffer() {
-        if (quadBuffer == null) {
-            float[] quad = {
-                    -1f, -1f, 0f, 1f, 0f, 0f, 0f, 1f,
-                    1f, -1f, 0f, 1f, 1f, 0f, 0f, 1f,
-                    -1f, 1f, 0f, 1f, 0f, 1f, 0f, 1f,
-                    1f, 1f, 0f, 1f, 1f, 1f, 0f, 1f};
-            quadBuffer = new PackGpuBuffer(context.physicalDevice(), context.device(),
-                    quad.length * 4L, PackGpuBuffer.USAGE_VERTEX);
-            quadBuffer.mapped().copyFrom(java.lang.foreign.MemorySegment.ofArray(quad));
-        }
-        return quadBuffer.bufferHandle();
-    }
-
     long graphicsPipeline(GraphicsRequest request) {
         validateGraphicsRequest(request);
         validateClipCullUsage(request,
                 context.shaderClipDistanceEnabled(), context.shaderCullDistanceEnabled(),
                 context.maxClipDistances(), context.maxCullDistances(),
                 context.maxCombinedClipAndCullDistances());
+        validateVertexStorageWrites(request,
+                context.vertexPipelineStoresAndAtomicsEnabled());
         Long existing = pipelines.get(request.cacheKey());
         if (existing != null) {
             return existing;
@@ -703,9 +724,5 @@ final class PackPipelineFactory implements AutoCloseable {
             vkDestroyShaderModule(device, module, null);
         }
         shaderModules.clear();
-        if (quadBuffer != null) {
-            quadBuffer.close();
-            quadBuffer = null;
-        }
     }
 }

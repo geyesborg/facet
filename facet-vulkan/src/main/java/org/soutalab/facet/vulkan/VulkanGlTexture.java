@@ -106,7 +106,7 @@ public final class VulkanGlTexture {
      */
     private static int MIRROR_UPLOAD_LOGS;
     private static final int MIRROR_UPLOAD_LOG_LIMIT =
-            Integer.getInteger("facet.vulkan.mirrorUploadLog", 24).intValue();
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorUploadLog", 24).intValue();
 
     /**
      * The mirror image format. R8G8B8A8_UNORM is what the GL readback is converted to (see
@@ -128,7 +128,7 @@ public final class VulkanGlTexture {
     /** GL's row order is bottom-up and Vulkan's is top-down, so the mirror has to flip. */
     private static final boolean FLIP_ROWS = false;
     private static final boolean SAMPLER_DIAGNOSTICS =
-            DebugProps.bool("facet.vulkan.textureDiagnostics");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics");
     /**
      * Where the mirror-content dump writes, or {@code null} when it is off.
      * <p>
@@ -142,7 +142,7 @@ public final class VulkanGlTexture {
     private static final String TEXTURE_DUMP_DIR = HarnessConfig.string("dumpTextures", null);
     private static final boolean TEXTURE_DUMP_EVERY = HarnessConfig.bool("dumpTexturesEvery", false);
     /** GL names to dump; empty means every texture, which a per-frame light map would flood. */
-    private static final String MIRROR_DUMP_IDS = System.getProperty("facet.vulkan.mirrorDumpIds", "");
+    private static final String MIRROR_DUMP_IDS = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorDumpIds", "");
     /** Parsed once: it was split on every dumped upload because the property is a comma list. */
     private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet MIRROR_DUMP_ID_SET = parseIds(MIRROR_DUMP_IDS);
     /** Dumps written so far, so a long run cannot fill the disk with the same 16x16 light map. */
@@ -166,7 +166,7 @@ public final class VulkanGlTexture {
      * descriptor names another image or the black comes from what multiplies the sample. Painting the mirror magenta and
      * looking at the frame separates those two, which no amount of reading the code can.
      */
-    private static final String MIRROR_POISON = System.getProperty("facet.vulkan.mirrorPoison");
+    private static final String MIRROR_POISON = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorPoison");
 
     /**
      * GL names whose mirror is filled with ONE flat colour, as {@code id=AARRGGBB,id=AARRGGBB}.
@@ -178,7 +178,7 @@ public final class VulkanGlTexture {
      * level is flat too) and is sticky across every write path, which is what makes "does this draw sample that image"
      * a question with only two possible answers.
      */
-    private static final String MIRROR_POISON_FLAT = System.getProperty("facet.vulkan.mirrorPoisonFlat");
+    private static final String MIRROR_POISON_FLAT = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorPoisonFlat");
 
     /** {@return the one colour to fill this texture's mirror with, or 0 to write the real pixels}. */
     private static int flatPoisonFor(int glTextureId) {
@@ -222,7 +222,7 @@ public final class VulkanGlTexture {
 
     /** GL names whose mirror is filled with an x/y coordinate ramp instead of their pixels; see copyToImage. */
     private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet encodeIds =
-            parseIds(System.getProperty("facet.vulkan.mirrorEncode"));
+            parseIds(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.mirrorEncode"));
     /** The GL name of this object's last upload, so the encoding rule can be applied to it. */
     private int encodeLabel = -1;
 
@@ -382,6 +382,15 @@ public final class VulkanGlTexture {
      */
     private int deepestOwnLevel;
     /**
+     * Whether any level above a patch producer's depth holds defined content for this image: a chain
+     * generated here by the whole-image blit ({@link #recordMipChain}), or producer levels applied
+     * through a reach-setting path ({@link #setSamplerReach}). Reset with the other content facts when
+     * the image is recreated or destroyed. A mirror filled only by patches has this false, which is what
+     * keeps the default sampler reach - justified in its own comment by a generated chain - from
+     * governing content no chain was ever generated for.
+     */
+    private boolean mipChainDefined;
+    /**
      * Which levels a DirectGL guest wrote directly, one flag per level, through
      * {@link #uploadGuestMipLevel} (BH11-5). The patch path's provenance cannot
      * answer for these writes - a guest glTexImage2D at level 3 is not a patch,
@@ -455,6 +464,9 @@ public final class VulkanGlTexture {
      *       reaches;</li>
      *   <li>a mirror whose chain was generated here keeps {@link #SAMPLER_MAX_LOD_DEFAULT}, because a deeper read
      *       would sample averages no producer wrote (measured at 8.77% against 0.21-0.28%).</li>
+     *   <li>a mirror filled only by patches holds no level above the producer's depth and no generated
+     *       chain, so neither basis above applies to it: when its level-0 coverage completes, its reach
+     *       is set to the producer's depth (see {@link #lowerReachToPatchDepth}).</li>
      * </ul>
      * {@code GL_TEXTURE_MAX_LEVEL} is the ceiling when a GL context exists; under the stub the parameter is not
      * recorded, so the deepest captured level is the whole answer there.
@@ -1619,7 +1631,7 @@ public final class VulkanGlTexture {
     private static long capturedUploadBytes;
     private static long capturedUploadMisses;
     /** Whether a descriptor read of a null view/sampler handle is reported; see {@link #logZeroHandle}. */
-    private static final boolean HANDLE_LOG = DebugProps.bool("facet.vulkan.handleLog");
+    private static final boolean HANDLE_LOG = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.handleLog");
     private static int zeroHandleLogs;
 
     /** The GL names each capture diagnostic has already named, so a per-frame light map cannot flood the log. */
@@ -2244,6 +2256,23 @@ public final class VulkanGlTexture {
         if (this.fullContentArrived && this.deepestOwnLevel > 0) {
             setSamplerReach(this.deepestOwnLevel);
         }
+        if (this.fullContentArrived && this.deepestOwnLevel == 0 && !this.mipChainDefined
+                && this.samplerMaxLod > 0) {
+            // N07's case, acted on. The coverage above completed a mirror whose producer only ever
+            // supplied level 0, as patches: no chain was generated here (the whole-image path is the
+            // only place that generates one) and no captured or guest levels were applied, so level 1
+            // holds no producer's content - yet the default reach, whose stated basis is a generated
+            // chain, would let the sampler read it. The terrain atlas on the Amethyst route is filled
+            // exactly this way (announcement-skip establishment, depth-1 sprite patches; the run's
+            // FACET_MIRROR_PATCH census counts reachUnwritten growing per patch), and its grazing
+            // faces sampled the undefined level as flat near-white on Mali, where the readback route's
+            // unwritten levels read as zeros and darkened instead (the grass-seam-dots case the lane1
+            // reach contract was written for). The reach for patch-only content is the producer's own
+            // depth, 0 - the value the frontend contract already names for a shallow image. This is
+            // not the lowering setSamplerReach refuses: no reach was ever justified for this content,
+            // so nothing justified is shrunk; the default simply never applied to it.
+            lowerReachToPatchDepth();
+        }
         // The image no longer holds what the last full upload put there, so the hash identifying that content is stale. Without
         // this a later full upload of the same pixels is skipped as a duplicate and the patch survives in a texture that should
         // have been replaced wholesale (audit A06).
@@ -2381,6 +2410,7 @@ public final class VulkanGlTexture {
         }
         this.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         this.lastBlitGeneration = this.generation;
+        this.mipChainDefined = true;
         for (int level = 1; level < this.mipLevels; level++) {
             MipLevelWriteCensus.noteWrite(level, (long) Math.max(1, this.width >> level)
                     * Math.max(1, this.height >> level) * BYTES_PER_PIXEL);
@@ -3163,6 +3193,10 @@ public final class VulkanGlTexture {
      * wrote - is served by the caller only ever passing a level it has content for.
      */
     private void setSamplerReach(int maxLod) {
+        // Every caller passes a level it has content for (the game's captured levels, a per-level
+        // upload, a patch that supplied its own chain), so reaching this method at all is the record
+        // that levels above a shallow patch's depth are defined for this image.
+        this.mipChainDefined = true;
         int wanted = Math.max(0, Math.min(maxLod, Math.max(1, this.mipLevels) - 1));
         if (wanted <= this.samplerMaxLod) {
             return;
@@ -3189,6 +3223,34 @@ public final class VulkanGlTexture {
         System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=" + wanted + " imageLevels=" + this.mipLevels
                 + " (the mirror holds the game's own levels 0.." + wanted + "; a generated chain keeps the default "
                 + SAMPLER_MAX_LOD_DEFAULT + ")");
+    }
+
+    /**
+     * Sets this mirror's reach to the patch producer's depth (level 0) when nothing ever defined a
+     * level above it; see the call in {@link #uploadPatchedLevels}. Mirrors {@link #setSamplerReach}'s
+     * sampler recreation and generation bump, so a descriptor keyed on the old sampler is rebuilt
+     * against the new one.
+     */
+    private void lowerReachToPatchDepth() {
+        int reachWas = this.samplerMaxLod;
+        this.samplerMaxLod = 0;
+        if (this.sampler != 0L) {
+            long createdSampler;
+            try {
+                createdSampler = createSamplerHandle();
+            } catch (RuntimeException failure) {
+                // As in setSamplerReach: leave the reach at the value the live sampler was built
+                // with, so the state never claims a clamp the sampler does not hold.
+                this.samplerMaxLod = reachWas;
+                throw failure;
+            }
+            retireSampler();
+            this.sampler = createdSampler;
+        }
+        this.generation++;
+        System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=0 (patch-only supply: no"
+                + " generated chain and no producer levels above 0, so the default reach would"
+                + " sample an undefined level)");
     }
 
     /**
@@ -3454,6 +3516,7 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[this.mipLevels];
         this.levelLastWrite = new long[this.mipLevels];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         // Same for the coverage bitmap: a recreated image has no tiles written yet, and inheriting the old bitmap
         // would call a partially uploaded replacement complete on its first patch.
         this.level0Coverage = null;
@@ -3610,6 +3673,7 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[0];
         this.levelLastWrite = new long[0];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         this.levelLayouts = new int[0];
         VkDevice device = context.device();
         if (view != 0L) {
@@ -4954,7 +5018,7 @@ public final class VulkanGlTexture {
      * named the 8192x8192 atlas with levels 0..4 left in TRANSFER_DST on the first world frame, and every upload path
      * reads as balanced; the order of the recordings and submissions is the evidence that is missing.
      */
-    static final boolean LAYOUT_TRACE = DebugProps.bool("facet.vulkan.layoutTrace");
+    static final boolean LAYOUT_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.layoutTrace");
     /** Per image handle, the last 48 events of that image: a long-lived state needs its own history, not a shared ring. */
     private static final java.util.Map<Long, java.util.ArrayDeque<String>> LAYOUT_HISTORY =
             new java.util.LinkedHashMap<Long, java.util.ArrayDeque<String>>();

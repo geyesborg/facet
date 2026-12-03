@@ -111,7 +111,7 @@ public final class VulkanContext {
     private static final boolean HIDE_FD_EXTENSIONS =
             DebugProps.bool(VulkanContext.HIDE_FD_EXTENSIONS_PROPERTY);
     private static final boolean PIPELINE_CACHE_DISABLED =
-            "false".equalsIgnoreCase(System.getProperty("facet.vulkan.pipelineCache"));
+            "false".equalsIgnoreCase(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCache"));
 
     private static final int REQUIRED_API_MAJOR = 1;
     // Vulkan 1.3 since the v0.4.0 S1-a stage: the HAL is built on the 1.3 core (dynamic rendering and
@@ -125,7 +125,7 @@ public final class VulkanContext {
      * no-matching-device failure. {@code -Dfacet.vulkan.allowCpuDevice=true} is for test legs on hosts with no
      * DRM device at all, where the software rasterizer is the intended device.
      */
-    private static final boolean ALLOW_CPU_DEVICE = DebugProps.bool("facet.vulkan.allowCpuDevice");
+    private static final boolean ALLOW_CPU_DEVICE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.allowCpuDevice");
 
     static final String VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 
@@ -605,7 +605,7 @@ public final class VulkanContext {
     private long uploadRecordNanos;
     private long uploadSubmitNanos;
     /** One-line-per-flush trace, for reading what a flush cost without a profiler. */
-    private static final boolean UPLOAD_TRACE = DebugProps.bool("facet.vulkan.uploadTrace");
+    private static final boolean UPLOAD_TRACE = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.uploadTrace");
     /** Copies whose destination was destroyed before the flush: nothing reads it, so the copy is skipped. */
     private long uploadSkippedDeletedDestinations;
     private long stagingCapacityBytes;
@@ -1089,7 +1089,7 @@ public final class VulkanContext {
     private static long facet$uploadBudgetBytes(int deviceType) {
         // The property is the A/B escape a leg launches with: while it is named, it
         // keeps the last word over the settings value pushed at startup.
-        Long overrideMiB = Long.getLong("facet.vulkan.uploadBudgetMiB");
+        Long overrideMiB = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.uploadBudgetMiB");
         if (overrideMiB != null) {
             return overrideMiB.longValue() <= 0L ? 0L : overrideMiB.longValue() << 20;
         }
@@ -3664,7 +3664,7 @@ public final class VulkanContext {
      * allocation's memory type for the device's life, to measure whether the live allocation count alone changes frame
      * time on a driver (Intel's hands every live allocation to each submit). Off (0) by default.
      */
-    private static final int EXPERIMENT_ALLOCATIONS = Integer.getInteger("facet.debug.extraAllocations", 0).intValue();
+    private static final int EXPERIMENT_ALLOCATIONS = org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.extraAllocations", 0).intValue();
     private static final java.util.List<Long> EXPERIMENT_BALLAST = new java.util.ArrayList<Long>();
     private static boolean experimentBallastDone;
 
@@ -3710,7 +3710,7 @@ public final class VulkanContext {
     private static final java.nio.file.Path PIPELINE_CACHE_FILE = resolvePipelineCacheFile();
 
     private static java.nio.file.Path resolvePipelineCacheFile() {
-        String configured = System.getProperty("facet.vulkan.pipelineCacheFile");
+        String configured = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.pipelineCacheFile");
         return configured != null ? java.nio.file.Paths.get(configured)
                 : java.nio.file.Paths.get(System.getProperty("user.dir"), "facet", "pipeline-cache.bin");
     }
@@ -3861,16 +3861,26 @@ public final class VulkanContext {
         return presentationInstanceExtensions(available, false);
     }
 
+    /** As {@link #presentationInstanceExtensions(java.util.Set, boolean, boolean)} with no Android path. */
+    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh) {
+        return presentationInstanceExtensions(available, macintosh, false);
+    }
+
     /**
      * As {@link #presentationInstanceExtensions(java.util.Set)}, with the macOS additions when
-     * {@code macintosh} holds. macOS presentation runs through a Metal surface, and a portability
-     * implementation (MoltenVK) keeps its devices out of {@code vkEnumeratePhysicalDevices} until the
-     * portability enumeration extension is enabled together with its instance-create flag (see
-     * {@link #instanceCreateFlags(List)}). Both extensions are requested only on macOS and only when the
-     * loader advertises them: anywhere else the request list is exactly what it was before macOS had a
-     * path, even if a loader there happens to advertise the names.
+     * {@code macintosh} holds and the Android addition when {@code android} holds. macOS presentation runs
+     * through a Metal surface, and a portability implementation (MoltenVK) keeps its devices out of
+     * {@code vkEnumeratePhysicalDevices} until the portability enumeration extension is enabled together
+     * with its instance-create flag (see {@link #instanceCreateFlags(List)}). Both extensions are
+     * requested only on macOS and only when the loader advertises them: anywhere else the request list is
+     * exactly what it was before macOS had a path, even if a loader there happens to advertise the names.
+     * The Android addition follows the same rule for the same reason: {@code VK_KHR_android_surface} is
+     * requested only on Android and only when advertised, because the Android surface path in
+     * VulkanSwapchain cannot create its surface without the extension enabled at instance creation. The
+     * two gates are independent - no runtime is both.
      */
-    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh) {
+    static List<String> presentationInstanceExtensions(java.util.Set<String> available, boolean macintosh,
+                                                       boolean android) {
         List<String> selected = new ArrayList<String>();
         for (String candidate : new String[] {
                 "VK_KHR_surface", "VK_KHR_xlib_surface", "VK_KHR_wayland_surface", "VK_KHR_win32_surface"}) {
@@ -3887,6 +3897,10 @@ public final class VulkanContext {
                     selected.add(candidate);
                 }
             }
+        }
+        if (android && available.contains(
+                org.lwjgl.vulkan.KHRAndroidSurface.VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+            selected.add(org.lwjgl.vulkan.KHRAndroidSurface.VK_KHR_ANDROID_SURFACE_EXTENSION_NAME);
         }
         return selected;
     }
@@ -3922,6 +3936,61 @@ public final class VulkanContext {
         return osName != null && osName.toLowerCase(java.util.Locale.ROOT).contains("mac");
     }
 
+    /**
+     * Android detection on the JVM's java.vendor vocabulary ("The Android Project"); String-in so it
+     * stays testable. os.name cannot carry this signal - an Android JVM reports "Linux", exactly like a
+     * desktop Linux JVM - so the vendor string is the first signal and the runtime probe in
+     * {@link #androidRuntime()} is the backstop.
+     */
+    static boolean isAndroid(String javaVendor) {
+        return javaVendor != null && javaVendor.toLowerCase(java.util.Locale.ROOT).contains("android");
+    }
+
+    /**
+     * Android detection on the process environment's zygote vocabulary; String-in so it stays
+     * testable. Every Android app process is forked from the zygote with {@code ANDROID_ROOT} and
+     * {@code ANDROID_DATA} set, and a JVM the app hosts or forks inherits them. No desktop OS sets
+     * either variable, so their presence is an Android signal that does not depend on the JVM
+     * build's property vocabulary or on the Android framework being visible to the JVM's class
+     * loaders.
+     */
+    static boolean isAndroidEnvironment(String androidRoot, String androidData) {
+        return (androidRoot != null && !androidRoot.isEmpty())
+                || (androidData != null && !androidData.isEmpty());
+    }
+
+    /**
+     * Whether this JVM is running on Android. The signals, in order: the java.vendor vocabulary
+     * (an AOSP-bundled JVM names Android there); the process environment's zygote variables (see
+     * {@link #isAndroidEnvironment}); and the presence of {@code android.os.Build} (looked up
+     * without initialising it) for launchers that put the Android framework on the JVM's class
+     * path. The environment signal is the one that carries the launcher family measured on device
+     * on 2026-12-03 (Amethyst's hosted GraalVM/OpenJDK 25): its java.vendor is the literal string
+     * "N/A" and its class loaders cannot see android.os.Build - the JVM is a standalone Linux JVM
+     * created inside the app process - so the first and third signals both read false there while
+     * the process environment carries ANDROID_ROOT=/system and ANDROID_DATA=/data. With all three
+     * reading false, {@link #presentationInstanceExtensions} never selected
+     * VK_KHR_android_surface and the swapchain's Android branch refused every attempt.
+     * <p>
+     * Package-visible because {@code VulkanSwapchain}'s creation decision needs the same answer (its
+     * pre-transform rule differs on the Android path): one detection, two callers, no second reading of
+     * the signals that could drift from this one.
+     */
+    static boolean androidRuntime() {
+        if (isAndroid(System.getProperty("java.vendor", ""))) {
+            return true;
+        }
+        if (isAndroidEnvironment(System.getenv("ANDROID_ROOT"), System.getenv("ANDROID_DATA"))) {
+            return true;
+        }
+        try {
+            Class.forName("android.os.Build", false, VulkanContext.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError absent) {
+            return false;
+        }
+    }
+
     private void createInstance(String applicationName) {
         boolean validation = validationRequested();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -3940,8 +4009,9 @@ public final class VulkanContext {
             // the bounded escalation crashed the run. The selection itself stays capability-checked:
             // presentationInstanceExtensions only returns extensions the instance advertises.
             java.util.Set<String> available = instanceExtensionNames(stack);
+            boolean android = androidRuntime();
             enabledInstanceExtensions.addAll(presentationInstanceExtensions(available,
-                    isMacintosh(System.getProperty("os.name", ""))));
+                    isMacintosh(System.getProperty("os.name", "")), android));
             Object messengerInfo = null;
             if (validation) {
                 // Validation is a diagnostic, not a requirement: a machine without the layer or the debug-utils
@@ -3979,6 +4049,12 @@ public final class VulkanContext {
             // Derived from the enabled list itself, so the portability enumeration extension and its
             // enumeration flag are always set as the pair the loader requires (see instanceCreateFlags).
             createInfo.flags(instanceCreateFlags(enabledInstanceExtensions));
+            // One line per instance creation naming the platform verdict and the exact request
+            // list: the 2026-12-03 Android failure (no VK_KHR_android_surface selected) was only
+            // diagnosable from the swapchain's refusal text, which names the pair jointly and
+            // cannot say which half was missing or why.
+            System.out.println("[Facet] FACET_INSTANCE_EXTENSIONS android=" + android
+                    + " available=" + available.size() + " enabled=" + enabledInstanceExtensions);
             PointerBuffer handle = stack.mallocPointer(1);
             check(vkCreateInstance(createInfo, null, handle), "vkCreateInstance");
             this.instance = new VkInstance(handle.get(0), createInfo);
@@ -4316,12 +4392,30 @@ public final class VulkanContext {
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether vertexPipelineStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean vertexPipelineStoresAndAtomicsSupported;
+    /** Whether fragmentStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean fragmentStoresAndAtomicsSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
 
     /** {@return whether geometry shaders were reported by the device and enabled at creation}. */
     public boolean geometryShaderSupported() {
         return this.geometryShaderSupported;
+    }
+
+    /** Whether textureCompressionBC was reported by the device and therefore enabled at creation. */
+    private boolean textureCompressionBCSupported;
+
+    /**
+     * {@return whether BC block-compressed texture formats were reported by the device
+     * and enabled at creation}: the direct-GL converter's sampled images may only be
+     * created in a BC format when this holds - sampling one on a device created
+     * without the feature is a validation error, however well the format properties
+     * read.
+     */
+    public boolean textureCompressionBCSupported() {
+        return this.textureCompressionBCSupported;
     }
 
     /** Whether independentBlend was reported by the device and therefore enabled at creation. */
@@ -4424,6 +4518,16 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code shaderCullDistance} enabled}. */
     public boolean shaderCullDistanceEnabled() {
         return this.shaderCullDistanceSupported;
+    }
+
+    /** {@return whether the device was created with {@code vertexPipelineStoresAndAtomics} enabled}. */
+    public boolean vertexPipelineStoresAndAtomicsEnabled() {
+        return this.vertexPipelineStoresAndAtomicsSupported;
+    }
+
+    /** {@return whether the device was created with {@code fragmentStoresAndAtomics} enabled}. */
+    public boolean fragmentStoresAndAtomicsEnabled() {
+        return this.fragmentStoresAndAtomicsSupported;
     }
 
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
@@ -5082,6 +5186,25 @@ public final class VulkanContext {
             // error, so the recorded GL_TEXTURE_MAX_ANISOTROPY_EXT values the mirrors read had
             // nowhere legal to go until the feature was enabled here.
             this.samplerAnisotropySupported = supportedFeatures.samplerAnisotropy();
+            // BC-compressed sampled images (the converter's R-356 seat) need the feature
+            // enabled at creation like every other optional feature here: a BC format's
+            // properties can read usable on a device whose creation never enabled it,
+            // and sampling it there is still illegal.
+            this.textureCompressionBCSupported = supportedFeatures.textureCompressionBC();
+            // Pack shadow programs store into images from the vertex stage
+            // (Complementary's colored-lighting voxelization writes voxel_img /
+            // puddle_img inside shadow.vsh): a vertex-stage storage image that
+            // is not decorated NonWritable is only legal on a device created
+            // with vertexPipelineStoresAndAtomics enabled
+            // (VUID-RuntimeSpirv-NonWritable-06341, measured in the Run 4-2
+            // chain). The feature was never queried or enabled, so every such
+            // program met a device created without it; it now follows the same
+            // query-and-enable discipline as every feature above, and the pack
+            // pipeline factory refuses writable vertex-stage storage where
+            // this answer is no. fragmentStoresAndAtomics rides the same form
+            // for the fragment-stage mirror of the family.
+            this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
+            this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5097,6 +5220,9 @@ public final class VulkanContext {
             enabledFeatures.shaderStorageImageWriteWithoutFormat(this.storageImageWriteWithoutFormatSupported);
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
             enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
+            enabledFeatures.textureCompressionBC(this.textureCompressionBCSupported);
+            enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
+            enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -5126,7 +5252,8 @@ public final class VulkanContext {
             PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
                     this.geometryShaderSupported,
                     this.maxClipDistances, this.maxCullDistances,
-                    this.maxCombinedClipAndCullDistances));
+                    this.maxCombinedClipAndCullDistances,
+                    this.shaderClipDistanceSupported, this.shaderCullDistanceSupported));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits
             // read, published once for the query routers, which have no device handle of their own.
             GlComputeLimits.publish(
@@ -5376,7 +5503,12 @@ public final class VulkanContext {
                     + " textureArray=" + this.textureArraySupported
                     + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                     + " dynamicRendering=" + this.dynamicRenderingSupported
-                    + " synchronization2=" + this.synchronization2Supported);
+                    + " synchronization2=" + this.synchronization2Supported
+                    + " shaderClipDistance=" + this.shaderClipDistanceSupported
+                    + " shaderCullDistance=" + this.shaderCullDistanceSupported
+                    + " maxClipDistances=" + this.maxClipDistances
+                    + " maxCullDistances=" + this.maxCullDistances
+                    + " maxCombinedClipAndCullDistances=" + this.maxCombinedClipAndCullDistances);
         }
     }
 

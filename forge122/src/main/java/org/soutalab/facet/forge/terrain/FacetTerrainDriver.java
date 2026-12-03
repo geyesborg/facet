@@ -82,7 +82,7 @@ public final class FacetTerrainDriver {
      * only, via {@code facet.lane1.snapshotBudgetUs}.
      */
     private static final long SNAPSHOT_BUDGET_NANOS =
-            Long.getLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
     /** Finished builds uploaded per frame at most. */
     private static final int MAX_UPLOADS_PER_FRAME = 160;
 
@@ -310,6 +310,31 @@ public final class FacetTerrainDriver {
     private final SetupStats setupStats = new SetupStats();
     /** The pass-split report window the setup statistics last drained beside. */
     private long lastStatsWindow;
+
+    /**
+     * FACET_TERRAIN_CENSUS instrument (permanent set; no switch): while a world is
+     * set, setupTerrain prints the driver census and the lane 1 diagnostics
+     * summary to stdout once a second, and setWorld prints one engagement line.
+     * The tag is exempt from the per-tag log limit (see FacetLogLimiter): the
+     * line's own one-second throttle is its bound. It began as a one-run
+     * diagnostic behind a dedicated -Dfacet.vulkan.terrainCensusLog switch, and
+     * the 2026-12-03 Android run showed both halves of that shape failing: the
+     * switch was a per-diagnosis launch argument no standard flag set carried,
+     * and the limiter's 16-line cap cut the census fifteen seconds into the
+     * run, where the silence was misread as the terrain setup path stopping
+     * (FIX-ANDROID-TERRAIN7-2026-12-03) - so the census is a permanent
+     * instrument now, in the same set as the present heartbeat. Reading guide:
+     * no census line at all means the driver was never engaged (the
+     * RenderGlobal seat upstream); census lines with terrainSetupCalls stuck
+     * at 0 mean the same from inside; resident/pending growing while lane1
+     * sections stay 0 puts the break at the upload seat; lane1 sections
+     * present with drawCalls=0 puts it at the draw guards; the layerSplit
+     * segment of the lane1 summary names, per layer, how many entries reached
+     * the record seat against how many the not-recording guard refused - the
+     * split that separates a whole-layer refusal from a pass that records but
+     * presents nothing.
+     */
+    private long lastTerrainCensusPrintMillis;
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -639,6 +664,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -804,6 +830,14 @@ public final class FacetTerrainDriver {
         if (world == null) {
             return;
         }
+        long censusNow = System.currentTimeMillis();
+        if (censusNow - lastTerrainCensusPrintMillis >= 1000L) {
+            lastTerrainCensusPrintMillis = censusNow;
+            FacetBackend backend = FacetBackends.current();
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()
+                    + (backend == null ? " lane1=[no backend]"
+                            : " lane1=[" + backend.facet$lane1DiagnosticsSummary() + "]"));
+        }
         // The setup statistics print on the pass split's own report cadence: when its
         // closed-window count moves, the accumulated window drains beside its line.
         long windows = org.soutalab.facet.vulkan.FramePassTimings.reportWindows();
@@ -818,6 +852,13 @@ public final class FacetTerrainDriver {
                 String slab = backend == null ? "" : backend.facet$lane1SlabSummary();
                 if (!slab.isEmpty()) {
                     line += " " + slab;
+                }
+                // The dynamic-model capture's cost segment rides the same line
+                // (R-143): cells captured, quads baked, milliseconds spent in
+                // getExtendedState + getQuads on the render thread.
+                String dyn = ForgeBlockFaceData.drainDynamicCaptureStats();
+                if (!dyn.isEmpty()) {
+                    line += " " + dyn;
                 }
                 System.out.println("[Facet] FACET_LANE1_SETUP_STATS " + line);
             }
@@ -1005,6 +1046,51 @@ public final class FacetTerrainDriver {
             stateIds[i] = watchedStateIds.get(i);
         }
         org.soutalab.facet.vulkan.SectionQuadCensus.noteWatchedStates(stateIds);
+        dumpWatchedPoolRanges(stateIds);
+    }
+
+    /**
+     * R-143 attribution: for each watched state, the built pool's own general range
+     * aggregated by (textureIndex, sprite name, cell). The mesher-side emission
+     * census (emittedGeneral) and this build-side dump bracket the mesher's range
+     * reads: a sprite present here but never emitted names the range bookkeeping,
+     * a sprite absent here was never in the pool the table built.
+     */
+    private void dumpWatchedPoolRanges(int[] stateIds) {
+        if (stateIds.length == 0 || faceData == null || spriteIndex == null) {
+            return;
+        }
+        BlockFaceData.ModelQuadView view = new BlockFaceData.ModelQuadView();
+        for (int stateId : stateIds) {
+            int count = faceData.generalQuadCount(stateId);
+            java.util.Map<Integer, Integer> byTexture = new java.util.TreeMap<>();
+            for (int q = 0; q < count; q++) {
+                faceData.readGeneralQuad(stateId, q, view);
+                byTexture.merge(view.textureIndex, 1, Integer::sum);
+            }
+            StringBuilder line = new StringBuilder("[Facet] FACET_POOL_STATE_DUMP state=")
+                    .append(stateId).append(" general=").append(count).append(" [");
+            boolean first = true;
+            for (java.util.Map.Entry<Integer, Integer> entry : byTexture.entrySet()) {
+                if (!first) {
+                    line.append(' ');
+                }
+                first = false;
+                int tex = entry.getKey();
+                net.minecraft.client.renderer.texture.TextureAtlasSprite sprite =
+                        spriteIndex.spriteAt(tex);
+                int cell = sprite == null ? 0 : spriteIndex.cellFor(sprite);
+                line.append("tex=").append(tex)
+                        .append(" sprite=").append(sprite == null ? "null" : sprite.getIconName())
+                        .append(" cell=(")
+                        .append(org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(cell))
+                        .append(',')
+                        .append(org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(cell))
+                        .append("):")
+                        .append(entry.getValue());
+            }
+            System.out.println(line.append(']'));
+        }
     }
 
     /**

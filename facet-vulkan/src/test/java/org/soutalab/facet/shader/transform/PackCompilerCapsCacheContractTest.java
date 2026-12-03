@@ -45,7 +45,7 @@ class PackCompilerCapsCacheContractTest {
     void cacheAndHoistRulesFollowTheActiveCapabilities() {
         PackCompilerCapabilities withSsbo = PackCompilerCapabilities.DEFAULT_VULKAN_13;
         PackCompilerCapabilities withoutSsbo = new PackCompilerCapabilities(
-                true, false, true, true, false, true, 450, 8, 8, 8);
+                true, false, true, true, false, true, 450, 8, 8, 8, true, true);
 
         PackCompilerCapabilities.setActive(withSsbo);
         Map<PatchShaderType, String> first = TransformPatcher.patchComposite(VERTEX, null, FRAGMENT);

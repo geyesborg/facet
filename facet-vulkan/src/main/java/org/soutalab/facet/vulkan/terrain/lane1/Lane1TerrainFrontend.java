@@ -281,9 +281,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private long indirectCommandBuffer;
     private int indirectSlot;
     private ComputeProgram cullProgram;
+    private ComputeProgram shadowCullProgram;
     private ComputeProgram hiZProgram;
     private final VulkanHostBuffer[] cullCommands = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullCounters = new VulkanHostBuffer[FRAME_SLOTS];
+    /** P1-1 / R-369 (§1 S5-A): shadow-view dual-cull indirect buffers, params UBO & descriptor state. */
+    private final VulkanHostBuffer[] shadowCullCommands = new VulkanHostBuffer[FRAME_SLOTS];
+    private final VulkanHostBuffer[] shadowCullCounters = new VulkanHostBuffer[FRAME_SLOTS];
+    private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
+    private final boolean[] shadowCullSetBound = new boolean[FRAME_SLOTS];
+    private long shadowIndirectCommandBuffer;
+    private int shadowIndirectSlot = -1;
     /**
      * R-125 discriminator (instrument 3): the atlas texture key the latest pass was handed,
      * recorded with every image-descriptor write so the census can tell a generation change
@@ -391,6 +399,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.drawStage.setIndirectDrawSink(this);
         this.drawStage.setFetchBuffersProvider(this::terrainFetchBuffers);
         this.drawStage.setDescriptorSupply(this::supplyFrameDescriptors);
+        this.drawStage.setMainCullDispatcher(this::recordMainCullDispatchFromWorld);
+        this.drawStage.setShadowCullDispatcher(this::recordShadowCullDispatchFromWorld);
     }
 
     /**
@@ -1146,6 +1156,112 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
+     * Pack-path entry for main-view GPU frustum culling (P1-1 / R-369): syncs the
+     * frontend's view fields from {@link TerrainWorld}'s main view (set by
+     * {@code prepareMainView}) and dispatches {@link #recordCullDispatch}.
+     */
+    private synchronized void recordMainCullDispatchFromWorld(long cmdHandle, int frameSlot) {
+        if (cmdHandle == VK10.VK_NULL_HANDLE) {
+            return;
+        }
+        FrustumPlanes mainFrustum = world.mainFrustum();
+        CameraPose mainPose = world.mainPose();
+        if (mainFrustum == null || mainPose == null) {
+            drawStage.disarmIndirect();
+            return;
+        }
+        this.frustum = mainFrustum;
+        this.cameraSection = CameraSection.of(mainPose);
+        this.frameId = world.mainFrameId();
+        recordCullDispatch(new VkCommandBuffer(cmdHandle, context.device()), frameSlot);
+    }
+
+    /**
+     * Pack-path entry for shadow-view GPU frustum culling (P1-1 / R-369 / §1 S5-A):
+     * runs {@link Lane1Shaders#SHADOW_CULL_COMPUTE} against the shadow frustum,
+     * {@code shadow.culling} mode ({@code DEFAULT} / {@code DISTANCE} / {@code SAFE_ZONE} /
+     * {@code ADVANCED}), {@code frustum.culling} switch, and {@code shadowDistanceRenderMul}
+     * distance gate, writing compacted axis + general indirect draw commands into
+     * {@link #shadowCullCommands} / {@link #shadowCullCounters} and arming
+     * {@link TerrainDrawStage#armShadowIndirect}.
+     */
+    private synchronized void recordShadowCullDispatchFromWorld(long cmdHandle, int frameSlot) {
+        if (cmdHandle == VK10.VK_NULL_HANDLE) {
+            return;
+        }
+        recordShadowCullDispatch(new VkCommandBuffer(cmdHandle, context.device()), frameSlot);
+    }
+
+    public synchronized void recordShadowCullDispatch(VkCommandBuffer commandBuffer, int frameSlot) {
+        FrustumPlanes shadowFrustum = world.shadowFrustum();
+        CameraPose shadowPose = world.shadowPose();
+        long shadowFrameId = world.shadowFrameId();
+        if (!canCull() || shadowFrustum == null || shadowPose == null
+                || descStore != store || descCount == 0) {
+            drawStage.disarmShadowIndirect();
+            return;
+        }
+        int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
+        if (drawStage.shadowIndirectArmed(shadowFrameId) && shadowIndirectSlot == slot
+                && shadowIndirectCommandBuffer == commandBuffer.address()) {
+            return;
+        }
+        uploadFrameDescriptors(slot);
+        ensureShadowCullResources(slot);
+        int flags = ShadowCullGpuParams.pack(
+                mapped(shadowCullParams[slot], ShadowCullGpuParams.UBO_BYTES),
+                world.shadowCulling(),
+                shadowFrustum,
+                shadowPose,
+                world.mainFrustum(),
+                world.mainPose(),
+                world.shadowDistance(),
+                drawStage.shadowGateDistance());
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            long commands = shadowCullCommands[slot].buffer();
+            long counters = shadowCullCounters[slot].buffer();
+            VK10.vkCmdFillBuffer(commandBuffer, counters, 0, COUNTER_BYTES, 0);
+            VkBufferMemoryBarrier.Buffer reset = VkBufferMemoryBarrier.calloc(1, stack);
+            bufferBarrier(reset.get(0), counters, COUNTER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, null, reset, null);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+
+            if (!shadowCullSetBound[slot]) {
+                long set = shadowCullProgram.sets[slot];
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(5, stack);
+                writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
+                writes.put(1, bufferWrite(stack, set, 1, commands, CULL_COMMAND_BYTES));
+                writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
+                writes.put(3, uniformBufferWrite(stack, set, 3, shadowCullParams[slot].buffer(),
+                        ShadowCullGpuParams.UBO_BYTES));
+                writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+                VK10.vkUpdateDescriptorSets(context.device(), writes, null);
+                shadowCullSetBound[slot] = true;
+            }
+            shadowCullProgram.bind(commandBuffer, slot, stack);
+            ByteBuffer push = stack.malloc(ShadowCullGpuParams.PUSH_BYTES);
+            push.putInt(descCount).putInt(MAX_SECTIONS).putInt(flags).putInt(0).flip();
+            VK10.vkCmdPushConstants(commandBuffer, shadowCullProgram.layout,
+                    VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
+            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+
+            VkBufferMemoryBarrier.Buffer ready = VkBufferMemoryBarrier.calloc(2, stack);
+            bufferBarrier(ready.get(0), commands, CULL_COMMAND_BYTES,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier(ready.get(1), counters, COUNTER_BYTES,
+                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, null, ready, null);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+        }
+        shadowIndirectCommandBuffer = commandBuffer.address();
+        shadowIndirectSlot = slot;
+        drawStage.armShadowIndirect(shadowFrameId);
+    }
+
+    /**
      * R-125 discriminator instrument 2 (GPU path): scans one frame slot's completed cull
      * output for the watched sections' commands. The cull shader compacts commands per
      * region (layer * 2 + stream) by atomic counter, so a section's command is the entry
@@ -1199,7 +1315,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     @Override
+    public boolean canDrawIndirect() {
+        return context.drawIndirectCountEnabled();
+    }
+
+    @Override
     public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer) {
+        drawPass(stream, kind, layer, null);
+    }
+
+    @Override
+    public void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
+                         TerrainStageProgram program) {
         if (!context.drawIndirectCountEnabled()) {
             return;
         }
@@ -1208,14 +1335,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 ? shell.commandBuffer()
                 : new VkCommandBuffer(stream.nativeCommandBuffer(), context.device());
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
+        VulkanHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
+        VulkanHostBuffer ctrs = kind.isShadow() ? shadowCullCounters[slot] : cullCounters[slot];
         for (int streamIndex = 0; streamIndex < 2; streamIndex++) {
             if (shell != null) {
                 shell.bindTerrainProgram(streamIndex == 0
                         ? axisPrograms[kind.ordinal()] : generalPrograms[kind.ordinal()]);
+            } else if (program != null) {
+                TerrainStageProgram streamProgram = streamIndex == 0
+                        ? program
+                        : (program.generalStreamVariant() != null
+                                ? program.generalStreamVariant() : program);
+                stream.bindTerrainProgram(streamProgram);
             }
             int region = layer * 2 + streamIndex;
-            VK12.vkCmdDrawIndirectCount(cmd, cullCommands[slot].buffer(),
-                    (long) region * MAX_SECTIONS * COMMAND_STRIDE, cullCounters[slot].buffer(),
+            VK12.vkCmdDrawIndirectCount(cmd, cmds.buffer(),
+                    (long) region * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                     (long) region * Integer.BYTES, MAX_SECTIONS, COMMAND_STRIDE);
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
         }
@@ -1321,6 +1456,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (cullCounters[slot] == null) {
             cullCounters[slot] = new VulkanHostBuffer(context, COUNTER_BYTES, indirectStorage);
+        }
+    }
+
+    private void ensureShadowCullResources(int slot) {
+        int storage = VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        if (shadowCullProgram == null) {
+            shadowCullProgram = new ComputeProgram(Lane1Shaders.SHADOW_CULL_COMPUTE,
+                    ShadowCullGpuParams.PUSH_BYTES, FRAME_SLOTS,
+                    storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, storage);
+        }
+        int indirectStorage = VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (shadowCullCommands[slot] == null) {
+            shadowCullCommands[slot] = new VulkanHostBuffer(context, CULL_COMMAND_BYTES, indirectStorage);
+        }
+        if (shadowCullCounters[slot] == null) {
+            shadowCullCounters[slot] = new VulkanHostBuffer(context, COUNTER_BYTES, indirectStorage);
+        }
+        if (shadowCullParams[slot] == null) {
+            shadowCullParams[slot] = new VulkanHostBuffer(context, ShadowCullGpuParams.UBO_BYTES,
+                    VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         }
     }
 
@@ -1839,14 +1995,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                     .depthTestEnable(true)
                     .depthWriteEnable(program.depthWrite())
-                    // LESS is the vanilla terrain compare: the game never sets a depth
-                    // function around its block layers, so GlStateManager's default 513
-                    // (LESS) is the state that persists there. The baked LESS_OR_EQUAL
-                    // this replaces made the later draw win exactly coplanar pairs,
-                    // where vanilla keeps the earlier one (ZFIGHT-STATIC-HUNT-2026-11-30
-                    // section 1, settling the item R-136 left undecided; pinned by
-                    // TerrainDepthFuncContractTest).
-                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS)
+                    // LESS_OR_EQUAL is the vanilla terrain compare: Minecraft itself
+                    // sets depthFunc(515) (GL_LEQUAL) at startup and the terrain pass
+                    // never switches it (SOL-XA-COLOR-2026-11-30 line 19; RenderGlobal
+                    // line 703 also restores 515 explicitly). The LESS baked here before
+                    // rested on ZFIGHT-STATIC-HUNT-2026-11-30 section 1, whose source
+                    // set missed Minecraft.java; under LESS every exactly coplanar
+                    // later quad (grass_side_overlay over grass_side, R-363) is
+                    // discarded, where vanilla's LEQUAL lets the later draw win.
+                    // Restored by the NEON-R363-DUAL-SPRITE-2026-12-02 ruling;
+                    // pinned by TerrainDepthFuncContractTest.
+                    .depthCompareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL)
                     .depthBoundsTestEnable(false)
                     .stencilTestEnable(false);
             AttachmentBlendSpec blendSpec = program.blendSpec().forAttachment(0);
@@ -2079,6 +2238,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return write;
     }
 
+    private VkWriteDescriptorSet uniformBufferWrite(MemoryStack stack, long set, int binding,
+                                                    long bufferHandle, long range) {
+        VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
+        info.get(0).buffer(bufferHandle).offset(0L).range(range);
+        VkWriteDescriptorSet write = VkWriteDescriptorSet.calloc(stack);
+        write.sType(VK10.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
+                .dstSet(set)
+                .dstBinding(binding)
+                .descriptorCount(1)
+                .descriptorType(VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                .pBufferInfo(info);
+        return write;
+    }
+
     private void writeImageDescriptors(int slot, long atlasView, long lightmapView) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // The capture set family (R-125 sampling instrument) binds the same images;
@@ -2266,6 +2439,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (cullProgram != null) {
             cullProgram.delete();
         }
+        if (shadowCullProgram != null) {
+            shadowCullProgram.delete();
+        }
         if (hiZProgram != null) {
             hiZProgram.delete();
         }
@@ -2280,6 +2456,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             if (cullCounters[slot] != null) {
                 cullCounters[slot].delete();
+            }
+            if (shadowCullCommands[slot] != null) {
+                shadowCullCommands[slot].delete();
+            }
+            if (shadowCullCounters[slot] != null) {
+                shadowCullCounters[slot].delete();
+            }
+            if (shadowCullParams[slot] != null) {
+                shadowCullParams[slot].delete();
             }
             if (cullImages[slot] != null) {
                 cullImages[slot].release();
