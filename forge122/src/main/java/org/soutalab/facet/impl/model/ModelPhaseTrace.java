@@ -94,7 +94,7 @@ public final class ModelPhaseTrace {
     }
 
     private static void noteThread() {
-        THREADS.add(Thread.currentThread().getId());
+        THREADS.add(Thread.currentThread().threadId());
     }
 
     private static long toMs(long nanos) {

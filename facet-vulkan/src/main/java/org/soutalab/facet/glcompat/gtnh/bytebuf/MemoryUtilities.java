@@ -1639,13 +1639,6 @@ public final class MemoryUtilities {
         org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memPutAddress(ptr, value);
     }
 
-    /**
-     * Returns the object that the specified global reference points to.
-     *
-     * @param <T>       the object type
-     */
-    public static native <T> T memGlobalRefToObject(long globalRef);
-
     private static int write8(long target, int offset, int value) {
         org.soutalab.facet.glcompat.gtnh.lwjgl2.memory.MemoryUtilities.memPutByte(target + Integer.toUnsignedLong(offset), (byte) value);
         return offset + 1;
@@ -2349,7 +2342,6 @@ public final class MemoryUtilities {
      *
      * @param length  the number of bytes to decode
      */
-    @SuppressWarnings("deprecation")
     public static String memASCII(long address, int length) {
         if (length <= 0) {
             return "";
@@ -2357,7 +2349,9 @@ public final class MemoryUtilities {
 
         byte[] ascii = length <= ARRAY_TLC_SIZE ? ARRAY_TLC_BYTE.get() : new byte[length];
         memByteBuffer(address, length).get(ascii, 0, length);
-        return new String(ascii, 0, 0, length);
+        // ISO-8859-1 maps each byte to the char of the same value, which is exactly the
+        // legacy hibyte=0 String constructor's semantics for every byte, not just ASCII.
+        return new String(ascii, 0, length, StandardCharsets.ISO_8859_1);
     }
 
     /**
