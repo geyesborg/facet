@@ -122,10 +122,10 @@ public final class LodCullStage {
                                          float minX, float minY, float minZ,
                                          float maxX, float maxY, float maxZ) {
         for (int p = 0; p < 6; p++) {
-            float a = f.a(p);
-            float b = f.b(p);
-            float c = f.c(p);
-            float d = f.d(p);
+            float a = f.coefficient(p, 0);
+            float b = f.coefficient(p, 1);
+            float c = f.coefficient(p, 2);
+            float d = f.coefficient(p, 3);
             float px = a >= 0.0f ? maxX : minX;
             float py = b >= 0.0f ? maxY : minY;
             float pz = c >= 0.0f ? maxZ : minZ;

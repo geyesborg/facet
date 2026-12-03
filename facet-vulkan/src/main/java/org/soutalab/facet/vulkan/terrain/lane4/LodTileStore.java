@@ -75,7 +75,7 @@ public final class LodTileStore {
             trOffset = slabRegion.allocate(trBytes, QUAD_ALIGNMENT);
             if (trOffset < 0L) {
                 if (opBytes > 0L) {
-                    slabRegion.freeDeferred(opOffset, opBytes, 0L);
+                    slabRegion.releaseDeferred(opOffset, opBytes, 0L);
                     slabRegion.collectCompleted(0L);
                 }
                 refusalCount++;
@@ -229,10 +229,10 @@ public final class LodTileStore {
         long opSz = opaqueAllocSize[idx];
         long trSz = transAllocSize[idx];
         if (opSz > 0L) {
-            slabRegion.freeDeferred(old.opaqueOffset(), opSz, releaseTimelineValue);
+            slabRegion.releaseDeferred(old.opaqueOffset(), opSz, releaseTimelineValue);
         }
         if (trSz > 0L) {
-            slabRegion.freeDeferred(old.translucentOffset(), trSz, releaseTimelineValue);
+            slabRegion.releaseDeferred(old.translucentOffset(), trSz, releaseTimelineValue);
         }
     }
 
