@@ -3619,6 +3619,13 @@ public final class VulkanSwapchain {
             surfaceOfferValues.minExtentHeight = capabilities.minImageExtent().height();
             surfaceOfferValues.maxExtentWidth = capabilities.maxImageExtent().width();
             surfaceOfferValues.maxExtentHeight = capabilities.maxImageExtent().height();
+            surfaceOfferValues.supportedTransforms = capabilities.supportedTransforms();
+            surfaceOfferValues.currentTransform = capabilities.currentTransform();
+            // The Android answer is the runtime's, not the surface attempt's platform name: a swapchain
+            // rebuilt on a reused surface is named "reused-surface" here, and the pre-transform rule must
+            // not silently revert on exactly the rebuilds an orientation change produces. androidRuntime()
+            // is the same detection instance creation used to enable VK_KHR_android_surface.
+            surfaceOfferValues.androidSurface = VulkanContext.androidRuntime();
             surfaceOfferValues.formats = offeredFormats;
             // The last argument is directPresent: direct present is the only present form (stage 8).
             SwapchainCreateArguments.Result choice =
@@ -3646,6 +3653,8 @@ public final class VulkanSwapchain {
                     + " minExtent=" + surfaceOfferValues.minExtentWidth + "x" + surfaceOfferValues.minExtentHeight
                     + " maxExtent=" + surfaceOfferValues.maxExtentWidth + "x" + surfaceOfferValues.maxExtentHeight
                     + " transform=0x" + Integer.toHexString(capabilities.currentTransform())
+                    + " supportedTransforms=0x" + Integer.toHexString(capabilities.supportedTransforms())
+                    + " preTransform=0x" + Integer.toHexString(choice.preTransform)
                     + " presentModesOffered=[" + this.presentModesOffered + "]"
                     + " offeredFormats=" + availableFormats;
             this.reconciliation = choice.describe();
@@ -3677,7 +3686,10 @@ public final class VulkanSwapchain {
                     .imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .queueFamilyIndexCount(0)
                     .pQueueFamilyIndices(stack.mallocInt(1))
-                    .preTransform(capabilities.currentTransform())
+                    // The pure function's decision (BH-18's seat), not the raw capability: on the Android
+                    // path this is IDENTITY when the surface offers it, so the compositor - not a
+                    // declaration the unrotated frame cannot honour - carries the surface's rotation.
+                    .preTransform(choice.preTransform)
                     .compositeAlpha(compositeAlpha)
                     .presentMode(this.presentMode)
                     .clipped(true)

@@ -3971,8 +3971,12 @@ public final class VulkanContext {
      * the process environment carries ANDROID_ROOT=/system and ANDROID_DATA=/data. With all three
      * reading false, {@link #presentationInstanceExtensions} never selected
      * VK_KHR_android_surface and the swapchain's Android branch refused every attempt.
+     * <p>
+     * Package-visible because {@code VulkanSwapchain}'s creation decision needs the same answer (its
+     * pre-transform rule differs on the Android path): one detection, two callers, no second reading of
+     * the signals that could drift from this one.
      */
-    private static boolean androidRuntime() {
+    static boolean androidRuntime() {
         if (isAndroid(System.getProperty("java.vendor", ""))) {
             return true;
         }
