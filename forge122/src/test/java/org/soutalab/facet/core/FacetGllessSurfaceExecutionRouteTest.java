@@ -331,6 +331,48 @@ class FacetGllessSurfaceExecutionRouteTest {
         }
     }
 
+    @Test
+    void clearStencilAndStencilStateNativesRouteToHintAndReachDirectGlStateTracker() {
+        byte[] input = syntheticClass("org/lwjgl/opengl/GL11C",
+                new String[]{"glClearStencil", "(I)V"},
+                new String[]{"glStencilFunc", "(III)V"},
+                new String[]{"glStencilOp", "(III)V"},
+                new String[]{"glStencilMask", "(I)V"});
+        List<String> calls = transformAndCollect("org.lwjgl.opengl.GL11C", input);
+        if (calls == null) {
+            return;
+        }
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glClearStencil (I)V"),
+                "glClearStencil must route to FacetGllessHint.glClearStencil, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilFunc (III)V"),
+                "glStencilFunc must route to FacetGllessHint.glStencilFunc, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilOp (III)V"),
+                "glStencilOp must route to FacetGllessHint.glStencilOp, got: " + calls);
+        assertTrue(calls.contains("org/soutalab/facet/core/FacetGllessHint.glStencilMask (I)V"),
+                "glStencilMask must route to FacetGllessHint.glStencilMask, got: " + calls);
+
+        var exec = org.soutalab.facet.glcompat.backend.DirectGlExecutor.EXECUTOR;
+        int prevClear = exec.getInteger(0x0B91);
+        try {
+            FacetGllessHint.glClearStencil(127);
+            assertEquals(127, exec.getInteger(0x0B91),
+                    "FacetGllessHint.glClearStencil must reach DirectGlStateTracker.clearStencil");
+            FacetGllessHint.glStencilFunc(0x0203, 2, 127); // GL_LEQUAL
+            assertEquals(0x0203, exec.getInteger(0x0B92)); // GL_STENCIL_FUNC
+            assertEquals(2, exec.getInteger(0x0B97));      // GL_STENCIL_REF
+            assertEquals(127, exec.getInteger(0x0B93));    // GL_STENCIL_VALUE_MASK
+            FacetGllessHint.glStencilOp(0x1E00, 0x1E00, 0x1E01); // KEEP, KEEP, REPLACE
+            assertEquals(0x1E01, exec.getInteger(0x0B96)); // GL_STENCIL_PASS_DEPTH_PASS
+            FacetGllessHint.glStencilMask(255);
+            assertEquals(255, exec.getInteger(0x0B98));    // GL_STENCIL_WRITEMASK
+        } finally {
+            FacetGllessHint.glClearStencil(prevClear);
+            FacetGllessHint.glStencilFunc(0x0207, 0, 0xFFFFFFFF);
+            FacetGllessHint.glStencilOp(0x1E00, 0x1E00, 0x1E00);
+            FacetGllessHint.glStencilMask(0xFFFFFFFF);
+        }
+    }
+
     // ------------------------------------------------------------ synthetic GL
 
     /**

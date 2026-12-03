@@ -151,6 +151,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_CLEAR = 29;          // (mask) -> pending clear of the owned frame image
     public static final int SEM_CLEAR_COLOR = 30;    // (r,g,b,a) -> the colour glClear will use
     public static final int SEM_CLEAR_DEPTH = 31;    // (d) -> the depth glClear will use
+    public static final int SEM_CLEAR_STENCIL = 82;  // (s) -> the stencil glClear will use
     public static final int SEM_BUFFER_SUBDATA = 32; // (target,offset,size,data) -> into the recorded storage
     public static final int SEM_LINE_WIDTH = 33;      // (w) -> recorded raster line width
     public static final int SEM_USE_PROGRAM = 34;     // (program) -> recorded current program
@@ -936,6 +937,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 double depth = "glClearDepth".equals(fn.name) ? d(c[0]) : (double) f(c[0]);
                 FramebufferClearState.current().clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
                 return 0L;
+            case SEM_CLEAR_STENCIL:
+                GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
+                return 0L;
             case SEM_LINE_WIDTH:
                 GlsmImmediateState.current().lineWidth(f(c[0]));
                 return 0L;
@@ -1240,6 +1244,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The clear latch: the HAL clear seat issues the mask against the bound draw framebuffer. */
     private void recordClear(int mask) {
+        if ((mask & 0x0400) != 0) {
+            // Lane 2's clear machinery owns only colour (0x4000) and depth (0x0100); stencil clears
+            // (e.g. FP2's preRender glClearStencil(127) + glClear(GL_STENCIL_BUFFER_BIT)) must reach
+            // Lane 3's DirectGlFramebufferController so vkCmdClearAttachments resets the stencil
+            // attachment before stencil-tested draws run.
+            DirectGlExecutor.EXECUTOR.clear(0x0400);
+        }
         mask = FramebufferClearState.effectiveClearMask(mask);
         FramebufferClearState.current().issue(mask, FramebufferBindings.current().drawFramebuffer(),
                 FramebufferBindings.current().drawIsMain());

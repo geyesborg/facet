@@ -1515,6 +1515,66 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
             method.visitInsn(Opcodes.RETURN);
             return;
         }
+        if ("glClearStencil".equals(name) && "(I)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glClearStencil", "(I)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilFunc".equals(name) && "(III)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilFunc", "(III)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilFuncSeparate".equals(name) && "(IIII)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.ILOAD, 3);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilFuncSeparate", "(IIII)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilOp".equals(name) && "(III)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilOp", "(III)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilOpSeparate".equals(name) && "(IIII)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitVarInsn(Opcodes.ILOAD, 2);
+            method.visitVarInsn(Opcodes.ILOAD, 3);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilOpSeparate", "(IIII)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilMask".equals(name) && "(I)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilMask", "(I)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
+        if ("glStencilMaskSeparate".equals(name) && "(II)V".equals(descriptor)) {
+            method.visitVarInsn(Opcodes.ILOAD, 0);
+            method.visitVarInsn(Opcodes.ILOAD, 1);
+            method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                    "glStencilMaskSeparate", "(II)V", false);
+            method.visitInsn(Opcodes.RETURN);
+            return;
+        }
         if ("glViewport".equals(name) && "(IIII)V".equals(descriptor)) {
             method.visitVarInsn(Opcodes.ILOAD, 0);
             method.visitVarInsn(Opcodes.ILOAD, 1);

@@ -3442,6 +3442,34 @@ public final class FacetGllessHint {
                 .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
     }
 
+    public static void glClearStencil(int s) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glClearStencil(s);
+    }
+
+    public static void glStencilFunc(int func, int ref, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilFunc(func, ref, mask);
+    }
+
+    public static void glStencilFuncSeparate(int face, int func, int ref, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilFuncSeparate(face, func, ref, mask);
+    }
+
+    public static void glStencilOp(int sfail, int dpfail, int dppass) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilOp(sfail, dpfail, dppass);
+    }
+
+    public static void glStencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilOpSeparate(face, sfail, dpfail, dppass);
+    }
+
+    public static void glStencilMask(int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilMask(mask);
+    }
+
+    public static void glStencilMaskSeparate(int face, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilMaskSeparate(face, mask);
+    }
+
     /** Returns the live mirrored state with the component count implied by pname, not one scalar zero. */
     public static void glGetFloatv(int pname, long params) {
         org.soutalab.facet.glcompat.capture.DirectGlCaptureEntry.getFloats(pname, params, false);
