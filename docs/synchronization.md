@@ -7,13 +7,15 @@ closed on the basis of that audit.
 
 ## Inventory (the only creation sites)
 
-Semaphores are binary only; timeline semaphores are not used anywhere.
+Swapchain/frame-pair semaphores are binary; queue completion and cross-queue handoffs use Vulkan 1.2 timeline semaphores (`FrameTimeline`).
 
 | System | Objects | Owner |
 |---|---|---|
 | Frame pair | `waitSemaphore` / `doneSemaphore` per frame target, plus one `presentDone` semaphore per swapchain image | `GllessFrameTarget` |
 | Swapchain | acquire semaphore pool (one owner image tracked per semaphore), one `renderFinished` semaphore per image | `VulkanSwapchain` |
-| Submission | one fence created per submission (`submitWithSemaphores`, bootstrap, deferred) | `VulkanContext` |
+| Graphics timeline | one `frameTimeline` (`VK_SEMAPHORE_TYPE_TIMELINE`) signalling graphics queue batch completions | `VulkanContext` (`hal/FrameTimeline`) |
+| Async compute timeline | one `computeTimeline` (`VK_SEMAPHORE_TYPE_TIMELINE`) signalling dedicated compute queue completions (created only when a dedicated compute queue family and `timelineSemaphore` are active) | `AsyncComputeQueue` (`hal/FrameTimeline`) |
+| Submission | one fence created per submission (`submitWithSemaphores`, bootstrap, non-timeline deferred fallback) | `VulkanContext` |
 | Pack one-shot | one fence and one command pool per activation-time upload, waited on with a bounded wait; on timeout the destruction is retired through `VulkanContext.facet$retireCleanup`, on error the handles are abandoned to the device teardown | `ShaderPackRuntime` |
 | Slots | one persistent fence per command slot | `VulkanTerrainGpuBackend` (policy: `FrameSubmissionScheduler`) |
 
