@@ -310,6 +310,31 @@ public final class FacetTerrainDriver {
     private final SetupStats setupStats = new SetupStats();
     /** The pass-split report window the setup statistics last drained beside. */
     private long lastStatsWindow;
+
+    /**
+     * FACET_TERRAIN_CENSUS instrument (permanent set; no switch): while a world is
+     * set, setupTerrain prints the driver census and the lane 1 diagnostics
+     * summary to stdout once a second, and setWorld prints one engagement line.
+     * The tag is exempt from the per-tag log limit (see FacetLogLimiter): the
+     * line's own one-second throttle is its bound. It began as a one-run
+     * diagnostic behind a dedicated -Dfacet.vulkan.terrainCensusLog switch, and
+     * the 2026-12-03 Android run showed both halves of that shape failing: the
+     * switch was a per-diagnosis launch argument no standard flag set carried,
+     * and the limiter's 16-line cap cut the census fifteen seconds into the
+     * run, where the silence was misread as the terrain setup path stopping
+     * (FIX-ANDROID-TERRAIN7-2026-12-03) - so the census is a permanent
+     * instrument now, in the same set as the present heartbeat. Reading guide:
+     * no census line at all means the driver was never engaged (the
+     * RenderGlobal seat upstream); census lines with terrainSetupCalls stuck
+     * at 0 mean the same from inside; resident/pending growing while lane1
+     * sections stay 0 puts the break at the upload seat; lane1 sections
+     * present with drawCalls=0 puts it at the draw guards; the layerSplit
+     * segment of the lane1 summary names, per layer, how many entries reached
+     * the record seat against how many the not-recording guard refused - the
+     * split that separates a whole-layer refusal from a pass that records but
+     * presents nothing.
+     */
+    private long lastTerrainCensusPrintMillis;
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -639,6 +664,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
+        System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -803,6 +829,14 @@ public final class FacetTerrainDriver {
         setupTerrainCalls++;
         if (world == null) {
             return;
+        }
+        long censusNow = System.currentTimeMillis();
+        if (censusNow - lastTerrainCensusPrintMillis >= 1000L) {
+            lastTerrainCensusPrintMillis = censusNow;
+            FacetBackend backend = FacetBackends.current();
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()
+                    + (backend == null ? " lane1=[no backend]"
+                            : " lane1=[" + backend.facet$lane1DiagnosticsSummary() + "]"));
         }
         // The setup statistics print on the pass split's own report cadence: when its
         // closed-window count moves, the accumulated window drains beside its line.

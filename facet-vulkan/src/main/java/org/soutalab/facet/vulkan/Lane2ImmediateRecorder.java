@@ -14226,6 +14226,48 @@ public final class Lane2ImmediateRecorder {
         }
     }
 
+    /**
+     * Opens the frame's recording for the terrain entry when no preceding
+     * window opened it (the A2 seat, FIX-ANDROID-LAYER8-2026-12-03). The pair
+     * is the one every other opener uses - the target's {@code beginFrame}
+     * bookkeeping, then the coordinator's {@code beginFrame}, which continues
+     * into an already-open buffer and otherwise picks the slot, resets and
+     * begins - the same two calls {@code facet$executeNativePasses} makes for
+     * its standalone segments and {@code flushImmediateWindow} makes at its
+     * head. The recording stays open for the rest of the frame: the terrain
+     * pass is a mid-frame segment, and the frame's ordinary close (the
+     * present path) ends what this opened, exactly as it ends a window's.
+     * <p>
+     * The refusals mirror the other openers': an abandoned frame is not
+     * resurrected (R-160's rule, the same check the window flush makes), a
+     * framebuffer replacement in progress opens nothing (the pack frame
+     * begin's rule), and a begin that throws - a stalled slot, a nested
+     * recording the coordinator refuses - is recorded and reported as a
+     * closed window, so the terrain entry's own guard stays the seat that
+     * refuses the layer. Returns whether the frame is recording afterwards.
+     */
+    boolean facet$ensureFrameRecordingForTerrain() {
+        if (this.frame.commandState != null && this.frame.commandState.recording()) {
+            return true;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return false;
+        }
+        if (this.frameTarget == null || this.owner == null || this.targetRegistry == null
+                || this.targetRegistry.replacementInProgress()
+                || !this.owner.ensureFrameTarget()) {
+            return false;
+        }
+        try {
+            this.frameTarget.beginFrame();
+            this.frame.beginFrame(false);
+        } catch (RuntimeException | LinkageError error) {
+            this.reports.record("terrain frame open failed: " + describe(error));
+            return false;
+        }
+        return this.frame.commandState != null && this.frame.commandState.recording();
+    }
+
 
     /**
      * The deferred pre-terrain flush, for the pass' early returns.
