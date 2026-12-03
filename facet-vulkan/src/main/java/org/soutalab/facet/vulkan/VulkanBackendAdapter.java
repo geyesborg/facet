@@ -342,12 +342,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 + " guardPass=" + this.lane1GuardPass + " guardViews=" + this.lane1GuardViews
                 + " guardNotRecording=" + this.lane1GuardNotRecording
                 + " recordPass=" + this.lane1RecordPasses
-                + " layerSplit=[SOLID:record=" + this.lane1LayerRecordPasses[0]
-                + ",notRecording=" + this.lane1LayerGuardNotRecording[0]
-                + " CUTOUT:record=" + this.lane1LayerRecordPasses[1]
-                + ",notRecording=" + this.lane1LayerGuardNotRecording[1]
-                + " TRANSLUCENT:record=" + this.lane1LayerRecordPasses[2]
-                + ",notRecording=" + this.lane1LayerGuardNotRecording[2] + "]"
+                + " layerSplit=[SOLID:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 0)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 0)
+                + " CUTOUT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 1)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 1)
+                + " TRANSLUCENT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 2)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 2) + "]"
                 + org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.summary();
     }
 
@@ -376,10 +376,17 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * aggregate (one record against two not-recording refusals per frame)
      * with no way to name which layer recorded, which is the fact that
      * separates a whole-layer refusal from a recording that presents nothing.
+     * Lazily allocated at the counting seats: the guard contract tests
+     * allocate this adapter without a constructor, so a field initializer
+     * would leave the arrays null exactly where the guards count.
      */
-    final long[] lane1LayerRecordPasses = new long[3];
+    long[] lane1LayerRecordPasses;
 
-    final long[] lane1LayerGuardNotRecording = new long[3];
+    long[] lane1LayerGuardNotRecording;
+
+    private static long lane1LayerCount(long[] counts, int layerOrdinal) {
+        return counts == null ? 0L : counts[layerOrdinal];
+    }
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend facet$lane1() {
         if (this.lane1 == null) {
@@ -534,6 +541,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // terrain, named, instead of the process. Whether the entry may instead open the
             // recording itself is a design question (Neon window Q5), not this guard's call.
             this.lane1GuardNotRecording++;
+            if (this.lane1LayerGuardNotRecording == null) {
+                this.lane1LayerGuardNotRecording = new long[3];
+            }
             this.lane1LayerGuardNotRecording[layerOrdinal]++;
             org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_NOT_RECORDING);
@@ -602,6 +612,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
                 this.lane1RecordPasses++;
+                if (this.lane1LayerRecordPasses == null) {
+                    this.lane1LayerRecordPasses = new long[3];
+                }
                 this.lane1LayerRecordPasses[layerOrdinal]++;
                 org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(layerOrdinal,
                         this.funnel.frameTarget.colorImage(), framebuffer);
