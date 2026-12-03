@@ -16,13 +16,15 @@ import org.soutalab.facet.glcompat.GlCompatLog;
  *   counted and warned - never a silent no-op.
  *   <li>{@code GL_NEGATIVE_ONE_TO_ONE} is the depth convention the translator's injection
  *   ({@code gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5}) already assumes.
- *   <li>{@code GL_ZERO_TO_ONE} is accepted on the clip-volume contract: the injection's map is
- *   strictly monotonic, so a caller whose z already spans [0, 1] lands inside [0.5, 1] of the
- *   Vulkan clip volume - no geometry is clipped away and the depth ordering against the
- *   caller's own clear value is preserved. What is <i>not</i> delivered is the reversed-Z
- *   floating-point precision distribution itself: that would need the injection to become
- *   state-dependent, and the injection seat is shared with the shader-pack system, so it is
- *   out of this state's reach and recorded here rather than silently promised.
+ *   <li>{@code GL_ZERO_TO_ONE} is effective, not just recorded (R-287 F1'/F3', audit
+ *   AUDIT-R287-TRUE-SEAT-2026-12-03 §4): while this mode is in force the translator's
+ *   depth remap injection is skipped at both of its seats and at the FFP generator's
+ *   seat (the guest's z already spans [0, w], so it uses the full [0, 1] range), and
+ *   the frame-head main depth clear (and deferred pair clear) reads the guest's live
+ *   clearDepth at clear time instead of a latched value. The effective compareOp and
+ *   clear depth under this mode are counted by {@code R287DepthCensus} and printed on
+ *   FACET_VERIFY, so a leg can verify the contract from the log rather than from this
+ *   ledger's say-so.
  * </ul>
  * An enum value outside the two origins or the two depth modes is refused the same counted way
  * (the seat GL itself would answer with INVALID_ENUM). The integer queries

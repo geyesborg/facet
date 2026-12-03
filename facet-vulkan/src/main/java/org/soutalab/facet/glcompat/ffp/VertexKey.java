@@ -65,6 +65,7 @@ public final class VertexKey {
     private static final int BIT_HAS_VERTEX_TEX3     = BIT_HAS_VERTEX_TEX2 + 1;
     private static final int BIT_INSTANCING          = BIT_HAS_VERTEX_TEX3 + 1;
     private static final int BIT_CLIP_EMULATED       = BIT_INSTANCING + 3;
+    private static final int BIT_CLIP_DEPTH_ZERO_TO_ONE = BIT_CLIP_EMULATED + 1;
     private static final long INSTANCING_MASK        = 0x7L;
 
     static {
@@ -131,6 +132,7 @@ public final class VertexKey {
     public int texGenModeQ()              { return (int)((packed >> BIT_TEXGEN_Q) & 0x7); }
     public boolean texGenEnabled()        { return texGenModeS() != TG_NONE || texGenModeT() != TG_NONE || texGenModeR() != TG_NONE || texGenModeQ() != TG_NONE; }
     public boolean clipEmulated()        { return bit(BIT_CLIP_EMULATED); }
+    public boolean clipDepthZeroToOne()  { return bit(BIT_CLIP_DEPTH_ZERO_TO_ONE); }
     public boolean clipPlanesEnabled()    { return bit(BIT_CLIP_PLANES); }
     public boolean lineStipple()          { return bit(BIT_LINE_STIPPLE); }
     public Instancing instancing()        { return Instancing.VALUES[(int) ((packed >> BIT_INSTANCING) & INSTANCING_MASK)]; }
@@ -282,6 +284,14 @@ public final class VertexKey {
 
         bits |= (long) GLStateManager.ctx().ffpInstancing.ordinal() << BIT_INSTANCING;
 
+        // R-287 F1': separate FFP shader cache entries between GL_NEGATIVE_ONE_TO_ONE
+        // and GL_ZERO_TO_ONE so toggling clipControl mid-frame never serves a cached
+        // shader with the wrong clip-depth remap.
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            bits |= (1L << BIT_CLIP_DEPTH_ZERO_TO_ONE);
+        }
+
         return bits;
     }
 
@@ -291,6 +301,11 @@ public final class VertexKey {
 
     static long withInstancing(long packed, Instancing kind) {
         return (packed & ~(INSTANCING_MASK << BIT_INSTANCING)) | ((long) kind.ordinal() << BIT_INSTANCING);
+    }
+
+    static long withClipDepthZeroToOne(long packed, boolean zeroToOne) {
+        return zeroToOne ? (packed | (1L << BIT_CLIP_DEPTH_ZERO_TO_ONE))
+                : (packed & ~(1L << BIT_CLIP_DEPTH_ZERO_TO_ONE));
     }
 
     static VertexKey fromPacked(long packed) {
