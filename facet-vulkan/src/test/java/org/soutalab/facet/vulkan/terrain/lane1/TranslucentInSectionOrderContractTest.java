@@ -92,7 +92,7 @@ class TranslucentInSectionOrderContractTest {
             return out;
         }
 
-        List<Integer> vertexCounts() {
+        List<Integer> indexCounts() {
             List<Integer> out = new ArrayList<>();
             for (int i = 0; i < count; i++) {
                 out.add(copy[i * 4]);
@@ -176,7 +176,7 @@ class TranslucentInSectionOrderContractTest {
         recordFrom(westStage, -20, 1L);
         assertEquals(List.of(1, 0), west.firstQuads(),
                 "from the west the x=12 quad (slab 1) issues before the x=2 quad (slab 0)");
-        assertEquals(List.of(6, 6), west.vertexCounts(),
+        assertEquals(List.of(6, 6), west.indexCounts(),
                 "the reversed order cannot merge: one command per quad");
 
         PackedDraws east = new PackedDraws();
@@ -184,7 +184,7 @@ class TranslucentInSectionOrderContractTest {
         recordFrom(eastStage, 40, 1L);
         assertEquals(List.of(0), east.firstQuads(),
                 "from the east the far quad is slab 0 and the order is the slab order");
-        assertEquals(List.of(12), east.vertexCounts(),
+        assertEquals(List.of(12), east.indexCounts(),
                 "slab order is slab-consecutive, so the two quads merge into one run");
     }
 
@@ -202,7 +202,7 @@ class TranslucentInSectionOrderContractTest {
         recordFrom(stage, 40, 2L);
         assertEquals(List.of(0), drawn.firstQuads(),
                 "after crossing to the east the order flips to the slab order");
-        assertEquals(List.of(12), drawn.vertexCounts());
+        assertEquals(List.of(12), drawn.indexCounts());
 
         recordFrom(stage, -20, 3L);
         assertEquals(List.of(1, 0), drawn.firstQuads(),
@@ -218,7 +218,7 @@ class TranslucentInSectionOrderContractTest {
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
         recordFrom(stage, -20, 1L);
         assertEquals(1, drawn.count, "one quad, one command - the legacy range draw");
-        assertEquals(List.of(6), drawn.vertexCounts());
+        assertEquals(List.of(6), drawn.indexCounts());
         assertEquals(List.of(0), drawn.firstQuads());
         assertEquals(List.of(0), drawn.slots());
         assertEquals(List.of(0), drawn.streams());
@@ -251,7 +251,7 @@ class TranslucentInSectionOrderContractTest {
                 "the far section's commands all precede the near section's");
         assertEquals(List.of(3, 2, 1, 0), drawn.firstQuads(),
                 "within each section the far quad precedes the near quad - no double inversion");
-        assertEquals(List.of(6, 6, 6, 6), drawn.vertexCounts());
+        assertEquals(List.of(6, 6, 6, 6), drawn.indexCounts());
     }
 
     // -- axis and general quads share one sequence ---------------------------------
@@ -287,7 +287,7 @@ class TranslucentInSectionOrderContractTest {
         recordFrom(eastStage, 40, 1L);
         assertEquals(1, east.count,
                 "from the east the sorted order is the slab order: one merged run");
-        assertEquals(List.of(18), east.vertexCounts());
+        assertEquals(List.of(18), east.indexCounts());
         assertEquals(List.of(0), east.firstQuads());
 
         PackedDraws west = new PackedDraws();
@@ -295,7 +295,7 @@ class TranslucentInSectionOrderContractTest {
         recordFrom(westStage, -20, 1L);
         assertEquals(List.of(2, 1, 0), west.firstQuads(),
                 "from the west the order fully reverses and no two runs merge");
-        assertEquals(List.of(6, 6, 6), west.vertexCounts());
+        assertEquals(List.of(6, 6, 6), west.indexCounts());
     }
 
     // -- the store's retained centroids -----------------------------------------------
