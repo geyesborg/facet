@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
@@ -106,7 +107,8 @@ public final class VulkanImmediateTextureRecordsPipeline {
     private static final int PUSH_CONSTANT_BYTES = 208;
 
     private final VulkanContext context;
-    private final long renderPass;
+    private final int colorFormat;
+    private final int depthFormat;
     /**
      * How many colour attachments the pass this pipeline is built against attaches. The blend state is
      * replicated once per attachment when the pipeline is created - the mod-program multi-target form,
@@ -242,11 +244,12 @@ public final class VulkanImmediateTextureRecordsPipeline {
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
 
-    private VulkanImmediateTextureRecordsPipeline(VulkanContext context, long renderPass, VulkanColorBlendState colorBlend,
+    private VulkanImmediateTextureRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
                                            boolean depthTest, boolean depthWrite, int cull,
                                            int depthCompareOp, long recordsSetLayout) {
         this.context = context;
-        this.renderPass = renderPass;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
         this.colorBlend = colorBlend;
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
@@ -261,10 +264,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * pipeline object, which is why the immediate path caches one per state instead of forcing every batch through
      * a single hardcoded combination.
      */
-    public static VulkanImmediateTextureRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout, int colorAttachments) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         return pipeline.build();
@@ -275,10 +278,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * the texture array rather than one texture pair, and the fragment stage samples {@code u_Textures[v_TextureIndex]}.
      * A run of this pipeline does not stop when the texture changes, which is the point of the array.
      */
-    public static VulkanImmediateTextureRecordsPipeline createRecordsArray(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createRecordsArray(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout, long arraySetLayout) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.arrayRecords = true;
         pipeline.arrayLayout = arraySetLayout;
@@ -300,7 +303,7 @@ public final class VulkanImmediateTextureRecordsPipeline {
      */
     public static VulkanImmediateTextureRecordsPipeline createArrayLike(
             VulkanImmediateTextureRecordsPipeline like, long arraySetLayout) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(like.context, like.renderPass,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(like.context, like.colorFormat, like.depthFormat,
                 like.colorBlend, like.depthTest, like.depthWrite, like.cull, like.depthCompareOp,
                 like.recordsLayout);
         pipeline.colorAttachments = like.colorAttachments;
@@ -327,16 +330,16 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * Creates the {@link VulkanImmediateFormats#COMBINE4} variant: position plus the coordinates of units 0, 2 and 3 (unit 1
      * is not sampled), one texture, and the fragment stage that evaluates the combine the group's push block selects.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForCombine4(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForCombine4(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout) {
-        return createForCombine4(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
+        return createForCombine4(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForCombine4(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForCombine4(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.combine4 = true;
@@ -345,16 +348,16 @@ public final class VulkanImmediateTextureRecordsPipeline {
     }
 
     /** Creates the colourless {@code POSITION_TEX} variant, which is how the sky, the clouds and the water arrive. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTex(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTex(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout) {
-        return createForPositionTex(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
+        return createForPositionTex(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTex(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTex(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
@@ -365,16 +368,16 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * Creates the texgen variant: {@code POSITION_COLOR} vertices (16 bytes, no texture coordinate) sampling the bound
      * texture at the coordinate {@link NativeTexGen} generates, which the backend writes as three rows at 64/80/96.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForTexGen(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForTexGen(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout) {
-        return createForTexGen(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
+        return createForTexGen(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForTexGen(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForTexGen(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.texGen = true;
@@ -430,16 +433,16 @@ public final class VulkanImmediateTextureRecordsPipeline {
     }
 
     /** Creates the {@code POSITION} variant: twelve bytes, one attribute, no colour and no texture. */
-    public static VulkanImmediateTextureRecordsPipeline createForPosition(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPosition(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
             long recordsSetLayout) {
-        return createForPosition(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
+        return createForPosition(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPosition(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPosition(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull, int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
@@ -457,18 +460,18 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * layout's does. The stride is the whole of what makes it a different pipeline from {@link #createForPosition}: the
      * binding has to step 16 bytes, not the position-only layout's 12.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout) {
-        return createForPositionNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        return createForPositionNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, colorAttachments, false);
     }
 
@@ -477,10 +480,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * lit records vertex against the position fragment instead of the unlit pair - the box shades by its faces
      * the way the fixed pipeline shades it, rather than at the flat current colour.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
@@ -496,18 +499,18 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * declared honestly or the pipeline reads the next vertex's bytes as this one's colour; the lit form (BH-29) reads
      * it and lights from it.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout) {
-        return createForPositionTexColorNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexColorNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        return createForPositionTexColorNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexColorNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, colorAttachments, false);
     }
 
@@ -515,10 +518,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * The lit form (BH-29): the normal element stops being stride-only - the vertex stage is the lit records
      * shader, which lights the vertex colour from it, against this family's own fragment stage.
      */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexColorNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.extraTrailingElementBytes = POSITION_TEX_COLOR_NORMAL_BYTES;
@@ -539,26 +542,26 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * the table refused it with id 0 ({@code FACET_UNMAPPED_REFUSED layout=[3,Position,Float 2,UV,Float
      * 3,Normal,Float]}).
      */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout) {
-        return createForPositionTexNormalFloat(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexNormalFloat(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        return createForPositionTexNormalFloat(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexNormalFloat(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, colorAttachments, false);
     }
 
     /** The lit form (BH-29): the float normal is read as an attribute and lit, like the byte-normal layout's. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormalFloat(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
@@ -568,26 +571,26 @@ public final class VulkanImmediateTextureRecordsPipeline {
     }
 
     /** Creates the {@code POSITION_TEX_NORMAL} variant, 24 bytes: colourless shaders, wider stride than the 20-byte one. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout) {
-        return createForPositionTexNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, 1);
     }
 
     /** The multi-target form: the blend state is replicated for each colour attachment. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        return createForPositionTexNormal(context, renderPass, colorBlend, depthTest, depthWrite, cull,
+        return createForPositionTexNormal(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull,
                 depthCompareOp, recordsSetLayout, colorAttachments, false);
     }
 
     /** The lit form (BH-29): paintings and fireballs shade by their normals instead of at full brightness. */
-    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, long renderPass,
+    public static VulkanImmediateTextureRecordsPipeline createForPositionTexNormal(VulkanContext context, int colorFormat, int depthFormat,
             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
             int depthCompareOp, long recordsSetLayout, int colorAttachments, boolean lit) {
-        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, renderPass, colorBlend, depthTest,
+        VulkanImmediateTextureRecordsPipeline pipeline = allocate(context, colorFormat, depthFormat, colorBlend, depthTest,
                 depthWrite, cull, depthCompareOp, recordsSetLayout);
         pipeline.colorAttachments = Math.max(1, colorAttachments);
         pipeline.positionOnly = true;
@@ -601,10 +604,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * mask, and face culling. These bake into the pipeline object, which is why the immediate path caches one per
      * state instead of forcing every batch through a single hardcoded combination.
      */
-    public static VulkanImmediateTextureRecordsPipeline create(VulkanContext context, long renderPass, VulkanColorBlendState colorBlend,
+    public static VulkanImmediateTextureRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
                             boolean depthTest, boolean depthWrite, int cull, int depthCompareOp,
                             long recordsSetLayout) {
-        return create(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+        return create(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
                 recordsSetLayout, 1);
     }
 
@@ -624,16 +627,16 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * {@code VulkanImmediateColourRecordsPipeline} does this by passing its variant through the constructor; this class
      * now builds only after its fields are final.
      */
-    private static VulkanImmediateTextureRecordsPipeline allocate(VulkanContext context, long renderPass,
+    private static VulkanImmediateTextureRecordsPipeline allocate(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout) {
-        if (context == null || renderPass == VK_NULL_HANDLE) {
-            throw new IllegalArgumentException("context and renderPass must be set");
+        if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException("context and color format must be set");
         }
         if (colorBlend == null) {
             throw new IllegalArgumentException("colorBlend must be set");
         }
-        return new VulkanImmediateTextureRecordsPipeline(context, renderPass, colorBlend, depthTest, depthWrite,
+        return new VulkanImmediateTextureRecordsPipeline(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite,
                 cull, depthCompareOp, recordsSetLayout);
     }
 
@@ -707,10 +710,6 @@ public final class VulkanImmediateTextureRecordsPipeline {
     }
 
     /** {@return the render pass this pipeline was built for}. */
-    public long facet$renderPass() {
-        return this.renderPass;
-    }
-
     /** {@return the blend state this pipeline was built with}, so a record-reading twin can match it. */
     public VulkanColorBlendState facet$colorBlend() {
         return this.colorBlend;
@@ -739,10 +738,6 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * The render state this variant was built with, for a pipeline that has to draw the same batch under a mod's own
      * program ({@link VulkanModProgramPipeline}): same render pass, blend, depth and cull, different shaders.
      */
-    long facet$renderPassHandle() {
-        return this.renderPass;
-    }
-
     boolean facet$depthTest() {
         return this.depthTest;
     }
@@ -1686,8 +1681,8 @@ public final class VulkanImmediateTextureRecordsPipeline {
                         .pColorBlendState(blend)
                         .pDynamicState(dynamic)
                         .layout(this.pipelineLayout)
-                        .renderPass(this.renderPass)
-                        .subpass(0);
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                this.colorFormat, blendCount, this.depthFormat).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "immediate-texture"),
                         "vkCreateGraphicsPipelines(immediate)");
