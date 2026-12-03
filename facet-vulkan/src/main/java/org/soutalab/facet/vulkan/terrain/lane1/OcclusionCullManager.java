@@ -1,6 +1,9 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -47,9 +50,12 @@ public final class OcclusionCullManager {
     private static final double BASE_AABB_MARGIN = 0.5;
     private static final double VELOCITY_LEAD_FRAMES = 3.0;
     private static final byte MAX_STREAK = 8;
+    private static final long BOX_TTL_FRAMES = 128L;
+    private static final long PRUNE_INTERVAL_FRAMES = 64L;
 
     private final Long2ByteOpenHashMap sectionOccludedStreak = new Long2ByteOpenHashMap();
     private final Long2ByteOpenHashMap boxOccludedStreak = new Long2ByteOpenHashMap();
+    private final Long2LongOpenHashMap boxLastSeenFrame = new Long2LongOpenHashMap();
 
     // Pending individual AABB queries gathered on the render thread for the next cull dispatch.
     private final long[] pendingKeys = new long[MAX_OCCLUSION_BOXES];
@@ -68,6 +74,7 @@ public final class OcclusionCullManager {
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
         boxOccludedStreak.defaultReturnValue((byte) 0);
+        boxLastSeenFrame.defaultReturnValue(Long.MIN_VALUE);
     }
 
     /** Packs section coordinates into a 64-bit key (21 bits each signed). */
@@ -94,14 +101,30 @@ public final class OcclusionCullManager {
         if (!this.occlusionActive) {
             sectionOccludedStreak.clear();
             boxOccludedStreak.clear();
+            boxLastSeenFrame.clear();
             pendingCount = 0;
+        } else if ((frameId % PRUNE_INTERVAL_FRAMES) == 0L && !boxLastSeenFrame.isEmpty()) {
+            ObjectIterator<Long2LongMap.Entry> it = boxLastSeenFrame.long2LongEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2LongMap.Entry entry = it.next();
+                if (frameId - entry.getLongValue() > BOX_TTL_FRAMES) {
+                    boxOccludedStreak.remove(entry.getLongKey());
+                    it.remove();
+                }
+            }
         }
+    }
+
+    /** Removes occlusion streak for an unloaded/removed section. */
+    public void removeSection(int sx, int sy, int sz) {
+        sectionOccludedStreak.remove(sectionKey(sx, sy, sz));
     }
 
     /** Clears all cached occlusion state on world change. */
     public void clearWorld() {
         sectionOccludedStreak.clear();
         boxOccludedStreak.clear();
+        boxLastSeenFrame.clear();
         pendingCount = 0;
         occlusionActive = false;
     }
@@ -199,8 +222,10 @@ public final class OcclusionCullManager {
         double dz = Math.max(0.0, Math.max(minZ - camZ, camZ - maxZ));
         if (dx * dx + dy * dy + dz * dz <= NEAR_CAMERA_EXEMPT_SQ) {
             boxOccludedStreak.remove(objectKey);
+            boxLastSeenFrame.remove(objectKey);
             return true;
         }
+        boxLastSeenFrame.put(objectKey, currentFrameId);
         byte streak = boxOccludedStreak.get(objectKey);
         boolean occluded = streak >= OCCLUDE_HYSTERESIS;
         // Temporal staggering: already-occluded objects retest every other frame based on key parity;

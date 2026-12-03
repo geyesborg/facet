@@ -529,6 +529,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public synchronized void removeSection(int x, int y, int z, long timeline) {
         store.remove(x, y, z, timeline);
+        occlusionManager.removeSection(x, y, z);
     }
 
     public synchronized boolean hasSection(int x, int y, int z) {
@@ -1232,7 +1233,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             long counters = cullCounters[slot].buffer();
             long visibleBits = cullVisibleBits[slot].buffer();
             VK10.vkCmdFillBuffer(commandBuffer, counters, 0, COUNTER_BYTES, 0);
-            VK10.vkCmdFillBuffer(commandBuffer, visibleBits, 0, SECTION_BITS_BYTES, 0);
+            // Pre-fill section visibility bits to all-1s so frustum-culled sections stay visible.
+            VK10.vkCmdFillBuffer(commandBuffer, visibleBits, 0, SECTION_BITS_BYTES, ~0);
             if (boxCount > 0) {
                 VK10.vkCmdFillBuffer(commandBuffer, boxCullBits[slot].buffer(), 0,
                         OcclusionCullManager.BOX_BITS_BYTES, 0);
@@ -1348,6 +1350,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             drawStage.disarmIndirect();
             return;
         }
+        // Pack path does not feed prepareFrame's prevViewProj / hiZGuarded state; reset CPU
+        // occlusion streaks so switching Pack-OFF -> Pack-ON never inherits stale skips.
+        this.hasPrevView = false;
+        this.occlusionManager.clearWorld();
         this.frustum = mainFrustum;
         this.cameraSection = CameraSection.of(mainPose);
         this.frameId = world.mainFrameId();
@@ -1570,18 +1576,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int depthLayout = target.depthLayout();
         int depthAspect = depthAspectMask(depthFormat);
         int compute = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        int lateDepth = VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        int depthStages = VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | lateDepth;
+        int depthStages = VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                | VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        int exitStages = depthStages | VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
         int shaderRead = VK10.VK_ACCESS_SHADER_READ_BIT;
         int shaderWrite = VK10.VK_ACCESS_SHADER_WRITE_BIT;
         int depthWrite = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        int depthReadWrite = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | depthWrite;
+        int depthExitAccess = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | depthWrite | shaderRead;
         int general = VK10.VK_IMAGE_LAYOUT_GENERAL;
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            // Narrowed barriers (R-19): synchronize only depth-test writes -> compute reads,
-            // per-mip compute write -> next-mip compute read, and compute read -> next depth pass.
+            // Narrowed barriers (R-19): synchronize depth-test writes -> compute reads,
+            // per-mip compute write -> compute read (including final mip for next frame's cull),
+            // and compute read -> subsequent depth / fragment reads.
             imageBarrier(commandBuffer, stack, target.depthImage(), depthAspect, 0, 1,
-                    depthLayout, general, lateDepth, compute, depthWrite, shaderRead);
+                    depthLayout, general, depthStages, compute, depthWrite, shaderRead);
             if (pyramid.inGeneral) {
                 imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, pyramid.levels,
                         general, general, compute, compute, shaderReadWrite, shaderReadWrite);
