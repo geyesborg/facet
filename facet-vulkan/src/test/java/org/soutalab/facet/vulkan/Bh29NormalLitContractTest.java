@@ -122,12 +122,22 @@ class Bh29NormalLitContractTest {
                 "facet$immediateStandardKey keys the standard's lit bit on carriesNormal");
     }
 
-    /** The array twin has no lit vertex stage, so a lit pipeline is refused as its twin source. */
+    /**
+     * Slice 2 of the Lane-2 bindless rollout gave lit pipelines dedicated lit array vertex stages:
+     * {@code createArrayLike} must preserve {@code like.lit} and {@code createPipeline} must select
+     * the lit array vertex shader (never the unlit one) whenever {@code arrayRecords && lit}.
+     */
     @Test
-    void bindlessArrayRefusesLitPipelines() throws IOException {
+    void bindlessArrayPreservesLitStateAndSelectsLitArrayShaders() throws IOException {
         String pipeline = read(TEXTURE_PIPELINE);
-        assertTrue(pipeline.contains("return !this.arrayRecords && !this.lit && !this.texGen"),
-                "facet$bindlessArrayEligible refuses lit pipelines");
+        assertTrue(pipeline.contains("pipeline.lit = like.lit;"),
+                "createArrayLike preserves the prepared pipeline's lit bit");
+        assertTrue(pipeline.contains("SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_ARRAY_VERTEX"),
+                "POSITION_NORMAL lit array twin selects its dedicated lit array vertex shader");
+        assertTrue(pipeline.contains("SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_ARRAY_VERTEX"),
+                "POSITION_TEX_NORMAL lit array twin selects its dedicated lit array vertex shader");
+        assertTrue(pipeline.contains("SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_ARRAY_VERTEX"),
+                "POSITION_TEX_COLOR_NORMAL lit array twin selects its dedicated lit array vertex shader");
     }
 
     /**

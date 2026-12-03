@@ -306,6 +306,93 @@ class BindlessArrayWiringTest {
                 "the lightmap index reaches the record write");
     }
 
+    private static final String ITEM_PIPELINE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanImmediateItemRecordsPipeline.java";
+
+    /**
+     * Slice 2 of the Lane-2 bindless rollout: every remaining textured/position variant of
+     * {@code VulkanImmediateTextureRecordsPipeline} and both unlit/lit variants of
+     * {@code VulkanImmediateItemRecordsPipeline} expose array twins, copy all variant carriers,
+     * and skip per-texture descriptor pool allocation in array mode.
+     */
+    @Test
+    void slice2CoversAllTextureVariantsAndItemFamily() throws IOException {
+        String texture = read(PIPELINE);
+        assertTrue(texture.contains("pipeline.lit = like.lit;")
+                        && texture.contains("pipeline.texGen = like.texGen;")
+                        && texture.contains("pipeline.combine4 = like.combine4;")
+                        && texture.contains("pipeline.positionOnly = like.positionOnly;")
+                        && texture.contains("pipeline.positionNoTexture = like.positionNoTexture;")
+                        && texture.contains("pipeline.extraTrailingElementBytes = like.extraTrailingElementBytes;")
+                        && texture.contains("pipeline.explicitStride = like.explicitStride;"),
+                "texture createArrayLike copies every variant carrier");
+        assertTrue(texture.contains("return !this.arrayRecords;"),
+                "every texture-family variant is bindless-array eligible");
+        assertTrue(texture.contains("if (!this.arrayRecords) {"),
+                "texture array twins skip per-texture descriptor pool/set allocation");
+
+        String item = read(ITEM_PIPELINE);
+        assertTrue(item.contains("createArrayLike("), "ITEM exposes createArrayLike");
+        assertTrue(item.contains("facet$bindlessArrayEligible()"), "ITEM answers its own eligibility");
+        assertTrue(item.contains("if (this.arrayRecords) {\n            return 0;\n        }"),
+                "ITEM array twins declare zero push constants");
+        assertTrue(item.contains("IMMEDIATE_TEX_COLOR_LIT_ARRAY_VERTEX")
+                        && item.contains("IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT"),
+                "ITEM lit array twin selects its dedicated array shader pair");
+        assertTrue(item.contains("if (!this.arrayRecords) {"),
+                "ITEM array twins skip per-texture descriptor pool/set allocation");
+
+        String host = read(HOST);
+        assertTrue(host.contains("facet$arrayItemPipelineForBatch("), "the host resolves ITEM array twins");
+        assertEquals(1, occurrences(host, "VulkanImmediateItemRecordsPipeline facet$arrayItemPipelineForBatch("),
+                "exactly one ITEM array accessor definition");
+        int release = host.indexOf("int facet$releaseAll()");
+        assertTrue(release >= 0 && host.substring(release).contains("itemArrayPipelines"),
+                "the release walk deletes ITEM array twins");
+
+        String backend = read(BACKEND);
+        int capture = backend.indexOf("boolean facet$tryCaptureBatchGroup(");
+        int intern = backend.indexOf("int facet$internBatchState(", capture);
+        String body = backend.substring(capture, intern);
+        assertTrue(body.contains("facet$arrayItemPipelineForBatch(itemTwin,"),
+                "ITEM groups resolve an array twin at capture");
+        assertTrue(body.contains("boolean needsDiffuse = !recordsTwin.positionNoTexture();"),
+                "textureless POSITION/POSITION_NORMAL variants do not require a diffuse slot");
+        assertTrue(body.contains("boolean needsLightmap = recordsTwin.lit();"),
+                "lit texture variants require a resolved lightmap slot");
+    }
+
+    /** Every Slice-1 and Slice-2 bindless array SPIR-V module compiles and loads with valid magic. */
+    @Test
+    void allLane2BindlessArraySpirvModulesLoad() {
+        String[] modules = {
+                SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT,
+                SpirvShaders.IMMEDIATE_BLOCK_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_BLOCK_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_PARTICLE_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_PARTICLE_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_TEXGEN_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_TEXGEN_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_COMBINE4_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_COMBINE4_ARRAY_FRAGMENT,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_VERTEX,
+                SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT,
+        };
+        for (String name : modules) {
+            java.nio.ByteBuffer code = SpirvShaders.load(name).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            assertTrue(code.remaining() >= 4, name + " compiled to nothing");
+            assertEquals(0x07230203, code.getInt(0), name + " is not a SPIR-V module");
+        }
+    }
+
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
     private static Path findRepoFile(String repoRelative) {
         Path direct = Paths.get(repoRelative);

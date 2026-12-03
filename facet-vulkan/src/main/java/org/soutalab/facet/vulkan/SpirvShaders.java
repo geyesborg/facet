@@ -58,6 +58,10 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_POSITION_RECORDS_FRAGMENT = "immediate_position_records.frag";
     /** Record-reading fragment for the position-plus-texture variant. */
     public static final String IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT = "immediate_position_tex_records.frag";
+    /** Bindless array form of {@link #IMMEDIATE_POSITION_TEX_RECORDS_VERTEX}. */
+    public static final String IMMEDIATE_POSITION_TEX_ARRAY_VERTEX = "immediate_position_tex_array.vert";
+    /** Bindless array form of {@link #IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT}. */
+    public static final String IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT = "immediate_position_tex_array.frag";
 
     /** Vertex module for the masked clear form: a fullscreen triangle from gl_VertexIndex alone. */
     public static final String CLEAR_MASK_VERTEX = "clear_mask.vert";
@@ -112,6 +116,10 @@ public final class SpirvShaders {
 
     /** The record-reading form of {@link #IMMEDIATE_TEX_COLOR_LIT_VERTEX}: the lit item family, from the record buffer. */
     public static final String IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX = "immediate_tex_color_lit_records.vert";
+    /** Bindless array form of {@link #IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX} (ITEM lit). */
+    public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_VERTEX = "immediate_tex_color_lit_array.vert";
+    /** Bindless array form of {@link #IMMEDIATE_TEX_COLOR_LIT_FRAGMENT} (ITEM lit, no push constants). */
+    public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT = "immediate_tex_color_lit_array.frag";
 
     /**
      * The lit form of the {@code POSITION_TEX_COLOR_NORMAL} records vertex (BH-29): the family's own fragment
@@ -119,6 +127,9 @@ public final class SpirvShaders {
      */
     public static final String IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX =
             "immediate_tex_color_normal_lit_records.vert";
+    /** Bindless array form of {@link #IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX}. */
+    public static final String IMMEDIATE_TEX_COLOR_NORMAL_LIT_ARRAY_VERTEX =
+            "immediate_tex_color_normal_lit_array.vert";
 
     /**
      * The lit form of the colourless textured records vertex (BH-29), for {@code POSITION_TEX_NORMAL} and the
@@ -126,10 +137,16 @@ public final class SpirvShaders {
      */
     public static final String IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX =
             "immediate_position_tex_normal_lit_records.vert";
+    /** Bindless array form of {@link #IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX}. */
+    public static final String IMMEDIATE_POSITION_TEX_NORMAL_LIT_ARRAY_VERTEX =
+            "immediate_position_tex_normal_lit_array.vert";
 
     /** The lit form of the textureless {@code POSITION_NORMAL} records vertex (BH-29). */
     public static final String IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX =
             "immediate_position_normal_lit_records.vert";
+    /** Bindless array form of {@link #IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX}. */
+    public static final String IMMEDIATE_POSITION_NORMAL_LIT_ARRAY_VERTEX =
+            "immediate_position_normal_lit_array.vert";
 
     /** Vertex module for the BLOCK-family immediate geometry (position, colour, texture, lightmap). */
     public static final String IMMEDIATE_BLOCK_VERTEX = "immediate_block.vert";
@@ -182,6 +199,14 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_TEXGEN_VERTEX = "immediate_texgen.vert";
     /** The texgen family's fragment stage: the projective divide, the modulate and the fog. */
     public static final String IMMEDIATE_TEXGEN_FRAGMENT = "immediate_texgen.frag";
+    /** Bindless array form of {@code immediate_texgen_records.vert}. */
+    public static final String IMMEDIATE_TEXGEN_ARRAY_VERTEX = "immediate_texgen_array.vert";
+    /** Bindless array form of {@code immediate_texgen_records.frag}. */
+    public static final String IMMEDIATE_TEXGEN_ARRAY_FRAGMENT = "immediate_texgen_array.frag";
+    /** Bindless array form of {@code immediate_combine4_records.vert}. */
+    public static final String IMMEDIATE_COMBINE4_ARRAY_VERTEX = "immediate_combine4_array.vert";
+    /** Bindless array form of {@code immediate_combine4_records.frag}. */
+    public static final String IMMEDIATE_COMBINE4_ARRAY_FRAGMENT = "immediate_combine4_array.frag";
 
     /** The record-reading form of {@link #IMMEDIATE_TEXGEN_VERTEX}: the generation rows come from the record. */
     public static final String IMMEDIATE_TEXGEN_RECORDS_VERTEX = "immediate_texgen_records.vert";

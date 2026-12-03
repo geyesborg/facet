@@ -21166,8 +21166,16 @@ public final class Lane2ImmediateRecorder {
         long arraySet = 0L;
         if (twin instanceof VulkanImmediateTextureRecordsPipeline recordsTwin
                 && recordsTwin.facet$bindlessArrayEligible()) {
-            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
-            if (resolved >= 0) {
+            boolean needsDiffuse = !recordsTwin.positionNoTexture();
+            boolean needsLightmap = recordsTwin.lit();
+            int resolved = needsDiffuse
+                    ? facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot)
+                    : -1;
+            int resolvedLightmap = needsLightmap
+                    ? (this.lightmapTexture == null ? -1
+                            : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
+                    : -1;
+            if ((!needsDiffuse || resolved >= 0) && (!needsLightmap || resolvedLightmap >= 0)) {
                 org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                         this.context.bindlessBinding();
                 VulkanImmediateTextureRecordsPipeline arrayTwin = binding == null ? null
@@ -21177,10 +21185,35 @@ public final class Lane2ImmediateRecorder {
                     captureTwin = arrayTwin;
                     textureInRecord = true;
                     arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
                     arraySet = binding.descriptorSet();
                     twinHandle = arrayTwin.facet$handle();
                     twinLayout = arrayTwin.facet$pipelineLayout();
                     pushBytes = arrayTwin.facet$pushConstantBytes();
+                }
+            }
+        } else if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin
+                && itemTwin.facet$bindlessArrayEligible()) {
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolvedLightmap = itemTwin.lit()
+                    ? (this.lightmapTexture == null ? -1
+                            : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
+                    : -1;
+            if (resolved >= 0 && (!itemTwin.lit() || resolvedLightmap >= 0)) {
+                org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
+                        this.context.bindlessBinding();
+                VulkanImmediateItemRecordsPipeline arrayTwin = binding == null ? null
+                        : this.recordsPipelines.facet$arrayItemPipelineForBatch(itemTwin,
+                                binding.descriptorSetLayout());
+                if (arrayTwin != null && arrayTwin.facet$handle() != 0L) {
+                    captureTwin = arrayTwin;
+                    textureInRecord = true;
+                    arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
+                    arraySet = binding.descriptorSet();
+                    twinHandle = arrayTwin.facet$handle();
+                    twinLayout = arrayTwin.facet$pipelineLayout();
+                    pushBytes = arrayTwin.pushBytes();
                 }
             }
         } else if (twin instanceof VulkanImmediateBlockRecordsPipeline blockTwin
