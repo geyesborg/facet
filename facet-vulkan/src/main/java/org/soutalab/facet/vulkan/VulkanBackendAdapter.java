@@ -643,14 +643,29 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // (R-141), which is the seat where its window can still serve this pass.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
-            long renderPass = this.funnel.uiRenderPass();
-            long framebuffer = this.funnel.ensureFramebuffer(renderPass);
-            org.lwjgl.vulkan.VkRenderPassBeginInfo begin =
-                    this.funnel.facet$terrainBeginInfo(renderPass, framebuffer, this.funnel.targetWidth, this.funnel.targetHeight);
+            int colorFormat = this.context.facet$frameColorFormat();
+            int depthFormat = VulkanDepthFormat.chosen();
+            long colorView = this.funnel.frameTarget.colorView();
+            long depthView = this.funnel.frameTarget.depthStencilView();
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets =
+                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    colorView, colorFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                            new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    depthView, depthFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
+                            this.funnel.targetWidth, this.funnel.targetHeight);
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     org.soutalab.facet.core.shader.TerrainPassKind.values()[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
-            vkCmdBeginRenderPass(this.frameCoordinator.commandBuffer, begin, VK_SUBPASS_CONTENTS_INLINE);
+            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
+                    this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
+                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                    VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                    VulkanDepthFormat.hasStencil(depthFormat));
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
@@ -660,7 +675,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 }
                 this.lane1LayerRecordPasses[layerOrdinal]++;
                 org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(layerOrdinal,
-                        this.funnel.frameTarget.colorImage(), framebuffer);
+                        this.funnel.frameTarget.colorImage(), colorView);
                 // G2-30's named Lane 1 CPU bracket: the regular rewiring of the existing
                 // terrainRecord slot onto the seated recordPass call.
                 FramePassTimings.begin("terrainRecord");
@@ -683,7 +698,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     // different basis alone; pinned by AtlasPerAxisBasisPinTest.
                     frontend.recordPass(
                             kind,
-                            this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
+                            this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                            this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
                             this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
                             this.atlasTexture.key(), this.atlasTexture.effectiveAnisotropy());
@@ -697,7 +713,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     FramePassTimings.end("terrainRecord");
                 }
             } finally {
-                vkCmdEndRenderPass(this.frameCoordinator.commandBuffer);
+                org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
                 this.frameCoordinator.commandState.endPass();
                 this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
             }
@@ -1228,14 +1244,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     public void delete() {
         this.presentSwapchain.freeCachedWindowBegin();
-        if (this.funnel.cachedTerrainBegin != null) {
-            this.funnel.cachedTerrainBegin.free();
-            this.funnel.cachedTerrainBegin = null;
-        }
-        if (this.funnel.cachedTerrainBeginArea != null) {
-            this.funnel.cachedTerrainBeginArea.free();
-            this.funnel.cachedTerrainBeginArea = null;
-        }
         if (this.funnel.groupViewportScratch != null) {
             this.funnel.groupViewportScratch.free();
             this.funnel.groupViewportScratch = null;

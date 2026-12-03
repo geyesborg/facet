@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
+import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkBufferMemoryBarrier;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
@@ -25,6 +26,7 @@ import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
+import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
@@ -38,6 +40,7 @@ import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.vulkan.SelectionMatrixDump;
+import org.soutalab.facet.vulkan.VulkanDepthFormat;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.frame.VulkanCommandStream;
@@ -373,7 +376,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** Refusals at the resident-section cap, split out of {@link #refusedUploads} (D11-a). */
     private int refusedCap;
 
-    private record PipelineKey(long renderPass, int kindOrdinal, boolean general, boolean reversedDepth) {
+    private record PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
+                               boolean reversedDepth) {
     }
 
     public Lane1TerrainFrontend(VulkanContext context) {
@@ -855,14 +859,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
-     * Records one main-view terrain layer into the frame's already-open render pass. The pass
-     * bracket belongs to the backend's shell, so the command stream handed to the draw stage has
-     * no-op begin/end rendering.
+     * Records one main-view terrain layer into the frame's already-open dynamic rendering pass.
+     * The pass bracket belongs to the backend's shell, so the command stream handed to the draw
+     * stage has no-op begin/end rendering.
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
-                                        long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        int atlasWidth, int atlasHeight, int atlasMaxLod, long atlasKey,
-                                        float atlasAnisotropy) {
+                                        int colorFormat, int depthFormat, int frameSlot, long atlasView,
+                                        long lightmapView, int atlasWidth, int atlasHeight, int atlasMaxLod,
+                                        long atlasKey, float atlasAnisotropy) {
         this.atlasCellsU = atlasWidth / 16.0f;
         this.atlasCellsV = atlasHeight / 16.0f;
         // R-125 discriminator instrument 3: the (view, key) pair this pass was handed,
@@ -901,7 +905,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
             }
         }
-        ShellStream stream = new ShellStream(commandBuffer, renderPass, slot, kindOrdinal);
+        ShellStream stream = new ShellStream(commandBuffer, colorFormat, depthFormat, slot, kindOrdinal);
         if (kind.isMain() && drawStage.indirectArmed(frameId)
                 && indirectSlot == slot && indirectCommandBuffer == commandBuffer.address()) {
             drawStage.recordTerrainPassIndirect(stream, kind, axisPrograms[kindOrdinal], null);
@@ -2124,13 +2128,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** A command stream whose rendering bracket is a no-op: the backend's shell owns the pass. */
     private final class ShellStream implements VulkanCommandStream {
         private final VkCommandBuffer commandBuffer;
-        private final long renderPass;
+        private final int colorFormat;
+        private final int depthFormat;
         private final int slot;
         private final int kindOrdinal;
 
-        ShellStream(VkCommandBuffer commandBuffer, long renderPass, int slot, int kindOrdinal) {
+        ShellStream(VkCommandBuffer commandBuffer, int colorFormat, int depthFormat, int slot, int kindOrdinal) {
             this.commandBuffer = commandBuffer;
-            this.renderPass = renderPass;
+            this.colorFormat = colorFormat;
+            this.depthFormat = depthFormat;
             this.slot = slot;
             this.kindOrdinal = kindOrdinal;
         }
@@ -2173,7 +2179,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         @Override
         public void bindTerrainProgram(TerrainStageProgram program) {
             boolean general = program == generalPrograms[kindOrdinal];
-            long pipeline = pipelineFor(renderPass, kindOrdinal, general, program);
+            long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
             // over the borrowed present image runs under the inverted face (the viewport/scissor
@@ -2359,7 +2365,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 : VK10.VK_CULL_MODE_NONE;
     }
 
-    private long pipelineFor(long renderPass, int kindOrdinal, boolean general,
+    private long pipelineFor(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
                              TerrainStageProgram program) {
         // R-287 residual seat 1: under a live GL_ZERO_TO_ONE clip control (FP2
         // ReversedZ, enabled per frame inside renderWorldPass) the frame's depth
@@ -2376,7 +2382,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (reversedDepth) {
             org.soutalab.facet.vulkan.R287DepthCensus.noteLane1ReversedBind();
         }
-        PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general, reversedDepth);
+        PipelineKey key = new PipelineKey(colorFormat, depthFormat, kindOrdinal, general, reversedDepth);
         Long cached = pipelines.get(key);
         if (cached != null) {
             return cached;
@@ -2469,9 +2475,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
                             .pDynamicStates(dynamicStates);
+            VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
+                    .sType(VK13.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO)
+                    .colorAttachmentCount(1)
+                    .pColorAttachmentFormats(stack.ints(colorFormat))
+                    .depthAttachmentFormat(depthFormat)
+                    .stencilAttachmentFormat(VulkanDepthFormat.hasStencil(depthFormat)
+                            ? depthFormat : VK10.VK_FORMAT_UNDEFINED);
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0)
                     .sType(VK10.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO)
+                    .pNext(rendering.address())
                     .pStages(stages)
                     .pVertexInputState(vertexInput)
                     .pInputAssemblyState(assembly)
@@ -2481,9 +2495,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .pDepthStencilState(depth)
                     .pColorBlendState(blend)
                     .pDynamicState(dynamic)
-                    .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout)
-                    .renderPass(renderPass)
-                    .subpass(0);
+                    .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(VK10.vkCreateGraphicsPipelines(context.device(), VK10.VK_NULL_HANDLE,
                     createInfo, null, out), "create lane1 terrain pipeline");
