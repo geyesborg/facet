@@ -1160,6 +1160,47 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * The image is in {@link #COLOR_RENDER_LAYOUT} here, which is {@code VK_IMAGE_LAYOUT_GENERAL}, one of the two
      * layouts {@code vkCmdClear*Image} accepts, so no extra transition is needed.
      */
+    /**
+     * R-287 F3': the depth value a frame-head main clear uses. While the
+     * clip-control ledger is in {@code GL_ZERO_TO_ONE} mode the guest's live
+     * clearDepth is read at clear time (FP2's Reversed-Z sets 0.0 during its
+     * enable, which may land after the clear was latched); the latched value
+     * and the silent default-1.0 fallback do not apply in that mode. Outside
+     * the mode the resolution is the historical one: latched value first,
+     * then the last main-issued depth, then the live value.
+     */
+    static double facet$resolveMainDepth(boolean zeroToOne, boolean latched, boolean initializeOnly,
+                                         double latchedDepth, double mainLatchedDepth, double liveDepth) {
+        if (zeroToOne) {
+            return liveDepth;
+        }
+        if (latched || initializeOnly) {
+            return latchedDepth;
+        }
+        return Double.isNaN(mainLatchedDepth) ? liveDepth : mainLatchedDepth;
+    }
+
+    /**
+     * R-287 F3': deferred pair clear depth resolution. While the ledger is in
+     * {@code GL_ZERO_TO_ONE} mode, read the guest's live clearDepth at clear
+     * execution time rather than the value snapshotted at defer time.
+     */
+    static float facet$resolveDeferredDepth(boolean zeroToOne, float deferredDepth, double liveDepth) {
+        return zeroToOne ? (float) liveDepth : deferredDepth;
+    }
+
+    private double facet$mainDepthForClear(boolean latched, boolean initializeOnly, double latchedDepth) {
+        boolean zeroToOne = ClipControlState.current().depthMode() == ClipControlState.ZERO_TO_ONE;
+        double mainDepth = zeroToOne ? Double.NaN
+                : FramebufferClearState.current().mainClearValues(this.clearColourScratch);
+        double effective = facet$resolveMainDepth(zeroToOne, latched, initializeOnly, latchedDepth,
+                mainDepth, FramebufferClearState.current().depth());
+        if (zeroToOne) {
+            R287DepthCensus.noteMainClear(latchedDepth, effective);
+        }
+        return effective;
+    }
+
     private void applyGameClears(VkCommandBuffer command) {
         boolean first = this.neverCleared;
         // GLSM stage 2 (S2-2): the latch is the ClearState's pending record for the frame
@@ -1266,9 +1307,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             double heldDepth = 1.0D;
             if (depth) {
-                double mainDepth = FramebufferClearState.current().mainClearValues(this.clearColourScratch);
-                heldDepth = latched || initializeOnly ? latchedDepth
-                        : Double.isNaN(mainDepth) ? FramebufferClearState.current().depth() : mainDepth;
+                heldDepth = facet$mainDepthForClear(latched, initializeOnly, latchedDepth);
             }
             final boolean heldColor = color;
             final boolean heldDepthFlag = depth;
@@ -1361,9 +1400,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         DEPTH_TRANSFER_LAYOUT, value, range);
             }
             if (depthTouched) {
-                double mainDepth = FramebufferClearState.current().mainClearValues(this.clearColourScratch);
-                double depthValue = latched || initializeOnly ? latchedDepth
-                        : Double.isNaN(mainDepth) ? FramebufferClearState.current().depth() : mainDepth;
+                double depthValue = facet$mainDepthForClear(latched, initializeOnly, latchedDepth);
                 org.lwjgl.vulkan.VkClearDepthStencilValue value =
                         org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack);
                 value.depth((float) depthValue).stencil(0);
@@ -4056,6 +4093,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 rect.get(0).rect().offset().set(0, 0);
                 rect.get(0).rect().extent().set(clearWidth, clearHeight);
                 rect.get(0).baseArrayLayer(0).layerCount(1);
+                float effectiveDeferredDepth = facet$resolveDeferredDepth(
+                        ClipControlState.current().depthMode() == ClipControlState.ZERO_TO_ONE,
+                        this.deferredClearDepth, FramebufferClearState.current().depth());
                 if (masked) {
                     maskedDraw.recordInPass(command, stack, renderPass, colours, -1,
                             this.deferredChannelMask, this.deferredClearColour, 0, 0, clearWidth, clearHeight);
@@ -4063,7 +4103,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                             org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
                     depthOnly.get(0).aspectMask(VK_IMAGE_ASPECT_DEPTH_BIT);
                     depthOnly.get(0).colorAttachment(0);
-                    depthOnly.get(0).clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
+                    depthOnly.get(0).clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(0);
                     vkCmdClearAttachments(command, depthOnly, rect);
                     return true;
                 }
@@ -4082,7 +4122,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 org.lwjgl.vulkan.VkClearAttachment depth = attachments.get(colours);
                 depth.aspectMask(depthAspectMask());
                 depth.colorAttachment(0);
-                depth.clearValue().depthStencil().depth(this.deferredClearDepth).stencil(0);
+                depth.clearValue().depthStencil().depth(effectiveDeferredDepth).stencil(0);
                 vkCmdClearAttachments(command, attachments, rect);
             }
             return true;

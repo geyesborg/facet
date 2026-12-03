@@ -3027,6 +3027,14 @@ public final class Lane2ImmediateRecorder {
     /** CPU time spent in the frame's own fence wait: the serialisation OPT-08's second step (two frames in flight) targets. */
     final float[] currentGroupProjection = new float[16];
 
+    /**
+     * The clip depth mode in force when the current group opened (R-287
+     * residual seat 3): the close-time remap must use the mode the group's
+     * projection was captured under, not the mode at close - a group can
+     * straddle the ReversedZ enable/disable boundary.
+     */
+    int currentGroupClipDepthMode = org.soutalab.facet.vulkan.ClipControlState.NEGATIVE_ONE_TO_ONE;
+
     final float[] currentGroupModelView = new float[16];
 
     /** The four-float scratch {@code GL_CURRENT_COLOR} is read into, reused across groups rather than alloc/freed. */
@@ -9752,7 +9760,20 @@ public final class Lane2ImmediateRecorder {
         frustum[10] = (far + near) / (near - far);
         frustum[11] = -1.0F;
         frustum[14] = (2.0F * far * near) / (near - far);
-        this.immediateState.setMatrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION, frustum);
+        // R-287 bundle 3 (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 §3.4 Rx 1):
+        // under GL_ZERO_TO_ONE the guest (FP2) replaces gluPerspective with its
+        // own reversed-Z matrix delivered by a raw glMultMatrix, which the
+        // SEM_MULT_MATRIX propagation now routes into this same stack. Writing
+        // the standard forward matrix here would overwrite it before the guest
+        // reads the stack back with glGetFloat(GL_PROJECTION_MATRIX) - the
+        // read-back then carries forward depth, whose z_ndc grows with distance
+        // and, under GREATER against a 0.0 clear, lets far cave geometry win
+        // over the near surface. So under ZERO_TO_ONE this seat installs
+        // nothing; the pass flags below still run.
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                != org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            this.immediateState.setMatrix(Lane2ImmediateState.MATRIX_MODE_PROJECTION, frustum);
+        }
         this.derivedProjections++;
         // The world pass installs a perspective projection; the overlay and the GUI install orthographic ones.
         // That is enough to tell the passes apart for the mirror comparison, which is only meaningful within one.
@@ -10769,6 +10790,8 @@ public final class Lane2ImmediateRecorder {
             // made the build 6.2% SLOWER (control ratio 1.062x over four clean repetitions), because the groups it
             // split were ones this comparison correctly kept together.
             boolean matrixMoved = !java.util.Arrays.equals(this.currentGroupProjection, this.glProjection)
+                    || this.currentGroupClipDepthMode
+                            != org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
                     || (this.currentGroupPreTransformed
                             ? !facet$axisAlignedModelView()
                             : !java.util.Arrays.equals(this.currentGroupModelView, this.glModelView));
@@ -10979,6 +11002,7 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupViewportValues = currentViewport();
                 this.currentPreparedImmediate = prepared;
                 System.arraycopy(this.glProjection, 0, this.currentGroupProjection, 0, 16);
+                this.currentGroupClipDepthMode = org.soutalab.facet.vulkan.ClipControlState.current().depthMode();
                 // OPT-18b: the GUI-class layouts (the ones without a normal) are pre-transformed on append whenever the
                 // batch's own matrix is a translate/scale/flip and the batch is unlit and unfogged - the exact
                 // single-precision shape the shader would have computed. The group's recorded modelView is then
@@ -12281,6 +12305,10 @@ public final class Lane2ImmediateRecorder {
             return false;
         }
         if (!java.util.Arrays.equals(this.currentGroupProjection, this.glProjection)) {
+            return false;
+        }
+        if (this.currentGroupClipDepthMode
+                != org.soutalab.facet.vulkan.ClipControlState.current().depthMode()) {
             return false;
         }
         // A pre-transformed group asks only that the live matrix stays exactly bakeable; an ordinary one asks for equality.
@@ -17287,7 +17315,10 @@ public final class Lane2ImmediateRecorder {
         }
         if (this.currentImmediateMesh != null && this.currentGroupUsed) {
             // OpenGL's clip depth runs -1..1 and Vulkan's 0..1, the same remap the terrain projection uses.
-            remapClipDepth(this.currentGroupProjection, this.closeProjectionScratch);
+            // R-287 residual seat 3: the remap follows the mode stamped when
+            // the group opened, not the mode in force at close.
+            remapClipDepth(this.currentGroupProjection, this.closeProjectionScratch,
+                    this.currentGroupClipDepthMode == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE);
             // A group's matrices are read-only once it is queued (the compositor already shares one identity array
             // between groups), so consecutive groups with equal matrices share one array instead of two new ones each:
             // the per-group copies were the largest single item of the client thread's allocation.
@@ -18302,7 +18333,21 @@ public final class Lane2ImmediateRecorder {
      * handled by the negative-height viewport instead, so the OpenGL matrices and culling stay untouched.
      */
     Matrix4fc vulkanProjection(Matrix4fc projection) {
+        return vulkanProjection(projection,
+                org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                        == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE);
+    }
+
+    Matrix4fc vulkanProjection(Matrix4fc projection, boolean zeroToOne) {
         this.vulkanProjection.set(projection);
+        // R-287 residual seat 1: under a live GL_ZERO_TO_ONE clip control (FP2
+        // ReversedZ) the guest projection already produces clip z in [0, w];
+        // applying the [-1, 1] -> [0, 1] remap again would compress depth into
+        // [0.5, 1] and desynchronise it from the reversed clear/compare.
+        if (zeroToOne) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteProjectionRemapSkipped();
+            return this.vulkanProjection;
+        }
         // z: OpenGL clip depth [-1, 1] to Vulkan [0, 1]  ->  row 2 becomes 0.5 * (row 2 + row 3)
         float c0z = 0.5f * (projection.m02() + projection.m03());
         float c1z = 0.5f * (projection.m12() + projection.m13());
@@ -23233,8 +23278,20 @@ public final class Lane2ImmediateRecorder {
      * matrix mirrored from OpenGL can be used unchanged for depth in Vulkan.
      */
     static void remapClipDepth(float[] projection, float[] result) {
+        remapClipDepth(projection, result,
+                org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                        == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE);
+    }
+
+    static void remapClipDepth(float[] projection, float[] result, boolean zeroToOne) {
         if (projection != result) {
             System.arraycopy(projection, 0, result, 0, 16);
+        }
+        // R-287 residual seat 1: same ZERO_TO_ONE skip as vulkanProjection -
+        // the guest matrix already spans [0, w], so the remap is identity.
+        if (zeroToOne) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteProjectionRemapSkipped();
+            return;
         }
         result[2] = 0.5f * (projection[2] + projection[3]);
         result[6] = 0.5f * (projection[6] + projection[7]);

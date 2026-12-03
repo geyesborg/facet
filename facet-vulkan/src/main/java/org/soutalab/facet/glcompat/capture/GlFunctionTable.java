@@ -282,6 +282,7 @@ public final class GlFunctionTable {
         DirectGlCaptureEntry.fn("glClearColor", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_CLEAR_COLOR, A_FLOAT, A_FLOAT, A_FLOAT, A_FLOAT);
         DirectGlCaptureEntry.fn("glClearDepth", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_CLEAR_DEPTH, A_DOUBLE);
         DirectGlCaptureEntry.fn("glClearDepthf", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_CLEAR_DEPTH, A_FLOAT);
+        DirectGlCaptureEntry.fn("glClearStencil", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_CLEAR_STENCIL, A_INT);
         // ---- state the getters answer from: recorded rather than left at the no-op default
         DirectGlCaptureEntry.fn("glLineWidth", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_LINE_WIDTH, A_FLOAT);
         DirectGlCaptureEntry.fn("glUseProgram", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_USE_PROGRAM, A_INT);

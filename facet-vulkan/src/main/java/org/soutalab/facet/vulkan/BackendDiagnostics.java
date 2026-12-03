@@ -857,6 +857,7 @@ final class BackendDiagnostics {
                 // force (GL45 advertising disposition, 2026-11-30).
                 + " " + org.soutalab.facet.glcompat.capture.ModProfileCensus.profileSummary()
                 + " " + org.soutalab.facet.vulkan.ClipControlState.current().clipControlSummary()
+                + " " + org.soutalab.facet.vulkan.R287DepthCensus.summary()
                 // The Lane 3 sink's since-boot cumulative arrivals, on this terminal line:
                 // the windowed FACET_BACKEND_CALLS reports are deltas whose windows can
                 // both close before a probe activates (frame numbers run fast through

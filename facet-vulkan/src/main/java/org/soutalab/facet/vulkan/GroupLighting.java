@@ -109,11 +109,16 @@ final class GroupLighting {
         // floats back to prove they had not moved. Every mutation of the projection stack bumps the version, so one
         // compare says the same thing.
         long projectionVersion = b.immediateState.projectionVersion();
-        if (b.modelReplayInputCache.reuseProjection(projectionVersion)) {
+        // R-287 residual seat 2: one read of the clip depth mode for the whole
+        // seat - glClipControl bumps no projection version, so the cache key
+        // must carry the mode explicitly or a mode flip returns the stale remap.
+        int clipDepthMode = ClipControlState.current().depthMode();
+        if (b.modelReplayInputCache.reuseProjection(projectionVersion, clipDepthMode)) {
             return b.modelReplayProjection;
         }
-        Lane2ImmediateRecorder.remapClipDepth(projectionNow, b.modelReplayProjection);
-        b.modelReplayInputCache.noteProjection(projectionVersion);
+        Lane2ImmediateRecorder.remapClipDepth(projectionNow, b.modelReplayProjection,
+                clipDepthMode == ClipControlState.ZERO_TO_ONE);
+        b.modelReplayInputCache.noteProjection(projectionVersion, clipDepthMode);
         return b.modelReplayProjection;
     }
 

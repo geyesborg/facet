@@ -128,4 +128,27 @@ class PerformanceOptimizationsTest {
             assertEquals(m3c, vkProj[col * 4 + 3], 1e-6f);
         }
     }
+
+    @Test
+    void remapClipDepthSkippedUnderZeroToOne() {
+        // R-287 residual seat 1: under GL_ZERO_TO_ONE the guest projection
+        // already spans [0, w], so remapClipDepth must be the identity.
+        float[] glProj = {
+            1.2f, 0.1f, 0.2f, 0.3f,
+            0.0f, 1.5f, 0.4f, 0.5f,
+            0.0f, 0.0f, -1.002f, -1.0f,
+            0.0f, 0.0f, -0.2002f, 0.0f
+        };
+        float[] vkProj = new float[16];
+        try {
+            assertTrue(ClipControlState.current().clipControl(
+                    ClipControlState.LOWER_LEFT, ClipControlState.ZERO_TO_ONE));
+            Lane2ImmediateRecorder.remapClipDepth(glProj, vkProj);
+            for (int i = 0; i < 16; i++) {
+                assertEquals(glProj[i], vkProj[i], 1e-6f);
+            }
+        } finally {
+            ClipControlState.current().resetForTest();
+        }
+    }
 }
