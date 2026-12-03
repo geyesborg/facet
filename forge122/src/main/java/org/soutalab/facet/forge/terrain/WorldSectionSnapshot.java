@@ -1,5 +1,8 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.bytes.ByteList;
+import it.unimi.dsi.fastutil.floats.FloatList;
+import it.unimi.dsi.fastutil.ints.IntList;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 import java.util.Arrays;
@@ -47,6 +50,26 @@ public final class WorldSectionSnapshot {
     /** Set when a fill wrote a non-zero fluid; only then does the next fill clear {@code fluids}. */
     private boolean fluidsWritten;
 
+    // The dynamic-model quad store (R-143): the baked quads of cells whose model reads
+    // the extended state, captured per cell at fill time in the face table's pool
+    // record layout (12 position floats, 4 meta ints - texture, packed normal, tint
+    // index, shade|(alpha<<8) - 4 packed UV ints and 1 cull byte per quad), so the
+    // mesher emits them through the exact code path pooled quads take. Lazily
+    // allocated: a section with no dynamic-model cell never pays for the store, and
+    // the record arrays only grow to the section's own dynamic quad total.
+    private float[] dynPositions = new float[0];
+    private int[] dynMeta = new int[0];
+    private int[] dynUvs = new int[0];
+    private byte[] dynCullFaces = new byte[0];
+    private byte[] dynLayerFaces = new byte[0];
+    private int dynQuadTotal;
+    private int[] dynCellOffset;
+    private int[] dynCellCount;
+    private int[] dynTouched = new int[16];
+    private int dynTouchedCount;
+    /** Set when a fill captured any dynamic quad; only then does the next fill clear the cell map. */
+    private boolean dynWritten;
+
     public static int index(int x, int y, int z) {
         return x + SIZE * (z + SIZE * y);
     }
@@ -72,6 +95,17 @@ public final class WorldSectionSnapshot {
         if (fluidsWritten) {
             Arrays.fill(fluids, 0);
             fluidsWritten = false;
+        }
+        if (dynWritten) {
+            // The dynamic store is partial-write like fluids: only the cells the
+            // previous fill captured into are cleared, via the touched list.
+            for (int t = 0; t < dynTouchedCount; t++) {
+                dynCellOffset[dynTouched[t]] = 0;
+                dynCellCount[dynTouched[t]] = 0;
+            }
+            dynTouchedCount = 0;
+            dynQuadTotal = 0;
+            dynWritten = false;
         }
         if (extraTints != null) {
             extraTints.clear();
@@ -113,6 +147,79 @@ public final class WorldSectionSnapshot {
 
     public int fluidTintAt(int index) {
         return fluids[index] == 0 || fluidTints == null ? NO_TINT : fluidTints[index];
+    }
+
+    /**
+     * Stores one dynamic-model cell's captured quad records (pool layout, see the
+     * store's field comment). Called at most once per cell per fill, from the
+     * scanner's capture; the lists are copied, never retained.
+     */
+    public void setDynamicCellQuads(int index, FloatList positions, IntList meta,
+                                    IntList uvs, ByteList cullFaces, ByteList layerFaces) {
+        int count = cullFaces.size();
+        if (count == 0) {
+            return;
+        }
+        if (dynCellOffset == null) {
+            dynCellOffset = new int[VOLUME];
+            dynCellCount = new int[VOLUME];
+        }
+        if (dynCellCount[index] == 0) {
+            if (dynTouchedCount == dynTouched.length) {
+                dynTouched = Arrays.copyOf(dynTouched, dynTouched.length * 2);
+            }
+            dynTouched[dynTouchedCount++] = index;
+        }
+        int need = dynQuadTotal + count;
+        if (dynCullFaces.length < need) {
+            int capacity = Math.max(need, Math.max(64, dynCullFaces.length * 2));
+            dynPositions = Arrays.copyOf(dynPositions, capacity * 12);
+            dynMeta = Arrays.copyOf(dynMeta, capacity * 4);
+            dynUvs = Arrays.copyOf(dynUvs, capacity * 4);
+            dynCullFaces = Arrays.copyOf(dynCullFaces, capacity);
+            dynLayerFaces = Arrays.copyOf(dynLayerFaces, capacity);
+        }
+        dynCellOffset[index] = dynQuadTotal;
+        dynCellCount[index] = count;
+        int positionBase = dynQuadTotal * 12;
+        for (int k = 0; k < count * 12; k++) {
+            dynPositions[positionBase + k] = positions.getFloat(k);
+        }
+        int metaBase = dynQuadTotal * 4;
+        for (int k = 0; k < count * 4; k++) {
+            dynMeta[metaBase + k] = meta.getInt(k);
+            dynUvs[metaBase + k] = uvs.getInt(k);
+        }
+        for (int k = 0; k < count; k++) {
+            dynCullFaces[dynQuadTotal + k] = cullFaces.getByte(k);
+            dynLayerFaces[dynQuadTotal + k] = layerFaces.getByte(k);
+        }
+        dynQuadTotal = need;
+        dynWritten = true;
+    }
+
+    /** The number of dynamic-model quads captured for the cell at {@code index} in this fill. */
+    public int dynamicQuadCount(int index) {
+        return dynCellCount == null ? 0 : dynCellCount[index];
+    }
+
+    /**
+     * Reads dynamic quad {@code quadIndex} of the cell at {@code index} into {@code out},
+     * unpacking exactly as {@code ForgeBlockFaceData.readGeneralQuad} unpacks a pool
+     * record (the capture writes the same layout).
+     */
+    public void readDynamicQuad(int index, int quadIndex, BlockFaceData.ModelQuadView out) {
+        int record = dynCellOffset[index] + quadIndex;
+        System.arraycopy(dynPositions, record * 12, out.positions, 0, 12);
+        out.textureIndex = dynMeta[record * 4];
+        out.normalPacked = dynMeta[record * 4 + 1];
+        out.tintIndex = dynMeta[record * 4 + 2];
+        int shadeWord = dynMeta[record * 4 + 3];
+        out.shade = shadeWord & 0xFF;
+        out.alpha = (shadeWord >>> 8) & 0xFF;
+        System.arraycopy(dynUvs, record * 4, out.uvPacked, 0, 4);
+        out.cullFace = dynCullFaces[record];
+        out.layerFace = dynLayerFaces[record];
     }
 
     public int stateAt(int index) {

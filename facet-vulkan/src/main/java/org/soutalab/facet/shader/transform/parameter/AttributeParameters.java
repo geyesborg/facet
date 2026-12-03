@@ -25,6 +25,24 @@ public class AttributeParameters extends Parameters {
 	public final ShaderInstancing instancing;
 	/** Selects a vertex/fragment pair that clips fragments against the enabled planes. */
 	public final boolean clipDiscard;
+	/**
+	 * Whether the vertex stage carries the GL user clip-plane emulation (the
+	 * {@code actinium_ClipPlane} block {@code CommonTransformer} injects: every
+	 * converted vertex program writes all eight {@code gl_ClipDistance} planes
+	 * from live GL state). It defaults on: the direct-GL route feeds the
+	 * planes for real through {@code CompatUniformManager}, and on the pack
+	 * route the block's unconditional zero writes are the R-358 seat - a
+	 * device that serves clip distances must not be left with unwritten
+	 * ones. The pack compiler turns it off for a device created without
+	 * {@code shaderClipDistance}: the injection's static use declares eight
+	 * clip distances such a device cannot serve at all, and the pack route
+	 * never feeds the plane uniforms, so the writes could only ever have
+	 * been the zero defaults and nothing is lost. Part of
+	 * {@link #hashCode()} and {@link #equals(Object)} like the other
+	 * transform-shaping fields, so the transform cache keeps the two forms
+	 * apart.
+	 */
+	public final boolean clipPlaneEmulation;
 
 	public AttributeParameters(Patch patch, boolean hasGeometry, InputAvailability inputs) {
 		this(patch, hasGeometry, false, inputs, ShaderInstancing.NONE);
@@ -52,12 +70,19 @@ public class AttributeParameters extends Parameters {
 	 */
 	public AttributeParameters(Patch patch, boolean hasGeometry, boolean hasTesselation, InputAvailability inputs, ShaderInstancing instancing, boolean clipDiscard,
 			Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+		this(patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, textureMap, true);
+	}
+
+	/** The full form, with the clip-plane emulation switch (see {@link #clipPlaneEmulation}). */
+	public AttributeParameters(Patch patch, boolean hasGeometry, boolean hasTesselation, InputAvailability inputs, ShaderInstancing instancing, boolean clipDiscard,
+			Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap, boolean clipPlaneEmulation) {
 		super(patch, textureMap);
 		this.hasGeometry = hasGeometry;
 		this.hasTesselation = hasTesselation;
 		this.inputs = inputs;
 		this.instancing = instancing;
 		this.clipDiscard = clipDiscard;
+		this.clipPlaneEmulation = clipPlaneEmulation;
 	}
 
 	@Override
@@ -67,7 +92,8 @@ public class AttributeParameters extends Parameters {
 		// the map, so a snapshot without it would collide a with-map key with
 		// the no-map key in the transform cache.
 		AttributeParameters copy = new AttributeParameters(
-				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, copyTextureMap());
+				patch, hasGeometry, hasTesselation, inputs, instancing, clipDiscard, copyTextureMap(),
+				clipPlaneEmulation);
 		copy.type = type;
 		return copy;
 	}
@@ -85,6 +111,7 @@ public class AttributeParameters extends Parameters {
 		result = prime * result + (hasTesselation ? 1231 : 1237);
 		result = prime * result + instancing.ordinal();
 		result = prime * result + Boolean.hashCode(clipDiscard);
+		result = prime * result + Boolean.hashCode(clipPlaneEmulation);
 		result = prime * result + ((inputs == null) ? 0 : inputs.hashCode());
 		return result;
 	}
@@ -102,7 +129,8 @@ public class AttributeParameters extends Parameters {
 			return false;
 		if (hasTesselation != other.hasTesselation)
 			return false;
-		if (instancing != other.instancing || clipDiscard != other.clipDiscard)
+		if (instancing != other.instancing || clipDiscard != other.clipDiscard
+				|| clipPlaneEmulation != other.clipPlaneEmulation)
 			return false;
 		if (inputs == null) {
 			if (other.inputs != null)

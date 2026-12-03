@@ -62,7 +62,6 @@ public final class FacetCommand extends CommandBase {
         } catch (ReflectiveOperationException | java.io.IOException | RuntimeException | LinkageError error) {
             Throwable cause = error instanceof InvocationTargetException ? ((InvocationTargetException) error).getTargetException() : error;
             if (cause instanceof VirtualMachineError) throw (VirtualMachineError) cause;
-            if (cause instanceof ThreadDeath) throw (ThreadDeath) cause;
             FacetMod.logger().warn("Facet Vulkan bootstrap unavailable; the OpenGL renderer remains active", cause);
             sender.sendMessage(new TextComponentString("Facet Vulkan bootstrap unavailable: "
                     + cause.getClass().getSimpleName() + ". See the client log; terrain backend: "

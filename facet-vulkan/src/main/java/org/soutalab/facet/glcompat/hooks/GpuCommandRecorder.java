@@ -1,43 +1,21 @@
 package org.soutalab.facet.glcompat.hooks;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
 
-
-/**
- * Receives allocation-free GPU command breadcrumbs immediately before native submission.
- */
+/** Accepts command and fence events on the thread issuing GPU work. */
 public interface GpuCommandRecorder {
-    /**
-     * Records one command with the GLSM state active at submission time.
-     *
-     * @param type stable command type
-     * @param phase submission boundary represented by this breadcrumb
-     * @param program active GLSL program requested through GLSM
-     * @param drawFramebuffer active draw framebuffer
-     * @param operand0 command-specific first operand
-     * @param operand1 command-specific second operand
-     */
-    void record(
-        GpuCommandType type,
-        GpuCommandPhase phase,
-        int program,
-        int drawFramebuffer,
-        int operand0,
-        int operand1
-    );
+    /** Discards events while allowing the producer to run its checkpoint sequence. */
+    GpuCommandRecorder NO_OP = new GpuCommandRecorder() {
+        @Override
+        public void record(GpuCommandType type, GpuCommandPhase phase, int program,
+                           int drawFramebuffer, int operand0, int operand1) {}
 
-    /**
-     * Records a checkpoint lifecycle event without performing any native operation.
-     *
-     * @param type checkpoint lifecycle type
-     * @param checkpointId monotonically increasing per-context checkpoint id
-     * @param commandCode command or pass-boundary code associated with the fence
-     */
+        @Override
+        public void checkpoint(GpuCheckpointType type, long checkpointId, int commandCode) {}
+    };
+
+    /** Stores a command boundary, its cached bindings, and two operation-specific values. */
+    void record(GpuCommandType type, GpuCommandPhase phase, int program,
+                int drawFramebuffer, int operand0, int operand1);
+
+    /** Associates a fence event and its tracker-assigned ID with the originating command. */
     void checkpoint(GpuCheckpointType type, long checkpointId, int commandCode);
 }

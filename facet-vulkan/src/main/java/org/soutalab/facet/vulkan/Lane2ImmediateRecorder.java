@@ -3421,10 +3421,10 @@ public final class Lane2ImmediateRecorder {
 
     /**
      * A per-texture descriptor captured with a group: the set, the cache key it was prepared
-     * under (in the owning twin's own keying - the texture key for the texture family and an
-     * unlit item, the (texture, lightmap) pair key for a lit item, a block and a particle),
-     * and the record-reading twin that owns the cache, which the eviction check and the
-     * rebuild go through.
+     * under (in the owning twin's own keying - the texture key for an unlit textured pipeline
+     * and an unlit item, the (texture, lightmap) pair key for a lit textured pipeline, a lit
+     * item, a block and a particle), and the record-reading twin that owns the cache, which
+     * the eviction check and the rebuild go through.
      */
     private static final class BatchTextureBinding {
         long descriptor;
@@ -3456,12 +3456,15 @@ public final class Lane2ImmediateRecorder {
 
         /**
          * Rebuilds the set against the texture's current wrapper, in the family's own form:
-         * the texture family and an unlit item take the texture alone; a lit item, a block
-         * and a particle take the drain's light map as the second binding.
+         * an unlit textured pipeline and an unlit item take the texture alone; a lit textured
+         * pipeline, a lit item, a block and a particle take the drain's light map as the
+         * second binding. R-383: the textured family used to take the texture alone even when
+         * lit, which produced a set whose light-map binding was never written.
          */
         long facet$rebuild(VulkanGlTexture current, VulkanGlTexture lightmap) {
             if (this.twin instanceof VulkanImmediateTextureRecordsPipeline value) {
-                return value.descriptorSetFor(current);
+                return value.lit() ? value.descriptorSetFor(current, lightmap)
+                        : value.descriptorSetFor(current);
             }
             if (this.twin instanceof VulkanImmediateItemRecordsPipeline value) {
                 return value.lit() ? value.descriptorSetFor(current, lightmap)
@@ -4438,7 +4441,7 @@ public final class Lane2ImmediateRecorder {
         if (!THREAD_CPU_SUPPORTED) {
             return -1L;
         }
-        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().getId());
+        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().threadId());
         return info == null ? -1L : info.getWaitedTime();
     }
 
@@ -4446,7 +4449,7 @@ public final class Lane2ImmediateRecorder {
         if (!THREAD_CPU_SUPPORTED) {
             return -1L;
         }
-        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().getId());
+        java.lang.management.ThreadInfo info = THREAD_MX_BEAN.getThreadInfo(Thread.currentThread().threadId());
         return info == null ? -1L : info.getBlockedTime();
     }
 
@@ -4754,59 +4757,23 @@ public final class Lane2ImmediateRecorder {
      * and painted 0.8% of the 256x256 box per frame, so the copy never repainted its rectangle and the menu's
      * background stayed the blur's own fixed point. The world was unaffected because its projection follows another
      * perspective rather than the GUI's ortho - which is exactly why the symptom looked like "the menu only".
+     * <p>
+     * The same inheritance struck a second time as R-360, in the remaining seats: {@code applyDerivedProjection}
+     * (the glu builder) and {@code frustum} zeroed the scratch only under a bisect switch
+     * ({@code facet.vulkan.scratchZero}, default {@code perspective,ortho}), so the projection they installed kept
+     * the GUI ortho's [12], [13] and [15]. Vanilla masked it because {@code Project.gluPerspective} follows the
+     * derived call and {@code perspective()} overwrites all sixteen elements unconditionally; with fp2 installed,
+     * its {@code @Redirect} replaces that call with a raw {@code glMultMatrix} the mirror never routes, so the
+     * polluted projection survived into the hand pass and Alex's first-person right arm was divided by
+     * {@code w = -z + 1} into the middle-left of the screen (DIAG-R360-SEAT-2026-12-02: position, scale, tilt and
+     * depth band all match the polluted matrix numerically). The switch is therefore retired: <b>every builder
+     * zeroes the scratch unconditionally</b>, the only form in which the sixteen-element rule holds by
+     * construction rather than by a property's default. The round-226 caution that kept {@code frustum} and the glu
+     * builder out of the old default predates round 248's {@link #SELF_COMPOSITE_SKIP}; no consumer is measured to
+     * depend on inherited residue.
      */
     final float[] matrixScratch = new float[16];
 
-
-    /** The builders whose scratch matrix is zeroed before the write, resolved once from the property. */
-    static final java.util.Set<String> SCRATCH_ZERO_BUILDERS = scratchZeroBuilders();
-
-
-    /**
-     * Which builders clear the shared scratch before writing it, from {@code -Dfacet.vulkan.scratchZero} as a comma
-     * list of {@code ortho}, {@code perspective}, {@code frustum} and {@code glu}.
-     * <p>
-     * <b>Both directions of the inheritance are measured now; only one of them is in the default.</b> A perspective
-     * built after an ortho kept the ortho's {@code [12]}, {@code [13]} and {@code [15]} - the main menu's panorama was
-     * divided by {@code w = -x + y - 0.101z + 1} (round 226, jar f9d64a91e) - and, in the other direction, an
-     * <b>ortho</b> built after a perspective keeps its {@code [11] = -1}: a GL projection's {@code [11]} is the z term
-     * of <em>w</em>, which is -1 for a perspective and 0 for an orthographic projection, so the GUI's ortho came out
-     * with {@code w = 1 - z}. Every GUI vertex is a pre-transformed quad in GUI space with {@code z} around -2000
-     * (OPT-18b bakes the model-view into the vertices and records an identity model-view), so the divide collapsed each
-     * quad to the screen centre: measured on leg r212-world-hud20/21 (jar 5d83e1df6482d825), every one of frame 130's
-     * 23 HUD groups reports {@code ndc x[-0.00..0.00] y[-0.00..0.00]} with a correct ortho
-     * ({@code m00=0.005 m11=-0.008}), the vignette's vertices {@code [0,240,-2090; 427,240,-2090; 427,0,-2090;
-     * 0,0,-2090]} all clip to {@code (0,0,0.5,2091)} - {@code cw = 2091 = 1 - z} - and leg r212-world-hud19's
-     * per-window readbacks of frame 130 show the frame image's hotbar band and crosshair patch unchanged across all
-     * seven windows, so the draws rasterised nothing. The captured matrix confirms both halves at once: the remap in
-     * {@code closeCurrentImmediateGroup} turns the inherited {@code [11] = -1} into {@code m22 = -0.501} and
-     * {@code m32 = -0.5}, which is what the bounds line printed.
-     * <p>
-     * The property remains the bisect instrument: {@code frustum} and {@code glu} are deliberately not in the default,
-     * because zeroing all four turned every presented frame black in round 226 and neither has been measured to need
-     * it. <b>{@code ortho} is in the default as of round 248</b>, together with {@link #SELF_COMPOSITE_SKIP} and for a
-     * stated reason: with the ortho repaired the HUD's quads project correctly - leg r212-world-hud23/26
-     * (jar 578fbee77c33d8f4 / 3cc28cb1a40e0c32) reports {@code proj=[m00=0.005 m11=-0.008 m22=0.0 m32=-0.5]} and frame
-     * 140's window 5 moves the frame image's hotbar band from the world's colour to the hotbar's own
-     * {@code (66,54,41)} - and the game's finished-frame composite then paints that same image black unless it is
-     * dropped, which the skip does by name. The two together are the measured pair: the leg with both reports
-     * {@code presentedMean=71.3}, {@code hotbarBand=(72,60,49)} at the present, and a presented PNG carrying the
-     * hotbar, the crosshair and the HUD text over the world (distinct 11932, was 2440 before the HUD and 1 with the
-     * ortho repair alone).
-     */
-    static boolean scratchZeroWanted(String builder) {
-        return SCRATCH_ZERO_BUILDERS.contains(builder.toLowerCase(java.util.Locale.ROOT));
-    }
-
-    static java.util.Set<String> scratchZeroBuilders() {
-        java.util.Set<String> wanted = new java.util.HashSet<String>();
-        for (String part : org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.scratchZero", "perspective,ortho").split(",")) {
-            if (!part.trim().isEmpty()) {
-                wanted.add(part.trim().toLowerCase(java.util.Locale.ROOT));
-            }
-        }
-        return wanted;
-    }
 
     final float[] glProjection = new float[16];
 
@@ -6160,9 +6127,8 @@ public final class Lane2ImmediateRecorder {
         this.worldPassActive = false;
         this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
-        if (scratchZeroWanted("ortho")) {
-            java.util.Arrays.fill(matrix, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note).
+        java.util.Arrays.fill(matrix, 0.0F);
         // The OpenGL ortho matrix, written column-major, exactly as glOrtho builds it.
         matrix[0] = (float) (2.0 / (right - left));
         matrix[5] = (float) (2.0 / (top - bottom));
@@ -6401,9 +6367,10 @@ public final class Lane2ImmediateRecorder {
         // BH3-4: same missing dirty mark as perspective() - see there.
         this.matricesDirty = true;
         float[] matrix = this.matrixScratch;
-        if (scratchZeroWanted("frustum")) {
-            java.util.Arrays.fill(matrix, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note). This
+        // builder writes {0,5,8,9,10,11,14} only, so without the fill the GUI ortho's [12], [13] and [15] rode
+        // into the multiplied projection exactly as they did in applyDerivedProjection (R-360).
+        java.util.Arrays.fill(matrix, 0.0F);
         matrix[0] = (float) ((2.0 * near) / width);
         matrix[5] = (float) ((2.0 * near) / height);
         matrix[8] = (float) ((right + left) / width);
@@ -9767,15 +9734,19 @@ public final class Lane2ImmediateRecorder {
             this.derivedProjectionRefusals++;
             return;
         }
+        // BH3-4's contract, which this entry alone missed: a projection installed here must reach the snapshot
+        // refresh even when no other matrix call intervenes before the next captured batch. The refusal return
+        // above changes no state and owes no dirty, like its siblings.
+        this.matricesDirty = true;
         float radians = (float) Math.toRadians(fovDegrees * 0.5F);
         float f = 1.0F / (float) Math.tan(radians);
         float[] frustum = this.matrixScratch;
-        // The panorama's projection: this is the one that inherited the GUI ortho's [12], [13] and [15] and divided
-        // the cube by w = -x + y - 0.101z + 1 (round 226). See matrixScratch's note for the contract and
-        // scratchZeroWanted for the bisect when a consumer turns out to depend on the inherited values.
-        if (scratchZeroWanted("glu")) {
-            java.util.Arrays.fill(frustum, 0.0F);
-        }
+        // Unconditional: every builder of the shared scratch starts from zero (see matrixScratch's note). This
+        // builder writes {0,5,10,11,14} only; with the fill gated on the retired bisect switch, the GUI ortho's
+        // [12], [13] and [15] survived into the world projection - the panorama's w = -x + y - 0.101z + 1 in
+        // round 226, and R-360's floating first-person arm once fp2 removed the gluPerspective overwrite that
+        // used to mask it.
+        java.util.Arrays.fill(frustum, 0.0F);
         frustum[0] = f / aspect;
         frustum[5] = f;
         frustum[10] = (far + near) / (near - far);
@@ -10675,6 +10646,14 @@ public final class Lane2ImmediateRecorder {
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
                     // batch fast-merged past this term would be re-expanded in the open group's mode, not its own.
                     && this.currentGroupDrawMode == drawMode
+                    // R-118: a primitive-stream mode (strip, fan, polygon, quad strip, line strip/loop) is
+                    // one continuous stream over its vertex list, so a second batch of the mode appended to
+                    // a group that already holds one is not drawn as two batches - the non-quad draw
+                    // re-expands the group's whole vertex list under the one mode and bridges the seam
+                    // (the font wedge: two TRIANGLE_STRIP runs drawn as one strip). A stream-mode offer
+                    // therefore only ever joins a group that holds no batch yet; the slow predicate below
+                    // carries the same term.
+                    && !(VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)
                     // The point size's term, on the draw mode's: a draw record carries one size per group,
                     // so a point batch offered under another size cannot join the open group either. The
                     // comparison is unconditional because a non-point offer reads 1.0 on both sides.
@@ -10885,6 +10864,8 @@ public final class Lane2ImmediateRecorder {
                     this.mergeRefusal("draw-mode");
                 } else if (facet$pointSizesDiffer(this.currentGroupPointSize, offerPointSize)) {
                     this.mergeRefusal("point-size");
+                } else if (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0) {
+                    this.mergeRefusal("stream-boundary");
                 } else {
                     this.mergeRefusal("fog-or-light");
                 }
@@ -10922,7 +10903,13 @@ public final class Lane2ImmediateRecorder {
                     || (affineRelevant && this.groupChange.facet$textureAffineMoved())
                     || (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved())
                     || this.groupChange.facet$fogMoved()
-                    || lightParamsMoved) {
+                    || lightParamsMoved
+                    // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
+                    // batch offered to a group that already holds a batch starts a new group, so a group's
+                    // vertex list is always a single primitive stream and the draw side's whole-list
+                    // re-expansion stays faithful to the batches that were offered. Last in the chain
+                    // because it is the only term that reads the group's batch count rather than state.
+                    || (VulkanImmediateDrawer.isPrimitiveStreamMode(drawMode) && this.currentGroupBatches > 0)) {
                 // Which term refused the open group, counted. Asked only where a group is actually created (a few
                 // hundred times a frame, not per offer), and asked with the same live state the predicate just read.
                 // Behind the merge census flag: the classification repeats the predicate's matrix, colour, affine and
@@ -14237,6 +14224,48 @@ public final class Lane2ImmediateRecorder {
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("terrainPreflush");
         }
+    }
+
+    /**
+     * Opens the frame's recording for the terrain entry when no preceding
+     * window opened it (the A2 seat, FIX-ANDROID-LAYER8-2026-12-03). The pair
+     * is the one every other opener uses - the target's {@code beginFrame}
+     * bookkeeping, then the coordinator's {@code beginFrame}, which continues
+     * into an already-open buffer and otherwise picks the slot, resets and
+     * begins - the same two calls {@code facet$executeNativePasses} makes for
+     * its standalone segments and {@code flushImmediateWindow} makes at its
+     * head. The recording stays open for the rest of the frame: the terrain
+     * pass is a mid-frame segment, and the frame's ordinary close (the
+     * present path) ends what this opened, exactly as it ends a window's.
+     * <p>
+     * The refusals mirror the other openers': an abandoned frame is not
+     * resurrected (R-160's rule, the same check the window flush makes), a
+     * framebuffer replacement in progress opens nothing (the pack frame
+     * begin's rule), and a begin that throws - a stalled slot, a nested
+     * recording the coordinator refuses - is recorded and reported as a
+     * closed window, so the terrain entry's own guard stays the seat that
+     * refuses the layer. Returns whether the frame is recording afterwards.
+     */
+    boolean facet$ensureFrameRecordingForTerrain() {
+        if (this.frame.commandState != null && this.frame.commandState.recording()) {
+            return true;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return false;
+        }
+        if (this.frameTarget == null || this.owner == null || this.targetRegistry == null
+                || this.targetRegistry.replacementInProgress()
+                || !this.owner.ensureFrameTarget()) {
+            return false;
+        }
+        try {
+            this.frameTarget.beginFrame();
+            this.frame.beginFrame(false);
+        } catch (RuntimeException | LinkageError error) {
+            this.reports.record("terrain frame open failed: " + describe(error));
+            return false;
+        }
+        return this.frame.commandState != null && this.frame.commandState.recording();
     }
 
 
@@ -17635,7 +17664,8 @@ public final class Lane2ImmediateRecorder {
      * Whether the game's finished-frame composite is dropped when it samples the image it is drawn into.
      * <p>
      * {@code -Dfacet.vulkan.skipSelfComposite=false} turns the drop off; it is <b>on by default as of round 248</b>,
-     * together with {@code ortho} in {@link #scratchZeroWanted}, because the two are one contract: the ortho repair is
+     * together with the ortho builder's scratch zeroing (unconditional since R-360), because the two are one
+     * contract: the ortho repair is
      * what makes the composite's full-screen quad draw at all, and without the drop that quad paints the frame image
      * black. The draw is {@code Minecraft.runGameLoop}'s {@code unbindFramebuffer()} + {@code framebufferRender}
      * ({@code Minecraft.java:1234-1237}), which runs after {@code EntityRenderer.updateCameraAndRender} - i.e. after
@@ -20704,21 +20734,37 @@ public final class Lane2ImmediateRecorder {
 
 
     /**
-     * {@return whether the descriptor a queued item, block or particle group was prepared with is no longer
-     * the set its pipeline's cache holds for the group's key} - the sibling families' shape of the textured
-     * family's eviction case in {@link #drawPendingImmediate}.
+     * {@return whether the descriptor a queued group was prepared with is no longer the set its
+     * pipeline's cache holds for the group's key} - the one eviction query every textured family is
+     * asked in {@link #drawPendingImmediate}.
      * <p>
-     * Their caches are keyed by the pair key {@code (texture key * 31) + light map key} - the item family's
-     * unlit variant by the texture key alone - because the light map is refreshed every few frames and a set
-     * written against its previous view must not be served for the new one. The key is therefore recomputed
-     * from the wrappers current at the draw, which makes the query answer "evicted" in the two cases that both
-     * need the rebuild it gates: the entry was evicted and its set retired (the completion-gated free does not
-     * count the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
-     * since the group was prepared and the cache under the current pair key names a different set, or none.
-     * The map stays the single authority, exactly as for the textured family.
+     * The pair-keyed caches are keyed by {@code (texture key * 31) + light map key} - a lit textured
+     * pipeline, a lit item, a block and a particle - and the unlit variants by the texture key alone,
+     * because the light map is refreshed every few frames and a set written against its previous view
+     * must not be served for the new one. The key is therefore recomputed from the wrappers current
+     * at the draw, which makes the query answer "evicted" in the two cases that both need the rebuild
+     * it gates: the entry was evicted and its set retired (the completion-gated free does not count
+     * the group's still unrecorded use, so the flush would bind a freed set), or the light map moved
+     * since the group was prepared and the cache under the current pair key names a different set, or
+     * none. The map stays the single authority.
+     * <p>
+     * R-383: this query used to cover only the item, block and particle families, while the drain
+     * asked a lit textured pipeline's cache under the plain texture key inline. A pair set is never
+     * stored under that key, so every lit textured group (the painting, the fireballs, the fishing
+     * line) answered "evicted" on every drain and was rebuilt - with the one-texture call, which
+     * writes binding 0 alone - and the rebuilt set was then bound under a layout that declares the
+     * light map at binding 1: VUID-vkCmdDrawIndexed-None-08114, "u_Lightmap ... has never been
+     * updated", and light that arrived late, partially, or not at all depending on the run. The
+     * textured family is asked here now, under its own keying, beside the families it was split from.
      */
     boolean facet$siblingSetEvicted(PreparedImmediate prepared, VulkanGlTexture currentTexture) {
         long lightmapKey = this.lightmapTexture == null ? 0L : this.lightmapTexture.key();
+        if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
+            long cacheKey = texturePipeline.lit()
+                    ? (currentTexture.key() * 31L) + lightmapKey
+                    : currentTexture.key();
+            return !texturePipeline.facet$setStillCached(prepared.descriptor, cacheKey);
+        }
         if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
             long cacheKey = itemPipeline.lit()
                     ? (currentTexture.key() * 31L) + lightmapKey
@@ -20959,13 +21005,17 @@ public final class Lane2ImmediateRecorder {
 
     /**
      * {@return the descriptor cache key a batch texture binding is checked and rebuilt under}:
-     * the texture key for the texture family and an unlit item (their caches are keyed by it);
-     * the (texture, lightmap) pair key for a lit item, a block and a particle, recomputed from
-     * the wrappers current at the drain, exactly as {@link #facet$siblingSetEvicted}
-     * recomputes it.
+     * the texture key for an unlit textured pipeline and an unlit item (their caches are keyed
+     * by it); the (texture, lightmap) pair key for a lit textured pipeline, a lit item, a block
+     * and a particle, recomputed from the wrappers current at the drain, exactly as
+     * {@link #facet$siblingSetEvicted} recomputes it.
+     * <p>
+     * R-383: the textured family used to be answered with the plain texture key unconditionally,
+     * so a lit textured twin's binding was checked under a key its pair sets are never stored
+     * under - the same false "evicted" the drain answered, one path over.
      */
     long facet$batchTextureCacheKey(Object twin, PreparedImmediate prepared, int textureSlot) {
-        if (twin instanceof VulkanImmediateTextureRecordsPipeline) {
+        if (twin instanceof VulkanImmediateTextureRecordsPipeline textureTwin && !textureTwin.lit()) {
             return prepared.textureKey;
         }
         if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin && !itemTwin.lit()) {
@@ -22224,25 +22274,31 @@ public final class Lane2ImmediateRecorder {
                     // unrecorded use, so the flush would bind a freed set - the flush-boundary crash a
                     // reporter's pack reproduces through Xaero's raw framebuffer registration. The cache map
                     // is the authority on whether the prepared set is still the live one for its key, so an
-                    // evicted set takes the same rebuild path as a moved key. The item, block and particle
-                    // families keep the same cache shape behind their own maps, so the same question is asked
-                    // of them through facet$siblingSetEvicted, with the pair key their caches are keyed by.
+                    // evicted set takes the same rebuild path as a moved key. Every family keeps the
+                    // same cache shape behind its own map, so the same question is asked of all of them
+                    // through facet$siblingSetEvicted, with the key each cache is keyed by - the pair
+                    // key for a lit textured pipeline, a lit item, a block and a particle (R-383: the
+                    // textured family used to be asked inline here under the plain texture key, which
+                    // a lit pipeline's pair sets are never stored under).
                     boolean evicted = !forced && currentTexture != null
                             && currentTexture.key() == prepared.textureKey
-                            && ((prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline evictionPipeline
-                                    && !evictionPipeline.facet$setStillCached(prepared.descriptor, prepared.textureKey))
-                                || facet$siblingSetEvicted(prepared, currentTexture));
+                            && facet$siblingSetEvicted(prepared, currentTexture);
                     if (currentTexture != null && (forced || evicted || currentTexture.key() != prepared.textureKey)) {
-                        // The rebuild has to know which family the group belongs to. The textured family needs only its
-                        // own texture; a lit ITEM group - the model path's batch - declares a second binding for the
-                        // light map, so rebuilding it with the one-texture call would produce a set the pipeline cannot
-                        // sample and a descriptor-validity error. That is why the model groups were refused here while
-                        // every other family was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every
-                        // entity and held-item group retired at this line in the frame it was enqueued. The lit variant
-                        // is rebuilt with the same light map the prepare used.
+                        // The rebuild has to know which family the group belongs to, and whether it is lit.
+                        // A lit group - a lit ITEM group (the model path's batch) or a lit textured group
+                        // (the painting, the fireballs, the fishing line) - declares a second binding for the
+                        // light map, so rebuilding it with the one-texture call would produce a set whose
+                        // binding 1 was never written, bound under a layout that samples it: the
+                        // descriptor-validity error VUID-vkCmdDrawIndexed-None-08114 names exactly that
+                        // (R-383). That is why the model groups were refused here while every other family
+                        // was rebuilt: measured as modelDraws=1485 with drawnByFormat[4]=0, every entity
+                        // and held-item group retired at this line in the frame it was enqueued. A lit
+                        // variant is rebuilt with the same light map the prepare used.
                         long rebuilt;
                         if (prepared.pipeline instanceof VulkanImmediateTextureRecordsPipeline texturePipeline) {
-                            rebuilt = texturePipeline.descriptorSetFor(currentTexture);
+                            rebuilt = texturePipeline.lit()
+                                    ? texturePipeline.descriptorSetFor(currentTexture, this.lightmapTexture)
+                                    : texturePipeline.descriptorSetFor(currentTexture);
                         } else if (prepared.pipeline instanceof VulkanImmediateItemRecordsPipeline itemPipeline) {
                             rebuilt = itemPipeline.lit()
                                     ? itemPipeline.descriptorSetFor(currentTexture, this.lightmapTexture)

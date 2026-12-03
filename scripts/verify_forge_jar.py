@@ -256,9 +256,10 @@ def verify(path):
                     continue
                 minor, major = struct.unpack(">HH", data[4:8])
                 class_versions[major] += 1
-                # The contract is the project's, not Java 8's. Since the v0.4.0 S1-a stage (design
-                # V040-FINAL-PLAN section 2.4) :facet-vulkan and :facet-core build at --release 25 while
-                # :forge122 stays at --release 21, so class majors 65 and 69 are both expected and allowed;
+                # The contract is the project's, not Java 8's. Since the preS7 unification
+                # (final form 2026-12-02) every module builds at --release 25 - the tree's
+                # language-level floor - so class major 69 is the expected level for the mod's
+                # own classes (embedded libraries keep their own, lower, majors);
                 # what must not happen is a class from a later release (Java 26 is 70) or a preview class,
                 # because the game is only promised to run on the JDKs the plan names (the relauncher targets
                 # Java 25). The check used to demand 52 for every class, which reported the whole Vulkan

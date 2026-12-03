@@ -39,7 +39,8 @@ final class DsPerfAppendsAssemblerContractTest {
         first.asIntBuffer().put(new int[] {0, 1, 2, 3});
         executor.drawElements(GL_QUADS, 4, GL_UNSIGNED_INT, first);
         assertEquals(1, sink.draws.size());
-        assertStreamedUintIndices(sink, sink.draws.get(0).indices(), new int[] {0, 1, 2, 0, 2, 3});
+        // The S-A provoking-vertex rotation (d, a, b), (d, b, c) of the quad (0, 1, 2, 3).
+        assertStreamedUintIndices(sink, sink.draws.get(0).indices(), new int[] {3, 0, 1, 3, 1, 2});
 
         ByteBuffer second = ByteBuffer.allocateDirect(3 * 4).order(ByteOrder.nativeOrder());
         second.asIntBuffer().put(new int[] {3, 2, 1});

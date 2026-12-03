@@ -111,6 +111,48 @@ class GuiDrawCensusTest {
         assertNull(ledger.roll(8L), "a frame with no records stays silent");
     }
 
+    @Test void projectNdcAndBackToPixelsRoundTrips() {
+        GuiDrawCensus.Bounds bounds = new GuiDrawCensus.Bounds();
+        bounds.reset(guiMvp());
+        float[] ndc = bounds.projectNdc(530.0f, 20.0f, 0.0f);
+        assertEquals(2.0f * 530.0f / 854.0f - 1.0f, ndc[0], 1e-5f);
+        assertEquals(-2.0f * 20.0f / 480.0f + 1.0f, ndc[1], 1e-5f);
+        float[] px = GuiDrawCensus.Bounds.ndcToPx(ndc[0], ndc[1], VIEWPORT);
+        assertEquals(530.0f, px[0], 0.01f);
+        assertEquals(20.0f, px[1], 0.01f);
+    }
+
+    @Test void projectNdcBehindTheCameraIsNull() {
+        float[] mvp = guiMvp();
+        mvp[11] = -1.0f; // w = -z: vertices at z = 1 sit behind the camera
+        mvp[15] = 0.0f;
+        GuiDrawCensus.Bounds bounds = new GuiDrawCensus.Bounds();
+        bounds.reset(mvp);
+        assertNull(bounds.projectNdc(530.0f, 20.0f, 1.0f));
+    }
+
+    @Test void partBoundsCoverASkewedQuadVerbatim() {
+        // A candidate-C shape: one corner displaced, so the part is a thin diagonal
+        // sliver. Its bounds must be the corners' own extent, nothing smoothed away.
+        float[][] corners = {{577.0f, 9.0f}, {583.0f, 11.0f}, {530.0f, 199.0f}, {524.0f, 197.0f}};
+        float[] part = GuiDrawCensus.partBoundsPx(corners);
+        assertEquals(524.0f, part[0], 0.0f);
+        assertEquals(9.0f, part[1], 0.0f);
+        assertEquals(583.0f, part[2], 0.0f);
+        assertEquals(199.0f, part[3], 0.0f);
+        assertTrue(GuiDrawCensus.partIntersects(part, GuiDrawCensus.RECT));
+    }
+
+    @Test void partOutsideTheRectDoesNotIntersect() {
+        float[][] corners = {{100.0f, 300.0f}, {200.0f, 300.0f}, {200.0f, 400.0f}, {100.0f, 400.0f}};
+        float[] part = GuiDrawCensus.partBoundsPx(corners);
+        assertFalse(GuiDrawCensus.partIntersects(part, GuiDrawCensus.RECT));
+    }
+
+    @Test void partsDumpIsOffByDefault() {
+        assertFalse(GuiDrawCensus.PARTS_DUMP);
+    }
+
     @Test void groupWithoutVertexMemoryIsRecordedAsUnknownWithItsFields() {
         int[] state = {0, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0, 0};
         ImmediateGroup group = new ImmediateGroup(null, new float[16], new float[16],

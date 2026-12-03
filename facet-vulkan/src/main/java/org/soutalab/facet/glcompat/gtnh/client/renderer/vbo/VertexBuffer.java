@@ -19,7 +19,7 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFormat;
  * A vertex buffer backed by either mutable {@code glBufferData} storage (default) or
  * immutable {@code glBufferStorage} storage (when constructed with storage flags).
  */
-public class VertexBuffer implements IVertexBuffer, AutoCloseable {
+public class VertexBuffer implements IVertexBuffer {
 
     protected int id;
     protected int vertexCount;
@@ -127,11 +127,6 @@ public class VertexBuffer implements IVertexBuffer, AutoCloseable {
 
     public void uploadStream(ByteBuffer buffer) {
         upload(buffer, format.getVertexCount(buffer), GL15.GL_STREAM_DRAW);
-    }
-
-    @Deprecated // For clarity, use delete() instead
-    public final void close() {
-        this.delete();
     }
 
     @Override
