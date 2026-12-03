@@ -20,7 +20,6 @@ final class ModelReplay {
     // replay path pays exactly nothing for the receptacle.
 
     private org.soutalab.facet.core.shader.NonTerrainPackTarget packTarget;
-    private int handCaptureTraceCount;
 
     ModelReplay(Lane2ImmediateRecorder backend) {
         this.b = backend;
@@ -490,22 +489,6 @@ final class ModelReplay {
                         : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
                         : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
-        if (kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
-                && handCaptureTraceCount < 4) {
-            handCaptureTraceCount++;
-            float u0 = bytes.length >= 24 ? java.nio.ByteBuffer.wrap(bytes, 16, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat() : Float.NaN;
-            float v0 = bytes.length >= 24 ? java.nio.ByteBuffer.wrap(bytes, 20, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat() : Float.NaN;
-            int col0 = bytes.length >= 16 ? java.nio.ByteBuffer.wrap(bytes, 12, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt() : 0;
-            System.out.println("[Facet] FACET_HAND_TRACE_CAPTURE #" + handCaptureTraceCount
-                    + " tex=" + texture + " whiteTex=" + b.whiteTextureId()
-                    + " texView=0x" + Long.toHexString(textureView)
-                    + " texSampler=0x" + Long.toHexString(textureSampler)
-                    + " blend=" + b.rasterState.blendEnabled()
-                    + " verts=" + vertexCount
-                    + " u0=" + u0 + " v0=" + v0 + " col0=0x" + Integer.toHexString(col0)
-                    + " combine=(" + color[0] + "," + color[1] + "," + color[2] + "," + color[3] + ")"
-                    + " lm=(" + lightmap[0] + "," + lightmap[1] + ")");
-        }
         return session.capture(
                 kind,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
