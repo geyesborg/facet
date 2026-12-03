@@ -28,7 +28,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     /**
      * Receives commandCount records starting at record {@code offset} of the packed
-     * array, each record containing vertexCount, firstQuad, slot and stream.
+     * array, each record containing indexCount, firstQuad, slot and stream.
      */
     @FunctionalInterface
     public interface DrawSink {
@@ -52,7 +52,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         /**
          * P1-1: per-stream (axis + general) indirect draw dispatch carrying the
          * caller's pack program pair so pack ON terrain uses GPU culling and
-         * {@code vkCmdDrawIndirectCount} instead of falling back to CPU loops.
+         * {@code vkCmdDrawIndexedIndirectCount} instead of falling back to CPU loops.
          */
         default void drawPass(VulkanCommandStream stream, TerrainPassKind kind, int layer,
                               TerrainStageProgram program) {

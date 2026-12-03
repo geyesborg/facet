@@ -85,7 +85,7 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Frustum + Hi-Z cull: one invocation per section, emitting VkDrawIndirectCommand records and section visibility bits. */
+    /** Frustum + Hi-Z cull: one invocation per section, emitting VkDrawIndexedIndirectCommand records and section visibility bits. */
     public static final String CULL_COMPUTE = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
@@ -122,11 +122,12 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                uint base = (region * pc.regionStride + index) * 4u;
+                uint base = (region * pc.regionStride + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
-                commands[base + 2u] = firstQuad * 6u;
-                commands[base + 3u] = slot;
+                commands[base + 2u] = 0u;
+                commands[base + 3u] = firstQuad * 4u;
+                commands[base + 4u] = slot;
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
@@ -227,11 +228,12 @@ public final class Lane1Shaders {
                 uint index = atomicAdd(counts[region], 1u);
                 // SOLID axis can emit three runs per section. Other regions have one slot per section.
                 uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
-                uint base = (regionBase + index) * 4u;
+                uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
-                commands[base + 2u] = firstQuad * 6u;
-                commands[base + 3u] = slot;
+                commands[base + 2u] = 0u;
+                commands[base + 3u] = firstQuad * 4u;
+                commands[base + 4u] = slot;
             }
             void emitSolidAxisRuns(uint slot, uint axisBase) {
                 uint cursor = axisBase;
@@ -484,14 +486,18 @@ public final class Lane1Shaders {
             layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
             layout(location = 5) out vec2 fragLocalUv;
-            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
-            const vec2 CORNERS_FLIP[6] = vec2[](vec2(0,0), vec2(1,0), vec2(1,1), vec2(0,0), vec2(1,1), vec2(0,1));
+            // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
+            // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
+            // instead of a second corner list.
+            const vec2 CORNERS[4] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));
             uint aoScore(uint f) {
                 return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
             }
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = quads[quadIndex];
+                uint cornerIndex = uint(gl_VertexIndex) & 3u;
+                vec2 corner = CORNERS[cornerIndex];
                 SectionDesc d = descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u), float((q.x >> 12) & 63u));
                 uint axis = (q.x >> 18) & 3u;
@@ -507,17 +513,19 @@ public final class Lane1Shaders {
                 uint lw1 = auxWords[lightBase + 1u];
                 // AO anisotropy fix: choose the quad triangulation diagonal that connects the
                 // brighter pair of opposite corners so an occluded corner does not bleed across
-                // the face centre. Both CORNERS and CORNERS_FLIP share identical CCW winding.
+                // the face centre. Both diagonals are reachable from the fixed index pattern:
+                // the flipped one is the rotation (x,y) -> (y,1-x), which keeps the CCW winding
+                // and moves the shared edge from the (slot1,slot2) pair onto (slot0,slot3).
                 uint s0 = aoScore(lw0 & 0xFFFFu);
                 uint s1 = aoScore((lw0 >> 16u) & 0xFFFFu);
                 uint s2 = aoScore(lw1 & 0xFFFFu);
                 uint s3 = aoScore((lw1 >> 16u) & 0xFFFFu);
                 bool useDiag03 = (s0 + s3) > (s1 + s2);
                 bool mirrorU = negativeFacing == (axis == 2u);
-                vec2 corner = (useDiag03 != mirrorU)
-                        ? CORNERS_FLIP[gl_VertexIndex % 6]
-                        : CORNERS[gl_VertexIndex % 6];
-                if (negativeFacing == (axis == 2u)) {
+                if (useDiag03 != mirrorU) {
+                    corner = vec2(corner.y, 1.0 - corner.x);
+                }
+                if (mirrorU) {
                     corner.x = 1.0 - corner.x;
                 }
                 uint extentU = (q.y & 63u) + 1u;
@@ -599,13 +607,12 @@ public final class Lane1Shaders {
             layout(location = 2) out vec2 fragLightMap;
             layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
-            const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
-            const int CORNER_INDEX_FLIP[6] = int[](1, 2, 3, 1, 3, 0);
             uint aoScore(uint f) {
                 return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
             }
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
+                int corner = gl_VertexIndex & 3;
                 SectionDesc d = descs[gl_InstanceIndex];
                 uint localQuad = quadIndex - uint(d.generalOffset / 84u);
                 uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
@@ -615,9 +622,13 @@ public final class Lane1Shaders {
                 uint gs1 = aoScore((glw0 >> 16u) & 0xFFFFu);
                 uint gs2 = aoScore(glw1 & 0xFFFFu);
                 uint gs3 = aoScore((glw1 >> 16u) & 0xFFFFu);
-                int corner = ((gs0 + gs2) < (gs1 + gs3))
-                        ? CORNER_INDEX_FLIP[gl_VertexIndex % 6]
-                        : CORNER_INDEX[gl_VertexIndex % 6];
+                // AO diagonal choice as an equal-winding label rotation: the shared 6-index
+                // pattern fixes the (0,2) diagonal, and the flipped diagonal (1,3) is the
+                // cyclic shift corner -> corner-1 (mod 4). Same diagonal and per-corner data
+                // as the old CORNER_INDEX_FLIP list.
+                if ((gs0 + gs2) < (gs1 + gs3)) {
+                    corner = (corner + 3) & 3;
+                }
                 uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
                                   generalWords[wordBase + uint(corner * 3) + 1u],
