@@ -33,6 +33,24 @@ public final class R287DepthCensus {
     private static double lastEffectiveDepth = Double.NaN;
     private static long translatorRemapSkipped;
     private static long translatorRemapKept;
+    // Residual-seat instruments (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 §3.3):
+    // Lane 1 reversed pipeline binds, Lane 2 projection remap skips, the
+    // projection matrix a guest reads back under ZERO_TO_ONE, and the sink's
+    // effective depth-write / cull / front-face on ZERO_TO_ONE draws.
+    private static long lane1ReversedBinds;
+    private static long projectionRemapSkipped;
+    private static long projReadZeroToOne;
+    private static long projReadReversed;
+    private static long projReadStandard;
+    private static float projReadLastM10 = Float.NaN;
+    private static float projReadLastM14 = Float.NaN;
+    private static long depthWriteTrueDraws;
+    private static long depthWriteFalseDraws;
+    private static long cullBackDraws;
+    private static long cullFrontDraws;
+    private static long cullNoneDraws;
+    private static int lastFrontFaceVk = -1;
+    private static boolean lastBorrowedFlip;
 
     private R287DepthCensus() {
     }
@@ -77,6 +95,56 @@ public final class R287DepthCensus {
         }
     }
 
+    /** Records one bind of the Lane 1 reversed-depth pipeline variant. */
+    public static synchronized void noteLane1ReversedBind() {
+        lane1ReversedBinds++;
+    }
+
+    /** Records one Lane 2 projection remap skipped under ZERO_TO_ONE. */
+    public static synchronized void noteProjectionRemapSkipped() {
+        projectionRemapSkipped++;
+    }
+
+    /**
+     * Records one guest read-back of the projection matrix under ZERO_TO_ONE
+     * (bundle-3 discriminator): a reversed-Z infinite-far matrix has
+     * {@code m[10] == 0} and {@code m[14] > 0}; the standard forward matrix
+     * has {@code m[10] < -0.5} and {@code m[14] < 0}.
+     */
+    public static synchronized void noteProjRead(float[] matrix) {
+        projReadZeroToOne++;
+        projReadLastM10 = matrix[10];
+        projReadLastM14 = matrix[14];
+        if (matrix[10] >= -1.0e-4f && matrix[14] > 0.0f) {
+            projReadReversed++;
+        } else if (matrix[10] < -0.5f && matrix[14] < 0.0f) {
+            projReadStandard++;
+        }
+    }
+
+    /** Records the effective depth-write of one ZERO_TO_ONE depth-tested sink draw. */
+    public static synchronized void noteDepthWriteDraw(boolean depthWriteEnabled) {
+        if (depthWriteEnabled) {
+            depthWriteTrueDraws++;
+        } else {
+            depthWriteFalseDraws++;
+        }
+    }
+
+    /** Records the effective cull mode / front face of one ZERO_TO_ONE sink draw. */
+    public static synchronized void noteCullDraw(int cullModeVk, int frontFaceVk, boolean borrowedFlip) {
+        // VK cull modes: NONE = 0, FRONT = 1, BACK = 2.
+        if (cullModeVk == 2) {
+            cullBackDraws++;
+        } else if (cullModeVk == 1) {
+            cullFrontDraws++;
+        } else if (cullModeVk == 0) {
+            cullNoneDraws++;
+        }
+        lastFrontFaceVk = frontFaceVk;
+        lastBorrowedFlip = borrowedFlip;
+    }
+
     public static synchronized long drawsZeroToOne() {
         return drawsZeroToOne;
     }
@@ -100,7 +168,21 @@ public final class R287DepthCensus {
                 + " r287LastLatchedDepth=" + lastLatchedDepth
                 + " r287LastEffectiveClearDepth=" + lastEffectiveDepth
                 + " r287TranslatorRemapSkipped=" + translatorRemapSkipped
-                + " r287TranslatorRemapKept=" + translatorRemapKept;
+                + " r287TranslatorRemapKept=" + translatorRemapKept
+                + " r287Lane1ReversedBinds=" + lane1ReversedBinds
+                + " r287ProjRemapSkipped=" + projectionRemapSkipped
+                + " r287ProjReadZeroToOne=" + projReadZeroToOne
+                + " r287ProjReadReversed=" + projReadReversed
+                + " r287ProjReadStandard=" + projReadStandard
+                + " r287ProjReadLastM10=" + projReadLastM10
+                + " r287ProjReadLastM14=" + projReadLastM14
+                + " r287DepthWriteTrueDraws=" + depthWriteTrueDraws
+                + " r287DepthWriteFalseDraws=" + depthWriteFalseDraws
+                + " r287CullBackDraws=" + cullBackDraws
+                + " r287CullFrontDraws=" + cullFrontDraws
+                + " r287CullNoneDraws=" + cullNoneDraws
+                + " r287LastFrontFaceVk=" + lastFrontFaceVk
+                + " r287LastBorrowedFlip=" + lastBorrowedFlip;
     }
 
     /** For tests only. */
@@ -116,5 +198,19 @@ public final class R287DepthCensus {
         lastEffectiveDepth = Double.NaN;
         translatorRemapSkipped = 0;
         translatorRemapKept = 0;
+        lane1ReversedBinds = 0;
+        projectionRemapSkipped = 0;
+        projReadZeroToOne = 0;
+        projReadReversed = 0;
+        projReadStandard = 0;
+        projReadLastM10 = Float.NaN;
+        projReadLastM14 = Float.NaN;
+        depthWriteTrueDraws = 0;
+        depthWriteFalseDraws = 0;
+        cullBackDraws = 0;
+        cullFrontDraws = 0;
+        cullNoneDraws = 0;
+        lastFrontFaceVk = -1;
+        lastBorrowedFlip = false;
     }
 }

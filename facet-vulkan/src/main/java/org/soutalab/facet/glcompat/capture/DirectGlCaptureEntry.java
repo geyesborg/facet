@@ -1033,6 +1033,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         GLSMMatrices.glMultMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
                     }
                     MATRIX_MULTIPLY_APPLIED.incrementAndGet();
+                    propagateMatrixToLane2Mirror(fn, c[0], false);
                 }
                 return 0L;
             case SEM_LOAD_MATRIX:
@@ -1042,6 +1043,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     } else {
                         GLSMMatrices.glLoadMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
                     }
+                    propagateMatrixToLane2Mirror(fn, c[0], true);
                 }
                 return 0L;
             case SEM_MATRIX_XFORM:
@@ -4212,6 +4214,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // identity here therefore does two things at once: every section but the camera's own is culled, and
                 // the surviving geometry is drawn with clip coordinates equal to camera-relative world coordinates.
                 float[] mirrored = mirroredMatrix(pname);
+                if (pname == 0x0BA7 && mirrored != null
+                        && org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+                    // R-287 bundle 3 discriminator: what projection a guest
+                    // actually reads back under ReversedZ.
+                    org.soutalab.facet.vulkan.R287DepthCensus.noteProjRead(mirrored);
+                }
                 for (int i = 0; i < 16; i++) {
                     putFloatOrDouble(out, i, mirrored != null ? mirrored[i] : (i % 5 == 0 ? 1.0f : 0.0f), asDouble);
                 }
@@ -4357,6 +4366,47 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * it is a culling frustum and a camera transform. The backend publishes what its own hooks observed, so the two
      * agree on what the frame's matrices are.
      */
+    /**
+     * R-287 bundle 3 (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 §3.4 Rx 2): under
+     * {@code GL_ZERO_TO_ONE} a guest that replaces {@code gluPerspective} with
+     * its own reversed-Z matrix (FP2's {@code MatrixHelper.reversedZ}, a raw
+     * {@code glMultMatrix}) has no mixin owner feeding the Lane 2 mirror - the
+     * one-owner rule above leaves the mirror holding the forward matrix
+     * {@code applyDerivedProjection} wrote, and the guest reads that forward
+     * matrix back through {@code glGetFloat(GL_PROJECTION_MATRIX)}. So while
+     * ZERO_TO_ONE is in force and the active mode is GL_PROJECTION, the raw
+     * multiply/load is applied to the Lane 2 mirror as well. The
+     * GluProjectionMixin guard keeps a real {@code gluPerspective} call (whose
+     * HEAD hook already fed the mirror) from being applied twice. In forward
+     * mode and for MODELVIEW/TEXTURE nothing changes.
+     */
+    private static void propagateMatrixToLane2Mirror(GlFn fn, long address, boolean load) {
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                != org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            return;
+        }
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        if (mirror.matrixMode() != 0x1701 || Boolean.TRUE.equals(Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.get())) {
+            return;
+        }
+        if (fn.name.endsWith("d")) {
+            java.nio.DoubleBuffer doubles = MemoryUtil.memDoubleBuffer(address, 16);
+            float[] floats = new float[16];
+            for (int i = 0; i < 16; i++) {
+                floats[i] = (float) doubles.get(i);
+            }
+            if (load) {
+                mirror.immediate().loadMatrix(floats);
+            } else {
+                mirror.immediate().multiplyMatrix(floats);
+            }
+        } else if (load) {
+            mirror.immediate().loadMatrixBuffer(MemoryUtil.memFloatBuffer(address, 16));
+        } else {
+            mirror.immediate().multiplyMatrixBuffer(MemoryUtil.memFloatBuffer(address, 16));
+        }
+    }
+
     private static float[] mirroredMatrix(int pname) {
         Lane2ImmediateRecorder vulkan = vulkanBackend();
         if (vulkan == null) {

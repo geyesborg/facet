@@ -82,6 +82,13 @@ final class ModelReplayInputCache {
      */
     private long projectionVersion = Long.MIN_VALUE;
     private boolean projectionValid;
+    /**
+     * The clip depth mode the remap was built under (R-287 residual seat 2):
+     * {@code glClipControl} mutates no matrix stack, so the projection version
+     * alone cannot see a ZERO_TO_ONE flip - the same sixteen floats remap
+     * differently under each mode.
+     */
+    private int projectionClipDepthMode = Integer.MIN_VALUE;
 
     private long lightHits;
     private long lightMisses;
@@ -139,7 +146,12 @@ final class ModelReplayInputCache {
      * @return whether the remapped projection built from the same projection is still the right one
      */
     boolean reuseProjection(long version) {
-        boolean reuse = ENABLED && this.projectionValid && this.projectionVersion == version;
+        return reuseProjection(version, ClipControlState.current().depthMode());
+    }
+
+    boolean reuseProjection(long version, int clipDepthMode) {
+        boolean reuse = ENABLED && this.projectionValid && this.projectionVersion == version
+                && this.projectionClipDepthMode == clipDepthMode;
         if (reuse) {
             this.projectionHits++;
         } else {
@@ -150,7 +162,12 @@ final class ModelReplayInputCache {
 
     /** Records the projection version the remap was just built from. */
     void noteProjection(long version) {
+        noteProjection(version, ClipControlState.current().depthMode());
+    }
+
+    void noteProjection(long version, int clipDepthMode) {
         this.projectionVersion = version;
+        this.projectionClipDepthMode = clipDepthMode;
         this.projectionValid = true;
     }
 
