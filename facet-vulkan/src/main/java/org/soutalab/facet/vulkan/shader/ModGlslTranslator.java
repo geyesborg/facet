@@ -501,11 +501,28 @@ public final class ModGlslTranslator {
      * field reference into a record read. A field the block-rename pass
      * claimed (its name collided with an in/out) has all its references
      * under the renamed spelling, so that spelling gets a define of its own.
+     * Only the fields this program carries as uniform members
+     * ({@code carriedDrawFields} - the ones the partition below removed from
+     * its block) get a define: a field the program supplies itself (the
+     * entity patcher localizes {@code currentRenderedItemId} into a plain
+     * global assigned from the per-vertex attribute) keeps its own meaning,
+     * and a whole-source define of its name would expand inside that
+     * global's declaration and assignment instead.
      */
     private static void appendDrawSupplyHeader(StringBuilder common,
-                                               Map<String, String> uniformBlockRenames) {
-        common.append(PackDrawData.headerGlsl());
+                                               Map<String, String> uniformBlockRenames,
+                                               Set<String> carriedDrawFields) {
+        Set<String> defined = new HashSet<>();
+        for (String planName : carriedDrawFields) {
+            if (!uniformBlockRenames.containsKey(planName)) {
+                defined.add(planName);
+            }
+        }
+        common.append(PackDrawData.headerGlsl(defined));
         for (PackDrawData.Field field : PackDrawData.FIELDS) {
+            if (!carriedDrawFields.contains(field.planName())) {
+                continue;
+            }
             String renamed = uniformBlockRenames.get(field.planName());
             if (renamed != null) {
                 common.append("#define ").append(renamed)
@@ -1056,7 +1073,15 @@ public final class ModGlslTranslator {
                     "the window supply lowering requires the pack plan layout");
         }
         boolean drawSupply = windowSupply && packLayout != null;
+        Set<String> carriedDrawFields = Set.of();
         if (drawSupply) {
+            Set<String> carried = new HashSet<>();
+            for (UniformMember member : members) {
+                if (PackDrawData.isDrawField(member.name())) {
+                    carried.add(member.name());
+                }
+            }
+            carriedDrawFields = carried;
             members = withoutDrawFields(members);
         }
         int blockSize = packLayout != null ? packLayout.blockSizeBytes() : align(offset, 16);
@@ -1334,7 +1359,7 @@ public final class ModGlslTranslator {
         }
 
         if (drawSupply) {
-            appendDrawSupplyHeader(common, uniformBlockRenames);
+            appendDrawSupplyHeader(common, uniformBlockRenames, carriedDrawFields);
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages
