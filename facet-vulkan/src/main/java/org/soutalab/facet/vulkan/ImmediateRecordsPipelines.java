@@ -75,6 +75,14 @@ final class ImmediateRecordsPipelines {
     private final ConcurrentHashMap<VulkanImmediateTextureRecordsPipeline,
             VulkanImmediateTextureRecordsPipeline> textureArrayPipelines =
             new ConcurrentHashMap<>();
+    /** Bindless array twins of BLOCK record-reading pipelines, keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateBlockRecordsPipeline,
+            VulkanImmediateBlockRecordsPipeline> blockArrayPipelines =
+            new ConcurrentHashMap<>();
+    /** Bindless array twins of PARTICLE record-reading pipelines, keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateParticleRecordsPipeline,
+            VulkanImmediateParticleRecordsPipeline> particleArrayPipelines =
+            new ConcurrentHashMap<>();
 
     ImmediateRecordsPipelines(Lane2ImmediateRecorder backend) {
         this.b = backend;
@@ -295,6 +303,52 @@ final class ImmediateRecordsPipelines {
     }
 
     /**
+     * {@return the bindless array twin of a BLOCK records pipeline, built on first use}, or null
+     * when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateBlockRecordsPipeline facet$arrayBlockPipelineForBatch(
+            VulkanImmediateBlockRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateBlockRecordsPipeline twin = this.blockArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateBlockRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.blockArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of a PARTICLE records pipeline, built on first use}, or
+     * null when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateParticleRecordsPipeline facet$arrayParticlePipelineForBatch(
+            VulkanImmediateParticleRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateParticleRecordsPipeline twin = this.particleArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateParticleRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.particleArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
      * {@return the bindless array twin of a base-texture records twin, built on first use}, or
      * null when the twin's variant has no array form (see
      * {@link VulkanImmediateTextureRecordsPipeline#facet$bindlessArrayEligible()}), when no
@@ -320,6 +374,52 @@ final class ImmediateRecordsPipelines {
                 return null;
             }
             this.textureArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of a BLOCK records pipeline, built on first use}, or null
+     * when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateBlockRecordsPipeline facet$arrayBlockPipelineForBatch(
+            VulkanImmediateBlockRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateBlockRecordsPipeline twin = this.blockArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateBlockRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.blockArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of a PARTICLE records pipeline, built on first use}, or
+     * null when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateParticleRecordsPipeline facet$arrayParticlePipelineForBatch(
+            VulkanImmediateParticleRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateParticleRecordsPipeline twin = this.particleArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateParticleRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.particleArrayPipelines.put(recordsTwin, twin);
         }
         return twin;
     }
@@ -367,6 +467,16 @@ final class ImmediateRecordsPipelines {
             released++;
         }
         this.textureArrayPipelines.clear();
+        for (VulkanImmediateBlockRecordsPipeline pipeline : this.blockArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.blockArrayPipelines.clear();
+        for (VulkanImmediateParticleRecordsPipeline pipeline : this.particleArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.particleArrayPipelines.clear();
         for (VulkanImmediateColourRecordsPipeline pipeline : this.colourPipelines.values()) {
             pipeline.delete();
             released++;
