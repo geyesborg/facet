@@ -56,20 +56,30 @@ class ShadowCullingContractTest {
     }
 
     @Test
-    void distanceModeCullsNothingInsideTheShadowDistance() {
+    void distanceModeKeepsEverythingInsideTheShadowVolume() {
         ShadowCulling distance = new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f);
         assertTrue(visible(distance, INSIDE));
-        assertTrue(visible(distance, OUTSIDE),
-                "shadow.culling=false: no geometry within the shadow distance is culled");
+        // shadow.culling=false disables the distance culling layer; it does not
+        // resurrect sections outside the shadow volume itself - in a real frame
+        // the frustum IS the shadow distance's own box, so nothing within the
+        // shadow distance is outside it. (This test's ±10 frustum against a 160
+        // shadow distance is the artificial case: OUTSIDE is outside the volume.)
+        assertFalse(visible(distance, OUTSIDE),
+                "outside the shadow volume the trivial reject still applies");
     }
 
     @Test
-    void frustumCullingOffCullsNothingWhateverTheMode() {
+    void frustumCullingOffStillAppliesTheShadowVolumeReject() {
+        // frustum.culling=false disables the culling layers (the ADVANCED sweep
+        // below), not the render volume's trivial reject: OUTSIDE writes no
+        // fragment into the shadow map whatever the switch says.
         ShadowCulling off = new ShadowCulling(ShadowCulling.Mode.DEFAULT, false, 0.0f);
-        assertTrue(visible(off, OUTSIDE),
-                "frustum.culling=false disables the shadow pass's frustum tests");
+        assertTrue(visible(off, INSIDE));
+        assertFalse(visible(off, OUTSIDE),
+                "frustum.culling=false does not resurrect sections outside the shadow volume");
         ShadowCulling offAdvanced = new ShadowCulling(ShadowCulling.Mode.ADVANCED, false, 0.0f);
-        assertTrue(visible(offAdvanced, OUTSIDE));
+        assertTrue(visible(offAdvanced, INSIDE));
+        assertFalse(visible(offAdvanced, OUTSIDE));
     }
 
     @Test

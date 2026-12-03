@@ -15,7 +15,12 @@ import java.lang.foreign.ValueLayout;
  * <p>Absorbs every {@code shadow.culling} mode ({@code DEFAULT}, {@code DISTANCE},
  * {@code SAFE_ZONE}, {@code ADVANCED}), the {@code frustum.culling} switch, and the
  * {@code shadowDistanceRenderMul} distance gate into the GPU compute cull pass so
- * shadow-pass opaque terrain never falls back to CPU section iteration.
+ * shadow-pass opaque terrain never falls back to CPU section iteration. The
+ * shadow-plane test itself is packed as always active: it is the render volume's
+ * trivial reject (a section outside the shadow camera's frustum writes nothing
+ * into the shadow map), which the pack's culling switch and mode do not govern;
+ * they govern only the layers above it (the SAFE_ZONE keep is the reject's
+ * exception, the ADVANCED sweep an additional cull).
  *
  * <p>For {@code ADVANCED} mode, the light-direction sweep offset per main-frustum plane
  * ({@code max(0, shadowDistance * dot(mainPlane.xyz, lightDir))}) is independent of
@@ -57,15 +62,20 @@ final class ShadowCullGpuParams {
                     float gateDistance) {
         ShadowCulling effective = culling != null ? culling : ShadowCulling.DEFAULTS;
         int flags = 0;
-        if (effective.cullingActive()) {
-            flags |= FLAG_FRUSTUM_ACTIVE;
-            if (effective.mode() == ShadowCulling.Mode.SAFE_ZONE
-                    && mainPose != null && effective.voxelDistance() > 0.0f) {
-                flags |= FLAG_SAFE_ZONE;
-            } else if (effective.mode() == ShadowCulling.Mode.ADVANCED
-                    && mainFrustum != null && mainPose != null) {
-                flags |= FLAG_ADVANCED_SWEEP;
-            }
+        // The shadow-plane test is the render volume's trivial reject, not one of
+        // the pack's culling layers: a section missing the shadow camera's frustum
+        // writes no fragment into the shadow map, so the test runs in every mode
+        // (mirroring TerrainCullStage.shadowSectionVisible). The SAFE_ZONE keep is
+        // armed whenever the mode carries it; only the ADVANCED view sweep stays
+        // gated on the pack's culling being active.
+        flags |= FLAG_FRUSTUM_ACTIVE;
+        if (effective.mode() == ShadowCulling.Mode.SAFE_ZONE
+                && mainPose != null && effective.voxelDistance() > 0.0f) {
+            flags |= FLAG_SAFE_ZONE;
+        } else if (effective.cullingActive()
+                && effective.mode() == ShadowCulling.Mode.ADVANCED
+                && mainFrustum != null && mainPose != null) {
+            flags |= FLAG_ADVANCED_SWEEP;
         }
         if (gateDistance >= 0.0f) {
             flags |= FLAG_DISTANCE_GATE;
