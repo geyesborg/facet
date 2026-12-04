@@ -5,10 +5,11 @@ package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.shader.compiler.CompiledShaderPack;
 import org.soutalab.facet.shader.compiler.FacetPackCompiler;
-import org.soutalab.facet.shader.compiler.PackCompilerCapabilities;
+import org.soutalab.facet.shader.features.PackCompilerCapabilities;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -86,7 +87,7 @@ class PackExecPerfContractTest {
                             .noneMatch(k -> k.startsWith("terrain:SHADOW_") || k.startsWith("shadow")),
                     "shadow.enabled=false must skip shadow shader compilation entirely, got keys: "
                             + compiled.namedBindings().keySet());
-            assertTrue(compiled.nonTerrainPrograms().programFor("shadow_entities").isEmpty(),
+            assertTrue(compiled.nonTerrainPrograms().program("shadow_entities").isEmpty(),
                     "shadow.enabled=false must not compile shadow catalog programs");
 
             PackExecutionPlan plan = compiled.executionPlan();
@@ -196,28 +197,28 @@ class PackExecPerfContractTest {
     @Test
     void b9DiscardColorLoadsRewritesLoadOpLoadWhenNoDiscardAndDetectsOpKill(@TempDir Path tempDir)
             throws IOException {
-        var colorLoad = new org.soutalab.facet.vulkan.ActiveRenderTargets.RenderTargetView(
+        var colorLoad = new ActiveRenderTargets.RenderTargetView(
                 1L, 37,
-                org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
-                org.soutalab.facet.vulkan.ActiveRenderTargets.StoreOp.STORE);
-        var depthLoad = new org.soutalab.facet.vulkan.ActiveRenderTargets.RenderTargetView(
+                ActiveRenderTargets.LoadOp.LOAD,
+                ActiveRenderTargets.StoreOp.STORE);
+        var depthLoad = new ActiveRenderTargets.RenderTargetView(
                 2L, 126,
-                org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
-                org.soutalab.facet.vulkan.ActiveRenderTargets.StoreOp.STORE);
-        var active = new org.soutalab.facet.vulkan.ActiveRenderTargets(
+                ActiveRenderTargets.LoadOp.LOAD,
+                ActiveRenderTargets.StoreOp.STORE);
+        var active = new ActiveRenderTargets(
                 java.util.List.of(colorLoad), depthLoad, 1920, 1080);
 
         var discarded = PackAttachments.discardColorLoads(active, true);
         assertTrue(discarded.colorAttachments().get(0).loadOp()
-                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.DONT_CARE,
+                        == ActiveRenderTargets.LoadOp.DONT_CARE,
                 "B-9: opaque fullscreen pass without discard must rewrite LOAD to DONT_CARE");
         assertTrue(discarded.depthAttachment().loadOp()
-                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                        == ActiveRenderTargets.LoadOp.LOAD,
                 "depth attachment loadOp must never be rewritten");
 
         var preserved = PackAttachments.discardColorLoads(active, false);
         assertTrue(preserved.colorAttachments().get(0).loadOp()
-                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                        == ActiveRenderTargets.LoadOp.LOAD,
                 "when includeLoad=false (fragment has discard), LOAD must be preserved");
 
         Path shaders = writeMinimalPack(tempDir);
