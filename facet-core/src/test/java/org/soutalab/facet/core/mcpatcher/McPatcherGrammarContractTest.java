@@ -1,0 +1,100 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Pins the MCPatcher grammar seat (q-facet-v041-0009): the properties
+ * lexical layer, tile ranges, CTM/CIT rule parsing and the deterministic
+ * weighted-random picker. Grammar only — no atlas, no live stack.
+ */
+class McPatcherGrammarContractTest {
+
+    @Test
+    void propertiesParseSeparatorsCommentsAndDuplicates() {
+        McPatcherProperties p = McPatcherProperties.parse(
+                "# comment\n! also a comment\nmethod=ctm\nconnect: block\nfaces all\nbare\nmethod=random\n");
+        assertEquals("random", p.get("method"), "later duplicate wins for single reads");
+        assertEquals(List.of("ctm", "random"), p.getAll("method"), "all duplicates stay reachable");
+        assertEquals("block", p.get("connect"), "colon separates");
+        assertEquals("all", p.get("faces"), "whitespace separates");
+        assertEquals("", p.get("bare"), "bare key reads empty");
+        assertFalse(p.contains("missing"));
+    }
+
+    @Test
+    void propertiesContinuationAndEscapes() {
+        McPatcherProperties p = McPatcherProperties.parse("tiles=0-3 \\\n 4-6\nname=a\\tb\n");
+        assertEquals(List.of("0-3", "4-6"), p.tokens("tiles"), "backslash joins the next line");
+        assertEquals("a\tb", p.get("name"));
+    }
+
+    @Test
+    void tileRangeExpandsRangesAndKeepsSkipSlots() {
+        assertEquals(List.of(0, 1, 2, 3, TileRange.SKIP, 5),
+                TileRange.expand(List.of("0-3", "<skip>", "5")));
+        assertEquals(List.of(3, 2, 1), TileRange.expand(List.of("3-1")), "descending ranges keep order");
+    }
+
+    @Test
+    void ctmRuleParsesTheGrammarFields() {
+        CtmRule r = CtmRule.parse(McPatcherProperties.parse(
+                "method=random\ntiles=0-3 <null> 7\nweights=5 1 1 1 1 1\nconnect=tile\n"
+                        + "matchTiles=grass_side\nfaces=north south\nminHeight=10\nmaxHeight=64\n"),
+                "ctm/test.properties");
+        assertEquals(CtmRule.Method.RANDOM, r.method());
+        assertEquals(CtmRule.Connect.TILE, r.connect());
+        assertEquals(List.of(0, 1, 2, 3, TileRange.SKIP, 7), r.tiles());
+        assertEquals(List.of("grass_side"), r.matchTiles());
+        assertTrue(r.heightMatches(10));
+        assertFalse(r.heightMatches(9));
+        assertFalse(r.heightMatches(65));
+    }
+
+    @Test
+    void ctmDefaultsAreTheGrammarDefaults() {
+        CtmRule r = CtmRule.parse(McPatcherProperties.parse("tiles=0\n"), "x");
+        assertEquals(CtmRule.Method.CTM, r.method(), "method defaults to ctm");
+        assertEquals(CtmRule.Connect.BLOCK, r.connect(), "connect defaults to block");
+    }
+
+    @Test
+    void weightedPickerIsStableAndHonoursWeights() {
+        int[] w = {1, 3};
+        int first = WeightedRandomPicker.pickForPosition(w, 10, 64, -3, 2, 42L);
+        assertEquals(first, WeightedRandomPicker.pickForPosition(w, 10, 64, -3, 2, 42L),
+                "same position picks the same slot every time");
+        assertEquals(-1, WeightedRandomPicker.pick(new int[]{0, 0}, 7L), "all-zero weights pick nothing");
+        assertEquals(1, WeightedRandomPicker.pick(new int[]{0, 5}, 123L), "zero-weight slots are never picked");
+        // Slot shares converge to the weights over many positions.
+        int[] counts = new int[2];
+        for (int x = 0; x < 4000; x++) {
+            counts[WeightedRandomPicker.pickForPosition(w, x, 0, 0, 0, 1L)]++;
+        }
+        assertTrue(counts[1] > counts[0] * 2, "weight 3 dominates weight 1: " + counts[0] + "/" + counts[1]);
+    }
+
+    @Test
+    void citRuleParsesConditionsAndNbt() {
+        CitRule r = CitRule.parse(McPatcherProperties.parse(
+                "type=armor\nitems=minecraft:diamond_chestplate\ntexture=diamond_layer_1\n"
+                        + "damage=10-90\ndamagePercentage=true\nstackSize=2-\n"
+                        + "enchantmentIDs=0 16\nenchantmentLevels=1-3\nweight=7\n"
+                        + "nbt.display.Name=ipattern:*Excalibur*\n"), "cit/test.properties");
+        assertEquals(CitRule.Type.ARMOR, r.type());
+        assertEquals(List.of("minecraft:diamond_chestplate"), r.items());
+        assertTrue(r.damageMatches(10));
+        assertFalse(r.damageMatches(9));
+        assertTrue(r.damagePercent());
+        assertTrue(r.stackMatches(64), "open-ended stack range has no ceiling");
+        assertEquals(List.of(0, 16), r.enchantmentIds());
+        assertEquals(List.of(1, 2, 3), r.enchantmentLevels());
+        assertEquals("ipattern:*Excalibur*", r.nbt().get("display.Name"));
+        assertEquals(7, r.weight());
+    }
+}
