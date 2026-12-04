@@ -176,6 +176,7 @@ public final class ShaderFrameStateFeeder {
         // field from a world that is not on screen, one frame of velocity
         // spike in every TAA / motion-blur derivation.
         int dimension = world.provider.getDimension();
+        state.dimensionId = dimension;
         boolean snapPrevious = !havePrevious || dimension != lastDimension;
         lastDimension = dimension;
         readGlMatrix(GL11.GL_MODELVIEW_MATRIX, RAW_MODEL_VIEW);
@@ -276,6 +277,9 @@ public final class ShaderFrameStateFeeder {
             state.isSneaking = mc.player.isSneaking();
             state.isSprinting = mc.player.isSprinting();
             state.isOnGround = mc.player.onGround;
+            state.isFlying = mc.player.capabilities.isFlying
+                    || mc.player.isElytraFlying()
+                    || mc.player.isSpectator();
             state.isSpectator = mc.player.isSpectator();
             state.isHurt = mc.player.hurtTime > 0;
             state.isInvisible = mc.player.isInvisible();
