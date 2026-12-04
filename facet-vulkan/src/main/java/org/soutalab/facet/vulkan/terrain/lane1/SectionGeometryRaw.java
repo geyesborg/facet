@@ -9,6 +9,10 @@ import java.util.Objects;
  * {@code PackedAxisQuad} / {@code GeneralQuad} object - and two list copies - per quad on
  * the render thread.
  * <p>
+ * The meshing worker supplies {@code generalWords} in slab order and owns the
+ * preparation of the translucent metadata. Its centroid array is independent of
+ * the borrowed mesh arrays and can be retained by the store.
+ * <p>
  * Layout per layer (SOLID, CUTOUT, TRANSLUCENT): axis quads are {@code axisCounts[layer] * 4}
  * packed words in {@code axisWords[layer]} (the {@code PackedAxisQuad} word order); general
  * quads are {@code generalCounts[layer] * 12} position floats in
@@ -49,7 +53,21 @@ public record SectionGeometryRaw(
         short[][] generalAux,
         int[][] axisMidBlock,
         int[][] generalMidBlock,
-        boolean midBlockEnabled) {
+        boolean midBlockEnabled,
+        int[][] generalWords,
+        TerrainSectionStore.TranslucentMeta preparedTranslucent) {
+
+    /** Raw geometry in the split-column form. */
+    public SectionGeometryRaw(int[][] axisWords, int[] axisCounts, short[][] axisAux,
+            boolean auxEnabled, float[][] generalPositions, int[][] generalMeta, int[] generalCounts,
+            int[][] axisLight, int[][] generalLight, float[][] axisMid, float[][] generalMid,
+            boolean midEnabled, short[][] generalAux, int[][] axisMidBlock, int[][] generalMidBlock,
+            boolean midBlockEnabled) {
+        this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta, generalCounts,
+                axisLight, generalLight, axisMid, generalMid, midEnabled, generalAux, axisMidBlock,
+                generalMidBlock, midBlockEnabled, null, null);
+    }
+
 
     /** Raw geometry without a mid-texcoord column. */
     public SectionGeometryRaw(
@@ -96,8 +114,12 @@ public record SectionGeometryRaw(
         Objects.requireNonNull(axisWords, "axisWords");
         Objects.requireNonNull(axisCounts, "axisCounts");
         Objects.requireNonNull(axisAux, "axisAux");
-        Objects.requireNonNull(generalPositions, "generalPositions");
-        Objects.requireNonNull(generalMeta, "generalMeta");
+        if (generalWords == null) {
+            Objects.requireNonNull(generalPositions, "generalPositions");
+            Objects.requireNonNull(generalMeta, "generalMeta");
+        } else {
+            Objects.requireNonNull(preparedTranslucent, "preparedTranslucent");
+        }
         Objects.requireNonNull(generalCounts, "generalCounts");
         Objects.requireNonNull(axisMid, "axisMid");
         Objects.requireNonNull(generalMid, "generalMid");
@@ -148,8 +170,10 @@ public record SectionGeometryRaw(
         if (axisWords.length != TerrainSectionStore.LAYER_COUNT
                 || axisCounts.length != TerrainSectionStore.LAYER_COUNT
                 || axisAux.length != TerrainSectionStore.LAYER_COUNT
-                || generalPositions.length != TerrainSectionStore.LAYER_COUNT
-                || generalMeta.length != TerrainSectionStore.LAYER_COUNT
+                || (generalWords == null
+                        ? generalPositions.length != TerrainSectionStore.LAYER_COUNT
+                                || generalMeta.length != TerrainSectionStore.LAYER_COUNT
+                        : generalWords.length != TerrainSectionStore.LAYER_COUNT)
                 || generalCounts.length != TerrainSectionStore.LAYER_COUNT
                 || axisLight.length != TerrainSectionStore.LAYER_COUNT
                 || generalLight.length != TerrainSectionStore.LAYER_COUNT
@@ -161,11 +185,18 @@ public record SectionGeometryRaw(
             throw new IllegalArgumentException("raw geometry is per-layer ("
                     + TerrainSectionStore.LAYER_COUNT + " layers)");
         }
+        int translucent = TerrainSectionStore.LAYER_TRANSLUCENT;
+        if (generalWords != null && preparedTranslucent.centroids().length
+                != (axisCounts[translucent] + generalCounts[translucent]) * 3) {
+            throw new IllegalArgumentException("packed raw requires three centroid coordinates per translucent quad");
+        }
         for (int layer = 0; layer < TerrainSectionStore.LAYER_COUNT; layer++) {
             if (axisCounts[layer] < 0 || generalCounts[layer] < 0
                     || axisWords[layer].length < axisCounts[layer] * 4
-                    || generalPositions[layer].length < generalCounts[layer] * 12
-                    || generalMeta[layer].length < generalCounts[layer] * 9
+                    || (generalWords == null
+                            ? generalPositions[layer].length < generalCounts[layer] * 12
+                                    || generalMeta[layer].length < generalCounts[layer] * 9
+                            : generalWords[layer].length < generalCounts[layer] * GeneralQuad.WORD_COUNT)
                     || (auxEnabled && (axisAux[layer].length < axisCounts[layer]
                             || generalAux[layer] == null
                             || generalAux[layer].length < generalCounts[layer]))

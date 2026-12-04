@@ -40,6 +40,7 @@ import java.util.Arrays;
 public final class GeneralQuad {
 
     public static final long BYTE_SIZE = 84L;
+    public static final int WORD_COUNT = (int) (BYTE_SIZE / Integer.BYTES);
 
     /** Byte offset of the first per-corner packed UV word. */
     public static final long UV_PACKED_OFFSET = 64L;
