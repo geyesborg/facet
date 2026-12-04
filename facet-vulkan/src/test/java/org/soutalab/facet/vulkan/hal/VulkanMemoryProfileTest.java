@@ -45,4 +45,12 @@ class VulkanMemoryProfileTest {
         assertTrue(VulkanMemoryProfile.DGPU_REBAR.zeroCopyUploads());
         assertFalse(VulkanMemoryProfile.DGPU_STAGED.zeroCopyUploads());
     }
+
+    @Test
+    void legacy256MiBBarHeapIsNotClassifiedAsRebar() {
+        assertFalse(VulkanMemoryProfile.isRebarHeapSize(0L));
+        assertFalse(VulkanMemoryProfile.isRebarHeapSize(256L * 1024L * 1024L));
+        assertTrue(VulkanMemoryProfile.isRebarHeapSize(256L * 1024L * 1024L + 1L));
+        assertTrue(VulkanMemoryProfile.isRebarHeapSize(4L * 1024L * 1024L * 1024L));
+    }
 }

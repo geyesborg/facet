@@ -102,6 +102,7 @@ public final class Lane1Shaders {
                 vec4 hiZDimensions;
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
+            layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -122,12 +123,45 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                uint base = (region * pc.regionStride + index) * 5u;
+                // SOLID axis can emit three runs per section (A-9). Other regions have one slot per section.
+                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
                 commands[base + 2u] = 0u;
                 commands[base + 3u] = firstQuad * 4u;
                 commands[base + 4u] = slot;
+            }
+            // A-9 (q-facet-v040-0153): the per-section axis-face keep mask, the same
+            // rule the CPU emission applies - a direction bucket is kept when the
+            // camera is on the side of the section that direction faces. mn is the
+            // section origin relative to the camera (the camera sits at 0), so each
+            // bit restates the CPU pose test in relative coordinates.
+            uint faceKeepMask(vec3 mn) {
+                return (mn.x < 0.0 ? 1u : 0u)
+                     | (mn.x > -16.0 ? 2u : 0u)
+                     | (mn.y < 0.0 ? 4u : 0u)
+                     | (mn.y > -16.0 ? 8u : 0u)
+                     | (mn.z < 0.0 ? 16u : 0u)
+                     | (mn.z > -16.0 ? 32u : 0u);
+            }
+            void emitSolidAxisRuns(uint slot, uint axisBase, uint keepMask) {
+                uint cursor = axisBase;
+                uint runStart = axisBase;
+                uint runQuads = 0u;
+                for (uint face = 0u; face < 6u; face++) {
+                    uint quads = faceCounts[slot * 12u + face];
+                    if (quads == 0u) continue;
+                    if ((keepMask & (1u << face)) != 0u) {
+                        if (runQuads == 0u) runStart = cursor;
+                        runQuads += quads;
+                    } else if (runQuads > 0u) {
+                        emitCommand(0u, runQuads, runStart, slot);
+                        runQuads = 0u;
+                    }
+                    cursor += quads;
+                }
+                emitCommand(0u, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
@@ -146,8 +180,17 @@ public final class Lane1Shaders {
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    emitCommand(layer * 2u, ranges[range + 1u],
-                            uint(d.axisOffset / 16u) + ranges[range], slot);
+                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisCount = ranges[range + 1u];
+                    if (layer == 0u) {
+                        // A-9: SOLID axis drops the direction buckets facing away
+                        // from the camera, as the CPU path and the shadow GPU path
+                        // already did; the whole layer used to go out as one
+                        // command per section.
+                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase, faceKeepMask(mn));
+                    } else {
+                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
                 }
