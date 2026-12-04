@@ -69,6 +69,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.reports = new BackendDiagnostics();
         this.frameCoordinator = new FrameCoordinator(context, this.reports);
         this.funnel = new Lane2ImmediateRecorder(context, this.frameCoordinator, this.reports);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.bind(context);
         this.frameCoordinator.funnel = this.funnel;
         this.frameCoordinator.owner = this;
         this.presentSwapchain = new PresentSwapchain(this.frameCoordinator, this.funnel);
