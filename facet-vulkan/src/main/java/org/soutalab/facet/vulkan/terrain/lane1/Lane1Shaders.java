@@ -37,7 +37,55 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Frustum cull: one invocation per section, emitting VkDrawIndexedIndirectCommand records. */
+    /**
+     * Shared conservative Hi-Z occlusion test against the previous frame's MAX-reduced depth
+     * pyramid (R-19 / R-173). Projects all 8 corners of an AABB in previous-camera-relative space
+     * through {@code prevViewProj}, keeps conservatively whenever the camera is inside the padded
+     * box or any corner approaches/crosses the near plane, otherwise samples the 4 corners of the
+     * projected screen rect at the covering mip level with {@code textureLod}.
+     */
+    private static final String HIZ_VISIBILITY_GLSL = """
+            bool hiZVisible(vec3 mn, vec3 mx) {
+                if (hiz.prevCamSection.w == 0) return true;
+                if (all(greaterThanEqual(vec3(0.0), mn - 1.0)) && all(lessThanEqual(vec3(0.0), mx + 1.0))) {
+                    return true;
+                }
+                vec2 minUv = vec2(1.0);
+                vec2 maxUv = vec2(0.0);
+                float minZ = 1.0;
+                for (int c = 0; c < 8; c++) {
+                    vec3 corner = vec3(
+                        (c & 1) == 0 ? mn.x : mx.x,
+                        (c & 2) == 0 ? mn.y : mx.y,
+                        (c & 4) == 0 ? mn.z : mx.z
+                    );
+                    vec4 clip = hiz.prevViewProj * vec4(corner, 1.0);
+                    if (clip.w <= 0.001) {
+                        return true;
+                    }
+                    vec3 ndc = clip.xyz / clip.w;
+                    vec2 uv = ndc.xy * 0.5 + 0.5;
+                    minUv = min(minUv, uv);
+                    maxUv = max(maxUv, uv);
+                    minZ = min(minZ, ndc.z);
+                }
+                if (minZ <= 0.0) return true;
+                if (minUv.x < 0.0 || maxUv.x > 1.0 || minUv.y < 0.0 || maxUv.y > 1.0) {
+                    return true;
+                }
+                vec2 rectPx = (maxUv - minUv) * hiz.hiZDimensions.xy;
+                float maxDim = max(max(rectPx.x, rectPx.y), 1.0);
+                float mip = clamp(ceil(log2(maxDim)), 0.0, hiz.prevCamFracAndHiZ.w);
+                float d0 = textureLod(hiZ, minUv, mip).r;
+                float d1 = textureLod(hiZ, vec2(maxUv.x, minUv.y), mip).r;
+                float d2 = textureLod(hiZ, vec2(minUv.x, maxUv.y), mip).r;
+                float d3 = textureLod(hiZ, maxUv, mip).r;
+                float occluderDepth = max(max(d0, d1), max(d2, d3));
+                return minZ <= occluderDepth + 0.0005;
+            }
+            """;
+
+    /** Frustum + Hi-Z cull: one invocation per section, emitting VkDrawIndirectCommand records and section visibility bits. */
     public static final String CULL_COMPUTE = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
@@ -47,10 +95,13 @@ public final class Lane1Shaders {
             layout(std430, set = 0, binding = 2) buffer Counters { uint counts[8]; };
             layout(set = 0, binding = 3) uniform sampler2D hiZ;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
-            layout(std140, set = 0, binding = 5) uniform HiZView {
-                mat4 hiZViewProj;   // camera-relative view-projection, column-major (byte 0)
-                vec4 hiZParams;     // x: motion margin blocks, y: depth sign, z: 0, w: enable (byte 64)
-            } hiZView;
+            layout(std140, set = 0, binding = 5) uniform HiZCullParams {
+                mat4 prevViewProj;
+                ivec4 prevCamSection;
+                vec4 prevCamFracAndHiZ;
+                vec4 hiZDimensions;
+            } hiz;
+            layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -67,54 +118,7 @@ public final class Lane1Shaders {
                 }
                 return true;
             }
-            // Previous-frame Hi-Z occlusion (issue #429 section 14). Conservative both ways: one corner behind
-            // the eye plane keeps the section, and the section is dropped only when every pyramid cell its
-            // footprint overlaps (at the level where the footprint is one texel wide) holds an occluder strictly
-            // in front of the box's farthest face. The Java reference is HiZOcclusion.occluded(); the two must
-            // agree cell for cell.
-            bool hiZOccluded(vec3 mn, vec3 mx) {
-                if (hiZView.hiZParams.w < 0.5) return false;
-                vec3 pad = vec3(max(hiZView.hiZParams.x, 0.0));
-                vec3 lo = mn - pad;
-                vec3 hi = mx + pad;
-                bool reverseZ = hiZView.hiZParams.y >= 0.0;
-                vec2 uvMin = vec2(2.0);
-                vec2 uvMax = vec2(-2.0);
-                float farDepth = reverseZ ? 3.4e38 : -3.4e38;
-                for (int corner = 0; corner < 8; corner++) {
-                    vec3 cornerPos = vec3((corner & 1) == 0 ? lo.x : hi.x,
-                                          (corner & 2) == 0 ? lo.y : hi.y,
-                                          (corner & 4) == 0 ? lo.z : hi.z);
-                    vec4 clip = hiZView.hiZViewProj * vec4(cornerPos, 1.0);
-                    if (clip.w <= 1.0e-6) return false;
-                    vec3 ndc = clip.xyz / clip.w;
-                    vec2 uv = ndc.xy * 0.5 + 0.5;
-                    uvMin = min(uvMin, uv);
-                    uvMax = max(uvMax, uv);
-                    farDepth = reverseZ ? min(farDepth, ndc.z) : max(farDepth, ndc.z);
-                }
-                ivec2 baseSize = textureSize(hiZ, 0);
-                ivec2 loPx = ivec2(clamp(uvMin, vec2(0.0), vec2(1.0)) * vec2(baseSize));
-                ivec2 hiPx = ivec2(clamp(uvMax, vec2(0.0), vec2(1.0)) * vec2(baseSize));
-                int extent = max(max(hiPx.x - loPx.x, hiPx.y - loPx.y), 1);
-                int maxLevel = 0;
-                for (int size = baseSize.x; size > 1; size >>= 1) maxLevel++;
-                int level = 0;
-                int size = baseSize.x;
-                while (size > 1 && size > extent) { size >>= 1; level++; }
-                level = min(level, maxLevel);
-                ivec2 levelSize = textureSize(hiZ, level);
-                ivec2 cellLo = clamp(loPx >> level, ivec2(0), levelSize - ivec2(1));
-                ivec2 cellHi = clamp(hiPx >> level, ivec2(0), levelSize - ivec2(1));
-                for (int y = cellLo.y; y <= cellHi.y; y++) {
-                    for (int x = cellLo.x; x <= cellHi.x; x++) {
-                        float occluder = texelFetch(hiZ, ivec2(x, y), level).r;
-                        bool covered = reverseZ ? occluder > farDepth : occluder < farDepth;
-                        if (!covered) return false;
-                    }
-                }
-                return true;
-            }
+            """ + HIZ_VISIBILITY_GLSL + """
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
@@ -132,9 +136,12 @@ public final class Lane1Shaders {
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
-                // Hi-Z occlusion against the previous frame's pyramid: the frustum result stays the conservative
-                // floor, and the pyramid can only take a section away (issue #429 section 14, K3 gate).
-                if (hiZOccluded(mn, mx)) return;
+                vec3 prevMn = relativeSectionOrigin(d.section, hiz.prevCamSection.xyz, hiz.prevCamFracAndHiZ.xyz);
+                if (!hiZVisible(prevMn, prevMn + 16.0)) {
+                    // Clear only when frustum-visible AND Hi-Z-occluded (buffer pre-filled with ~0u).
+                    atomicAnd(visibleBits[slot >> 5u], ~(1u << (slot & 31u)));
+                    return;
+                }
                 atomicAdd(counts[6], 1u);
                 for (uint layer = 0u; layer < 3u; layer++) {
                     uint range = slot * 12u + layer * 4u;
@@ -142,6 +149,38 @@ public final class Lane1Shaders {
                             uint(d.axisOffset / 16u) + ranges[range], slot);
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                }
+            }
+            """;
+
+    /**
+     * Batch AABB Hi-Z occlusion test for Lane 2 entities and block entities (Everything Culling,
+     * ledger R-173): tests up to {@link OcclusionCullManager#MAX_OCCLUSION_BOXES} velocity-padded
+     * AABBs against the same previous-frame Hi-Z pyramid in one compute dispatch.
+     */
+    public static final String OCCLUSION_BOX_COMPUTE = "#version 450\n"
+            + """
+            layout(local_size_x = 64) in;
+            layout(set = 0, binding = 0) uniform sampler2D hiZ;
+            layout(std140, set = 0, binding = 1) uniform HiZCullParams {
+                mat4 prevViewProj;
+                ivec4 prevCamSection;
+                vec4 prevCamFracAndHiZ;
+                vec4 hiZDimensions;
+            } hiz;
+            layout(std430, set = 0, binding = 2) readonly buffer BoxQueries { vec4 boxes[]; };
+            layout(std430, set = 0, binding = 3) buffer BoxVisibleBits { uint boxVisibleBits[]; };
+            layout(push_constant) uniform BoxCullPush {
+                uint boxCount;
+            } pc;
+            """ + HIZ_VISIBILITY_GLSL + """
+            void main() {
+                uint idx = gl_GlobalInvocationID.x;
+                if (idx >= pc.boxCount) return;
+                vec3 mn = boxes[idx * 2u].xyz;
+                vec3 mx = boxes[idx * 2u + 1u].xyz;
+                if (hiZVisible(mn, mx)) {
+                    atomicOr(boxVisibleBits[idx >> 5u], 1u << (idx & 31u));
                 }
             }
             """;
@@ -230,18 +269,12 @@ public final class Lane1Shaders {
             }
             """;
 
-    /**
-     * Full-resolution depth seed followed by one reduction per mip, into the value the occlusion test needs: the
-     * FARTHEST occluder in each cell (issue #429 section 14). Which direction "farthest" is depends on the
-     * projection's depth convention, so the reduction direction is a push constant: MAX for normal-Z, MIN for
-     * reverse-Z. A coverage proof needs the farthest occluder - every occluder in the cell is in front of the
-     * box's far face exactly when the farthest one is - which a nearest-occluder pyramid cannot give.
-     */
+    /** Full-resolution depth seed followed by MAX reduction for each mip. */
     public static final String HIZ_COMPUTE = "#version 450\n" + """
             layout(local_size_x = 8, local_size_y = 8) in;
             layout(set = 0, binding = 0) uniform sampler2D sourceDepth;
             layout(r32f, set = 0, binding = 1) writeonly uniform image2D targetLevel;
-            layout(push_constant) uniform HiZPush { int level; int reduceMax; } pc;
+            layout(push_constant) uniform HiZPush { int level; } pc;
             void main() {
                 ivec2 p = ivec2(gl_GlobalInvocationID.xy);
                 ivec2 size = imageSize(targetLevel);
@@ -251,12 +284,10 @@ public final class Lane1Shaders {
                 ivec2 lo = p * sourceSize / size;
                 ivec2 hi = (p + 1) * sourceSize / size;
                 // Include the final row/column when a source dimension is odd.
-                bool reduceMax = pc.reduceMax == 1;
-                float d = reduceMax ? 0.0 : 1.0;
+                float d = 0.0;
                 for (int y = lo.y; y < hi.y; y++) {
                     for (int x = lo.x; x < hi.x; x++) {
-                        float s = texelFetch(sourceDepth, ivec2(x, y), sourceLevel).r;
-                        d = reduceMax ? max(d, s) : min(d, s);
+                        d = max(d, texelFetch(sourceDepth, ivec2(x, y), sourceLevel).r);
                     }
                 }
                 imageStore(targetLevel, p, vec4(d));

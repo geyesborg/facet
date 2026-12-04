@@ -34,6 +34,22 @@ public final class WorldSectionSnapshot {
     public static final int VOLUME = SIZE * SIZE * SIZE;
     public static final int NO_TINT = -1;
 
+    private String[] ctmBiomes;
+
+    void enableCtmBiomes() {
+        if (ctmBiomes == null) {
+            ctmBiomes = new String[VOLUME];
+        }
+    }
+
+    void setCtmBiome(int i, String biome) {
+        ctmBiomes[i] = biome;
+    }
+
+    String ctmBiome(int i) {
+        return ctmBiomes == null ? null : ctmBiomes[i];
+    }
+
     private int sectionX;
     private int sectionY;
     private int sectionZ;
@@ -89,6 +105,9 @@ public final class WorldSectionSnapshot {
      * here, but only when the previous fill actually wrote a fluid into it.
      */
     public void fill(int sectionX, int sectionY, int sectionZ) {
+        if (ctmBiomes != null) {
+            java.util.Arrays.fill(ctmBiomes, null);
+        }
         this.sectionX = sectionX;
         this.sectionY = sectionY;
         this.sectionZ = sectionZ;
