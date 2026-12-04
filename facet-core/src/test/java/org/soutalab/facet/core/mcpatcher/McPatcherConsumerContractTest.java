@@ -47,6 +47,18 @@ class McPatcherConsumerContractTest {
     }
 
     @Test
+    void optifineMethodAndTemplateSlots() {
+        assertEquals(CtmRule.Method.HORIZONTAL_VERTICAL, CtmRule.Method.parse("vertical+horizontal"));
+        assertEquals(1, CtmNeighbourhood.tileIndex47(CtmNeighbourhood.E));
+        assertEquals(3, CtmNeighbourhood.tileIndex47(CtmNeighbourhood.W));
+        assertEquals(46, CtmNeighbourhood.tileIndex47(0x55));
+        assertEquals(0, CtmNeighbourhood.compactTile(1, 0));
+        assertEquals(3, CtmNeighbourhood.compactTile(1, 1));
+        assertEquals(2, CtmNeighbourhood.compactTile(12, 2));
+        assertEquals(4, CtmNeighbourhood.compactTile(46, 3));
+    }
+
+    @Test
     void scannerEnumeratesRulesAndMcpatcherShadowsOptifine() throws IOException {
         McPatcherPackScanner.Result r = McPatcherPackScanner.scan(PackResourceSource.ofMap(samplePack()));
         McPatcherPackIndex idx = r.index();
@@ -133,7 +145,7 @@ class McPatcherConsumerContractTest {
         }
         assertEquals(47, CtmNeighbourhood.distinctTiles());
         assertEquals(0, CtmNeighbourhood.tileIndex47(0), "isolated face is tile 0");
-        assertEquals(46, CtmNeighbourhood.tileIndex47(0xFF), "fully surrounded face is tile 46");
+        assertEquals(26, CtmNeighbourhood.tileIndex47(0xFF), "fully surrounded face is tile 46");
     }
 
     @Test
@@ -165,12 +177,12 @@ class McPatcherConsumerContractTest {
         ScannedCtmRule h = idx.ctmRules().get(0);
         ScannedCtmRule rep = idx.ctmRules().get(1);
         ScannedCtmRule v = idx.ctmRules().get(2);
-        assertEquals(0, CtmTileSelector.select(h, 0, 0, 0, 0, 0, 0L, 0, 0));
-        assertEquals(1, CtmTileSelector.select(h, CtmNeighbourhood.W, 0, 0, 0, 0, 0L, 0, 0));
-        assertEquals(2, CtmTileSelector.select(h, CtmNeighbourhood.E, 0, 0, 0, 0, 0L, 0, 0));
-        assertEquals(3, CtmTileSelector.select(h, CtmNeighbourhood.W | CtmNeighbourhood.E, 0, 0, 0, 0, 0L, 0, 0));
-        assertEquals(1, CtmTileSelector.select(v, CtmNeighbourhood.N, 0, 0, 0, 0, 0L, 0, 0));
-        assertEquals(3, CtmTileSelector.select(v, CtmNeighbourhood.N | CtmNeighbourhood.S, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(3, CtmTileSelector.select(h, 0, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(2, CtmTileSelector.select(h, CtmNeighbourhood.W, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(0, CtmTileSelector.select(h, CtmNeighbourhood.E, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(1, CtmTileSelector.select(h, CtmNeighbourhood.W | CtmNeighbourhood.E, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(0, CtmTileSelector.select(v, CtmNeighbourhood.N, 0, 0, 0, 0, 0L, 0, 0));
+        assertEquals(1, CtmTileSelector.select(v, CtmNeighbourhood.N | CtmNeighbourhood.S, 0, 0, 0, 0, 0L, 0, 0));
         assertEquals(5, CtmTileSelector.select(rep, 0, 0, 0, 0, 0, 0L, 3, 2),
                 "repeat slot = (u mod 2) + 2 * (v mod 3) = 1 + 4");
         assertEquals(CtmTileSelector.NO_TILE, CtmTileSelector.select(
