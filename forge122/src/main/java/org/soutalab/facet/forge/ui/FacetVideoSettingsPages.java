@@ -115,7 +115,16 @@ public final class FacetVideoSettingsPages {
         for (int i = 0; i <= Math.max(1, MuiGuiScaleHook.getMaxGuiScale()); i++) {
             guiScales.add(i);
         }
+        CleanroomFullscreen fullscreen = CleanroomFullscreen.find();
         OptionGroup window = new OptionGroup("facet.options.groups.window", List.of(
+                new ToggleOption(
+                        "facet.options.borderless_fullscreen.name",
+                        "facet.options.borderless_fullscreen.tooltip",
+                        ConfigTarget.CLEANROOM,
+                        NONE,
+                        fullscreen::get,
+                        fullscreen::set
+                ).enabledWhen(fullscreen::available),
                 new ToggleOption(
                         "options.fullscreen",
                         "facet.options.fullscreen.tooltip",
@@ -173,7 +182,7 @@ public final class FacetVideoSettingsPages {
         ));
 
         return new OptionPage("display", "facet.options.pages.display",
-                List.of(presentation, window, indicators));
+                List.of(window, presentation, indicators));
     }
 
     // ---- Terrain ---------------------------------------------------------------------------------
