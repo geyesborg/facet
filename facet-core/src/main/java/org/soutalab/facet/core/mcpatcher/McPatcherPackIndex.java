@@ -11,9 +11,16 @@ import java.util.List;
 public record McPatcherPackIndex(
         List<ScannedCtmRule> ctmRules,
         List<CitRule> citRules,
-        List<String> scannedProperties) {
+        List<String> scannedProperties,
+        CustomColors customColors) {
+
+    public McPatcherPackIndex(List<ScannedCtmRule> ctmRules, List<CitRule> citRules,
+                              List<String> scannedProperties) {
+        this(ctmRules, citRules, scannedProperties, null);
+    }
 
     public boolean isEmpty() {
-        return ctmRules.isEmpty() && citRules.isEmpty();
+        return ctmRules.isEmpty() && citRules.isEmpty()
+                && (customColors == null || customColors.isEmpty());
     }
 }
