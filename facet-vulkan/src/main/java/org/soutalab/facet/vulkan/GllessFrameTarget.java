@@ -1467,7 +1467,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                         .dstAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                                 | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+                // Same 03320 rule as the pair hand-back: the native recordClearToAttachment
+                // names depthAspectMask() for this exact transition; a depth-only mask on a
+                // D32_SFLOAT_S8_UINT image is invalid.
+                depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, CONSUMER_STAGES,
@@ -4273,7 +4276,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .oldLayout(depthLayout()).newLayout(DEPTH_RENDER_LAYOUT)
                         .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(depthAccess);
-                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+                // A layout transition of a stencil-bearing depth image must name both aspects
+                // (VUID-VkImageMemoryBarrier-image-03320): the native hand-back this mirrors
+                // (recordClearToAttachment) goes through depthAspectMask(), and this seat's raw
+                // depth-only mask is what the s7sf fly leg reported at barriers[1] once the
+                // PR #502 dynamic-rendering rework put the masked clear on that path.
+                depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
                 vkCmdPipelineBarrier(command, CONSUMER_STAGES,
                         CONSUMER_STAGES, 0, null, null, barriers);
