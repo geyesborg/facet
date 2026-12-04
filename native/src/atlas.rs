@@ -1,20 +1,17 @@
-//! Block texture atlas, built on the Rust side from the asset roots.
+//! Texture images and the composed blocks atlas.
 //!
-//! Every `assets/<ns>/textures/blocks/**.png` is decoded (first frame of animated strips),
-//! shelf-packed into one square RGBA8 image, and addressed by its texture name
-//! (`ns:blocks/stone`, as models refer to it). Two built-in tiles come first: a checker for
-//! missing textures and a white tile for flat-colour fallbacks.
+//! Terrain UVs are vanilla's: Java ships the stitcher's sprite layout
+//! (`TAG_ATLAS_LAYOUT`) and Rust pastes the same PNGs into the same slots —
+//! pixel-identical to what vanilla's `TextureMap` uploads. Terrain, entity and
+//! TESR draws all sample this texture; nothing packs a second atlas.
 
-use std::collections::HashMap;
 use std::io::Cursor;
-
-use crate::assets::Assets;
 
 const MAX_SIZE: u32 = 8192;
 /// Vanilla's default `mipmapLevels` (options.txt). Tile slots are aligned to `1 << MIP_LEVELS`
 /// so every tile's mip chain lands on whole texels, like the vanilla stitcher.
 pub const MIP_LEVELS: u32 = 4;
-const ALIGN: u32 = 1 << MIP_LEVELS;
+pub(crate) const ALIGN: u32 = 1 << MIP_LEVELS;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -29,175 +26,77 @@ impl Rect {
     pub fn at(&self, u: f32, v: f32) -> [f32; 2] {
         [self.u0 + (self.u1 - self.u0) * u, self.v0 + (self.v1 - self.v0) * v]
     }
+
+    /// Whether `(u, v)` sits inside the tile, a hair of epsilon for interpolated
+    /// UVs that landed exactly on the sprite's boundary.
+    pub fn contains(&self, u: f32, v: f32) -> bool {
+        let eps = 1e-6;
+        u >= self.u0 - eps && u <= self.u1 + eps && v >= self.v0 - eps && v <= self.v1 + eps
+    }
+
+    /// Distance from `(u, v)` to the tile (0 inside) — how far off a UV is
+    /// when it escaped every sprite rect.
+    pub fn distance(&self, u: f32, v: f32) -> f32 {
+        let du = (self.u0 - u).max(u - self.u1).max(0.0);
+        let dv = (self.v0 - v).max(v - self.v1).max(0.0);
+        du + dv
+    }
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
 }
 
-pub struct Atlas {
-    pub size: u32,
-    /// Level 0, then `MIP_LEVELS` smaller levels (`size >> level` squared each).
-    pub levels: Vec<Vec<u8>>,
-    rects: Vec<Rect>,
-    by_name: HashMap<String, usize>,
-    /// Top-left texel of each tile in level 0 (`None` when it didn't fit).
-    pos: Vec<Option<(u32, u32)>>,
-    pub animations: Vec<Animation>,
-}
-
-/// An animated tile (`.mcmeta` `animation`): every frame's mip chain and the frame order.
-pub struct Animation {
-    /// Level-0 texel position of the tile.
-    pub x: u32,
-    pub y: u32,
-    /// Mip chain per frame (frame index as in the strip).
-    pub frames: Vec<Vec<Image>>,
-    /// (frame index, duration in ticks), in play order.
-    pub order: Vec<(usize, u32)>,
-    pub interpolate: bool,
-}
-
-impl Animation {
-    /// `TextureAtlasSprite.updateAnimation` at a tick: the frame shown, the next frame and the
-    /// position within the current frame (for `interpolate`).
-    pub fn at(&self, tick: u64) -> (usize, usize, u32, u32) {
-        let total: u64 = self.order.iter().map(|&(_, t)| u64::from(t)).sum::<u64>().max(1);
-        let mut t = tick % total;
-        for (i, &(frame, time)) in self.order.iter().enumerate() {
-            if t < u64::from(time) {
-                let next = self.order[(i + 1) % self.order.len()].0;
-                return (frame, next, t as u32, time);
-            }
-            t -= u64::from(time);
+impl Image {
+    /// `self`'s dims shrunk so the longer side is at most `cap`, aspect
+    /// preserved. Identity when already inside.
+    pub fn fit_dims(&self, cap: u32) -> (u32, u32) {
+        let (w, h) = (self.width, self.height);
+        let long = w.max(h);
+        if long <= cap {
+            return (w, h);
         }
-        (self.order[0].0, self.order[0].0, 0, 1)
+        ((w * cap / long).max(1), (h * cap / long).max(1))
+    }
+
+    /// `self` resampled (nearest) when `dims` differs, borrowed otherwise.
+    pub fn fitted(&self, dims: (u32, u32)) -> std::borrow::Cow<'_, [u8]> {
+        if dims == (self.width, self.height) {
+            std::borrow::Cow::Borrowed(&self.rgba)
+        } else {
+            std::borrow::Cow::Owned(resample_nearest(self, dims.0, dims.1))
+        }
     }
 }
 
-impl Atlas {
-    pub const MISSING: usize = 0;
-    pub const WHITE: usize = 1;
-
-    /// Only the built-in tiles; used until the asset roots arrive.
-    pub fn empty() -> Self {
-        Self::pack(vec![String::new(), String::new()], &[missing_image(), solid_image(16, [255, 255, 255, 255])])
-    }
-
-    /// Loads every block texture from `assets` and packs them.
-    pub fn build(assets: &mut Assets) -> Self {
-        let mut names = vec![String::new(), String::new()];
-        let mut images = vec![missing_image(), solid_image(16, [255, 255, 255, 255])];
-        let mut failed = 0;
-        let mut pending: Vec<(usize, AnimationParts)> = Vec::new();
-        for path in assets.list("assets/", ".png") {
-            let Some(name) = texture_name(&path) else {
-                continue;
-            };
-            match assets.read(&path).ok_or_else(|| "unreadable".to_string()).and_then(|b| decode_png(&b)) {
-                Ok(image) => {
-                    let meta = assets.read(&format!("{path}.mcmeta")).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-                    if let Some(anim) = animation_frames(&image, meta.as_ref()) {
-                        pending.push((images.len(), anim));
-                    }
-                    names.push(name);
-                    images.push(first_frame(image));
-                }
-                Err(err) => {
-                    failed += 1;
-                    log::debug!(target: "rustvulkan", "texture {path}: {err}");
-                }
-            }
+/// Nearest-neighbour resample to `width` x `height` (mismatched/oversized assets).
+pub fn resample_nearest(image: &Image, width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity(width as usize * height as usize * 4);
+    for y in 0..height {
+        let sy = (u64::from(y) * u64::from(image.height) / u64::from(height)) as usize;
+        for x in 0..width {
+            let sx = (u64::from(x) * u64::from(image.width) / u64::from(width)) as usize;
+            let at = (sy * image.width as usize + sx) * 4;
+            out.extend_from_slice(&image.rgba[at..at + 4]);
         }
-        let mut atlas = Self::pack(names, &images);
-        atlas.animations = pending
-            .into_iter()
-            .filter_map(|(tile, (frames, order, interpolate))| {
-                let (x, y) = atlas.pos[tile]?;
-                Some(Animation { x, y, frames: frames.iter().map(mip_chain).collect(), order, interpolate })
-            })
-            .collect();
-        log::info!(
-            target: "rustvulkan",
-            "atlas: {} textures in {}x{} ({failed} unreadable)",
-            atlas.by_name.len(),
-            atlas.size,
-            atlas.size
-        );
-        atlas
     }
-
-    fn pack(names: Vec<String>, images: &[Image]) -> Self {
-        let slots: Vec<(u32, u32)> = images.iter().map(|i| (i.width.next_multiple_of(ALIGN), i.height.next_multiple_of(ALIGN))).collect();
-        let mut order: Vec<usize> = (0..images.len()).collect();
-        order.sort_by_key(|&i| (std::cmp::Reverse(slots[i].1), std::cmp::Reverse(slots[i].0)));
-        let mut size = 256;
-        let positions = loop {
-            if let Some(p) = shelf_pack(&slots, &order, size) {
-                break p;
-            }
-            if size >= MAX_SIZE {
-                log::warn!(target: "rustvulkan", "block textures don't fit in {MAX_SIZE}x{MAX_SIZE}; dropping the largest");
-                break shelf_pack_partial(&slots, &order, size);
-            }
-            size *= 2;
-        };
-        let mut levels: Vec<Vec<u8>> = (0..=MIP_LEVELS).map(|l| vec![0u8; ((size >> l) * (size >> l) * 4) as usize]).collect();
-        let mut rects = vec![Rect { u0: 0.0, v0: 0.0, u1: 0.0, v1: 0.0 }; images.len()];
-        let mut by_name = HashMap::new();
-        let s = size as f32;
-        for (i, (image, pos)) in images.iter().zip(&positions).enumerate() {
-            let Some((x, y)) = *pos else {
-                rects[i] = rects[Self::MISSING];
-                continue;
-            };
-            for (level, mip) in mip_chain(image).iter().enumerate() {
-                let (lx, ly, ls) = (x >> level, y >> level, size >> level);
-                for row in 0..mip.height {
-                    let src = (row * mip.width * 4) as usize;
-                    let dst = (((ly + row) * ls + lx) * 4) as usize;
-                    let len = (mip.width * 4) as usize;
-                    levels[level][dst..dst + len].copy_from_slice(&mip.rgba[src..src + len]);
-                }
-            }
-            rects[i] = Rect {
-                u0: x as f32 / s,
-                v0: y as f32 / s,
-                u1: (x + image.width) as f32 / s,
-                v1: (y + image.height) as f32 / s,
-            };
-            if !names[i].is_empty() {
-                by_name.insert(names[i].clone(), i);
-            }
-        }
-        Self { size, levels, rects, by_name, pos: positions, animations: Vec::new() }
-    }
-
-    /// Tile index for a texture name (`ns:path`, namespace defaulting to `minecraft`).
-    pub fn tile(&self, name: &str) -> Option<usize> {
-        let key = if name.contains(':') { name.to_string() } else { format!("minecraft:{name}") };
-        self.by_name.get(&key).copied()
-    }
-
-    pub fn rect(&self, tile: usize) -> Rect {
-        self.rects[tile]
-    }
-}
-
-/// `assets/<ns>/textures/<path>.png` → `<ns>:<path>`, block textures only.
-fn texture_name(path: &str) -> Option<String> {
-    let rest = path.strip_prefix("assets/")?;
-    let (ns, rest) = rest.split_once('/')?;
-    let tex = rest.strip_prefix("textures/")?.strip_suffix(".png")?;
-    tex.starts_with("blocks/").then(|| format!("{ns}:{tex}"))
+    out
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    // IHDR dims gate the decode buffer itself: output_buffer_size is sized from
+    // them, so the limit must be applied before it is allocated, not after.
+    if reader.info().width == 0 || reader.info().height == 0
+        || reader.info().width > MAX_SIZE || reader.info().height > MAX_SIZE * 64
+    {
+        return Err(format!("unsupported size {}x{}", reader.info().width, reader.info().height));
+    }
     let mut buf = vec![0; reader.output_buffer_size().ok_or("image too large")?];
     let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
     let (w, h) = (info.width, info.height);
@@ -221,56 +120,8 @@ pub fn decode_png(bytes: &[u8]) -> Result<Image, String> {
     Ok(Image { width: w, height: h, rgba })
 }
 
-/// Frames, play order (frame, ticks) and the interpolate flag of an animated texture.
-type AnimationParts = (Vec<Image>, Vec<(usize, u32)>, bool);
-
-/// Splits an animation strip into frames and reads its `.mcmeta` (`AnimationMetadataSection`):
-/// `frametime` (default 1), `frames` (indices or `{index, time}`, default all in order) and
-/// `interpolate`. `None` for still textures.
-fn animation_frames(image: &Image, meta: Option<&serde_json::Value>) -> Option<AnimationParts> {
-    let anim = meta?.get("animation")?;
-    let w = image.width;
-    if w == 0 || image.height <= w || !image.height.is_multiple_of(w) {
-        return None;
-    }
-    let count = (image.height / w) as usize;
-    let frame_bytes = (w * w * 4) as usize;
-    let frames: Vec<Image> = (0..count)
-        .map(|i| Image { width: w, height: w, rgba: image.rgba[i * frame_bytes..(i + 1) * frame_bytes].to_vec() })
-        .collect();
-    let frametime = anim.get("frametime").and_then(serde_json::Value::as_u64).unwrap_or(1).max(1) as u32;
-    let order: Vec<(usize, u32)> = match anim.get("frames").and_then(serde_json::Value::as_array) {
-        Some(list) => list
-            .iter()
-            .filter_map(|f| match f {
-                serde_json::Value::Number(n) => Some((n.as_u64()? as usize, frametime)),
-                obj => Some((obj.get("index")?.as_u64()? as usize, obj.get("time").and_then(serde_json::Value::as_u64).map_or(frametime, |t| t.max(1) as u32))),
-            })
-            .filter(|&(i, _)| i < count)
-            .collect(),
-        None => (0..count).map(|i| (i, frametime)).collect(),
-    };
-    let interpolate = anim.get("interpolate").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    (!order.is_empty()).then_some((frames, order, interpolate))
-}
-
-/// `updateAnimationInterpolated`: rgb blended `f * current + (1 - f) * next`, alpha from current.
-pub fn interpolate(current: &Image, next: &Image, f: f64) -> Image {
-    let rgba = current
-        .rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(next.rgba.as_chunks::<4>().0)
-        .flat_map(|(a, b)| {
-            let mix = |c: usize| (f * f64::from(a[c]) + (1.0 - f) * f64::from(b[c])) as u8;
-            [mix(0), mix(1), mix(2), a[3]]
-        })
-        .collect();
-    Image { width: current.width, height: current.height, rgba }
-}
 /// Animated textures are vertical strips of square frames; keep the first frame.
-fn first_frame(image: Image) -> Image {
+pub(crate) fn first_frame(image: Image) -> Image {
     if image.height > image.width && image.height.is_multiple_of(image.width) {
         let mut rgba = image.rgba;
         rgba.truncate((image.width * image.width * 4) as usize);
@@ -287,13 +138,15 @@ fn gamma_table() -> &'static [f32; 256] {
     &TABLE
 }
 
-/// `TextureUtil.generateMipmapData` for one tile: level 0 plus up to `MIP_LEVELS` halvings.
-fn mip_chain(base: &Image) -> Vec<Image> {
+/// `TextureUtil.generateMipmapData` for one image: level 0 plus up to `max`
+/// halvings. Entity textures reuse this so captured uploads get the same
+/// gamma-space, alpha-aware downsample as the atlas stitcher.
+pub(crate) fn mip_chain(base: &Image, max: u32) -> Vec<Image> {
     let g = gamma_table();
     // Any fully transparent pixel switches the whole sprite to the alpha-aware blend.
     let alpha = base.rgba.as_chunks::<4>().0.iter().any(|p| p[3] == 0);
     let mut chain = vec![Image { width: base.width, height: base.height, rgba: base.rgba.clone() }];
-    for _ in 0..MIP_LEVELS {
+    for _ in 0..max {
         let prev = chain.last().unwrap();
         let (w, h) = (prev.width / 2, prev.height / 2);
         if w == 0 || h == 0 {
@@ -337,42 +190,361 @@ fn mip_chain(base: &Image) -> Vec<Image> {
     chain
 }
 
-fn missing_image() -> Image {
-    let rgba = (0..16 * 16)
-        .flat_map(|i| if (i % 16 < 8) ^ (i / 16 < 8) { [248, 0, 248, 255] } else { [0, 0, 0, 255] })
+/// The magenta/black checker at an arbitrary size (the quadrant pattern vanilla's
+/// `MISSING_TEXTURE` paints), for sprites whose PNG can't be resolved.
+fn missing_sprite(width: u32, height: u32) -> Image {
+    let rgba = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, i / width);
+            if ((x * 2 / width.max(1)) ^ (y * 2 / height.max(1))) & 1 == 1 {
+                [248, 0, 248, 255]
+            } else {
+                [0, 0, 0, 255]
+            }
+        })
         .collect();
-    Image { width: 16, height: 16, rgba }
+    Image { width, height, rgba }
 }
 
-fn solid_image(size: u32, rgba: [u8; 4]) -> Image {
-    Image { width: size, height: size, rgba: rgba.repeat((size * size) as usize) }
+/// `ns:blocks/foo` → `assets/ns/textures/blocks/foo.png`; a bare `blocks/foo`
+/// defaults to the minecraft namespace, like `ResourceLocation`.
+fn sprite_path(name: &str) -> String {
+    let (ns, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    format!("assets/{ns}/textures/{path}.png")
 }
 
-fn shelf_pack(slots: &[(u32, u32)], order: &[usize], size: u32) -> Option<Vec<Option<(u32, u32)>>> {
-    let packed = shelf_pack_partial(slots, order, size);
-    packed.iter().all(Option::is_some).then_some(packed)
+/// The `animation` section of a `foo.png.mcmeta` — vanilla's
+/// `AnimationMetadataSection`: a schedule of `(strip index, ticks)` entries,
+/// plus a default frame time and the interpolate flag.
+struct AnimSpec {
+    /// Position → `(frame index, ticks)`. Empty means `0..n` at `frame_time`.
+    entries: Vec<(u32, u32)>,
+    frame_time: u32,
+    interpolate: bool,
 }
 
-/// Rows of tiles, tallest first; tiles that don't fit get `None`.
-fn shelf_pack_partial(slots: &[(u32, u32)], order: &[usize], size: u32) -> Vec<Option<(u32, u32)>> {
-    let mut out = vec![None; slots.len()];
-    let (mut x, mut y, mut row) = (0u32, 0u32, 0u32);
-    for &i in order {
-        let (w, h) = slots[i];
-        if w > size {
-            continue;
-        }
-        if x + w > size {
-            (x, y, row) = (0, y + row, 0);
-        }
-        if y + h > size {
-            continue;
-        }
-        out[i] = Some((x, y));
-        x += w;
-        row = row.max(h);
+fn parse_mcmeta(bytes: &[u8]) -> Option<AnimSpec> {
+    let meta: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let anim = meta.get("animation")?;
+    if !anim.is_object() {
+        return None;
     }
-    out
+    let ticks = |v: Option<&serde_json::Value>, default: u32| {
+        v.and_then(|v| v.as_f64())
+            .map_or(default, |t| t.clamp(1.0, u16::MAX as f64) as u32)
+    };
+    let frame_time = ticks(anim.get("frametime"), 1);
+    let mut entries = Vec::new();
+    if let Some(list) = anim.get("frames").and_then(serde_json::Value::as_array) {
+        for entry in list {
+            let (index, time) = match entry {
+                serde_json::Value::Number(n) => (
+                    u32::try_from(n.as_u64()?).ok()?,
+                    frame_time,
+                ),
+                serde_json::Value::Object(o) => (
+                    u32::try_from(o.get("index")?.as_u64()?).ok()?,
+                    ticks(o.get("time"), frame_time),
+                ),
+                _ => return None,
+            };
+            entries.push((index, time));
+        }
+    }
+    Some(AnimSpec {
+        entries,
+        frame_time,
+        interpolate: anim.get("interpolate").and_then(serde_json::Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// One animated atlas sprite: the full strip plus the `foo.png.mcmeta`
+/// schedule. Rust advances frames on a 50 ms wall-clock tick (vanilla's client
+/// tick rate) and republishes the sprite rect through the same region path a
+/// captured `glTexSubImage2D` used to take — Java no longer ships the pixels.
+pub(crate) struct SpriteAnim {
+    /// Slot origin in the level-0 atlas.
+    pub x: u32,
+    pub y: u32,
+    /// One frame's dimensions — the slot size.
+    pub width: u32,
+    pub height: u32,
+    /// `width × height*n` RGBA: the frames stacked vertically, uncropped.
+    strip: Image,
+    /// Position → strip index.
+    order: Vec<u32>,
+    /// Ticks each position holds; `times.len() == order.len()`.
+    times: Vec<u32>,
+    interpolate: bool,
+    /// Ticks in one loop through `times`.
+    period: u32,
+    /// Last emitted (position, tick-in-position) — interpolated sprites
+    /// rewrite every tick; others only on a position change.
+    applied: Option<(u32, u32)>,
+}
+
+impl SpriteAnim {
+    fn new(x: u32, y: u32, width: u32, height: u32, strip: Image, spec: AnimSpec) -> Option<Self> {
+        if strip.width != width || strip.height < height || !strip.height.is_multiple_of(height) {
+            return None;
+        }
+        let (order, times): (Vec<u32>, Vec<u32>) = if spec.entries.is_empty() {
+            let n = strip.height / height;
+            ((0..n).collect(), vec![spec.frame_time; n as usize])
+        } else {
+            spec.entries.into_iter().unzip()
+        };
+        // A one-position schedule can never change the displayed frame.
+        if order.len() <= 1 {
+            return None;
+        }
+        Some(Self {
+            x, y, width, height, strip, order,
+            period: times.iter().sum(),
+            times,
+            interpolate: spec.interpolate,
+            applied: None,
+        })
+    }
+
+    /// The frame `index` of the strip, or `None` when `index` is out of range
+    /// (vanilla skips the upload for an invalid schedule entry, keeping the
+    /// previously displayed frame).
+    fn frame(&self, index: u32) -> Option<Image> {
+        if index >= self.strip.height / self.height {
+            return None;
+        }
+        let row = index.checked_mul(self.height)?;
+        let (start, len) = ((row * self.width * 4) as usize, (self.width * self.height * 4) as usize);
+        Some(Image {
+            width: self.width,
+            height: self.height,
+            rgba: self.strip.rgba.get(start..start + len)?.to_vec(),
+        })
+    }
+
+    /// The frame the sprite shows at absolute tick `tick`, or `None` when the
+    /// emitted pixels haven't changed since the last call.
+    pub(crate) fn update(&mut self, tick: u64) -> Option<Image> {
+        let positions = self.order.len() as u32;
+        let mut p = (tick % u64::from(self.period)) as u32;
+        let mut pos = positions - 1;
+        let mut tif = 0;
+        for (i, &t) in self.times.iter().enumerate() {
+            if p < t {
+                pos = i as u32;
+                tif = p;
+                break;
+            }
+            p -= t;
+        }
+        let key = (pos, if self.interpolate { tif } else { 0 });
+        if self.applied == Some(key) {
+            return None;
+        }
+        self.applied = Some(key);
+        let current = self.frame(self.order[pos as usize])?;
+        let next = self.order[((pos + 1) % positions) as usize];
+        if self.interpolate && tif > 0 && next != self.order[pos as usize]
+            && let Some(next_frame) = self.frame(next)
+        {
+            // Vanilla's interpolateFrame: rgb lerp at d0 = 1 - tick/frameTime,
+            // alpha kept from the current frame.
+            let d0 = 1.0 - f64::from(tif) / f64::from(self.times[pos as usize]);
+            let rgba = current
+                .rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(next_frame.rgba.as_chunks::<4>().0)
+                .flat_map(|(a, b)| {
+                    [
+                        (a[0] as f64 * d0 + b[0] as f64 * (1.0 - d0)) as u8,
+                        (a[1] as f64 * d0 + b[1] as f64 * (1.0 - d0)) as u8,
+                        (a[2] as f64 * d0 + b[2] as f64 * (1.0 - d0)) as u8,
+                        a[3],
+                    ]
+                })
+                .collect();
+            return Some(Image { rgba, ..current });
+        }
+        Some(current)
+    }
+}
+
+/// Paste `src` at (`ox`, `oy`) of the `dw`×`dh` destination plane, clipped to
+/// the plane (a sprite may legitimately overrun its stitched slot in 1.12.2,
+/// where `rotated` only steers slot allocation — uploads always use the
+/// unrotated `iconWidth × iconHeight` at the origin).
+pub(crate) fn paste(dst: &mut [u8], dw: u32, dh: u32, src: &Image, ox: u32, oy: u32) {
+    let w = src.width.min(dw.saturating_sub(ox));
+    let h = src.height.min(dh.saturating_sub(oy));
+    for row in 0..h {
+        let s = ((row * src.width) * 4) as usize;
+        let d = (((oy + row) * dw + ox) * 4) as usize;
+        dst[d..d + w as usize * 4].copy_from_slice(&src.rgba[s..s + w as usize * 4]);
+    }
+}
+
+/// TAG_ATLAS_SPRITE: the pixels of a sprite that has no loadable PNG (built in
+/// code by a custom sprite class, or simply missing) — frames stacked top to
+/// bottom, with the sprite's own animation schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpriteOverride {
+    pub width: u32,
+    pub height: u32,
+    pub frames: u32,
+    pub frame_time: u32,
+    pub interpolate: bool,
+    /// Position to (frame index, ticks); empty means every frame in order at the frame time.
+    pub entries: Vec<(u32, u32)>,
+    pub rgba: Vec<u8>,
+}
+
+impl SpriteOverride {
+    pub fn valid(&self) -> bool {
+        self.width > 0 && self.height > 0 && self.width <= MAX_SIZE && self.height <= MAX_SIZE
+            && (1..=1024).contains(&self.frames)
+            && self.frame_time > 0
+            && self.entries.iter().all(|&(index, ticks)| index < self.frames && ticks > 0)
+            && self.rgba.len() as u64 == self.width as u64 * self.height as u64 * self.frames as u64 * 4
+    }
+
+    fn strip(&self) -> Image {
+        Image { width: self.width, height: self.height * self.frames, rgba: self.rgba.clone() }
+    }
+
+    pub(crate) fn first_frame(&self) -> Image {
+        let bytes = (self.width * self.height * 4) as usize;
+        Image { width: self.width, height: self.height, rgba: self.rgba[..bytes].to_vec() }
+    }
+}
+
+/// Rebuilds the game blocks atlas from a TAG_ATLAS_LAYOUT record: every sprite's
+/// PNG pasted unrotated at its stitched origin — the same pixels vanilla's
+/// `uploadTextureMipmap` writes — with the sprite's own gamma-space mip chain
+/// pasted into each lower level plane. Unresolvable sprites get the missing
+/// checker, matching `missingno`. Per-sprite chains avoid the cross-sprite
+/// bleeding a whole-image downsample produces.
+///
+/// Sprites whose `foo.png.mcmeta` carries an `animation` section are collected
+/// into `animated` with their full strips — the caller ticks those on a wall
+/// clock instead of Java republishing `glTexSubImage2D` payloads.
+pub(crate) fn compose_layout(
+    layout: &crate::entity_textures::AtlasLayout,
+    overrides: &rustc_hash::FxHashMap<String, SpriteOverride>,
+    mut read: impl FnMut(&str) -> Option<Vec<u8>>,
+    animated: &mut Vec<SpriteAnim>,
+) -> Option<crate::entity_textures::Texture> {
+    use crate::entity_textures::Texture;
+    let levels = crate::entity_textures::levels(layout.flags);
+    let mut tex = Texture::new(layout.width, layout.height, layout.flags).ok()?;
+    tex.rgba = vec![0; tex.byte_len()];
+    // Vanilla uploads in `Stitcher.getStichSlots` order — holder sort is
+    // descending mip-rounded slot height, then width, then name
+    // (`Stitcher.Holder.compareTo`). Order decides which sprite wins where a
+    // rotated sprite's unrotated upload overflows its slot into a neighbour;
+    // pasting in the map's iteration order would resolve contested texels
+    // differently. `rotated` itself swaps the holder's slot dims only.
+    let mip_shift = levels - 1;
+    let mip_dim = |d: u32| d.div_ceil(1 << mip_shift) << mip_shift;
+    let slot_dims = |s: &crate::entity_textures::AtlasSprite| {
+        if s.rotated { (s.height, s.width) } else { (s.width, s.height) }
+    };
+    let mut order: Vec<usize> = (0..layout.sprites.len()).collect();
+    order.sort_by_key(|&i| {
+        let s = &layout.sprites[i];
+        let (w, h) = slot_dims(s);
+        (std::cmp::Reverse(mip_dim(h)), std::cmp::Reverse(mip_dim(w)), s.name.as_str())
+    });
+    let mut rotated_names = Vec::new();
+    for &i in &order {
+        let sprite = &layout.sprites[i];
+        if sprite.rotated {
+            rotated_names.push(sprite.name.as_str());
+        }
+        // Sent pixels win over a file of the same name: a custom sprite class
+        // may build something else than its PNG.
+        if let Some(sent) = overrides.get(&sprite.name)
+            .filter(|sent| sent.width == sprite.width && sent.height == sprite.height)
+        {
+            if sent.frames > 1
+                && let Some(anim) = SpriteAnim::new(sprite.x, sprite.y, sprite.width, sprite.height, sent.strip(),
+                    AnimSpec { entries: sent.entries.clone(), frame_time: sent.frame_time, interpolate: sent.interpolate })
+            {
+                animated.push(anim);
+            }
+            for (l, mip) in mip_chain(&sent.first_frame(), levels - 1).iter().enumerate() {
+                let Some((dw, dh, plane)) = tex.level_image_mut(l as u32) else { continue };
+                paste(plane, dw, dh, mip, sprite.x >> l, sprite.y >> l);
+            }
+            continue;
+        }
+        let path = sprite_path(&sprite.name);
+        let raw = read(&path).and_then(|bytes| decode_png(&bytes).ok());
+        if let Some(anim) = read(&format!("{path}.mcmeta"))
+            .and_then(|bytes| parse_mcmeta(&bytes))
+            .and_then(|spec| {
+                raw.as_ref().and_then(|strip| {
+                    SpriteAnim::new(sprite.x, sprite.y, sprite.width, sprite.height, strip.clone(), spec)
+                })
+            })
+        {
+            animated.push(anim);
+        }
+        let img = raw
+            .map(first_frame)
+            .filter(|img| img.width == sprite.width && img.height == sprite.height)
+            .unwrap_or_else(|| missing_sprite(sprite.width, sprite.height));
+        for (l, mip) in mip_chain(&img, levels - 1).iter().enumerate() {
+            let Some((dw, dh, plane)) = tex.level_image_mut(l as u32) else { continue };
+            paste(plane, dw, dh, mip, sprite.x >> l, sprite.y >> l);
+        }
+    }
+    if !rotated_names.is_empty() {
+        log::info!(target: "rustvulkan", "atlas: {} rotated sprites: {}",
+            rotated_names.len(), rotated_names.join(", "));
+    }
+    // Diagnostic: probe the centre texel of engine/command-block sprite rects —
+    // proves whether the composed atlas holds the right pixels at the slots the
+    // quads' UVs sample, or whether another sprite's pixels landed there. The
+    // `atlasprobe` debug token enables this (9 lines per atlas compose).
+    if crate::renderer::debug_enabled("atlasprobe") {
+        for name in [
+            "minecraft:blocks/command_block",
+            "minecraft:blocks/repeating_command_block",
+            "buildcraftcore:blocks/engine/wood/back",
+            "buildcraftcore:blocks/engine/wood/side",
+            "buildcraftcore:blocks/engine/creative/back",
+            "buildcraftcore:blocks/engine/creative/side",
+            "buildcraftlib:blocks/engine/trunk_blue",
+            "buildcraftlib:blocks/engine/trunk_black",
+            "buildcraftlib:blocks/engine/chamber_base",
+        ] {
+            if let Some(s) = layout.sprites.iter().find(|s| s.name == name) {
+                if let Some((dw, _, plane)) = tex.level_image(0) {
+                    let i = ((s.y + s.height / 2) * dw + s.x + s.width / 2) as usize * 4;
+                    log::info!(target: "rustvulkan",
+                        "atlas probe {} @({},{} {}x{}) = rgba{:?}",
+                        s.name, s.x, s.y, s.width, s.height, &plane[i..i + 4]);
+                }
+            } else {
+                log::info!(target: "rustvulkan", "atlas probe {name}: absent");
+            }
+        }
+    }
+    // Debug tokens of the form atlasprobe:TEXT probe every sprite whose name
+    // contains TEXT: its slot, and the centre texel the composed atlas holds.
+    let wanted: Vec<String> = std::fs::read_to_string("rustvulkan-debug.txt").unwrap_or_default()
+        .split_whitespace().filter_map(|t| t.strip_prefix("atlasprobe:").map(str::to_owned)).collect();
+    for s in layout.sprites.iter().filter(|s| wanted.iter().any(|w| s.name.contains(w.as_str()))) {
+        if let Some((dw, _, plane)) = tex.level_image(0) {
+            let i = ((s.y + s.height / 2) * dw + s.x + s.width / 2) as usize * 4;
+            log::info!(target: "rustvulkan", "atlas probe {} @({},{} {}x{}) sent {} = rgba{:?}",
+                s.name, s.x, s.y, s.width, s.height, overrides.contains_key(&s.name), &plane[i..i + 4]);
+        }
+    }
+    Some(tex)
 }
 
 #[cfg(test)]
@@ -403,7 +575,7 @@ mod tests {
     fn mipmaps_blend_in_gamma_space_like_vanilla() {
         // Black and white texels average to pow(0.5, 1 / 2.2) * 255 = 186, not 127.
         let checker: Vec<u8> = (0..16 * 16).flat_map(|i| if (i % 16 + i / 16) % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
-        let chain = mip_chain(&Image { width: 16, height: 16, rgba: checker });
+        let chain = mip_chain(&Image { width: 16, height: 16, rgba: checker }, MIP_LEVELS);
         assert_eq!(chain.len(), 1 + MIP_LEVELS as usize);
         assert_eq!((chain[1].width, chain[4].width), (8, 1));
         assert_eq!(&chain[1].rgba[..4], &[186, 186, 186, 255]);
@@ -414,29 +586,10 @@ mod tests {
             holes[3] = 0;
             holes[7] = 0;
             holes[11] = 0;
-            mip_chain(&Image { width: 2, height: 2, rgba: holes })[1].rgba[3]
+            mip_chain(&Image { width: 2, height: 2, rgba: holes }, MIP_LEVELS)[1].rgba[3]
         };
         // (gamma(200) / 4)^(1/2.2) * 255 = 106 stays; (gamma(100) / 4)^(1/2.2) * 255 = 53 < 96 drops.
         assert_eq!((one_of_four(200), one_of_four(100)), (106, 0));
-    }
-
-    #[test]
-    fn animations_follow_mcmeta_timing() {
-        let strip = Image { width: 2, height: 6, rgba: (0..2 * 6).flat_map(|i| [i as u8 / 4, 0, 0, 255]).collect() };
-        // Water-style: frametime 2, all frames in order.
-        let meta: serde_json::Value = serde_json::from_str(r#"{ "animation": { "frametime": 2 } }"#).unwrap();
-        let (frames, order, interpolate) = animation_frames(&strip, Some(&meta)).unwrap();
-        assert_eq!((frames.len(), order.clone(), interpolate), (3, vec![(0, 2), (1, 2), (2, 2)], false));
-        let anim = Animation { x: 0, y: 0, frames: frames.iter().map(mip_chain).collect(), order, interpolate };
-        assert_eq!(anim.at(0).0, 0);
-        assert_eq!(anim.at(3).0, 1);
-        assert_eq!(anim.at(5).0, 2);
-        assert_eq!(anim.at(6).0, 0, "loops");
-        // Explicit frame list with per-frame times.
-        let meta: serde_json::Value = serde_json::from_str(r#"{ "animation": { "frames": [2, { "index": 0, "time": 5 }] } }"#).unwrap();
-        let (_, order, _) = animation_frames(&strip, Some(&meta)).unwrap();
-        assert_eq!(order, vec![(2, 1), (0, 5)]);
-        assert!(animation_frames(&strip, None).is_none(), "no mcmeta: not animated");
     }
 
     #[test]
@@ -453,34 +606,161 @@ mod tests {
     }
 
     #[test]
-    fn only_block_textures_are_named() {
-        assert_eq!(texture_name("assets/minecraft/textures/blocks/stone.png").as_deref(), Some("minecraft:blocks/stone"));
-        assert_eq!(texture_name("assets/mymod/textures/blocks/ore/x.png").as_deref(), Some("mymod:blocks/ore/x"));
-        assert_eq!(texture_name("assets/minecraft/textures/items/apple.png"), None);
+    fn compose_layout_uses_sent_pixels_for_sprites_without_a_file() {
+        use crate::entity_textures::{AtlasLayout, AtlasSprite};
+        let layout = AtlasLayout {
+            width: 4, height: 2, flags: 0,
+            sprites: vec![
+                AtlasSprite { name: "mod:blocks/fluid".into(), x: 0, y: 0, width: 2, height: 2, rotated: false },
+                AtlasSprite { name: "mod:blocks/still".into(), x: 2, y: 0, width: 2, height: 2, rotated: false },
+            ],
+        };
+        let mut sent = rustc_hash::FxHashMap::default();
+        // Two frames: only the first is stitched; the pair animates.
+        sent.insert("mod:blocks/fluid".to_string(), SpriteOverride {
+            width: 2, height: 2, frames: 2, frame_time: 3, interpolate: false, entries: Vec::new(),
+            rgba: [[10, 20, 30, 255].repeat(4), [40, 50, 60, 255].repeat(4)].concat(),
+        });
+        sent.insert("mod:blocks/still".to_string(), SpriteOverride {
+            width: 2, height: 2, frames: 1, frame_time: 1, interpolate: false, entries: Vec::new(),
+            rgba: [7, 8, 9, 128].repeat(4),
+        });
+        assert!(sent.values().all(SpriteOverride::valid));
+        let mut animated = Vec::new();
+        // No file resolves: without the sent pixels both would be the checker.
+        let tex = compose_layout(&layout, &sent, |_| None, &mut animated).unwrap();
+        let (_, _, plane) = tex.level_image(0).unwrap();
+        assert_eq!(plane[..4], [10, 20, 30, 255]);
+        assert_eq!(plane[8..12], [7, 8, 9, 128]);
+        assert_eq!(animated.len(), 1);
+        assert_eq!((animated[0].x, animated[0].width), (0, 2));
     }
 
     #[test]
-    fn packing_places_every_tile_without_overlap() {
-        let mut names = vec![String::new(), String::new()];
-        let mut images = vec![missing_image(), solid_image(4, [255; 4])];
-        for i in 0..300 {
-            names.push(format!("minecraft:blocks/t{i}"));
-            images.push(solid_image(if i % 10 == 0 { 32 } else { 16 }, [i as u8, 0, 0, 255]));
-        }
-        let atlas = Atlas::pack(names, &images);
-        let rects: Vec<Rect> = (0..images.len()).map(|i| atlas.rect(i)).collect();
-        for (i, a) in rects.iter().enumerate() {
-            assert!(a.u1 > a.u0 && a.v1 > a.v0 && a.u1 <= 1.0 && a.v1 <= 1.0);
-            for b in &rects[i + 1..] {
-                let overlap = a.u0 < b.u1 && b.u0 < a.u1 && a.v0 < b.v1 && b.v0 < a.v1;
-                assert!(!overlap, "{a:?} overlaps {b:?}");
-            }
-        }
-        assert_eq!(atlas.tile("blocks/t5"), Some(7));
-        assert_eq!(atlas.tile("minecraft:blocks/nope"), None);
-        // The pixel at tile 7's top-left corner carries its colour.
-        let r = atlas.rect(7);
-        let (x, y) = ((r.u0 * atlas.size as f32) as u32, (r.v0 * atlas.size as f32) as u32);
-        assert_eq!(atlas.levels[0][((y * atlas.size + x) * 4) as usize], 5);
+    fn compose_layout_stitches_sprites_with_per_sprite_mips() {
+        use crate::entity_textures::{AtlasLayout, AtlasSprite, FLAG_MIPMAP, FLAG_MIP_LINEAR};
+        // Two levels (flags bits 8-11 = levels-1): the composed texture uses the
+        // same concatenated-planes layout as a multi-level GL capture.
+        let flags = FLAG_MIPMAP | FLAG_MIP_LINEAR | (1 << 8);
+        let layout = AtlasLayout {
+            width: 32, height: 32, flags,
+            sprites: vec![
+                AtlasSprite { name: "mc:blocks/red".into(), x: 16, y: 0, width: 16, height: 16, rotated: false },
+                // Unresolvable: fills with the missing checker. `rotated` is set
+                // too — it's vestigial in 1.12.2 and must change nothing.
+                AtlasSprite { name: "mc:blocks/nope".into(), x: 0, y: 16, width: 16, height: 16, rotated: true },
+            ],
+        };
+        let red = || Image { width: 16, height: 16, rgba: [200, 10, 10, 255].repeat(16 * 16) };
+        let mut animated = Vec::new();
+        let tex = compose_layout(&layout, &Default::default(), |p| {
+            (p == "assets/mc/textures/blocks/red.png").then(|| {
+                encode_png(16, 16, png::ColorType::Rgba, &red().rgba)
+            })
+        }, &mut animated).unwrap();
+        assert!(animated.is_empty(), "no mcmeta → no schedules");
+        assert_eq!(tex.rgba.len(), tex.byte_len());
+        let (_, _, l0) = tex.level_image(0).unwrap();
+        let px = |x: u32, y: u32| &l0[((y * 32 + x) * 4) as usize..][..4];
+        assert_eq!(px(20, 8), [200, 10, 10, 255]);
+        assert_eq!(px(12, 20), [248, 0, 248, 255], "unresolved sprite → checker");
+        assert_eq!(px(4, 20), [0, 0, 0, 255]);
+        assert_eq!(px(0, 0), [0, 0, 0, 0], "unwritten texels stay transparent");
+        // Level 1: the red sprite's own 8x8 mip at (16>>1, 0) — the composed
+        // chain never bleeds into neighbouring transparent area.
+        let (w, _, l1) = tex.level_image(1).unwrap();
+        assert_eq!(w, 16);
+        let mx = |x: u32, y: u32| &l1[((y * 16 + x) * 4) as usize..][..4];
+        assert_eq!(mx(10, 4), [200, 10, 10, 255]);
+        assert_eq!(mx(0, 0), [0, 0, 0, 0]);
+    }
+
+    fn make_anim(sprite_w: u32, frames: u32, spec: &[u8]) -> Option<SpriteAnim> {
+        let rgba: Vec<u8> = (0..sprite_w * sprite_w * frames)
+            .flat_map(|i| [(i / (sprite_w * sprite_w)) as u8, 0, 0, 255])
+            .collect();
+        let strip = Image { width: sprite_w, height: sprite_w * frames, rgba };
+        SpriteAnim::new(0, 0, sprite_w, sprite_w, strip, parse_mcmeta(spec)?)
+    }
+
+    #[test]
+    fn mcmeta_parses_frame_schedules() {
+        // Bare ints, {index,time} objects, defaults: frametime 1, no interpolate.
+        let spec = parse_mcmeta(br#"{"animation":{"frametime":2,"interpolate":true,
+            "frames":[0,{"index":2,"time":5},1]}}"#).unwrap();
+        assert_eq!((spec.frame_time, spec.interpolate), (2, true));
+        assert_eq!(spec.entries, [(0, 2), (2, 5), (1, 2)]);
+        // No animation section → no schedule; a non-object animation too.
+        assert!(parse_mcmeta(br#"{"other":{}}"#).is_none());
+        assert!(parse_mcmeta(br#"{"animation":true}"#).is_none());
+        // Garbage and missing indices fail rather than animating wrongly.
+        assert!(parse_mcmeta(b"not json").is_none());
+        assert!(parse_mcmeta(br#"{"animation":{"frames":[{"time":3}]}}"#).is_none());
+        // A missing frames list means "every strip frame in order".
+        let spec = parse_mcmeta(br#"{"animation":{}}"#).unwrap();
+        assert_eq!((spec.frame_time, spec.interpolate, spec.entries.len()), (1, false, 0));
+    }
+
+    #[test]
+    fn sprite_anim_cycles_on_tick_positions() {
+        // Three 1x1 frames (values 0, 1, 2), frametime 1 → period 3.
+        let mut anim = make_anim(1, 3, br#"{"animation":{}}"#).unwrap();
+        let frame = |a: &mut SpriteAnim, t: u64| a.update(t).map(|f| f.rgba[0]);
+        assert_eq!(frame(&mut anim, 0), Some(0), "tick 0 shows frame 0");
+        assert!(anim.update(0).is_none(), "same tick emits once");
+        assert_eq!(frame(&mut anim, 1), Some(1));
+        assert_eq!(frame(&mut anim, 2), Some(2));
+        assert_eq!(frame(&mut anim, 3), Some(0), "wraps at the period");
+        // Mid-tick calls repeat nothing.
+        assert!(anim.update(3).is_none());
+        // A frametime>1 schedule holds the frame across ticks.
+        let mut slow = make_anim(1, 2, br#"{"animation":{"frametime":2}}"#).unwrap();
+        assert_eq!(slow.update(0).unwrap().rgba[0], 0);
+        assert!(slow.update(1).is_none(), "tick 1 still inside frame 0");
+        assert_eq!(slow.update(2).unwrap().rgba[0], 1);
+        assert_eq!(slow.update(4).unwrap().rgba[0], 0);
+    }
+
+    #[test]
+    fn sprite_anim_interpolates_rgb_and_keeps_alpha() {
+        // Two frames, frametime 4, interpolate: tif 1..3 blend 75/50/25%.
+        let mut anim = make_anim(1, 2, br#"{"animation":{"frametime":4,"interpolate":true}}"#).unwrap();
+        assert_eq!(anim.update(0).unwrap().rgba, [0, 0, 0, 255]);
+        let mut at = |t| anim.update(t).unwrap().rgba;
+        // cur=[0,0,0,255], next=[1,0,0,255]; d0 = 1 - tif/4.
+        assert_eq!(at(1), [0, 0, 0, 255], "tif 1: 75% current");
+        assert_eq!(at(2), [0, 0, 0, 255], "tif 2: 50/50 → (0.5) truncates");
+        assert_eq!(at(3), [0, 0, 0, 255], "tif 3: 25% current");
+        assert_eq!(at(4), [1, 0, 0, 255], "next position = frame 1");
+    }
+
+    #[test]
+    fn sprite_anim_interpolation_math_is_visible() {
+        // Use distinct channel values so truncating lerps assert real math:
+        // cur=(200,100,50,128), next=(20,60,240,255), frametime 4 → tif 1: 75%.
+        let rgba = vec![200, 100, 50, 128, 20, 60, 240, 255];
+        let strip = Image { width: 1, height: 2, rgba };
+        let spec = parse_mcmeta(br#"{"animation":{"frametime":4,"interpolate":true}}"#).unwrap();
+        let mut anim = SpriteAnim::new(0, 0, 1, 1, strip, spec).unwrap();
+        anim.update(0);
+        assert_eq!(anim.update(1).unwrap().rgba,
+            [155, 90, 97, 128], "0.75*cur + 0.25*next truncated, alpha stays");
+        assert_eq!(anim.update(4).unwrap().rgba, [20, 60, 240, 255]);
+    }
+
+    #[test]
+    fn sprite_anim_rejects_static_and_malformed_strips() {
+        // One frame → nothing to schedule; a 1-entry order likewise.
+        assert!(make_anim(1, 1, br#"{"animation":{}}"#).is_none());
+        assert!(make_anim(1, 4, br#"{"animation":{"frames":[1]}}"#).is_none());
+        // Strip not divisible by the frame height → no schedule.
+        let strip = Image { width: 4, height: 10, rgba: vec![0; 4 * 10 * 4] };
+        let spec = AnimSpec { entries: Vec::new(), frame_time: 1, interpolate: false };
+        assert!(SpriteAnim::new(0, 0, 4, 4, strip, spec).is_none());
+        // An invalid schedule index is skipped, keeping the previous frame.
+        let mut anim = make_anim(1, 2, br#"{"animation":{"frames":[0,9]}}"#).unwrap();
+        assert!(anim.update(0).is_some());
+        assert!(anim.update(1).is_none(), "frame 9 doesn't exist → hold frame 0");
+        assert!(anim.update(2).is_some(), "wrap back to frame 0");
     }
 }

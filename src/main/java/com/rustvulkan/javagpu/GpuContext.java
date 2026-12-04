@@ -1,0 +1,381 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan.javagpu;
+
+import com.rustvulkan.wgpu.WebGPU;
+import com.rustvulkan.wgpu.WGPUChainedStruct;
+import com.rustvulkan.wgpu.WGPUDeviceDescriptor;
+import com.rustvulkan.wgpu.WGPUInstanceDescriptor;
+import com.rustvulkan.wgpu.WGPUInstanceExtras;
+import com.rustvulkan.wgpu.WGPUAdapterInfo;
+import com.rustvulkan.wgpu.WGPULimits;
+import com.rustvulkan.wgpu.WGPURequestDeviceCallback;
+import com.rustvulkan.wgpu.WGPURequestDeviceCallbackInfo;
+import com.rustvulkan.wgpu.WGPUSurfaceCapabilities;
+import com.rustvulkan.wgpu.WGPUSurfaceConfiguration;
+import com.rustvulkan.wgpu.WGPUSurfaceDescriptor;
+import com.rustvulkan.wgpu.WGPUSurfaceSourceWindowsHWND;
+
+import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Root Java-owned wgpu-native context: library, instance, Win32 surface, adapter,
+ * device, queue and surface configuration. Objects created from the device are
+ * owned by their callers and must be released before {@link #close()}.
+ */
+public final class GpuContext implements AutoCloseable {
+    private final Arena arena = Arena.ofShared();
+    private MemorySegment instance = MemorySegment.NULL;
+    private MemorySegment surface = MemorySegment.NULL;
+    private MemorySegment adapter = MemorySegment.NULL;
+    private MemorySegment device = MemorySegment.NULL;
+    private MemorySegment queue = MemorySegment.NULL;
+    private int format;
+    private int alphaMode;
+    private int presentMode;
+    private int width;
+    private int height;
+    private boolean configured;
+    private boolean closed;
+    private GpuCapabilities capabilities;
+
+    private GpuContext() {
+    }
+
+    public static GpuContext create(long hwnd, String libraryOverride) throws IOException, InterruptedException {
+        GpuContext context = new GpuContext();
+        try {
+            context.initialize(hwnd, libraryOverride);
+            return context;
+        } catch (Throwable t) {
+            context.close();
+            throw t;
+        }
+    }
+
+    private void initialize(long hwnd, String libraryOverride) throws IOException, InterruptedException {
+        Wgpu.loadLibrary(libraryOverride);
+        installLog();
+        // One all-backend instance and surface (creating a surface on a backend
+        // that can't present to this window panics inside wgpu-native, so never
+        // probe that way); adapters are then requested per backend, best first,
+        // each required to be compatible with the surface: Vulkan, DX12, any.
+        // -Drustvulkan.gpu.backend=vulkan|dx12|auto pins one.
+        createInstanceAndSurface(hwnd, 0);
+        adapter = chooseAdapter();
+        requestDevice();
+        // Info during setup (adapter/surface reasons), warnings only afterwards.
+        WebGPU.wgpuSetLogLevel(WebGPU.WGPULogLevel_Warn());
+        queue = Wgpu.require(WebGPU.wgpuDeviceGetQueue(device), "wgpuDeviceGetQueue");
+        querySurfaceCapabilities();
+    }
+
+    /** {@code GetModuleHandleW(NULL)}: the HINSTANCE of the executable. */
+    private static MemorySegment processModule() {
+        try {
+            java.lang.foreign.Linker linker = java.lang.foreign.Linker.nativeLinker();
+            java.lang.foreign.SymbolLookup kernel32 = java.lang.foreign.SymbolLookup.libraryLookup("kernel32",
+                    Arena.global());
+            java.lang.invoke.MethodHandle getModuleHandle = linker.downcallHandle(
+                    kernel32.find("GetModuleHandleW").orElseThrow(),
+                    java.lang.foreign.FunctionDescriptor.of(ValueLayout.ADDRESS, ValueLayout.ADDRESS));
+            return (MemorySegment) getModuleHandle.invokeExact(MemorySegment.NULL);
+        } catch (Throwable t) {
+            System.err.println("[rustvulkan] GetModuleHandleW failed; Vulkan surfaces unavailable: " + t);
+            return MemorySegment.NULL;
+        }
+    }
+
+    /** Enumerates every adapter, keeps those whose surface capabilities for this
+     * window are non-empty (the one reliable compatibility test: a surface that
+     * a backend can't present to reports no formats), and picks the best by
+     * backend and type: Vulkan before DX12 before others, discrete before
+     * integrated before software. -Drustvulkan.gpu.backend=vulkan|dx12 restricts
+     * the choice; every candidate is logged with its verdict. */
+    private MemorySegment chooseAdapter() {
+        String pin = System.getProperty("rustvulkan.gpu.backend", "auto").toLowerCase(java.util.Locale.ROOT);
+        long count = WebGPU.wgpuInstanceEnumerateAdapters(instance, MemorySegment.NULL, MemorySegment.NULL);
+        MemorySegment list = arena.allocate(ValueLayout.ADDRESS, Math.max(1, count));
+        count = WebGPU.wgpuInstanceEnumerateAdapters(instance, MemorySegment.NULL, list);
+        MemorySegment best = MemorySegment.NULL;
+        int bestScore = -1;
+        for (long i = 0; i < count; i++) {
+            MemorySegment candidate = list.getAtIndex(ValueLayout.ADDRESS, i);
+            MemorySegment info = arena.allocate(WGPUAdapterInfo.layout()).fill((byte) 0);
+            WebGPU.wgpuAdapterGetInfo(candidate, info);
+            int backend = WGPUAdapterInfo.backendType(info);
+            int type = WGPUAdapterInfo.adapterType(info);
+            String name = Wgpu.stringView(WGPUAdapterInfo.device(info));
+            WebGPU.wgpuAdapterInfoFreeMembers(info);
+            MemorySegment caps = arena.allocate(WGPUSurfaceCapabilities.layout()).fill((byte) 0);
+            int status = WebGPU.wgpuSurfaceGetCapabilities(surface, candidate, caps);
+            long formats = status == WebGPU.WGPUStatus_Success() ? WGPUSurfaceCapabilities.formatCount(caps) : 0;
+            WebGPU.wgpuSurfaceCapabilitiesFreeMembers(caps);
+            boolean vulkan = backend == WebGPU.WGPUBackendType_Vulkan();
+            boolean dx12 = backend == WebGPU.WGPUBackendType_D3D12();
+            boolean allowed = switch (pin) {
+                case "vulkan" -> vulkan;
+                case "dx12", "d3d12" -> dx12;
+                default -> true;
+            };
+            int score = formats == 0 || !allowed ? -1
+                    : (vulkan ? 20 : dx12 ? 10 : 0)
+                            + (type == WebGPU.WGPUAdapterType_DiscreteGPU() ? 200
+                                    : type == WebGPU.WGPUAdapterType_IntegratedGPU() ? 100 : 0);
+            System.err.println("[rustvulkan] wgpu adapter " + name + " backend=" + backend + " type=" + type
+                    + " surfaceFormats=" + formats + (allowed ? "" : " (excluded by rustvulkan.gpu.backend)")
+                    + " score=" + score);
+            if (score > bestScore) {
+                if (!best.equals(MemorySegment.NULL)) {
+                    WebGPU.wgpuAdapterRelease(best);
+                }
+                best = candidate;
+                bestScore = score;
+            } else {
+                WebGPU.wgpuAdapterRelease(candidate);
+            }
+        }
+        if (best.equals(MemorySegment.NULL)) {
+            throw new IllegalStateException("no wgpu adapter can present to this window (backend=" + pin + ")");
+        }
+        return best;
+    }
+
+    /** wgpu-native's own log (warnings and errors), bounded: the first 200 lines,
+     * then silence. Errors from adapter/device requests only say "Validation
+     * Error" through the callback status; the reason is here. */
+    private static final java.util.concurrent.atomic.AtomicInteger LOG_BUDGET =
+            new java.util.concurrent.atomic.AtomicInteger(200);
+    private static MemorySegment logCallback;
+
+    private static synchronized void installLog() {
+        if (logCallback != null) {
+            return;
+        }
+        logCallback = com.rustvulkan.wgpu.WGPULogCallback.allocate((level, message, userdata) -> {
+            if (LOG_BUDGET.getAndDecrement() > 0) {
+                System.err.println("[wgpu-native] level=" + level + " " + Wgpu.stringView(message));
+            }
+        }, Arena.global());
+        WebGPU.wgpuSetLogCallback(logCallback, MemorySegment.NULL);
+        WebGPU.wgpuSetLogLevel(WebGPU.WGPULogLevel_Info());
+    }
+
+    private void createInstanceAndSurface(long hwnd, long backends) {
+        MemorySegment extras = arena.allocate(WGPUInstanceExtras.layout()).fill((byte) 0);
+        WGPUChainedStruct.sType(WGPUInstanceExtras.chain(extras), WebGPU.WGPUSType_InstanceExtras());
+        WGPUInstanceExtras.backends(extras, backends);
+        MemorySegment instanceDescriptor = arena.allocate(WGPUInstanceDescriptor.layout()).fill((byte) 0);
+        WGPUInstanceDescriptor.nextInChain(instanceDescriptor, extras);
+        instance = Wgpu.require(WebGPU.wgpuCreateInstance(instanceDescriptor), "wgpuCreateInstance");
+
+        MemorySegment hwndSource = arena.allocate(WGPUSurfaceSourceWindowsHWND.layout()).fill((byte) 0);
+        MemorySegment chain = WGPUSurfaceSourceWindowsHWND.chain(hwndSource);
+        WGPUChainedStruct.sType(chain, WebGPU.WGPUSType_SurfaceSourceWindowsHWND());
+        // Vulkan's vkCreateWin32SurfaceKHR requires the window's HINSTANCE (DX12
+        // ignores it): with NULL the Vulkan surface silently fails and only DX12
+        // can present. SDL registers its window class on the process module.
+        WGPUSurfaceSourceWindowsHWND.hinstance(hwndSource, processModule());
+        WGPUSurfaceSourceWindowsHWND.hwnd(hwndSource, MemorySegment.ofAddress(hwnd));
+
+        MemorySegment surfaceDescriptor = arena.allocate(WGPUSurfaceDescriptor.layout()).fill((byte) 0);
+        WGPUSurfaceDescriptor.nextInChain(surfaceDescriptor, hwndSource);
+        surface = Wgpu.require(WebGPU.wgpuInstanceCreateSurface(instance, surfaceDescriptor), "wgpuInstanceCreateSurface");
+    }
+
+    private void requestDevice() throws InterruptedException {
+        AtomicBoolean completed = new AtomicBoolean();
+        AtomicReference<MemorySegment> result = new AtomicReference<>(MemorySegment.NULL);
+        AtomicReference<String> error = new AtomicReference<>("");
+        MemorySegment callback = WGPURequestDeviceCallback.allocate((status, value, message, userdata1, userdata2) -> {
+            if (status == WebGPU.WGPURequestDeviceStatus_Success()) {
+                result.set(value);
+            } else {
+                error.set(Wgpu.stringView(message));
+            }
+            completed.set(true);
+        }, arena);
+        MemorySegment callbackInfo = arena.allocate(WGPURequestDeviceCallbackInfo.layout()).fill((byte) 0);
+        WGPURequestDeviceCallbackInfo.mode(callbackInfo, WebGPU.WGPUCallbackMode_AllowProcessEvents());
+        WGPURequestDeviceCallbackInfo.callback(callbackInfo, callback);
+        // Ask for everything the adapter offers (its own limits, the optional
+        // features the renderer can use); GpuCapabilities decides what is on.
+        MemorySegment limits = arena.allocate(WGPULimits.layout()).fill((byte) 0);
+        WebGPU.wgpuAdapterGetLimits(adapter, limits);
+        capabilities = GpuCapabilities.probe(adapter, limits, arena);
+        System.err.println("[rustvulkan] " + capabilities.summary());
+        MemorySegment descriptor = arena.allocate(WGPUDeviceDescriptor.layout()).fill((byte) 0);
+        int[] features = capabilities.requiredFeatures;
+        MemorySegment featureList = arena.allocate(ValueLayout.JAVA_INT, Math.max(1, features.length));
+        for (int i = 0; i < features.length; i++) {
+            featureList.setAtIndex(ValueLayout.JAVA_INT, i, features[i]);
+        }
+        WGPUDeviceDescriptor.requiredFeatureCount(descriptor, features.length);
+        WGPUDeviceDescriptor.requiredFeatures(descriptor, featureList);
+        WGPUDeviceDescriptor.requiredLimits(descriptor, limits);
+        WebGPU.wgpuAdapterRequestDevice(arena, adapter, descriptor, callbackInfo);
+        pumpUntil(completed);
+        device = result.get();
+        if (device.equals(MemorySegment.NULL)) {
+            throw new IllegalStateException("wgpu device request failed: " + error.get());
+        }
+    }
+
+    private void pumpUntil(AtomicBoolean completed) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (!completed.get() && System.nanoTime() < deadline) {
+            WebGPU.wgpuInstanceProcessEvents(instance);
+            Thread.sleep(1);
+        }
+        if (!completed.get()) {
+            throw new IllegalStateException("timed out waiting for a wgpu request callback");
+        }
+    }
+
+    private void querySurfaceCapabilities() {
+        MemorySegment capabilities = arena.allocate(WGPUSurfaceCapabilities.layout()).fill((byte) 0);
+        WebGPU.wgpuSurfaceGetCapabilities(surface, adapter, capabilities);
+        long formatCount = WGPUSurfaceCapabilities.formatCount(capabilities);
+        long alphaCount = WGPUSurfaceCapabilities.alphaModeCount(capabilities);
+        long presentCount = WGPUSurfaceCapabilities.presentModeCount(capabilities);
+        if (formatCount == 0 || alphaCount == 0 || presentCount == 0) {
+            WebGPU.wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+            throw new IllegalStateException("incomplete surface capabilities formats=" + formatCount
+                    + " alphaModes=" + alphaCount + " presentModes=" + presentCount);
+        }
+        MemorySegment formats = WGPUSurfaceCapabilities.formats(capabilities).reinterpret(formatCount * 4L);
+        MemorySegment alphaModes = WGPUSurfaceCapabilities.alphaModes(capabilities).reinterpret(alphaCount * 4L);
+        MemorySegment presentModes = WGPUSurfaceCapabilities.presentModes(capabilities).reinterpret(presentCount * 4L);
+        format = formats.get(ValueLayout.JAVA_INT, 0);
+        alphaMode = alphaModes.get(ValueLayout.JAVA_INT, 0);
+        presentMode = WebGPU.WGPUPresentMode_Fifo();
+        boolean hasFifo = false;
+        for (long i = 0; i < presentCount; i++) {
+            if (presentModes.get(ValueLayout.JAVA_INT, i * 4L) == WebGPU.WGPUPresentMode_Fifo()) {
+                hasFifo = true;
+                break;
+            }
+        }
+        if (!hasFifo) {
+            presentMode = presentModes.get(ValueLayout.JAVA_INT, 0);
+        }
+        WebGPU.wgpuSurfaceCapabilitiesFreeMembers(capabilities);
+    }
+
+    /** Reconfigures the surface. There must be no acquired surface texture alive:
+     * wgpu-native panics fatally in that case rather than throwing a Java error. */
+    public void configure(int newWidth, int newHeight) {
+        if (newWidth <= 0 || newHeight <= 0) {
+            throw new IllegalArgumentException("surface size must be positive: " + newWidth + "x" + newHeight);
+        }
+        MemorySegment config = arena.allocate(WGPUSurfaceConfiguration.layout()).fill((byte) 0);
+        WGPUSurfaceConfiguration.device(config, device);
+        WGPUSurfaceConfiguration.format(config, format);
+        WGPUSurfaceConfiguration.usage(config, Wgpu.TEXTURE_USAGE_RENDER_ATTACHMENT);
+        WGPUSurfaceConfiguration.width(config, newWidth);
+        WGPUSurfaceConfiguration.height(config, newHeight);
+        WGPUSurfaceConfiguration.alphaMode(config, alphaMode);
+        WGPUSurfaceConfiguration.presentMode(config, presentMode);
+        WebGPU.wgpuSurfaceConfigure(surface, config);
+        width = newWidth;
+        height = newHeight;
+        configured = true;
+    }
+
+    /** Hardware/driver capabilities and the renderer feature decisions. */
+    public GpuCapabilities capabilities() {
+        return capabilities;
+    }
+
+    public Arena arena() {
+        return arena;
+    }
+
+    public MemorySegment instance() {
+        return instance;
+    }
+
+    public MemorySegment surface() {
+        return surface;
+    }
+
+    public MemorySegment adapter() {
+        return adapter;
+    }
+
+    public MemorySegment device() {
+        return device;
+    }
+
+    public MemorySegment queue() {
+        return queue;
+    }
+
+    public int format() {
+        return format;
+    }
+
+    public int alphaMode() {
+        return alphaMode;
+    }
+
+    public int presentMode() {
+        return presentMode;
+    }
+
+    public int width() {
+        return width;
+    }
+
+    public int height() {
+        return height;
+    }
+
+    public boolean configured() {
+        return configured;
+    }
+
+    @Override
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            if (!queue.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuQueueRelease(queue);
+                queue = MemorySegment.NULL;
+            }
+            if (!surface.equals(MemorySegment.NULL)) {
+                if (configured) {
+                    WebGPU.wgpuSurfaceUnconfigure(surface);
+                    configured = false;
+                }
+                WebGPU.wgpuSurfaceRelease(surface);
+                surface = MemorySegment.NULL;
+            }
+            if (!device.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuDeviceRelease(device);
+                device = MemorySegment.NULL;
+            }
+            if (!adapter.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuAdapterRelease(adapter);
+                adapter = MemorySegment.NULL;
+            }
+            if (!instance.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuInstanceRelease(instance);
+                instance = MemorySegment.NULL;
+            }
+        } finally {
+            arena.close();
+        }
+    }
+}

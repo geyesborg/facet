@@ -1,0 +1,653 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan.javagpu;
+
+import com.rustvulkan.wgpu.WebGPU;
+import com.rustvulkan.wgpu.WGPUBindGroupDescriptor;
+import com.rustvulkan.wgpu.WGPUBindGroupEntry;
+import com.rustvulkan.wgpu.WGPUBindGroupLayoutDescriptor;
+import com.rustvulkan.wgpu.WGPUBindGroupLayoutEntry;
+import com.rustvulkan.wgpu.WGPUBufferBindingLayout;
+import com.rustvulkan.wgpu.WGPUBufferDescriptor;
+import com.rustvulkan.wgpu.WGPUChainedStruct;
+import com.rustvulkan.wgpu.WGPUColorTargetState;
+import com.rustvulkan.wgpu.WGPUFragmentState;
+import com.rustvulkan.wgpu.WGPUMultisampleState;
+import com.rustvulkan.wgpu.WGPUPipelineLayoutDescriptor;
+import com.rustvulkan.wgpu.WGPUPrimitiveState;
+import com.rustvulkan.wgpu.WGPURenderPipelineDescriptor;
+import com.rustvulkan.wgpu.WGPUSamplerBindingLayout;
+import com.rustvulkan.wgpu.WGPUSamplerDescriptor;
+import com.rustvulkan.wgpu.WGPUShaderModuleDescriptor;
+import com.rustvulkan.wgpu.WGPUShaderSourceWGSL;
+import com.rustvulkan.wgpu.WGPUTextureBindingLayout;
+import com.rustvulkan.wgpu.WGPUVertexState;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+import java.util.Map;
+import java.util.TreeMap;
+
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
+
+/**
+ * Java-owned terrain: vanilla's compiled chunk-layer vertices (BLOCK format, 28 bytes:
+ * pos f32x3, color u8x4, uv f32x2, lightmap s16x2) live unconverted in one persistent
+ * storage arena, uploaded once per chunk compile and pulled by the vertex shader —
+ * no per-frame re-upload, no CPU format conversion, one bind group for the whole
+ * world. Each visible chunk layer is one draw whose instance index selects its
+ * record (arena base + camera-relative chunk offset). Quads expand to triangles in
+ * the shader.
+ */
+public final class TerrainPipeline implements AutoCloseable {
+    /** First arena size. The arena grows by doubling (GPU-side copy) up to the
+     * device's storage-binding limit; only past that limit does a second page
+     * appear, each page with its own group-0 bind group. */
+    private static final long INITIAL_BYTES = 256L << 20;
+    private static final int MAX_PAGES = 16;
+    private static final int INDIRECT_BYTES = 16;
+    private static final int CAMERA_BYTES = 160;
+    private static final int MAX_DRAWS = 16384;
+    private static final int DRAW_BYTES = 16;
+    private static final int VERTEX_BYTES = 28;
+
+    private static final String WGSL = """
+        struct Camera {
+            mvp: mat4x4<f32>,
+            mv: mat4x4<f32>,
+            // x start, y end, z density, w mode (0 off, 1 linear, 2 exp, 3 exp2)
+            fog: vec4<f32>,
+            // rgb colour, a = 1 for radial distance, 0 for eye-plane depth
+            fog_color: vec4<f32>,
+        };
+        @group(0) @binding(0) var<uniform> cam: Camera;
+        struct Draw { offset: vec3<f32>, base: u32 };
+        @group(0) @binding(1) var<storage, read> draws: array<Draw>;
+        @group(0) @binding(2) var<storage, read> words: array<u32>;
+        @group(1) @binding(0) var atlas: texture_2d<f32>;
+        @group(1) @binding(1) var atlas_sam: sampler;
+        @group(1) @binding(2) var light: texture_2d<f32>;
+        @group(1) @binding(3) var light_sam: sampler;
+
+        struct VOut {
+            @builtin(position) clip: vec4<f32>,
+            @location(0) uv: vec2<f32>,
+            @location(1) luv: vec2<f32>,
+            @location(2) color: vec4<f32>,
+            @location(3) fog_dist: f32,
+        };
+
+        @vertex
+        fn vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> VOut {
+            let corner_map = array<u32, 6u>(0u, 1u, 2u, 0u, 2u, 3u);
+            let d = draws[ii];
+            let w = d.base + ((vi / 6u) * 4u + corner_map[vi % 6u]) * 7u;
+            let p = vec3<f32>(bitcast<f32>(words[w]), bitcast<f32>(words[w + 1u]),
+                    bitcast<f32>(words[w + 2u])) + d.offset;
+            var out: VOut;
+            out.clip = cam.mvp * vec4<f32>(p, 1.0);
+            let eye = (cam.mv * vec4<f32>(p, 1.0)).xyz;
+            out.fog_dist = select(abs(eye.z), length(eye), cam.fog_color.a > 0.5);
+            // GL NDC z is [-w, w]; wgpu's is [0, w].
+            out.clip.z = (out.clip.z + out.clip.w) * 0.5;
+            out.color = unpack4x8unorm(words[w + 3u]);
+            out.uv = vec2<f32>(bitcast<f32>(words[w + 4u]), bitcast<f32>(words[w + 5u]));
+            // Vanilla's lightmap texture matrix: (st + 8) / 256.
+            let lm = words[w + 6u];
+            out.luv = (vec2<f32>(f32(lm & 0xffffu), f32(lm >> 16u)) + vec2<f32>(8.0)) / 256.0;
+            return out;
+        }
+
+        @fragment
+        fn fs(input: VOut) -> @location(0) vec4<f32> {
+            let t = textureSample(atlas, atlas_sam, input.uv);
+            let l = textureSample(light, light_sam, input.luv);
+            let c = t * input.color;
+            // Vanilla's alpha test (GREATER 0.1) trims the cutout layers.
+            if (c.a <= 0.1) {
+                discard;
+            }
+            var rgb = c.rgb * l.rgb;
+            // Fixed-function fog, same formulas as GL (fog factor = visibility).
+            let mode = u32(cam.fog.w);
+            if (mode != 0u) {
+                var f = 1.0;
+                if (mode == 1u) {
+                    f = (cam.fog.y - input.fog_dist) / max(cam.fog.y - cam.fog.x, 0.0001);
+                } else if (mode == 2u) {
+                    f = exp(-cam.fog.z * input.fog_dist);
+                } else {
+                    let k = cam.fog.z * input.fog_dist;
+                    f = exp(-k * k);
+                }
+                rgb = mix(cam.fog_color.rgb, rgb, clamp(f, 0.0, 1.0));
+            }
+            return vec4<f32>(rgb, c.a);
+        }
+        """;
+
+    private final MemorySegment device;
+    private final MemorySegment queue;
+    private final Arena arena;
+    private final java.util.ArrayList<MemorySegment> pages = new java.util.ArrayList<>();
+    private final java.util.ArrayList<MemorySegment> pageGroups = new java.util.ArrayList<>();
+    private final java.util.ArrayList<TreeMap<Long, Long>> pageFree = new java.util.ArrayList<>();
+    private final java.util.ArrayList<Long> pageSize = new java.util.ArrayList<>();
+    private final long pageCap;
+    private final boolean indirect;
+    private final MemorySegment indirectBuffer;
+    private final MemorySegment indirectStaging;
+    private final MemorySegment sortedStaging;
+    private final int[] sortedPage = new int[MAX_DRAWS];
+    private long grows;
+    private final MemorySegment layout0;
+    private final MemorySegment drawBuffer;
+    private final MemorySegment cameraBuffer;
+    private final MemorySegment layout1;
+    private final MemorySegment pipeline;
+    private final MemorySegment translucentPipeline;
+    private final MemorySegment atlasSampler;
+    private final MemorySegment lightSampler;
+    private final MemorySegment drawStaging;
+    private final MemorySegment cameraStaging;
+
+    /** glBufferId -> (page << 59 | byte offset << 27 | vertex count); see {@link #pack}. */
+    private final Int2LongOpenHashMap chunks = new Int2LongOpenHashMap();
+
+    private MemorySegment group1 = MemorySegment.NULL;
+    private MemorySegment group1Atlas = MemorySegment.NULL;
+    private MemorySegment group1Light = MemorySegment.NULL;
+    private final int[] drawVerts = new int[MAX_DRAWS];
+    private final int[] drawPage = new int[MAX_DRAWS];
+    private int drawCount;
+    private long overflowed;
+    private boolean closed;
+
+    public TerrainPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat,
+            GpuCapabilities caps) {
+        this.device = device;
+        pageCap = caps.storageBindingLimit();
+        indirect = caps.enabled(GpuCapabilities.Feature.MULTI_DRAW_INDIRECT);
+        this.queue = queue;
+        this.arena = arena;
+        chunks.defaultReturnValue(-1L);
+        drawBuffer = buffer((long) MAX_DRAWS * DRAW_BYTES, Wgpu.BUFFER_USAGE_STORAGE, "terrain draws");
+        cameraBuffer = buffer(CAMERA_BYTES, Wgpu.BUFFER_USAGE_UNIFORM, "terrain camera");
+        drawStaging = arena.allocate((long) MAX_DRAWS * DRAW_BYTES, 16);
+        cameraStaging = arena.allocate(CAMERA_BYTES, 16);
+        sortedStaging = arena.allocate((long) MAX_DRAWS * DRAW_BYTES, 16);
+        indirectStaging = arena.allocate((long) MAX_DRAWS * INDIRECT_BYTES, 16);
+        indirectBuffer = indirect ? buffer((long) MAX_DRAWS * INDIRECT_BYTES, Wgpu.BUFFER_USAGE_INDIRECT,
+                "terrain indirect") : MemorySegment.NULL;
+
+        long entryStride = WGPUBindGroupLayoutEntry.layout().byteSize();
+        MemorySegment entries0 = arena.allocate(entryStride * 3).fill((byte) 0);
+        MemorySegment cameraEntry = entries0.asSlice(0, WGPUBindGroupLayoutEntry.layout());
+        WGPUBindGroupLayoutEntry.binding(cameraEntry, 0);
+        // Vertex (matrices) and fragment (fog) both read the camera block.
+        WGPUBindGroupLayoutEntry.visibility(cameraEntry, Wgpu.SHADER_STAGE_VERTEX | Wgpu.SHADER_STAGE_FRAGMENT);
+        WGPUBufferBindingLayout.type(WGPUBindGroupLayoutEntry.buffer(cameraEntry), WebGPU.WGPUBufferBindingType_Uniform());
+        for (int i = 1; i <= 2; i++) {
+            MemorySegment entry = entries0.asSlice(entryStride * i, WGPUBindGroupLayoutEntry.layout());
+            WGPUBindGroupLayoutEntry.binding(entry, i);
+            WGPUBindGroupLayoutEntry.visibility(entry, Wgpu.SHADER_STAGE_VERTEX);
+            WGPUBufferBindingLayout.type(WGPUBindGroupLayoutEntry.buffer(entry),
+                    WebGPU.WGPUBufferBindingType_ReadOnlyStorage());
+        }
+        MemorySegment layout0Descriptor = arena.allocate(WGPUBindGroupLayoutDescriptor.layout()).fill((byte) 0);
+        WGPUBindGroupLayoutDescriptor.entryCount(layout0Descriptor, 3);
+        WGPUBindGroupLayoutDescriptor.entries(layout0Descriptor, entries0);
+        layout0 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroupLayout(device, layout0Descriptor),
+                "terrain layout0");
+
+        MemorySegment entries1 = arena.allocate(entryStride * 4).fill((byte) 0);
+        for (int i = 0; i < 4; i++) {
+            MemorySegment entry = entries1.asSlice(entryStride * i, WGPUBindGroupLayoutEntry.layout());
+            WGPUBindGroupLayoutEntry.binding(entry, i);
+            WGPUBindGroupLayoutEntry.visibility(entry, Wgpu.SHADER_STAGE_FRAGMENT);
+            if ((i & 1) == 0) {
+                MemorySegment texture = WGPUBindGroupLayoutEntry.texture(entry);
+                WGPUTextureBindingLayout.sampleType(texture, WebGPU.WGPUTextureSampleType_Float());
+                WGPUTextureBindingLayout.viewDimension(texture, WebGPU.WGPUTextureViewDimension_2D());
+            } else {
+                WGPUSamplerBindingLayout.type(WGPUBindGroupLayoutEntry.sampler(entry),
+                        WebGPU.WGPUSamplerBindingType_Filtering());
+            }
+        }
+        MemorySegment layout1Descriptor = arena.allocate(WGPUBindGroupLayoutDescriptor.layout()).fill((byte) 0);
+        WGPUBindGroupLayoutDescriptor.entryCount(layout1Descriptor, 4);
+        WGPUBindGroupLayoutDescriptor.entries(layout1Descriptor, entries1);
+        layout1 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroupLayout(device, layout1Descriptor), "terrain layout1");
+
+        MemorySegment layouts = arena.allocate(16);
+        layouts.set(ValueLayout.ADDRESS, 0, layout0);
+        layouts.set(ValueLayout.ADDRESS, 8, layout1);
+        MemorySegment pipelineLayoutDescriptor = arena.allocate(WGPUPipelineLayoutDescriptor.layout()).fill((byte) 0);
+        WGPUPipelineLayoutDescriptor.bindGroupLayoutCount(pipelineLayoutDescriptor, 2);
+        WGPUPipelineLayoutDescriptor.bindGroupLayouts(pipelineLayoutDescriptor, layouts);
+        MemorySegment pipelineLayout = Wgpu.require(
+                WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor), "terrain pipeline layout");
+
+        // Vanilla's block atlas: GL_NEAREST_MIPMAP_LINEAR / GL_NEAREST.
+        atlasSampler = sampler(false, false, true);
+        lightSampler = sampler(true, true, false);
+
+        MemorySegment shader = createShader();
+        MemorySegment vertex = arena.allocate(WGPUVertexState.layout()).fill((byte) 0);
+        WGPUVertexState.module(vertex, shader);
+        WGPUVertexState.entryPoint(vertex, Wgpu.stringView(arena, "vs"));
+        MemorySegment target = arena.allocate(WGPUColorTargetState.layout()).fill((byte) 0);
+        WGPUColorTargetState.format(target, surfaceFormat);
+        WGPUColorTargetState.writeMask(target, 0xFL);
+        MemorySegment fragment = arena.allocate(WGPUFragmentState.layout()).fill((byte) 0);
+        WGPUFragmentState.module(fragment, shader);
+        WGPUFragmentState.entryPoint(fragment, Wgpu.stringView(arena, "fs"));
+        WGPUFragmentState.targetCount(fragment, 1);
+        WGPUFragmentState.targets(fragment, target);
+        MemorySegment primitive = arena.allocate(WGPUPrimitiveState.layout()).fill((byte) 0);
+        WGPUPrimitiveState.topology(primitive, WebGPU.WGPUPrimitiveTopology_TriangleList());
+        WGPUPrimitiveState.frontFace(primitive, WebGPU.WGPUFrontFace_CCW());
+        // Vanilla draws terrain with back-face culling (GL_BACK, CCW front).
+        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_Back());
+        MemorySegment multisample = arena.allocate(WGPUMultisampleState.layout()).fill((byte) 0);
+        WGPUMultisampleState.count(multisample, 1);
+        WGPUMultisampleState.mask(multisample, -1);
+        MemorySegment descriptor = arena.allocate(WGPURenderPipelineDescriptor.layout()).fill((byte) 0);
+        WGPURenderPipelineDescriptor.layout(descriptor, pipelineLayout);
+        WGPURenderPipelineDescriptor.vertex(descriptor, vertex);
+        WGPURenderPipelineDescriptor.primitive(descriptor, primitive);
+        WGPURenderPipelineDescriptor.multisample(descriptor, multisample);
+        WGPURenderPipelineDescriptor.fragment(descriptor, fragment);
+        WGPURenderPipelineDescriptor.depthStencil(descriptor,
+                Wgpu.depthOn(arena, WebGPU.WGPUCompareFunction_LessEqual(), true));
+        pipeline = Wgpu.require(WebGPU.wgpuDeviceCreateRenderPipeline(device, descriptor), "terrain pipeline");
+        // TRANSLUCENT: vanilla blends SRC_ALPHA/ONE_MINUS_SRC_ALPHA and keeps depth writes on.
+        MemorySegment blend = arena.allocate(com.rustvulkan.wgpu.WGPUBlendState.layout()).fill((byte) 0);
+        for (MemorySegment component : new MemorySegment[] { com.rustvulkan.wgpu.WGPUBlendState.color(blend),
+                com.rustvulkan.wgpu.WGPUBlendState.alpha(blend) }) {
+            com.rustvulkan.wgpu.WGPUBlendComponent.operation(component, WebGPU.WGPUBlendOperation_Add());
+            com.rustvulkan.wgpu.WGPUBlendComponent.srcFactor(component, WebGPU.WGPUBlendFactor_SrcAlpha());
+            com.rustvulkan.wgpu.WGPUBlendComponent.dstFactor(component, WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
+        }
+        WGPUColorTargetState.blend(target, blend);
+        translucentPipeline = Wgpu.require(WebGPU.wgpuDeviceCreateRenderPipeline(device, descriptor),
+                "terrain translucent pipeline");
+    }
+
+    private MemorySegment buffer(long size, long usage, String name) {
+        MemorySegment descriptor = arena.allocate(WGPUBufferDescriptor.layout()).fill((byte) 0);
+        WGPUBufferDescriptor.usage(descriptor, usage | Wgpu.BUFFER_USAGE_COPY_DST);
+        WGPUBufferDescriptor.size(descriptor, size);
+        return Wgpu.require(WebGPU.wgpuDeviceCreateBuffer(device, descriptor), name);
+    }
+
+    /** Adds an arena page and its group-0 bind group; false at the page cap. */
+    private boolean addPage(long minBytes) {
+        if (pages.size() >= MAX_PAGES || minBytes > pageCap) {
+            return false;
+        }
+        long size = Math.min(pageCap, Math.max(INITIAL_BYTES, minBytes));
+        pages.add(buffer(size, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC, "terrain arena page"));
+        pageGroups.add(group0(pages.getLast(), size));
+        pageSize.add(size);
+        TreeMap<Long, Long> free = new TreeMap<>();
+        free.put(0L, size);
+        pageFree.add(free);
+        return true;
+    }
+
+    /** Doubles a page in place: new buffer, GPU copy of the old contents (submitted
+     * now, so it orders before any later write), new bind group. Offsets stay valid. */
+    private boolean grow(int page, long minExtra) {
+        long old = pageSize.get(page);
+        long size = Math.min(pageCap, Math.max(old * 2, old + minExtra));
+        if (size - old < minExtra) {
+            return false;
+        }
+        MemorySegment bigger = buffer(size, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC,
+                "terrain arena page");
+        MemorySegment encoder = WebGPU.wgpuDeviceCreateCommandEncoder(device, MemorySegment.NULL);
+        WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, pages.get(page), 0, bigger, 0, old);
+        MemorySegment commands = WebGPU.wgpuCommandEncoderFinish(encoder, MemorySegment.NULL);
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment list = scratch.allocate(ValueLayout.ADDRESS);
+            list.set(ValueLayout.ADDRESS, 0, commands);
+            WebGPU.wgpuQueueSubmit(queue, 1, list);
+        }
+        WebGPU.wgpuCommandBufferRelease(commands);
+        WebGPU.wgpuCommandEncoderRelease(encoder);
+        // Released, not destroyed: a submitted frame may still read the old page.
+        WebGPU.wgpuBufferRelease(pages.get(page));
+        WebGPU.wgpuBindGroupRelease(pageGroups.get(page));
+        pages.set(page, bigger);
+        pageGroups.set(page, group0(bigger, size));
+        pageSize.set(page, size);
+        freeRange(pageFree.get(page), old, size - old);
+        grows++;
+        return true;
+    }
+
+    private MemorySegment group0(MemorySegment page, long size) {
+        long bindStride = WGPUBindGroupEntry.layout().byteSize();
+        MemorySegment bindings = arena.allocate(bindStride * 3).fill((byte) 0);
+        bindBuffer(bindings.asSlice(0, WGPUBindGroupEntry.layout()), 0, cameraBuffer, CAMERA_BYTES);
+        bindBuffer(bindings.asSlice(bindStride, WGPUBindGroupEntry.layout()), 1, drawBuffer,
+                (long) MAX_DRAWS * DRAW_BYTES);
+        bindBuffer(bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout()), 2, page, size);
+        MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+        WGPUBindGroupDescriptor.layout(descriptor, layout0);
+        WGPUBindGroupDescriptor.entryCount(descriptor, 3);
+        WGPUBindGroupDescriptor.entries(descriptor, bindings);
+        return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "terrain group0");
+    }
+
+    private static long pack(int page, long offset, int vertexCount) {
+        return (long) page << 59 | offset << 27 | vertexCount;
+    }
+
+    private static int page(long entry) {
+        return (int) (entry >>> 59);
+    }
+
+    private static long offset(long entry) {
+        return (entry >>> 27) & 0xffffffffL;
+    }
+
+    private static int vertices(long entry) {
+        return (int) (entry & 0x7ffffff);
+    }
+
+    private static void bindBuffer(MemorySegment entry, int binding, MemorySegment buffer, long size) {
+        WGPUBindGroupEntry.binding(entry, binding);
+        WGPUBindGroupEntry.buffer(entry, buffer);
+        WGPUBindGroupEntry.offset(entry, 0);
+        WGPUBindGroupEntry.size(entry, size);
+    }
+
+    private MemorySegment sampler(boolean linear, boolean clamp, boolean mipmaps) {
+        MemorySegment descriptor = arena.allocate(WGPUSamplerDescriptor.layout()).fill((byte) 0);
+        int address = clamp ? WebGPU.WGPUAddressMode_ClampToEdge() : WebGPU.WGPUAddressMode_Repeat();
+        WGPUSamplerDescriptor.addressModeU(descriptor, address);
+        WGPUSamplerDescriptor.addressModeV(descriptor, address);
+        WGPUSamplerDescriptor.addressModeW(descriptor, address);
+        int filter = linear ? WebGPU.WGPUFilterMode_Linear() : WebGPU.WGPUFilterMode_Nearest();
+        WGPUSamplerDescriptor.magFilter(descriptor, filter);
+        WGPUSamplerDescriptor.minFilter(descriptor, filter);
+        WGPUSamplerDescriptor.mipmapFilter(descriptor, mipmaps ? WebGPU.WGPUMipmapFilterMode_Linear()
+                : WebGPU.WGPUMipmapFilterMode_Nearest());
+        WGPUSamplerDescriptor.lodMaxClamp(descriptor, mipmaps ? 32 : 0);
+        WGPUSamplerDescriptor.maxAnisotropy(descriptor, (short) 1);
+        return Wgpu.require(WebGPU.wgpuDeviceCreateSampler(device, descriptor), "terrain sampler");
+    }
+
+    private MemorySegment createShader() {
+        MemorySegment wgsl = arena.allocate(WGPUShaderSourceWGSL.layout()).fill((byte) 0);
+        WGPUChainedStruct.sType(WGPUShaderSourceWGSL.chain(wgsl), WebGPU.WGPUSType_ShaderSourceWGSL());
+        WGPUShaderSourceWGSL.code(wgsl, Wgpu.stringView(arena, WGSL));
+        MemorySegment descriptor = arena.allocate(WGPUShaderModuleDescriptor.layout()).fill((byte) 0);
+        WGPUShaderModuleDescriptor.nextInChain(descriptor, wgsl);
+        return Wgpu.require(WebGPU.wgpuDeviceCreateShaderModule(device, descriptor), "terrain shader");
+    }
+
+    /** One chunk layer's compiled vertices (a vanilla VBO upload). Replaces the
+     * buffer's previous contents; empty uploads just free. */
+    public void upload(int glBuffer, MemorySegment vertices, int vertexCount) {
+        release(glBuffer);
+        long bytes = (long) vertexCount * VERTEX_BYTES;
+        if (vertexCount <= 0 || bytes > vertices.byteSize()) {
+            return;
+        }
+        if (bytes > pageCap || vertexCount > 0x7ffffff) {
+            overflowed++;
+            return;
+        }
+        int page = 0;
+        long offset = -1;
+        for (; page < pages.size(); page++) {
+            offset = allocate(pageFree.get(page), bytes);
+            if (offset >= 0) {
+                break;
+            }
+        }
+        if (offset < 0) {
+            // Grow the last page first (one binding keeps multi-draw possible);
+            // only a full-size page makes a new one.
+            int last = pages.size() - 1;
+            if (last >= 0 && grow(last, bytes)) {
+                page = last;
+            } else if (addPage(bytes)) {
+                page = pages.size() - 1;
+            } else {
+                overflowed++;
+                return;
+            }
+            offset = allocate(pageFree.get(page), bytes);
+        }
+        WebGPU.wgpuQueueWriteBuffer(queue, pages.get(page), offset, vertices, bytes);
+        chunks.put(glBuffer, pack(page, offset, vertexCount));
+    }
+
+    public void release(int glBuffer) {
+        long entry = chunks.remove(glBuffer);
+        if (entry >= 0) {
+            freeRange(pageFree.get(page(entry)), offset(entry), (long) vertices(entry) * VERTEX_BYTES);
+        }
+    }
+
+    private static long allocate(TreeMap<Long, Long> free, long bytes) {
+        for (Map.Entry<Long, Long> range : free.entrySet()) {
+            // Read both before removing: TreeMap.remove can recycle this entry
+            // node for its successor, so the entry is stale afterwards.
+            long offset = range.getKey();
+            long size = range.getValue();
+            if (size >= bytes) {
+                free.remove(offset);
+                if (size > bytes) {
+                    free.put(offset + bytes, size - bytes);
+                }
+                return offset;
+            }
+        }
+        return -1;
+    }
+
+    private static void freeRange(TreeMap<Long, Long> free, long offset, long bytes) {
+        Map.Entry<Long, Long> before = free.floorEntry(offset);
+        if (before != null && before.getKey() + before.getValue() == offset) {
+            long start = before.getKey();
+            bytes += before.getValue();
+            free.remove(start);
+            offset = start;
+        }
+        Long after = free.remove(offset + bytes);
+        if (after != null) {
+            bytes += after;
+        }
+        free.put(offset, bytes);
+    }
+
+    /** Starts the frame's draw list under the camera's projection·modelview (GL column-major). */
+    public void beginFrame(float[] mvp, float[] mv, float[] fog) {
+        drawCount = 0;
+        MemorySegment.copy(mvp, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 0, 16);
+        MemorySegment.copy(mv, 0, cameraStaging, ValueLayout.JAVA_FLOAT, 64, 16);
+        // fog: mode,start,end,density,r,g,b,radial (FogCapture layout)
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 128, fog[1]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 132, fog[2]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 136, fog[3]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 140, fog[0]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 144, fog[4]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 148, fog[5]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 152, fog[6]);
+        cameraStaging.set(ValueLayout.JAVA_FLOAT, 156, fog[7]);
+    }
+
+    /** Queues one visible chunk layer at its camera-relative offset. */
+    public void add(int glBuffer, float dx, float dy, float dz, boolean translucent) {
+        long entry = chunks.get(glBuffer);
+        if (entry < 0 || drawCount >= MAX_DRAWS) {
+            return;
+        }
+        long at = (long) drawCount * DRAW_BYTES;
+        drawStaging.set(ValueLayout.JAVA_FLOAT, at, dx);
+        drawStaging.set(ValueLayout.JAVA_FLOAT, at + 4, dy);
+        drawStaging.set(ValueLayout.JAVA_FLOAT, at + 8, dz);
+        drawStaging.set(ValueLayout.JAVA_INT, at + 12, (int) (offset(entry) / 4));
+        // Sort key: opaque before translucent, then page.
+        drawPage[drawCount] = (translucent ? MAX_PAGES : 0) + page(entry);
+        drawVerts[drawCount++] = vertices(entry) / 4 * 6;
+    }
+
+    public int drawCount() {
+        return drawCount;
+    }
+
+    public int pages() {
+        return pages.size();
+    }
+
+    public int residentChunks() {
+        return chunks.size();
+    }
+
+    public long overflowed() {
+        return overflowed;
+    }
+
+    /** Records the frame's terrain into {@code pass}. */
+    public void draw(MemorySegment pass, MemorySegment atlasView, MemorySegment lightView) {
+        if (drawCount == 0 || atlasView.equals(MemorySegment.NULL) || lightView.equals(MemorySegment.NULL)) {
+            return;
+        }
+        if (!atlasView.equals(group1Atlas) || !lightView.equals(group1Light)) {
+            if (!group1.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuBindGroupRelease(group1);
+            }
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings = arena.allocate(bindStride * 4).fill((byte) 0);
+            MemorySegment[] resources = { atlasView, atlasSampler, lightView, lightSampler };
+            for (int i = 0; i < 4; i++) {
+                MemorySegment entry = bindings.asSlice(bindStride * i, WGPUBindGroupEntry.layout());
+                WGPUBindGroupEntry.binding(entry, i);
+                if ((i & 1) == 0) {
+                    WGPUBindGroupEntry.textureView(entry, resources[i]);
+                } else {
+                    WGPUBindGroupEntry.sampler(entry, resources[i]);
+                }
+            }
+            MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(descriptor, layout1);
+            WGPUBindGroupDescriptor.entryCount(descriptor, 4);
+            WGPUBindGroupDescriptor.entries(descriptor, bindings);
+            group1 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "terrain group1");
+            group1Atlas = atlasView;
+            group1Light = lightView;
+        }
+        // Group the frame's draws by page (counting sort; with one page this is a
+        // straight copy) so each page is one bind group and one multi-draw.
+        int pageCount = pages.size();
+        int keys = MAX_PAGES * 2;
+        int[] starts = new int[keys + 1];
+        for (int i = 0; i < drawCount; i++) {
+            starts[drawPage[i] + 1]++;
+        }
+        for (int k = 0; k < keys; k++) {
+            starts[k + 1] += starts[k];
+        }
+        int[] cursor = java.util.Arrays.copyOf(starts, keys);
+        for (int i = 0; i < drawCount; i++) {
+            int slot = cursor[drawPage[i]]++;
+            MemorySegment.copy(drawStaging, (long) i * DRAW_BYTES, sortedStaging, (long) slot * DRAW_BYTES, DRAW_BYTES);
+            sortedPage[slot] = drawVerts[i];
+            long at = (long) slot * INDIRECT_BYTES;
+            indirectStaging.set(ValueLayout.JAVA_INT, at, drawVerts[i]);
+            indirectStaging.set(ValueLayout.JAVA_INT, at + 4, 1);
+            indirectStaging.set(ValueLayout.JAVA_INT, at + 8, 0);
+            indirectStaging.set(ValueLayout.JAVA_INT, at + 12, slot);
+        }
+        WebGPU.wgpuQueueWriteBuffer(queue, cameraBuffer, 0, cameraStaging, CAMERA_BYTES);
+        WebGPU.wgpuQueueWriteBuffer(queue, drawBuffer, 0, sortedStaging, (long) drawCount * DRAW_BYTES);
+        if (indirect) {
+            WebGPU.wgpuQueueWriteBuffer(queue, indirectBuffer, 0, indirectStaging, (long) drawCount * INDIRECT_BYTES);
+        }
+        WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, group1, 0, MemorySegment.NULL);
+        MemorySegment boundPipeline = MemorySegment.NULL;
+        for (int k = 0; k < keys; k++) {
+            int first = starts[k];
+            int count = starts[k + 1] - first;
+            if (count == 0) {
+                continue;
+            }
+            MemorySegment wanted = k < MAX_PAGES ? pipeline : translucentPipeline;
+            if (!wanted.equals(boundPipeline)) {
+                WebGPU.wgpuRenderPassEncoderSetPipeline(pass, wanted);
+                boundPipeline = wanted;
+            }
+            WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 0, pageGroups.get(k % MAX_PAGES), 0, MemorySegment.NULL);
+            if (indirect) {
+                WebGPU.wgpuRenderPassEncoderMultiDrawIndirect(pass, indirectBuffer, (long) first * INDIRECT_BYTES, count);
+            } else {
+                for (int i = first; i < first + count; i++) {
+                    WebGPU.wgpuRenderPassEncoderDraw(pass, sortedPage[i], 1, 0, i);
+                }
+            }
+        }
+    }
+
+    public long arenaBytes() {
+        long total = 0;
+        for (long size : pageSize) {
+            total += size;
+        }
+        return total;
+    }
+
+    public long freeBytes() {
+        long total = 0;
+        for (TreeMap<Long, Long> free : pageFree) {
+            for (long size : free.values()) {
+                total += size;
+            }
+        }
+        return total;
+    }
+
+    public long grows() {
+        return grows;
+    }
+
+    public boolean indirect() {
+        return indirect;
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        if (!group1.equals(MemorySegment.NULL)) {
+            WebGPU.wgpuBindGroupRelease(group1);
+        }
+        for (MemorySegment group : pageGroups) {
+            WebGPU.wgpuBindGroupRelease(group);
+        }
+        WebGPU.wgpuRenderPipelineRelease(pipeline);
+        WebGPU.wgpuRenderPipelineRelease(translucentPipeline);
+        WebGPU.wgpuSamplerRelease(atlasSampler);
+        WebGPU.wgpuSamplerRelease(lightSampler);
+        pages.add(drawBuffer);
+        pages.add(cameraBuffer);
+        if (indirect) {
+            pages.add(indirectBuffer);
+        }
+        for (MemorySegment buffer : pages) {
+            WebGPU.wgpuBufferDestroy(buffer);
+            WebGPU.wgpuBufferRelease(buffer);
+        }
+    }
+}

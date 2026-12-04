@@ -7,18 +7,27 @@ rust-version = "1.99"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+acquire-profile = ["dep:profiling", "dep:tracing"]
+
 [dependencies]
-wgpu = "30.0.1"
+wgpu = "30.0.2"
 winit = "0.30.13"
 glam = "0.34.2"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 pollster = "1.0.1"
 log = "0.4"
-zip = { version = "9.2.2", default-features = false, features = ["deflate"] }
-serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 png = "0.18.1"
+profiling = { version = "1.0.18", default-features = false, features = ["profile-with-tracing"], optional = true }
+tracing = { version = "0.1", default-features = false, features = ["std"], optional = true }
+serde = { version = "1.0.229", features = ["derive"] }
+rustc-hash = "2.1.3"
 
 [profile.release]
 lto = true
 opt-level = 3
+
+[dev-dependencies]
+naga = { version = "30.0.1", features = ["wgsl-in"] }
+zip = { version = "9.4.1", default-features = false, features = ["deflate"] }

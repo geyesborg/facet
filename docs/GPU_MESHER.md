@@ -1,0 +1,503 @@
+# GPU compute mesher for the JavaTerrain path — design (2026-12-04)
+
+Goal: move JavaMesher's per-quad lighting/AO/vertex work onto GPU compute,
+keeping byte-exact output vs the CPU path. Sections the GPU declines keep the
+JavaMesher CPU path unchanged — it remains the universal fallback.
+
+This is a NEW pipeline in `javagpu/` (Java-owned, per PLAN.md "CURRENT
+DIRECTION" — no Rust renderer involvement). The existing `native/` `gpu_mesh.rs`
+is the Rust debug-window mesher and only serves as reference for slot/dispatch
+machinery.
+
+## Why harness-first
+
+Bit-exactness in WGSL is the core risk: Java float ops are strict IEEE-754;
+WGSL specifies IEEE-754 semantics but implementations vary on division/sqrt
+rounding and denormals. The lattice weight table (91% of vertices) already
+eliminates all divides there — it ports as a 125-entry LUT computed once on
+CPU. The generic path still divides; whether WGSL matches bit-for-bit must be
+proven against real data, not assumed.
+
+Therefore step 1 is an offline harness: Java dumps real compiles (inputs +
+outputs), a test runner replays them through the compute shader and compares
+bytes. No game loop integration until parity is proven.
+
+## Hybrid split — what stays on CPU even in the GPU path
+
+Cheap, stateful, arbitrarily-modable Java logic stays in JavaMesher:
+
+- actual/extended state resolution (`getActualState`/`getExtendedState` are
+  arbitrary mod code, but cheap: per-cell, results cached).
+- model lookup (`getModelForState`) and `getQuads` calls — baked quads are
+  static per resolved state, so their data is exported once into the state
+  table; position-dependent `rand` is a pure hash of pos, ported.
+- per-section input packing (already what SectionWorld does).
+
+Everything quadratic — per-quad × per-vertex light matrix, weights, tints,
+packing — moves to the shader.
+
+## Inputs
+
+### Global state table (rebuilt on resource reload, shared by all sections)
+
+Indexed by state id (`Block.getStateId`, u32; wide-ids safe).
+
+- **Raw facts** (keyed by raw state id): renderType, layerMask,
+  defaultInvisible, opaqueCube/fullCube, hasTileEntity, aoLightValue,
+  lightOpacity, lightValue (static cases), neighbor-cull behaviour class
+  (vanilla patterns: opaque-cull, same-block-cull (glass), never-cull;
+  anything else → section ineligible), offset type (none/xz/xyz + the hash),
+  liquid static facts (level, fluid id).
+- **Resolved model** (keyed by resolved extended state id): per render layer
+  × (general + 6 faces) quad lists. Each quad: decode plan id + raw
+  vertexData verbatim (bit assembly is plan-driven, same semantics as
+  LightUtil.unpack), face, tintIndex, shade/diffuse, format flags. Quads with
+  custom `pipe()` override are never in the table — a section referencing
+  them is ineligible (detected at export because the table only contains
+  pipe-safe quads).
+
+### Per-section volume (packed per compile)
+
+- raw state ids, 18³ (u32 v0; palette-pack later — the Rust slot design did
+  u16 palette + packed cells, ~⅓ the bytes).
+- resolved extended state ids, 16³ inner cells (u32).
+- combined light nibbles, 18³ (sky|block, 1 byte → pack 4/u32).
+- biome ids, 18² (u8).
+- per-cell rand is recomputed in-shader (hash port).
+
+## Bit-exactness-critical semantics (from JavaMesher, the spec)
+
+- Light matrix: 3³ neighbourhood per cell, `combine()` with exact int
+  arithmetic then one int→float convert; AO values are float sums of 0.2/1.0
+  per position — cacheable per position per section (as now).
+- Lattice weights: 125-entry LUT computed CPU-side in f64-free f32 exactly as
+  `computeLwEntry` does — the shader replays accumulation order verbatim.
+  Generic coords: full transform chain incl. branches; must verify divide
+  bit-exactness on hardware (harness tells us).
+- Vertex colours: tint multiplier blend, diffuse shade factor, lightmap pack.
+  Vanilla biome colours are computed from the 18² biome halo plus the static
+  permutation-table simplex temperature-noise port; spruce/birch/no-handler
+  constants are state semantics, not captured per-cell colours.
+- Fluid path: port of `emitFluid` incl. corner heights and atlas sprite UVs
+  (already proven portable — the old Rust mesher did a version of it).
+
+## Output
+
+Same layout the CPU compile produces: per-layer BLOCK-format vertex bytes
+(28 B/vertex), per-layer counts, plus the small metadata vanilla needs:
+layer-used mask, VisGraph opaque bitmask (4096 bits) so visibility can be
+computed CPU-side, tile-entity presence flags.
+
+## Integration (after parity proof)
+
+`JavaMesher.rebuild` becomes: pack inputs → enqueue GPU job → the compile
+completes when results land. Vanilla's compile pipeline is already async
+across worker threads, so a one-frame pipeline latency is acceptable; the
+drain runs per frame on the client thread and finalizes CompiledChunks.
+Ineligible sections (custom pipe quads, exotic culling, nonstandard element
+types) fall back to today's CPU compile inside the same class — coverage
+logic identical to v9's fusion gates.
+
+## Near-term milestones
+
+1. Dump harness (Java): `-Drustvulkan.meshdump=<dir>` — state table +
+   per-section input/output records.
+2. Replay harness: parse dumps, run shader, byte-compare.
+3. Shader slices in parity order: full-cube smooth-AO cubes (biggest volume)
+   → flat lighting → non-cube ITEM quads (stairs etc.) → generic formats →
+   fluids → offsets/tints.
+4. Only then: javagpu compute plumbing + compile-loop integration.
+
+## Harness status (2026-12-04, verified)
+
+**CPU replay is now byte-exact for the complete validated capture: 256/256
+sections, all four layers, zero count mismatches and zero content mismatches.**
+This is the offline proof-of-semantics milestone required before WGSL work:
+the Rust CPU replay is now the executable specification to transliterate. Its
+emitter uses the same generic LightUtil.unpack-style decode plan as JavaMesher
+and the GPU replay rather than hard-coding only ITEM-layout quads.
+
+Validated command:
+
+```powershell
+cd native
+..\tools\cargo.ps1 build --release --bin mesh_replay
+.\target\release\mesh_replay.exe ..\build\meshdump
+```
+
+Final summary line:
+
+```text
+sections byte-exact: 256/256
+layer mismatch counts: [0, 0, 0, 0] (count-mismatch 0, content-only 0)
+```
+
+### MSC3 capture format
+
+`MeshDump.java` currently writes big-endian `DataOutputStream` records despite
+the older stale comment saying little-endian.
+
+- `sections.bin` magic `MSC3`. Per compile: section origin, rebuild camera
+  position, 18^3 raw state ids, 18^3 state-dependent packed-light/opacity
+  memo data, 18^3 **raw** `getCombinedLight(pos, 0)` values, 18^3 AO values,
+  18^2 biome ids, 16^3 resolved-state ids, exact per-(cell,tint) color
+  multipliers, and the finished vertex bytes for each layer.
+- `statetable.bin` magic `MST1`. Raw-state records carry render type, layer
+  mask, opacity/fullness, light/opaque/AO/offset facts, class/registry names,
+  material/liquid facts, bounding box, and per-face `BlockFaceShape.SOLID`
+  bits. Model records kind 4/5 store quad lists for **each render layer**;
+  kinds 2/3 were the older layer-independent experiment.
+- `fluids.bin` stores min/max U/V for water still/flow, lava still/flow, and
+  `water_overlay` (80 bytes total).
+- Capture with `tools/run-meshdump.ps1`; close an existing test game first
+  because Prism refuses a second copy.
+
+### Exact semantics the replay had to model
+
+These were all required to reach 256/256 and are mandatory WGSL requirements,
+not optional approximations:
+
+1. Translucent layers are stable-sorted descending by quad-centre distance in
+   `BufferBuilder.sortVertexData`; the centre average uses sequential float
+   addition then one multiply by 0.25f, and the camera input is the compile's
+   rebuild camera position.
+2. Vanilla culling first uses the meshed state's bounding-box face-plane test
+   and only then the neighbor's `isOpaqueCube`. Capture implements the
+   observed overrides for leaves/snow/fence-like blocks; unmodelled exotic
+   overrides must make a production section CPU-fallback/ineligible.
+3. Forge/Vanilla baked models may branch on `MinecraftForgeClient.getRenderLayer()`.
+   BuildCraft pipes do. Capture therefore evaluates `getQuads` separately for
+   every render layer; reusing one layer's quads duplicates geometry into
+   layers where vanilla emits nothing.
+4. Fluid slope angle casts `MathHelper.atan2` and `Math.PI/2` to **float
+   before subtracting**. Subtracting in double and casting afterwards gives
+   visibly tiny UV bit differences.
+5. Fluid lightmaps use `BlockLiquid.getPackedLightmapCoords`: byte-wise max
+   of raw combined light at the query position and the position above. This
+   cannot be derived from the state-dependent memo light array when the above
+   cell is itself liquid, hence the MSC3 raw-light array.
+6. Side-face water overlay uses the separate `water_overlay` sprite. For this
+   capture its atlas UVs are `[0.671875, 0.6875, 0.28125, 0.3125]`; they are
+   now explicitly exported.
+7. Flat lighting is not simply "read the neighbor state's packed light".
+   Vanilla calls the **meshed state's** `getPackedLightmapCoords` at the
+   neighbor position, so the meshed state's own `lightValue` is applied there.
+   This is why a redstone torch's downward face is lit as torchlight even when
+   the neighbor below is opaque grass/stone.
+8. `getFluidHeight`, `getFlow`, `Vec3d.normalize` (including the float
+   truncation of `MathHelper.sqrt(double)`), `MathHelper.atan2` tables, sine
+   table indexing, and all float/double conversion points must be reproduced
+   verbatim.
+
+### GPU replay status (2026-12-04, verified)
+
+native/src/bin/mesh_gpu_replay.rs plus native/src/mesh_replay_gpu.wgsl now
+run the MSC3 inputs through a wgpu compute shader on the RTX 4080 and compare
+both per-cell oracle bytes and dense golden layer bytes. Every output-producing
+cell in the capture is GPU-eligible and byte-exact:
+
+    coverage: gpu-eligible output cells 54557/54557
+    GPU-compacted opaque/cutout golden sections exact 256/256; dense overflows 0
+    GPU slice result: cells exact 256515/256515; oracle vertices exact 871236/871236; mismatching cells 0
+
+Covered on GPU: vanilla/weighted MODEL cells, the capture's BuildCraft
+ModelPipe cells, standard-layout and custom contiguous baked-quad formats,
+smooth and flat lighting, bbox/override culling, xz/xyz block offsets, and the
+full liquid path (corner heights, slope LUT, overlay sprite, face order, fluid
+lighting). The per-cell vertex capacity is now 128 vertices per layer (capture
+maximum 96, from pipe models). Two exactness hazards needed table-driven
+treatment rather than trusting native shader evaluation:
+
+- fluid corner heights are a finite 18^4 corner-category closure and are
+  looked up from a host-computed f32 table, because GPU division/reciprocal
+  rounding was observably one ulp off Java float division;
+- block offsets are lookup tables for the 16 possible hash digits, preserving
+  Java's float-division -> double-arithmetic -> float-cast chain exactly.
+
+Generic quad decoding is a GPU port of LightUtil.unpack for FLOAT, UBYTE,
+BYTE, USHORT and SHORT elements in any position/color/uv0/uv1/normal
+arrangement captured in MSC3. It includes byte assembly across int-boundaries,
+UV1 baked-lightmap maxima, missing-color/zero behaviour, UV0 decode/re-encode,
+and the normal sentinel/cross-product fallback. Normalization divisions are
+host-exact LUTs (256 byte entries and 65536 short entries per signedness), and
+generated cross-product normals are precomputed host-side to preserve Java's
+f32 cross/sum then double sqrt/reciprocal chain. Only plain BakedQuad records
+are eligible because subclasses can override pipe() arbitrarily. BuildCraft's
+ModelPipe is additionally admitted only after bytecode audit showed random is
+unused and behaviour is deterministic for resolved extended state plus render
+layer; the capture stores layer-specific quad lists for exactly that reason.
+
+Biome/colorizer tints are now computed rather than replayed from the captured
+per-cell multiplier table. The host ports the Java random generator and the
+2D simplex permutation/value chain for the biome temperature noise in double
+precision, precomputing one f32 noise sample per halo column (the input
+coordinate is itself the vanilla float x/z divided by 8.0f). The shader
+applies vanilla's height adjustment, clamp, rainfall*temperature colormap
+indexing, 3x3 integer channel averaging, water colour selection, and fixed
+spruce/birch/no-handler constants. Exact Java-double host audit over the capture:
+
+    tint audit: semantic 45317/45317, exact 45317/45317, constants 3251, fallback 0
+
+The full GPU byte-exact result above was rerun with those computed tints.
+The current replay adapter recognises the four observed old-leaf flattened
+state ids as oak/birch groups because MSC3 does not export blockstate
+properties; production must key this behaviour from actual state properties
+and must CPU-fallback custom/modded color handlers rather than guessing.
+
+A second single-workgroup compute pass compacts the fixed per-cell output
+slots into dense layer streams. It uses a two-level workgroup scan (16
+compile-order cells per thread, then a scan of the 256 thread totals) and
+copies each layer in exact compile order. Dense layers 0-2 are byte-exact
+against golden output end-to-end:
+
+    GPU-compacted opaque/cutout golden sections exact 256/256; dense overflows 0
+
+The harness uses a fixed 32768-vertex capacity per layer (capture maximum
+23632, in layer 1). Production must replace this fixed per-section capacity
+with shared pool allocation/overflow fallback, but the deterministic scan
+ordering is now proven rather than host-assembled.
+
+A third single-workgroup compute pass compacts layer 3 in exact compile scan
+order (x, then y, then z), computes quad-centre distances with every Java
+float intermediate forced through workgroup memory, bitonic-sorts by distance
+descending with original-index tie-breaks, and emits dense sorted bytes. That
+matches the captured golden translucent layer end-to-end:
+
+    translucent sorted sections exact 256/256; overflows 0
+
+The harness capacity is 1024 translucent quads per section (capture maximum
+951). Overflow is detected and must remain a CPU-fallback/ineligibility gate in
+production unless a multi-pass global sort is implemented. Both compaction
+scans are correctness-first implementations, not final performance designs.
+
+### Production eligibility and CPU-fallback gates
+
+The production table builder must treat eligibility as a proof obligation, not
+as a best-effort fast path. A section is GPU-eligible only when every
+output-producing cell satisfies all of these gates; otherwise that section
+uses the existing JavaMesher CPU compile unchanged:
+
+- **State/render gate:** render type is MODEL with a nonempty layer mask, or
+  a liquid using the ported vanilla fluid semantics. INVISIBLE defaults,
+  tile-entity-only render types and unknown render types emit no GPU geometry.
+  Static light/opacity/AO/offset facts must come from the exact raw state.
+- **Culling gate:** the block's shouldSideBeRendered and
+  doesSideBlockRendering implementations are either vanilla's base behaviour
+  or one of the explicitly modelled vanilla shapes (leaves, snow, fence-like,
+  stairs/piston-like, beacon, cauldron, hopper). Any other override or
+  position-dependent/exotic culling makes the section CPU-only.
+- **Model-determinism gate:** models may be vanilla wrappers, multipart,
+  weighted models, or explicitly bytecode-audited deterministic mod models
+  (currently only the capture's BuildCraft pipe model). getQuads must be a
+  deterministic function of resolved extended state, side and per-layer
+  context; unaudited random/position/world-dependent mod models are CPU-only.
+  Weighted selection is allowed only because vanilla's position-random hash
+  and weight modulo chain are ported exactly.
+- **Quad-class gate:** plain BakedQuad records are eligible. Subclasses are
+  eligible only when reflection proves they do not override pipe() or when
+  the exact subclass has been audited. UnpackedBakedQuad is acceptable only
+  after it has been packed into an immutable standard BakedQuad equivalent.
+- **Format gate:** POSITION, COLOR, UV0/UV1 and NORMAL elements may use only
+  FLOAT, UBYTE, BYTE, USHORT or SHORT, in a contiguous standard arrangement,
+  with at least three position components and at most the current 28 bytes
+  per vertex (112 bytes per quad) table capacity. UINT/INT, missing POSITION,
+  wider strides, non-contiguous/interleaved external storage, or usage types
+  the decoder does not understand are CPU-only until implemented and proven.
+- **Tint gate:** vanilla grass/foliage/water/lava constants and biome noise
+  colour resolution are eligible only when the state/property mapping is
+  explicit (not flattened-id guessing). Modded IBlockColor/IItemColor
+  handlers, biome overrides, or non-vanilla biome property tables are CPU-only
+  unless their exact behaviour has been ported.
+- **Fluid gate:** only the vanilla water/lava material/property shapes and
+  sprite set are eligible. Custom fluids, custom fluid renderers, missing
+  sprites, or unexpected level/material behaviour are CPU-only.
+- **Capacity/correctness gates:** per-cell vertex count, per-layer dense
+  capacity/pool allocation, translucent quad capacity, palette/table capacity,
+  and halo availability must all be checked before dispatch. Overflow or a
+  missing prerequisite is never partial output; it is a CPU remesh.
+- **Environment gate:** smooth lighting uses the current ambient-occlusion
+  setting and the exact light/biome halo. If those inputs cannot be made
+  consistent with the compile's SectionWorld snapshot, the section is CPU-only.
+
+These gates mirror the harness proof. Passing them means the GPU path should
+be byte-exact; failing any one is not an error or a visual approximation —
+it simply selects the already-correct CPU mesher.
+
+### First live production integration (2026-12-04, correctness slice)
+
+The first Java-owned production slice now exists behind dev switches; it is not
+enabled by default and is not yet a performance win:
+
+- `GpuMeshTable` exports static state facts, deterministic/audited models,
+  weighted variants, baked quad records and exact host LUTs.
+- `GpuMeshInput` packs the harness-proven 18^3 input volume, including raw
+  state, combined light, light opacity/AO, resolved model ids, biome ids and
+  the vanilla temperature-noise samples. Halo state/light export and gate
+  evaluation are cached/bulk-copied; the redundant per-cell 3x3x3 prefill was
+  removed after measurement showed it dominated packing.
+- `GpuMeshCompute` creates three wgpu compute pipelines (mesh, dense
+  compaction, translucent sort), uploads the table/input, dispatches one
+  section, reads back dense and sorted output, and exposes exact per-layer
+  vertex arrays. wgpu-native 29 does not implement `wgpuInstanceWaitAny`, so
+  mapping uses `wgpuInstanceProcessEvents`/`wgpuDevicePoll`.
+- With `gpumesher.validate=true`, JavaMesher keeps CPU output authoritative
+  and compares every dispatchable section byte-for-byte. Final live result in
+  the modded test world after the camera/readback/input fixes:
+
+      validate=704/704 mismatches=0 overflows=0
+
+  Earlier count shortfalls in intermediate logs were lost non-atomic counter
+  updates across chunk-worker threads, not skipped or mismatched sections.
+- With `gpumesher.use=true`, dispatchable sections skip CPU quad emission and
+  insert the GPU layer bytes into the vanilla `BufferBuilder`s with
+  `addVertexData`. Tile entities, visibility-opaque marking, layer-used
+  bookkeeping, vanilla finishing and upload remain unchanged. Ineligible
+  sections still run the CPU mesher. A live run completed the initial world
+  load without fallbacks or capacity overflows and rendered the world
+  correctly; this is a correctness integration path, not yet fast.
+
+The layer-3 ordering bug found in live validation was exact camera arithmetic:
+`BufferBuilder.sortVertexData` effectively compares against camera plus the
+buffer's negative section-origin translation, with the addition performed in
+double precision before the float cast. The job now packs
+`(float)((double)camera - sectionOrigin)` per axis. After that fix every
+validated section was exact.
+
+Important implementation hazards already fixed:
+
+- Dense output capacity is counted in vertices, not quads.
+- Dense layer data begins after a 16-word header; sorted translucent data
+  after a 4-word header and is 28 words per quad.
+- `Result` copies only the populated output extent. Reusing the dispatcher's
+  scratch arrays after the synchronized dispatch would race another worker.
+- Dense and sorted output share one combined readback mapping; mapping them
+  separately cost two coarse readback round trips, and copying the fixed
+  megabyte-sized dense buffer per section cost more CPU than the mesh itself.
+
+Current performance verdict: `gpumesher.use` is deliberately synchronous and
+single-section. It is much slower than JavaMesher v7 (roughly 7-8 ms/compile
+in the test load versus about 1 ms CPU) because each compile pays input
+packing plus a blocking queue/readback round trip, and the single dispatcher
+serializes all workers. Final optimized-input measurements were approximately
+resolve 0.19 ms, pack 0.83 ms (fill 0.34, volume 0.28, gate 0.17), write
+0.03 ms, inner upload/encode/map/copy 0.13/0.17/1.04/0.03 ms, with about
+8.4 ms of lock convoy per section while eight workers share the synchronous
+single-section dispatcher.
+A per-worker duplicated-dispatcher experiment removed the lock but duplicated
+the conservative fixed per-cell scratch (hundreds of MiB) and made concurrent
+wgpu upload/poll traffic worse; it was reverted. Do not productize that
+experiment. The correct performance direction is a batched/asynchronous
+section scheduler and eventually direct GPU-arena output, not more synchronous
+readback tuning.
+
+### Exact GPU arithmetic contract (2026-12-04, verified)
+
+WGSL/SPIR-V/Vulkan do not promise Java float semantics, and no wgpu version
+changes that: drivers may contract `a*b + c` into one fused operation, and
+Vulkan bounds f32 `/` to 2.5 ULP and `sqrt` as an approximation. Most inputs
+round identically, which is why the first capture passed; live validation then
+found real one-unit colour/AO differences. Every operation whose result must be
+byte-identical to JavaMesher therefore goes through these helpers in
+`mesh_replay_gpu.wgsl` (kept identical in `native/src` and `src/main/resources`):
+
+- `nf(v)`: rounds `v` as its own operation. It ORs the bits with
+  `job.reserved >> 16` (always zero, but opaque to the compiler), so the
+  product cannot be fused into a following add. Used for every accumulated
+  product (AO interpolation, lattice weights, lightmap sums), the diffuse
+  term, `l2`, `jround(c * 255)` / `jround(lm * 32767)`, and the fluid cos index.
+- `jdiv(a, b)`: correctly rounded (half-even) division by 24-bit integer long
+  division; zero/subnormal/non-finite operands or results use the hardware
+  quotient. Used for light combine, lightmap scale, `calcLightmap` weights and
+  normalisation, signed-byte normal decode and fluid-height percent.
+- `jsqrt(x)`: correctly rounded sqrt by integer square root of the significand
+  (`calcLightmap`'s `(float) Math.sqrt`).
+- `unorm8(n)`: Java's `(float) n / 255.0f` from the host table, used for tint
+  channels.
+
+`jdiv`/`jsqrt` were checked against exact rounding on ~275k random inputs with
+zero failures. Integer division costs more GPU ALU than hardware division; it is
+negligible next to dispatch/readback today. If it shows up later, the light
+combine (61 possible numerators) can become a table.
+
+New arithmetic added to the shader must use these helpers whenever it feeds
+output bytes. Do not rely on a driver "happening" to round like Java.
+
+### Host-resolved biome tint (2026-12-04, verified)
+
+Grass/foliage/water tints are no longer recomputed in the shader for
+production. `GpuMeshInput` resolves them per eligible tinted cell and writes
+them to `SEC_TINT`; job word 7 bit 0 tells the shader to use `SEC_TINT` for
+tint kinds 1-3. The shader's own biome path stays only for old captures.
+
+- Column colours come from the same calls `BiomeColorHelper`'s resolvers make:
+  `Biome.getGrassColorAtPos`, `getFoliageColorAtPos`, `getWaterColor`. That
+  includes swamp/mesa/roofed-forest overrides, Forge `BiomeEvent` colour hooks,
+  modded biomes and wide (>255) biome ids, none of which the shader modelled.
+- The 3x3 same-height blend is `BiomeColorHelper.getColorAtPos`'s integer
+  sum/divide. Columns are computed lazily once per (kind, height) per section.
+- `BlockColors`' double_plant handler samples the upper half at `pos.down()`.
+  Above y=64 temperature varies with height, so the upper half uses the colour
+  row one below (row -1 for a section-bottom upper half).
+- The harness sets the same job bit, so it validates GPU output against the
+  captured CPU multipliers: the production contract.
+
+Live validation then went 18 -> 1 (double_plant rule) -> 0 (exact arithmetic).
+
+### Batched dispatch coordinator (2026-12-04, not a performance win yet)
+
+`GpuMeshCompute.dispatch` now enqueues to one `gpumesher-compute` thread that
+collects up to 8 sections (0.5 ms window) and submits them in one compute pass.
+Each batch slot owns its section-input/job/dense/sorted buffers and bind group;
+the per-cell intermediate buffers stay shared because the slots run in order
+in one pass. A tiny header readback comes first, then only the populated
+dense/sorted extents are copied to per-slot readbacks. Chunk workers still
+block on their own result. Measured average batch size was about 3 with up to
+8; total compile time stayed around 7-12 ms versus about 1 ms CPU, because
+input packing (~1 ms) plus the blocking readback still dominate. The
+`-Drustvulkan.meshdump` JVM flag was still on the test instance during these
+runs and added compile cost (it records 256 sections each launch), so those
+timings are pessimistic. It has since been removed from the instance's JVM
+args (edit `instance.cfg` only while Prism is fully closed; Prism rewrites it
+from memory otherwise). Keep it off when measuring.
+
+### Remaining gaps before production-quality GPU meshing
+
+- The capture is now fully covered, but it is still only one modded test
+  world. Formats wider than the harness's 28-byte-per-vertex table
+  record (112 bytes per four-vertex quad), UINT/INT element types, quad
+  subclasses/pipe() overrides, unaudited mod models with
+  position/random-dependent getQuads behaviour, exotic culling
+  implementations, modded biome colour overrides, and non-vanilla biome
+  property tables must remain conservative ineligibility/CPU-fallback gates.
+  Production tint for grass/foliage/water is host-resolved (see above);
+  custom `IBlockColor` handlers remain ineligible until per-cell host
+  evaluation of `BlockColors.colorMultiplier` is added.
+- Performance needs, in order: GPU-resident section state/light (removes the
+  ~1 ms per-compile input pack), direct terrain-arena output (removes readback
+  and `BufferBuilder`), then asynchronous batching. Only then measure against
+  JavaMesher and broaden coverage (host-evaluated hook results, then an opt-in
+  declarative mod geometry API).
+- mesh_replay.rs is intentionally a correctness oracle, not the production
+  architecture. Do not optimize it at the expense of transparent exactness.
+
+## Replay progress log
+
+- Initial CPU replay: 140/256 byte-exact.
+- Weighted-model variants and position-random selection: positions/UVs exact.
+- Signedness fix in generic light weights: 141 -> 216/256.
+- Fluid port plus camera-aware translucent sorting: 218 -> 237/256.
+- Float-cast order in fluid slope angle: 237 -> 241/256.
+- Liquid lightmap max-vs-above and water overlay UVs: 241 -> 249/256.
+- Bounding-box culling and observed vanilla overrides: 249 -> 251/256.
+- MSC3 per-layer quad capture + raw combined light capture: 251 -> 255/256.
+- Meshed-state lightValue at flat-lighting neighbor positions: **255 -> 256/256**.
+- First WGSL slice (smooth-AO full-cube ITEM quads): GPU byte-exact on eligible cells.
+- GPU flat lighting, bbox culling, weighted variants: **250533/250533 cells, 816852/816852 vertices exact**.
+- GPU fluid port with host-exact slope/height LUTs: **255551/255551 cells, 855428/855428 vertices exact**.
+- GPU xz/xyz block offsets: **256509/256509 cells, 870756/870756 vertices exact, 0 mismatches**.
+- GPU translucent compaction/sorting: **256/256 sections byte-exact against golden layer 3, 0 overflows**.
+- GPU computed biome/colorizer tints: **semantic tint audit 45317/45317 exact**.
+- GPU generic baked-quad formats + BuildCraft pipe models: **coverage 54557/54557 output-producing cells; direct golden layers 0-2 exact in 256/256 sections; full replay 256515/256515 cells and 871236/871236 vertices exact, plus 256/256 sorted translucent sections**.
+- GPU deterministic dense compaction: **opaque/cutout golden layers exact in 256/256 sections directly from GPU-compacted streams, 0 overflows**.
+- Host-resolved biome tint + double_plant `pos.down()` rule: live mismatches **18 -> 1**.
+- Exact GPU arithmetic (`nf`/`jdiv`/`jsqrt`/`unorm8`): live validation **0 mismatches**; fresh frozen capture (`build/meshdump-frozen`) **287888/287888 cells, 558920/558920 vertices exact, 256/256 sorted sections**. The 2 golden-layer section mismatches contain correctly gated BuildCraft pipe/frame cells.

@@ -5,16 +5,17 @@
 //! thread reads a consistent snapshot without locks or FFI calls. All fields are atomics,
 //! so concurrent access is well-defined on both sides.
 //!
-//! Layout (1088 bytes, must match `NativeRender.CAMERA_LAYOUT`):
+//! Layout (392 bytes, must match `NativeRender.CAMERA_LAYOUT`):
 //! `u32 seq, u32 pad, f64 x, f64 y, f64 z, f32 yaw, f32 pitch, f32 fov, f32 view_distance,
-//! f32 fog_r, fog_g, fog_b, u32 pad, u32 lightmap[256], f32 sky[19], u32 pad` (sky layout in
-//! [`Sky`]). The fog colour is vanilla's
-//! (`EntityRenderer.fogColorRed/Green/Blue`, also its clear colour) and the lightmap is
-//! vanilla's `lightmapColors` (`0xAARRGGBB`, index `sky * 16 + block`), copied as-is.
+//! f32 fog_r, fog_g, fog_b, u32 pad, f32 lightmap_params[24], f32 sky[19], u32 pad, f32 view[16], f32 offset[3], u32 pad`
+//! (sky layout in [`Sky`]). The fog colour is vanilla's
+//! (`EntityRenderer.fogColorRed/Green/Blue`, also its clear colour); the lightmap params are
+//! the scalars `updateLightmap` reads (sun brightness, flicker, dimension table, …) and Rust
+//! regenerates the 256 texels itself — see [`crate::lightmap`].
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
-use glam::DVec3;
+use glam::{DVec3, Mat4, Vec3};
 
 use crate::Camera;
 
@@ -31,13 +32,38 @@ pub struct SharedCamera {
     view_distance: AtomicU32,
     fog: [AtomicU32; 3],
     _pad2: u32,
-    lightmap: [AtomicU32; 256],
+    lightmap_params: [AtomicU32; crate::lightmap::PARAMS],
     sky: [AtomicU32; SKY_FLOATS],
     _pad3: u32,
+    view: [AtomicU32; 16],
+    offset: [AtomicU32; 3],
+    _pad4: u32,
+    world_fog: [AtomicU32; 8],
+    sky_fog: [AtomicU32; 8],
+    /// Rust→Java word: debug-window surface size packed `width << 32 | height`.
+    /// Java's seqlock writes never touch it; 0 until the surface is configured.
+    surface_size: AtomicU64,
 }
 
 const SKY_FLOATS: usize = 19;
-const _: () = assert!(size_of::<SharedCamera>() == 1168);
+const _: () = assert!(size_of::<SharedCamera>() == 392);
+
+/// Pre-first-frame lightmap params (overworld noon); Java overwrites them with
+/// the live scalars on its first publish.
+const fn default_lightmap_params() -> [AtomicU32; crate::lightmap::PARAMS] {
+    let p = crate::lightmap::default_params();
+    let mut out = [const { AtomicU32::new(0) }; crate::lightmap::PARAMS];
+    let mut i = 0;
+    while i < crate::lightmap::PARAMS {
+        out[i] = AtomicU32::new(p[i].to_bits());
+        i += 1;
+    }
+    out
+}
+
+pub fn view_rotation(yaw: f32, pitch: f32) -> Mat4 {
+    Mat4::from_rotation_x(pitch.to_radians()) * Mat4::from_rotation_y((yaw + 180.0).to_radians())
+}
 
 /// What vanilla's `renderSky` / `renderClouds` read each frame (`NativeRender.SKY_FLOATS`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +86,12 @@ impl Sky {
     pub fn eye_height(&self) -> f32 { self.0[18] }
 }
 
+const fn fog_sentinel() -> [AtomicU32; 8] {
+    let mut out = [const { AtomicU32::new(0) }; 8];
+    out[0] = AtomicU32::new((-1f32).to_bits());
+    out
+}
+
 impl SharedCamera {
     const fn new() -> Self {
         Self {
@@ -74,10 +106,21 @@ impl SharedCamera {
             view_distance: AtomicU32::new(192f32.to_bits()),
             fog: [const { AtomicU32::new(0) }; 3],
             _pad2: 0,
-            // Until Java's first frame: full brightness.
-            lightmap: [const { AtomicU32::new(0xFFFF_FFFF) }; 256],
+            lightmap_params: default_lightmap_params(),
             sky: [const { AtomicU32::new(0) }; SKY_FLOATS],
             _pad3: 0,
+            view: [
+                AtomicU32::new((-1f32).to_bits()), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0),
+                AtomicU32::new(0), AtomicU32::new(1f32.to_bits()), AtomicU32::new(0), AtomicU32::new(0),
+                AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new((-1f32).to_bits()), AtomicU32::new(0),
+                AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(1f32.to_bits()),
+            ],
+            offset: [const { AtomicU32::new(0) }; 3],
+            _pad4: 0,
+            // -1 mode: unpublished sentinel until Java captures real GL fog.
+            world_fog: fog_sentinel(),
+            sky_fog: fog_sentinel(),
+            surface_size: AtomicU64::new(0),
         }
     }
 
@@ -101,8 +144,12 @@ impl SharedCamera {
                 fov: f(&self.fov),
                 view_distance: f(&self.view_distance),
                 fog: [f(&self.fog[0]), f(&self.fog[1]), f(&self.fog[2])],
-                lightmap: std::array::from_fn(|i| self.lightmap[i].load(Ordering::Relaxed)),
+                lightmap_params: std::array::from_fn(|i| f(&self.lightmap_params[i])),
                 sky: Sky(std::array::from_fn(|i| f(&self.sky[i]))),
+                view: Mat4::from_cols_array(&std::array::from_fn(|i| f(&self.view[i]))),
+                offset: Vec3::from_array(std::array::from_fn(|i| f(&self.offset[i]))),
+                world_fog: crate::fog::Fog::from_raw(std::array::from_fn(|i| f(&self.world_fog[i]))),
+                sky_fog: crate::fog::Fog::from_raw(std::array::from_fn(|i| f(&self.sky_fog[i]))),
             };
             fence(Ordering::Acquire);
             if self.seq.load(Ordering::Relaxed) == before {
@@ -127,14 +174,37 @@ impl SharedCamera {
         for (dst, src) in self.fog.iter().zip(c.fog) {
             dst.store(src.to_bits(), Ordering::Relaxed);
         }
-        for (dst, &src) in self.lightmap.iter().zip(&c.lightmap) {
-            dst.store(src, Ordering::Relaxed);
+        for (dst, src) in self.lightmap_params.iter().zip(c.lightmap_params) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
+        }
+        for (dst, src) in self.sky.iter().zip(c.sky.0) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
+        }
+        for (dst, src) in self.view.iter().zip(c.view.to_cols_array()) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
+        }
+        for (dst, src) in self.offset.iter().zip(c.offset.to_array()) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
+        }
+        let fog_raw = |fog: Option<crate::fog::Fog>| fog.map_or_else(|| [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], crate::fog::Fog::raw);
+        for (dst, src) in self.world_fog.iter().zip(fog_raw(c.world_fog)) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
+        }
+        for (dst, src) in self.sky_fog.iter().zip(fog_raw(c.sky_fog)) {
+            dst.store(src.to_bits(), Ordering::Relaxed);
         }
         self.seq.store(seq.wrapping_add(2), Ordering::Release);
     }
 }
 
 pub static CAMERA: SharedCamera = SharedCamera::new();
+
+/// Publishes the debug window's surface size for Java (`NativeRender.surfaceSize`).
+/// Once the GL window stops being the GUI layout authority, Java sizes
+/// `ScaledResolution` from this instead of the Minecraft framebuffer.
+pub fn set_surface_size(width: u32, height: u32) {
+    CAMERA.surface_size.store((u64::from(width) << 32) | u64::from(height), Ordering::Relaxed);
+}
 
 impl Default for Camera {
     fn default() -> Self {
@@ -145,8 +215,12 @@ impl Default for Camera {
             fov: 70.0,
             view_distance: 192.0,
             fog: [0.62, 0.75, 1.0],
-            lightmap: [0xFFFF_FFFF; 256],
+            lightmap_params: crate::lightmap::default_params(),
             sky: Sky::default(),
+            view: view_rotation(0.0, 0.0),
+            offset: Vec3::ZERO,
+            world_fog: None,
+            sky_fog: None,
         }
     }
 }
@@ -163,14 +237,41 @@ mod tests {
         assert_eq!(offset_of!(SharedCamera, yaw), 32);
         assert_eq!(offset_of!(SharedCamera, view_distance), 44);
         assert_eq!(offset_of!(SharedCamera, fog), 48);
-        assert_eq!(offset_of!(SharedCamera, lightmap), 64);
-        assert_eq!(offset_of!(SharedCamera, sky), 1088);
+        assert_eq!(offset_of!(SharedCamera, lightmap_params), 64);
+        assert_eq!(offset_of!(SharedCamera, sky), 160);
+        assert_eq!(offset_of!(SharedCamera, view), 240);
+        assert_eq!(offset_of!(SharedCamera, offset), 304);
+        assert_eq!(offset_of!(SharedCamera, world_fog), 320);
+        assert_eq!(offset_of!(SharedCamera, sky_fog), 352);
+        assert_eq!(size_of::<SharedCamera>(), 392);
+    }
+
+    /// Raw shared-memory image written by CameraBridgeCheck: the published fog
+    /// snapshots at offsets 1248/1280 must come back as the same `Fog` values.
+    #[test]
+    #[ignore = "run Gradle entityBridgeCheck first"]
+    fn camera_environment_fixture_reads_fog() {
+        let bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/bridge-check/camera-environment.bin")).unwrap();
+        assert_eq!(bytes.len(), 392);
+        let mut shared = SharedCamera::new();
+        // Fixture contains only scalar/atomic scalar fields. Copy into correctly aligned,
+        // exclusively owned storage before any atomic access.
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(),
+                (&mut shared as *mut SharedCamera).cast::<u8>(), size_of::<SharedCamera>());
+        }
+        let camera = shared.read();
+        assert_eq!(camera.world_fog, Some(crate::fog::Fog {
+            params: [2.0, 0.0, 64.0, 0.1], color: [0.2, 0.3, 0.4, 1.0] }));
+        assert_eq!(camera.sky_fog, Some(crate::fog::Fog {
+            params: [1.0, 0.0, 192.0, 0.0], color: [0.6, 0.7, 0.8, 0.0] }));
+        assert_eq!(camera.lightmap_params[0], 1.0);
     }
 
     #[test]
     fn concurrent_reads_never_tear() {
         let shared = SharedCamera::new();
-        shared.write(&Camera { yaw: 0.0, view_distance: 0.0, fog: [0.0; 3], lightmap: [0; 256], ..Camera::default() });
+        shared.write(&Camera { yaw: 0.0, view_distance: 0.0, fog: [0.0; 3], lightmap_params: [0.0; crate::lightmap::PARAMS], ..Camera::default() });
         std::thread::scope(|s| {
             s.spawn(|| {
                 for i in 0..20_000u32 {
@@ -182,15 +283,21 @@ mod tests {
                         fov: i as f32,
                         view_distance: i as f32,
                         fog: [i as f32; 3],
-                        lightmap: [i; 256],
+                        lightmap_params: [i as f32; crate::lightmap::PARAMS],
                         sky: Sky::default(),
+                        view: view_rotation(i as f32, i as f32),
+                        offset: Vec3::splat(i as f32),
+                        world_fog: None,
+                        sky_fog: None,
                     });
                 }
             });
             for _ in 0..20_000 {
                 let c = shared.read();
                 assert!(c.pos.x == c.pos.y && c.pos.y == c.pos.z && c.pos.x as f32 == c.yaw && c.yaw == c.view_distance);
-                assert!(c.lightmap.iter().all(|&l| l == c.lightmap[0]) && c.fog[0] == c.yaw && c.lightmap[0] as f32 == c.yaw);
+                assert!(c.lightmap_params.iter().all(|&l| l == c.lightmap_params[0]) && c.fog[0] == c.yaw && c.lightmap_params[0] == c.yaw);
+                assert_eq!(c.view, view_rotation(c.yaw, c.pitch));
+                assert_eq!(c.offset, Vec3::splat(c.yaw));
             }
         });
     }

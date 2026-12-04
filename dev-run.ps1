@@ -1,13 +1,18 @@
-# Build, deploy to the Prism instances, launch one, and print the relevant log lines.
+# Build, deploy to the selected Prism instance, launch it, and print the relevant log lines.
 #   -Instance stock     Cleanroom 0.7.14 through CleanroomRelauncher (Forge 2864 + relauncher mod)
 #   -Instance wide-ids  local Cleanroom build from ..\cleanroom-wide-ids (MMC pack, wide IDs)
-# The jar is always deployed to both, so they never drift apart.
-param([int]$WaitSeconds = 45, [switch]$NoLaunch, [ValidateSet('stock', 'wide-ids')][string]$Instance = 'wide-ids')
+# Only the selected instance is deployed to and launched.
+#   -AcquireProfile     builds the diagnostic jar with the acquire-profile cargo feature
+param([int]$WaitSeconds = 45, [switch]$NoLaunch, [ValidateSet('stock', 'wide-ids')][string]$Instance = 'wide-ids', [switch]$AcquireProfile)
 $ErrorActionPreference = 'Stop'
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-25.0.5.8-hotspot'
+$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-26.0.2.101-hotspot'
 $env:GRADLE_OPTS = '--enable-native-access=ALL-UNNAMED'
 Set-Location $PSScriptRoot
-.\gradlew.bat reobfJar --console=plain -q
+$buildArgs = @('reobfJar', '--console=plain', '-q')
+if ($AcquireProfile) { $buildArgs += '-PrustvulkanAcquireProfile=true' }
+# Cargo/gradle write progress to stderr; under 'Stop' a redirected stderr line
+# aborts the script. The exit code is the real failure signal.
+& { $ErrorActionPreference = 'Continue'; .\gradlew.bat @buildArgs }
 if ($LASTEXITCODE -ne 0) { throw 'build failed' }
 # The version (and so the file name) changes with every commit; take the jar this build produced.
 $jar = Get-ChildItem 'build\libs\rustvulkan-*.jar' |
@@ -19,7 +24,7 @@ $instances = @{
     'wide-ids' = '1.12.2 Rust-Vulkan wide-ids'
 }
 $root = 'C:\Users\Matthew\AppData\Roaming\PrismLauncher\instances'
-foreach ($name in $instances.Values) {
+foreach ($name in @($instances[$Instance])) {
     $mods = "$root\$name\minecraft\mods"
     if (-not (Test-Path $mods)) { continue }
     Copy-Item $jar "$mods\rustvulkan.jar" -Force
@@ -29,6 +34,26 @@ if ($NoLaunch) { return }
 $game = "$root\$($instances[$Instance])\minecraft"
 Remove-Item "$game\logs\rustvulkan.log", "$game\logs\latest.log" -ErrorAction SilentlyContinue
 Start-Process 'C:\Users\Matthew\AppData\Local\Programs\PrismLauncher\prismlauncher.exe' -ArgumentList '-l', "`"$($instances[$Instance])`""
+# Prism's "Low free memory" QMessageBox blocks -l launches with no timeout (the
+# console opens, the JVM never spawns). Answer "Yes" if it shows up.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$ua = [System.Windows.Automation.AutomationElement]
+for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 500
+    $prism = Get-Process prismlauncher -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $prism) { continue }
+    $byPid = New-Object System.Windows.Automation.PropertyCondition($ua::ProcessIdProperty, $prism.Id)
+    $box = $ua::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $byPid) |
+        Where-Object { $_.Current.ClassName -eq 'QMessageBox' -and $_.Current.Name -match 'Low free memory' } | Select-Object -First 1
+    if (-not $box) { continue }
+    $yes = New-Object System.Windows.Automation.PropertyCondition($ua::NameProperty, 'Yes')
+    $button = $box.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $yes)
+    if ($button) {
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Write-Host 'answered Prism low-free-memory prompt (launch anyway)'
+        break
+    }
+}
 Start-Sleep $WaitSeconds
 Write-Host '--- latest.log'
 Select-String -Path "$game\logs\latest.log" -Pattern 'Rust Vulkan|ERROR|FATAL|Exception|Stopping' | Select-Object -Last 30 | ForEach-Object Line

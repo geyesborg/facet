@@ -1,12 +1,13 @@
 //! Sky, sun, moon, stars and clouds: ports of 1.12 `RenderGlobal.renderSky`,
 //! `renderClouds` (fast) and `renderCloudsFancy`, driven by the per-frame sky state Java
-//! writes into the shared camera block (no FFI calls). Geometry is rebuilt on the CPU each
-//! frame (about 25k vertices) in the same coordinates vanilla uses: relative to the view
-//! entity's feet, i.e. `eye - (0, eye_height, 0)`.
+//! writes into the shared camera block (no FFI calls). Geometry is built in the same
+//! coordinates vanilla uses: relative to the view entity's feet, i.e. `eye - (0, eye_height, 0)`.
+//! Static geometry (stars, cloud cells) is built once; per-draw uniforms and the small
+//! dynamic sunrise/void geometry are only regenerated when the sky inputs change.
 
 use std::sync::Arc;
 
-use glam::{DVec3, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::Camera;
 use crate::atlas::Image;
@@ -15,19 +16,22 @@ use crate::noise::JavaRandom;
 /// Per-frame geometry: the sunrise fan (48 vertices) and the void box (30).
 const DYNAMIC_VERTICES: usize = 128;
 const SLOT: u64 = 256;
-const SLOTS: usize = 10;
+// Upper sky, sunrise, sun, moon, stars, lower sky, void box.
+const MAX_SKY_DRAWS: usize = 7;
+// Bottom/top/sides in each of the depth and color cloud passes.
+const MAX_CLOUD_DRAWS: usize = 6;
+const SLOTS: usize = MAX_SKY_DRAWS + MAX_CLOUD_DRAWS;
 
-const SHADER: &str = r#"
+const SHADER: &str = concat!(include_str!("fog.wgsl"), r#"
 // One shader for every sky/cloud draw, emulating the GL state each vanilla draw uses:
-// current colour x vertex colour [x texture], optional alpha test, optional linear fog.
+// current colour x vertex colour [x texture], optional alpha test, optional fog.
 struct Draw {
     view_proj: mat4x4<f32>,
     model: mat4x4<f32>,
+    view: mat4x4<f32>,
     color: vec4<f32>,
-    // x = fog start, y = fog end, z = fog on (> 0.5), w = alpha test reference (< 0: off)
-    fog: vec4<f32>,
-    fog_color: vec4<f32>,
-    // x = textured (> 0.5), yz = UV offset (moon phase, cloud scroll)
+    fog: FogState,
+    // x = textured (> 0.5), yz = UV offset (moon phase, cloud scroll), w = alpha test ref (< 0: off)
     misc: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> d: Draw;
@@ -35,7 +39,7 @@ struct Draw {
 @group(0) @binding(2) var samp: sampler;
 
 struct VOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) dist: f32,
@@ -48,7 +52,7 @@ fn vs_main(@location(0) pos: vec3<f32>, @location(1) uv: vec2<f32>, @location(2)
     out.clip = d.view_proj * eye;
     out.uv = uv + d.misc.yz;
     out.color = color;
-    out.dist = length(eye.xyz);
+    out.dist = fog_distance(d.fog, (d.view * eye).xyz);
     return out;
 }
 
@@ -58,16 +62,12 @@ fn fs_main(in: VOut) -> @location(0) vec4<f32> {
     if d.misc.x > 0.5 {
         c = c * textureSample(tex, samp, in.uv);
     }
-    if d.fog.w >= 0.0 && c.a <= d.fog.w {
+    if d.misc.w >= 0.0 && c.a <= d.misc.w {
         discard;
     }
-    if d.fog.z > 0.5 {
-        let f = clamp((d.fog.y - in.dist) / (d.fog.y - d.fog.x), 0.0, 1.0);
-        c = vec4<f32>(mix(d.fog_color.rgb, c.rgb, f), c.a);
-    }
-    return c;
+    return apply_fog(d.fog, c, in.dist);
 }
-"#;
+"#);
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -82,11 +82,12 @@ struct Vertex {
 struct DrawUniform {
     view_proj: [[f32; 4]; 4],
     model: [[f32; 4]; 4],
+    view: [[f32; 4]; 4],
     color: [f32; 4],
-    fog: [f32; 4],
-    fog_color: [f32; 4],
+    fog: crate::fog::Fog,
     misc: [f32; 4],
 }
+const _: () = assert!(size_of::<DrawUniform>() <= SLOT as usize);
 
 #[derive(Clone, Copy)]
 enum Pipe {
@@ -136,6 +137,29 @@ pub struct Frame {
     clouds: Vec<DrawCall>,
 }
 
+/// Everything `prepare` reads: an identical key means the produced draws are identical.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PrepareKey {
+    view_proj: Mat4,
+    eye: glam::DVec3,
+    offset: Vec3,
+    fog: [f32; 3],
+    view_distance: f32,
+    sky: [f32; 19],
+    view: Mat4,
+    world_fog: Option<crate::fog::Fog>,
+    sky_fog: Option<crate::fog::Fog>,
+}
+impl PrepareKey {
+    fn new(camera: &Camera, view_proj: Mat4) -> Self {
+        Self {
+            view_proj, eye: camera.pos, offset: camera.offset, fog: camera.fog,
+            view_distance: camera.view_distance, sky: camera.sky.0,
+            view: camera.view, world_fog: camera.world_fog, sky_fog: camera.sky_fog,
+        }
+    }
+}
+
 pub struct SkyRenderer {
     pipelines: [wgpu::RenderPipeline; 5],
     layout: wgpu::BindGroupLayout,
@@ -145,6 +169,10 @@ pub struct SkyRenderer {
     ranges: StaticRanges,
     sampler: wgpu::Sampler,
     bind_groups: [wgpu::BindGroup; 4],
+    prepared: Option<(PrepareKey, Frame)>,
+    /// Retained staging for a missed `prepare`, reused instead of reallocating.
+    dynamic_scratch: Vec<Vertex>,
+    uniform_scratch: Vec<u8>,
 }
 
 impl SkyRenderer {
@@ -271,11 +299,15 @@ impl SkyRenderer {
         let white = Image { width: 1, height: 1, rgba: vec![255; 4] };
         let group = |image: &Image| bind_group(device, queue, &layout, &uniforms, &sampler, image);
         let bind_groups = [group(&white), group(&white), group(&white), group(&white)];
-        Self { pipelines, layout, uniforms, static_vertices, dynamic_vertices, ranges, sampler, bind_groups }
+        Self {
+            pipelines, layout, uniforms, static_vertices, dynamic_vertices, ranges, sampler, bind_groups, prepared: None,
+            dynamic_scratch: Vec::new(), uniform_scratch: vec![0; SLOT as usize * SLOTS],
+        }
     }
 
     /// Sun, moon phases, clouds (missing ones stay white).
     pub fn set_textures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, env: &[Option<Arc<Image>>; 3]) {
+        self.prepared = None;
         for (i, image) in env.iter().enumerate() {
             if let Some(image) = image {
                 self.bind_groups[i + 1] = bind_group(device, queue, &self.layout, &self.uniforms, &self.sampler, image);
@@ -283,19 +315,41 @@ impl SkyRenderer {
         }
     }
 
+    /// Rebuild/upload only when sky inputs changed. Returns whether preparation ran.
+    /// The previous frame's lists and the scratch vectors keep their capacity.
+    pub fn prepare(&mut self, queue: &wgpu::Queue, camera: &Camera, view_proj: Mat4) -> bool {
+        let key = PrepareKey::new(camera, view_proj);
+        if self.prepared.as_ref().is_some_and(|(previous, _)| *previous == key) {
+            return false;
+        }
+        let frame = self.prepared.take().map_or_else(Frame::default, |(_, frame)| frame);
+        let frame = self.prepare_uncached(queue, camera, view_proj, frame);
+        self.prepared = Some((key, frame));
+        true
+    }
+
+    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass) {
+        if let Some((_, frame)) = &self.prepared { self.draw(pass, &frame.sky); }
+    }
+
+    pub fn draw_clouds(&self, pass: &mut wgpu::RenderPass) {
+        if let Some((_, frame)) = &self.prepared { self.draw(pass, &frame.clouds); }
+    }
+
     /// This frame's sky and cloud draws: per-draw uniforms (a few hundred bytes) plus the
-    /// small dynamic geometry; the rest is static.
-    pub fn prepare(&self, queue: &wgpu::Queue, camera: &Camera, view_proj: Mat4) -> Frame {
+    /// small dynamic geometry; the rest is static. Reuses `frame`'s lists and the
+    /// retained scratch vectors, preserving their capacity across cache misses.
+    fn prepare_uncached(&mut self, queue: &wgpu::Queue, camera: &Camera, view_proj: Mat4, mut frame: Frame) -> Frame {
         let sky = &camera.sky;
         let r = &self.ranges;
-        let mut frame = Frame::default();
-        let mut dynamic: Vec<Vertex> = Vec::new();
-        let mut uniforms = vec![0u8; (SLOT as usize) * SLOTS];
+        frame.sky.clear();
+        frame.clouds.clear();
+        self.dynamic_scratch.clear();
+        let dynamic = &mut self.dynamic_scratch;
+        let uniforms = &mut self.uniform_scratch;
         let mut slot = 0u32;
-        let feet = Mat4::from_translation(Vec3::new(0.0, -sky.eye_height(), 0.0));
-        let far = camera.view_distance;
-        let fog_color = [camera.fog[0], camera.fog[1], camera.fog[2], 1.0];
-        let mut push = |list: &mut Vec<DrawCall>, source: Source, pipe: Pipe, tex: Tex, model: Mat4, color: [f32; 4], fog: [f32; 4], uv: [f32; 2]| {
+        let feet = Mat4::from_translation(-camera.offset);
+        let mut push = |list: &mut Vec<DrawCall>, source: Source, pipe: Pipe, tex: Tex, model: Mat4, color: [f32; 4], fog: crate::fog::Fog, alpha_ref: f32, uv: [f32; 2]| {
             let (dyn_, vertices) = match source {
                 Source::Static(range) => (false, range),
                 Source::Dynamic(geometry) => {
@@ -313,25 +367,25 @@ impl SkyRenderer {
             let u = DrawUniform {
                 view_proj: view_proj.to_cols_array_2d(),
                 model: model.to_cols_array_2d(),
+                view: camera.view.to_cols_array_2d(),
                 color,
                 fog,
-                fog_color,
-                misc: [if matches!(tex, Tex::White) { 0.0 } else { 1.0 }, uv[0], uv[1], 0.0],
+                misc: [if matches!(tex, Tex::White) { 0.0 } else { 1.0 }, uv[0], uv[1], alpha_ref],
             };
             let at = slot as usize * SLOT as usize;
             uniforms[at..at + size_of::<DrawUniform>()].copy_from_slice(bytemuck::bytes_of(&u));
             list.push(DrawCall { pipe, tex, slot, dynamic: dyn_, vertices });
             slot += 1;
         };
-        let no_fog = [0.0, 1.0, 0.0, -1.0];
-        // setupFog(-1): linear, start 0, end farPlaneDistance.
-        let sky_fog = [0.0, far, 1.0, -1.0];
+        let sky_fog = camera.sky_fog_state();
+        let terrain_fog = camera.terrain_fog();
+        let disabled = crate::fog::Fog::disabled();
         let none = [0.0; 2];
 
         if sky.flags() & 1 != 0 {
             let [cr, cg, cb] = sky.sky_color();
             // The upper sky plane in the sky colour, fogged towards the horizon.
-            push(&mut frame.sky, Source::Static(r.sky_upper.clone()), Pipe::Opaque, Tex::White, feet, [cr, cg, cb, 1.0], sky_fog, none);
+            push(&mut frame.sky, Source::Static(r.sky_upper.clone()), Pipe::Opaque, Tex::White, feet, [cr, cg, cb, 1.0], sky_fog, -1.0, none);
             let angle = sky.celestial_angle();
             if let Some(rise) = sky.sunrise() {
                 let flip = if (angle * std::f32::consts::TAU).sin() < 0.0 { 180f32 } else { 0.0 };
@@ -339,32 +393,31 @@ impl SkyRenderer {
                     * Mat4::from_rotation_x(90f32.to_radians())
                     * Mat4::from_rotation_z(flip.to_radians())
                     * Mat4::from_rotation_z(90f32.to_radians());
-                push(&mut frame.sky, Source::Dynamic(sunrise_fan(rise)), Pipe::Alpha, Tex::White, model, [1.0; 4], no_fog, none);
+                push(&mut frame.sky, Source::Dynamic(sunrise_fan(rise)), Pipe::Alpha, Tex::White, model, [1.0; 4], disabled, -1.0, none);
             }
             let fade = 1.0 - sky.rain();
             let celestial = feet * Mat4::from_rotation_y((-90f32).to_radians()) * Mat4::from_rotation_x((angle * 360.0).to_radians());
-            push(&mut frame.sky, Source::Static(r.sun.clone()), Pipe::Additive, Tex::Sun, celestial, [1.0, 1.0, 1.0, fade], no_fog, none);
+            push(&mut frame.sky, Source::Static(r.sun.clone()), Pipe::Additive, Tex::Sun, celestial, [1.0, 1.0, 1.0, fade], disabled, -1.0, none);
             let phase = sky.moon_phase();
             let moon_uv = [(phase % 4) as f32 / 4.0, (phase / 4 % 2) as f32 / 2.0];
-            push(&mut frame.sky, Source::Static(r.moon.clone()), Pipe::Additive, Tex::Moon, celestial, [1.0, 1.0, 1.0, fade], no_fog, moon_uv);
+            push(&mut frame.sky, Source::Static(r.moon.clone()), Pipe::Additive, Tex::Moon, celestial, [1.0, 1.0, 1.0, fade], disabled, -1.0, moon_uv);
             let stars = sky.star_brightness() * fade;
             if stars > 0.0 {
-                push(&mut frame.sky, Source::Static(r.stars.clone()), Pipe::Additive, Tex::White, celestial, [stars; 4], no_fog, none);
+                push(&mut frame.sky, Source::Static(r.stars.clone()), Pipe::Additive, Tex::White, celestial, [stars; 4], disabled, -1.0, none);
             }
             let below = sky.above_horizon();
             if below < 0.0 {
                 // The dark lower plane and the black box around the view below the horizon.
                 let model = feet * Mat4::from_translation(Vec3::new(0.0, 12.0, 0.0));
-                push(&mut frame.sky, Source::Static(r.sky_lower.clone()), Pipe::Opaque, Tex::White, model, [0.0, 0.0, 0.0, 1.0], sky_fog, none);
-                push(&mut frame.sky, Source::Dynamic(void_box(-((below + 65.0) as f32))), Pipe::Opaque, Tex::White, feet, [1.0; 4], sky_fog, none);
+                push(&mut frame.sky, Source::Static(r.sky_lower.clone()), Pipe::Opaque, Tex::White, model, [0.0, 0.0, 0.0, 1.0], sky_fog, -1.0, none);
+                push(&mut frame.sky, Source::Dynamic(void_box(-((below + 65.0) as f32))), Pipe::Opaque, Tex::White, feet, [1.0; 4], sky_fog, -1.0, none);
             }
             // (Vanilla's final glSkyList2 draw is a no-op with VBOs enabled, the default.)
         }
 
         if sky.flags() & 2 != 0 {
-            // setupFog(0): start 0.75 x far, end far; alphaFunc(GREATER, 0.1).
-            let cloud_fog = [far * 0.75, far, 1.0, 0.1];
-            let feet_pos = camera.pos - DVec3::new(0.0, f64::from(sky.eye_height()), 0.0);
+            // setupFog(0): the world fog state, alphaFunc(GREATER, 0.1).
+            let feet_pos = camera.pos - camera.offset.as_dvec3();
             let [cr, cg, cb] = sky.cloud_color();
             let ticks = sky.cloud_time();
             let height = sky.cloud_height() - feet_pos.y as f32 + 0.33;
@@ -381,12 +434,12 @@ impl SkyRenderer {
                 let color = [cr, cg, cb, 1.0];
                 for pipe in [Pipe::CloudDepth, Pipe::CloudColor] {
                     if height > -5.0 {
-                        push(&mut frame.clouds, Source::Static(r.cloud_bottoms.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                        push(&mut frame.clouds, Source::Static(r.cloud_bottoms.clone()), pipe, Tex::Clouds, model, color, terrain_fog, 0.1, uv);
                     }
                     if height <= 5.0 {
-                        push(&mut frame.clouds, Source::Static(r.cloud_tops.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                        push(&mut frame.clouds, Source::Static(r.cloud_tops.clone()), pipe, Tex::Clouds, model, color, terrain_fog, 0.1, uv);
                     }
-                    push(&mut frame.clouds, Source::Static(r.cloud_sides.clone()), pipe, Tex::Clouds, model, color, cloud_fog, uv);
+                    push(&mut frame.clouds, Source::Static(r.cloud_sides.clone()), pipe, Tex::Clouds, model, color, terrain_fog, 0.1, uv);
                 }
             } else {
                 let s = 4.8828125e-4f32;
@@ -396,22 +449,15 @@ impl SkyRenderer {
                 d1 -= (d1 / 2048.0).floor() * 2048.0;
                 let uv = [(d0 * f64::from(s)) as f32, (d1 * f64::from(s)) as f32];
                 let model = feet * Mat4::from_translation(Vec3::new(0.0, height, 0.0));
-                push(&mut frame.clouds, Source::Static(r.fast_clouds.clone()), Pipe::CloudColor, Tex::Clouds, model, [cr, cg, cb, 1.0], cloud_fog, uv);
+                push(&mut frame.clouds, Source::Static(r.fast_clouds.clone()), Pipe::CloudColor, Tex::Clouds, model, [cr, cg, cb, 1.0], terrain_fog, 0.1, uv);
             }
         }
 
         queue.write_buffer(&self.uniforms, 0, &uniforms[..(slot as usize).max(1) * SLOT as usize]);
         if !dynamic.is_empty() {
-            queue.write_buffer(&self.dynamic_vertices, 0, bytemuck::cast_slice(&dynamic));
+            queue.write_buffer(&self.dynamic_vertices, 0, bytemuck::cast_slice(dynamic));
         }
         frame
-    }
-    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass, frame: &Frame) {
-        self.draw(pass, &frame.sky);
-    }
-
-    pub fn draw_clouds(&self, pass: &mut wgpu::RenderPass, frame: &Frame) {
-        self.draw(pass, &frame.clouds);
     }
 
     fn draw(&self, pass: &mut wgpu::RenderPass, calls: &[DrawCall]) {
@@ -436,7 +482,10 @@ fn bind_group(
     sampler: &wgpu::Sampler,
     image: &Image,
 ) -> wgpu::BindGroup {
-    let extent = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
+    // Bound the upload: the decoder permits far bigger images than any real
+    // sun/moon/clouds texture (vanilla ships <= 256; 4x HD packs fit under this).
+    let (width, height) = image.fit_dims(4096);
+    let extent = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sky texture"),
         size: extent,
@@ -447,10 +496,11 @@ fn bind_group(
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let rgba = image.fitted((width, height));
     queue.write_texture(
         texture.as_image_copy(),
-        &image.rgba,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * image.width), rows_per_image: Some(image.height) },
+        &rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: Some(height) },
         extent,
     );
     let view = texture.create_view(&Default::default());
@@ -697,5 +747,224 @@ mod tests {
         // 64 cells: one bottom and one top quad each.
         assert_eq!(r.cloud_bottoms.len(), 64 * 6);
         assert!(sunrise_fan([1.0; 4]).len() + void_box(-70.0).len() <= DYNAMIC_VERTICES);
+    }
+
+    fn base_camera() -> Camera {
+        Camera {
+            pos: glam::DVec3::new(8.0, 130.0, 8.0), yaw: 0.0, pitch: 0.0, fov: 70.0,
+            view_distance: 192.0, fog: [0.2, 0.3, 0.4], lightmap_params: crate::lightmap::default_params(),
+            sky: crate::camera::Sky([0.25, 0.3, 0.5, 0.8, 1.0, 0.4, 0.1, 0.6, 0.2, 0.0, 0.0, 0.8, 0.8, 0.8, 10.0, 128.0, 64.0, 7.0, 1.62]),
+            view: Mat4::IDENTITY, offset: Vec3::new(0.0, 1.62, 0.0), world_fog: None, sky_fog: None,
+        }
+    }
+
+    #[test]
+    fn prepare_key_covers_every_sky_input() {
+        let camera = base_camera();
+        let base = PrepareKey::new(&camera, Mat4::IDENTITY);
+        for i in 0..19 {
+            let mut c = camera;
+            c.sky.0[i] += 0.25;
+            assert_ne!(PrepareKey::new(&c, Mat4::IDENTITY), base, "sky[{i}] must invalidate");
+        }
+        for (name, changed) in [
+            ("eye", { let mut c = camera; c.pos.x += 1e-9; c }),
+            ("offset", { let mut c = camera; c.offset.z += 0.1; c }),
+            ("fog", { let mut c = camera; c.fog[1] += 0.1; c }),
+            ("view_distance", { let mut c = camera; c.view_distance += 1.0; c }),
+            ("view", { let mut c = camera; c.view = Mat4::from_rotation_y(0.1); c }),
+            ("world_fog", { let mut c = camera; c.world_fog = Some(crate::fog::Fog::linear(0.0, 64.0, [0.1; 3])); c }),
+            ("sky_fog", { let mut c = camera; c.sky_fog = Some(crate::fog::Fog::linear(0.0, 96.0, [0.2; 3])); c }),
+        ] {
+            assert_ne!(PrepareKey::new(&changed, Mat4::IDENTITY), base, "{name} must invalidate");
+        }
+        assert_ne!(PrepareKey::new(&camera, Mat4::from_translation(Vec3::X)), base, "view_proj must invalidate");
+        let mut far = camera;
+        far.pos.x = 30_000_000.0;
+        let far_base = PrepareKey::new(&far, Mat4::IDENTITY);
+        let mut far2 = far;
+        far2.pos.x += 0.125;
+        assert_ne!(PrepareKey::new(&far2, Mat4::IDENTITY), far_base, "far sub-block move must invalidate");
+        let mut same = camera;
+        same.lightmap_params[7] = 0.0;
+        assert_eq!(PrepareKey::new(&same, Mat4::IDENTITY), base, "lightmap is not a sky input");
+        let mut nan = camera;
+        nan.sky.0[1] = f32::NAN;
+        let nan_key = PrepareKey::new(&nan, Mat4::IDENTITY);
+        assert_ne!(nan_key, nan_key, "NaN never hits the cache");
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn gpu_cached_sky_matches_rebuilt_frames() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::test_backends(), ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let timing = crate::gpu_timing::requested_features(adapter.features(), true);
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            required_features: timing, ..Default::default()
+        })).unwrap();
+        assert!(!device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+            && !device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS));
+        assert!(crate::gpu_timing::GpuTiming::new(&device, &queue).is_none());
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut cached = SkyRenderer::new(&device, &queue, format, wgpu::TextureFormat::Depth32Float);
+        let mut reference = SkyRenderer::new(&device, &queue, format, wgpu::TextureFormat::Depth32Float);
+        let target = |label: &str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label), size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        };
+        let make = |label: &str| {
+            let color = target(label);
+            let depth = device.create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+                mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[],
+            });
+            let color_view = color.create_view(&Default::default());
+            let depth_view = depth.create_view(&Default::default());
+            (color, color_view, depth_view)
+        };
+        let (cached_tex, cached_color, cached_depth) = make("cached");
+        let (reference_tex, reference_color, reference_depth) = make("reference");
+        let extent = wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 };
+        let phase_image = |sky: &SkyRenderer, color: &wgpu::TextureView, depth: &wgpu::TextureView, tex: &wgpu::Texture| {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: color, resolve_target: None, depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.05, g: 0.1, b: 0.15, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                sky.draw_sky(&mut pass);
+                sky.draw_clouds(&mut pass);
+            }
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None, size: 128 * 128 * 4, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(128 * 4), rows_per_image: None } },
+                extent,
+            );
+            (encoder, buffer)
+        };
+        let mut readbacks: Vec<(String, wgpu::Buffer, wgpu::Buffer)> = Vec::new();
+        let mut camera = base_camera();
+        let mut run = |cached: &mut SkyRenderer, reference: &mut SkyRenderer, camera: &Camera, label: &str, expect: bool| {
+            // Submit each phase before the next phase's uniform writes; no CPU wait yet.
+            let view_proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(camera.fov.to_radians(), 4.0 / 3.0, 0.05) * camera.view;
+            reference.prepared = None;
+            let ran = cached.prepare(&queue, camera, view_proj);
+            assert_eq!(ran, expect, "{label} cache expectation");
+            assert!(reference.prepare(&queue, camera, view_proj), "{label} reference must always prepare");
+            // Independent draw-count assertions: cached/reference pixel equality alone
+            // cannot catch draws silently dropped by an undersized SLOTS buffer.
+            if label == "initial" || label == "maximum draws" {
+                let frame = &cached.prepared.as_ref().unwrap().1;
+                let expected_sky = if label == "initial" { 5 } else { 7 };
+                assert_eq!(frame.sky.len(), expected_sky, "{label}: sky draw count");
+                assert_eq!(frame.clouds.len(), 6, "{label}: fancy cloud draws in both passes");
+                assert_eq!(frame.clouds.iter().filter(|c| matches!(c.pipe, Pipe::CloudDepth)).count(), 3, "{label}: three depth passes");
+                assert_eq!(frame.clouds.iter().filter(|c| matches!(c.pipe, Pipe::CloudColor)).count(), 3, "{label}: three color passes");
+                let mut slots: Vec<u32> = frame.sky.iter().chain(&frame.clouds).map(|c| c.slot).collect();
+                slots.sort_unstable();
+                assert_eq!(slots, (0u32..(expected_sky + 6) as u32).collect::<Vec<u32>>(), "{label}: contiguous unique uniform slots");
+            }
+            let (a, ab) = phase_image(cached, &cached_color, &cached_depth, &cached_tex);
+            let (b, bb) = phase_image(reference, &reference_color, &reference_depth, &reference_tex);
+            queue.submit([a.finish(), b.finish()]);
+            readbacks.push((label.into(), ab, bb));
+        };
+        run(&mut cached, &mut reference, &camera, "initial", true);
+        run(&mut cached, &mut reference, &camera, "repeat", false);
+        camera.sky.0[17] = 1.0;
+        camera.sky.0[7] = 0.0;
+        run(&mut cached, &mut reference, &camera, "sky only", true);
+        camera.sky.0[1] += 0.05;
+        run(&mut cached, &mut reference, &camera, "sky colour", true);
+        camera.sky.0[17] = 7.0;
+        camera.sky.0[14] += 1.0;
+        run(&mut cached, &mut reference, &camera, "cloud time", true);
+        camera.sky.0[7] = 0.4;
+        run(&mut cached, &mut reference, &camera, "sunrise", true);
+        camera.sky.0[10] = 3.0;
+        run(&mut cached, &mut reference, &camera, "moon phase", true);
+        camera.sky.0[17] = 3.0;
+        run(&mut cached, &mut reference, &camera, "cloud mode flag", true);
+        run(&mut cached, &mut reference, &camera, "repeat2", false);
+        // A forced miss must reuse the frame lists and scratch, not reallocate.
+        let ptr = |r: &SkyRenderer| {
+            let f = &r.prepared.as_ref().unwrap().1;
+            (f.sky.as_ptr(), f.clouds.as_ptr(), r.dynamic_scratch.as_ptr(), r.uniform_scratch.as_ptr())
+        };
+        let before = ptr(&cached);
+        camera.fov = 95.0;
+        run(&mut cached, &mut reference, &camera, "fov", true);
+        assert_eq!(ptr(&cached), before, "missed prepare reuses frame lists and scratch");
+        camera.pos.x = 30_000_000.0;
+        run(&mut cached, &mut reference, &camera, "far base", true);
+        camera.pos.x += 0.125;
+        run(&mut cached, &mut reference, &camera, "far move", true);
+        camera.offset = Vec3::new(0.5, 1.62, 0.0);
+        run(&mut cached, &mut reference, &camera, "offset", true);
+        camera.fog[0] = 0.9;
+        run(&mut cached, &mut reference, &camera, "fog", true);
+        camera.view_distance = 64.0;
+        run(&mut cached, &mut reference, &camera, "view distance", true);
+        camera.sky.0[17] = 0.0;
+        camera.sky.0[16] = -1.0;
+        run(&mut cached, &mut reference, &camera, "sky disabled", true);
+        camera.sky.0[17] = 7.0;
+        camera.sky.0[16] = 64.0;
+        run(&mut cached, &mut reference, &camera, "sky restored", true);
+        let tinted = Arc::new(Image { width: 1, height: 1, rgba: vec![32, 192, 64, 255] });
+        let env = [Some(tinted.clone()), Some(tinted.clone()), Some(tinted)];
+        cached.set_textures(&device, &queue, &env);
+        reference.set_textures(&device, &queue, &env);
+        run(&mut cached, &mut reference, &camera, "after texture reload", true);
+        run(&mut cached, &mut reference, &camera, "repeat after reload", false);
+        // Maximum draw count: sky flags 7 + below-horizon lower sky/void + fancy clouds.
+        camera = base_camera();
+        camera.sky.0[16] = -1.0;
+        run(&mut cached, &mut reference, &camera, "maximum draws", true);
+        run(&mut cached, &mut reference, &camera, "repeat maximum draws", false);
+        let flat = |bytes: &[u8]| bytes.as_chunks::<4>().0.iter().all(|p| *p == bytes[..4]);
+        let read = |buffer: &wgpu::Buffer| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            buffer.map_async(wgpu::MapMode::Read, .., move |r| tx.send(r).unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            rx.recv().unwrap().unwrap();
+            buffer.get_mapped_range(..).unwrap().to_vec()
+        };
+        let mut images: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+        for (label, ab, bb) in &readbacks {
+            let c = read(ab);
+            let r = read(bb);
+            assert_eq!(c, r, "{label}: cached and rebuilt frames must produce identical pixels");
+            images.insert(label.clone(), c);
+        }
+        assert!(!flat(&images["initial"]), "baseline frame must draw more than the clear colour");
+        assert_ne!(images["sky colour"], images["sky only"], "sky colour change must alter pixels");
+        assert!(flat(&images["sky disabled"]), "disabled sky should render only the clear colour");
+        assert_ne!(images["sky restored"], images["sky disabled"], "restored state must differ from disabled");
+        assert_ne!(images["after texture reload"], images["sky restored"], "texture reload must alter pixels");
     }
 }

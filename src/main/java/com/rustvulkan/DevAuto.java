@@ -1,0 +1,268 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.util.Properties;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiMainMenu;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.text.ITextComponent;
+import net.minecraft.world.storage.ISaveHandler;
+import net.minecraft.world.storage.WorldInfo;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
+
+/**
+ * Development automation, driven by {@code rustvulkan-dev.properties} in the game directory
+ * (absent in normal use):
+ * <ul>
+ *   <li>{@code autoJoin=<save folder>}: joins that singleplayer world from the main menu, after
+ *       enabling commands in its level.dat;</li>
+ *   <li>{@code commands=/a;/b}: run on the integrated server a few seconds after joining.</li>
+ *   <li>{@code timedCommands=600:/a;1200:/b}: each runs once, that many client ticks after
+ *       {@code commands} (e.g. scripted dimension changes for join/transition timing).</li>
+ * </ul>
+ */
+public final class DevAuto {
+
+    private final Properties props = new Properties();
+    private boolean joined;
+    private int ticksInWorld;
+    private int baselineTicks;
+    private int sceneBTicks;
+    private boolean commandsRun;
+    private int timedTicks;
+
+    /** Sender for {@code repeatCommands} that swallows all feedback — the vanilla
+     * {@code MinecraftServer} sender logs every result unconditionally, which
+     * turns a per-tick command rig into log spam. */
+    private static final class SilentSender implements ICommandSender {
+        private final MinecraftServer server;
+
+        SilentSender(MinecraftServer server) {
+            this.server = server;
+        }
+
+        @Override
+        public String getName() {
+            return "devauto";
+        }
+
+        @Override
+        public net.minecraft.world.World getEntityWorld() {
+            return server.getEntityWorld();
+        }
+
+        @Override
+        public MinecraftServer getServer() {
+            return server;
+        }
+
+        @Override
+        public boolean canUseCommand(int permLevel, String commandName) {
+            return true;
+        }
+
+        @Override
+        public boolean sendCommandFeedback() {
+            return false;
+        }
+
+        @Override
+        public void sendMessage(ITextComponent component) {
+        }
+    }
+
+    DevAuto() {
+        File file = new File(Minecraft.getMinecraft().gameDir, "rustvulkan-dev.properties");
+        if (file.isFile()) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                props.load(in);
+                RustVulkanMod.LOGGER.info("Dev automation: {}", props);
+                if (Boolean.parseBoolean(props.getProperty("probe", "false"))) {
+                    System.setProperty("rustvulkan.probe", "true");
+                }
+                if (Boolean.parseBoolean(props.getProperty("dumpEntities", "false"))) {
+                    System.setProperty("rustvulkan.dumpEntities", "true");
+                }
+                if (Boolean.parseBoolean(props.getProperty("stats", "false"))) {
+                    System.setProperty("rustvulkan.stats", "true");
+                }
+                if (Boolean.parseBoolean(props.getProperty("drawprobe", "false"))) {
+                    System.setProperty("rustvulkan.drawprobe", "true");
+                }
+                EntityRepeat.enabled = Boolean.parseBoolean(props.getProperty("entityRepeat", "false"));
+                CaptureTimer.enabled = Boolean.parseBoolean(props.getProperty("logFps", "false"));
+                GuiStats.enabled = Boolean.parseBoolean(props.getProperty("guiStats", "false"));
+                if (props.getProperty("probeOffset") != null) {
+                    System.setProperty("rustvulkan.probeOffset", props.getProperty("probeOffset"));
+                }
+            } catch (IOException e) {
+                RustVulkanMod.LOGGER.warn("Could not read {}", file, e);
+            }
+        }
+    }
+
+    /** Times the GL state queries the capture hooks rely on (ns per call, second pass after JIT warm-up). */
+    private static void glBench() {
+        final int n = 20000;
+        java.nio.FloatBuffer matrix = org.lwjgl.BufferUtils.createFloatBuffer(16);
+        int previousUnit = org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL13.GL_ACTIVE_TEXTURE);
+        long[] ns = new long[5];
+        for (int round = 0; round < 2; round++) {
+            long t = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_BLEND);
+            }
+            ns[0] = System.nanoTime() - t;
+            t = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_BLEND_SRC);
+            }
+            ns[1] = System.nanoTime() - t;
+            t = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                matrix.clear();
+                org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX, matrix);
+            }
+            ns[2] = System.nanoTime() - t;
+            t = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0 + (i & 1));
+            }
+            ns[3] = System.nanoTime() - t;
+            t = System.nanoTime();
+            for (int i = 0; i < n; i++) {
+                org.lwjgl.opengl.GL11.glGetTexEnvi(0x2300, 0x2200);
+            }
+            ns[4] = System.nanoTime() - t;
+        }
+        org.lwjgl.opengl.GL13.glActiveTexture(previousUnit);
+        RustVulkanMod.LOGGER.info("GL query cost ns/call: glIsEnabled {}, glGetInteger {}, glGetFloatv(matrix) {}, glActiveTexture {}, glGetTexEnvi {}",
+                ns[0] / n, ns[1] / n, ns[2] / n, ns[3] / n, ns[4] / n);
+    }
+
+    /** Teleports the player into the nearest surface water block within 64 blocks (for water checks). */
+    private static void standInNearestWater(Minecraft mc, IntegratedServer server) {
+        net.minecraft.util.math.BlockPos origin = new net.minecraft.util.math.BlockPos(mc.player);
+        net.minecraft.util.math.BlockPos best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (net.minecraft.util.math.BlockPos p : net.minecraft.util.math.BlockPos.getAllInBoxMutable(origin.add(-64, -16, -64), origin.add(64, 16, 64))) {
+            if (mc.world.getBlockState(p).getMaterial() == net.minecraft.block.material.Material.WATER
+                    && mc.world.isAirBlock(p.up())) {
+                double d = p.distanceSq(origin);
+                if (d < bestDistance) {
+                    bestDistance = d;
+                    best = p.toImmutable();
+                }
+            }
+        }
+        if (best == null) {
+            RustVulkanMod.LOGGER.warn("Dev automation: no surface water within 64 blocks");
+            return;
+        }
+        // Face north, looking 55 degrees down, so water fills the lower view.
+        String c = String.format(java.util.Locale.ROOT, "/tp @p %d %d %d 180 55", best.getX(), best.getY(), best.getZ());
+        RustVulkanMod.LOGGER.info("Dev automation: nearest water {} -> {}", best, c);
+        server.getCommandManager().executeCommand(server, c);
+    }
+
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || props.isEmpty()) {
+            return;
+        }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (CaptureTimer.enabled && Boolean.getBoolean("rustvulkan.disable") && mc.world != null
+                && ++baselineTicks % 200 == 0) {
+            RustVulkanMod.LOGGER.info("capture cost: fps {} (renderer disabled, vanilla baseline)", Minecraft.getDebugFPS());
+        }
+        String save = props.getProperty("autoJoin");
+        if (!joined && save != null && mc.currentScreen instanceof GuiMainMenu) {
+            joined = true;
+            ISaveHandler handler = mc.getSaveLoader().getSaveLoader(save, false);
+            WorldInfo info = handler.loadWorldInfo();
+            if (info == null) {
+                RustVulkanMod.LOGGER.warn("Dev automation: no world '{}'", save);
+                return;
+            }
+            info.setAllowCommands(true);
+            handler.saveWorldInfo(info);
+            handler.flush();
+            RustVulkanMod.LOGGER.info("Dev automation: joining '{}' with commands enabled", save);
+            mc.launchIntegratedServer(save, info.getWorldName(), null);
+        }
+        IntegratedServer server = mc.getIntegratedServer();
+        String commands = props.getProperty("commands");
+        if (!commandsRun && commands != null && mc.world != null && mc.player != null && server != null) {
+            if (++ticksInWorld >= 60) {
+                commandsRun = true;
+                // Run on the server thread: the integrated server ticks even while
+                // the client is unfocused (pauseOnLostFocus off), and commands like
+                // /summon mutate server state (EntityTracker) it iterates.
+                server.addScheduledTask(() -> {
+                    for (String command : commands.split(";")) {
+                        String c = command.trim();
+                        if (!c.isEmpty()) {
+                            RustVulkanMod.LOGGER.info("Dev automation: {}", c);
+                            server.getCommandManager().executeCommand(server, c);
+                        }
+                    }
+                    if (Boolean.parseBoolean(props.getProperty("standInWater", "false"))) {
+                        standInNearestWater(mc, server);
+                    }
+                });
+            }
+        }
+        // The timer keeps counting after leaving the world (pause → title screen):
+        // only open the scene while there is still a player to open it for.
+        if (commandsRun && sceneBTicks >= 0 && ++sceneBTicks == 700 && mc.player != null
+                && Boolean.parseBoolean(props.getProperty("sceneB", "false"))) {
+            // 35 s after the commands: F3 overlay plus the creative inventory, the heavy
+            // GUI scene used to compare fps between builds.
+            RustVulkanMod.LOGGER.info("Dev automation: scene B (F3 + creative inventory)");
+            mc.gameSettings.showDebugInfo = true;
+            mc.displayGuiScreen(new net.minecraft.client.gui.inventory.GuiContainerCreative(mc.player));
+        }
+        if (commandsRun && sceneBTicks == 100 && Boolean.parseBoolean(props.getProperty("glBench", "false"))) {
+            glBench();
+        }
+        String timed = props.getProperty("timedCommands");
+        if (commandsRun && timed != null && server != null) {
+            int now = ++timedTicks;
+            for (String entry : timed.split(";")) {
+                int colon = entry.indexOf(':');
+                if (colon > 0 && Integer.parseInt(entry.substring(0, colon).trim()) == now) {
+                    String c = entry.substring(colon + 1).trim();
+                    RustVulkanMod.LOGGER.info("Dev automation (tick {}): {}", now, c);
+                    server.addScheduledTask(() -> server.getCommandManager().executeCommand(server, c));
+                }
+            }
+        }
+        String repeatCommands = props.getProperty("repeatCommands");
+        if (repeatCommands != null && mc.world != null && mc.player != null && server != null) {
+            int interval = Integer.parseInt(props.getProperty("repeatInterval", "60"));
+            if (interval > 0 && mc.world.getTotalWorldTime() % interval == 0) {
+                ICommandSender sender = new SilentSender(server);
+                server.addScheduledTask(() -> {
+                    for (String command : repeatCommands.split(";")) {
+                        String c = command.trim();
+                        if (!c.isEmpty()) {
+                            server.getCommandManager().executeCommand(sender, c);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+}

@@ -1,0 +1,530 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan;
+
+import com.rustvulkan.javagpu.TextPipeline;
+
+/**
+ * Java-owned semantic text consumer. Glyphs emitted by {@link TextCapture}
+ * land here directly — no wire records, no draw-state capture: the semantic
+ * path knows the glyph, its position and its color because it computed them
+ * itself.
+ *
+ * <p>Scope: only GUI-overlay text is taken (the scope opens at
+ * {@code setupOverlayRendering}). In-world nameplates and sign text use other
+ * transforms and are not covered yet — they must keep falling through.
+ *
+ * <p>Unicode pages upload lazily on first use, mirroring vanilla's lazy page
+ * binding.
+ */
+public final class JavaText {
+    private static TextPipeline pipeline;
+    private static com.rustvulkan.javagpu.RectPipeline rects;
+    private static com.rustvulkan.javagpu.TexturedRectPipeline texRects;
+    private static com.rustvulkan.javagpu.ItemPipeline items;
+    private static com.rustvulkan.javagpu.MeshPipeline meshes;
+    private static boolean scopeOpen;
+    private static boolean fontsReady;
+    private static final long[] pagesLoaded = new long[4];
+    private static int glyphsThisFrame;
+
+    /** Emission-order op stream: glyphs and rects interleave (a tooltip's
+     * background under its text, a strike line over its glyph), so the frame
+     * records runs in order and the renderer replays sub-range draws.
+     * Type 2 is a textured-rect run; {@code opTex} carries its GL texture id —
+     * a texture switch closes the run even though the type doesn't change. */
+    private static final int[] opType = new int[1024];
+    private static final int[] opStart = new int[1024];
+    private static final int[] opCount = new int[1024];
+    private static final int[] opTex = new int[1024];
+    private static final int[] opTex1 = new int[1024];
+    private static int ops;
+    private static int openType = -1;
+    private static int openTex;
+    private static int openTex1;
+
+    private JavaText() {
+    }
+
+    public static void attach(TextPipeline target, com.rustvulkan.javagpu.RectPipeline rectTarget,
+            com.rustvulkan.javagpu.TexturedRectPipeline texRectTarget,
+            com.rustvulkan.javagpu.ItemPipeline itemTarget,
+            com.rustvulkan.javagpu.MeshPipeline meshTarget) {
+        pipeline = target;
+        rects = rectTarget;
+        texRects = texRectTarget;
+        items = itemTarget;
+        meshes = meshTarget;
+        fontsReady = false;
+    }
+
+    public static void detach() {
+        pipeline = null;
+        rects = null;
+        texRects = null;
+        items = null;
+        meshes = null;
+        fontsReady = false;
+        scopeOpen = false;
+        java.util.Arrays.fill(pagesLoaded, 0L);
+    }
+
+    /** {@code setupOverlayRendering} opened the GUI-overlay scope. */
+    public static void begin() {
+        scopeOpen = true;
+    }
+
+    /** The frame ended (the renderer presented). Closes the overlay scope and
+     * resets the op stream; the pipelines' batches reset at the same point. */
+    public static void frameRendered() {
+        scopeOpen = false;
+        glyphsThisFrame = 0;
+        ops = 0;
+        openType = -1;
+    }
+
+    /** Op stream for the frame's ordered replay: type 0 = glyph run,
+     * type 1 = rect run; start/len are instance offsets in the type's batch. */
+    public static int opCount() {
+        return ops;
+    }
+
+    public static int opType(int op) {
+        return opType[op];
+    }
+
+    public static int opStart(int op) {
+        return opStart[op];
+    }
+
+    public static int opLen(int op) {
+        return opCount[op];
+    }
+
+    /** The GL texture id of a type-2 run; meaningless for other types. */
+    public static int opTex(int op) {
+        return opTex[op];
+    }
+
+    /** The unit-1 texture id of a type-4 run (0 = multitexturing off). */
+    public static int opTex1(int op) {
+        return opTex1[op];
+    }
+
+    /** Queues a depth clear at this exact emission point — type 5, the clear
+     * value's bits in the texture slot. Mods clear the depth buffer mid-frame
+     * to layer widget content (the minimap's circular clip is a depth mask
+     * over a freshly cleared buffer); without replication the mask writes
+     * against stale depth and the clip inverts. */
+    public static void depthClear(float depth) {
+        op(5, 0, Float.floatToRawIntBits(depth));
+    }
+
+    private static void op(int type, int start) {
+        op(type, start, 0);
+    }
+
+    private static void op(int type, int start, int tex) {
+        op(type, start, tex, 0);
+    }
+
+    private static void op(int type, int start, int tex, int tex1) {
+        if (openType == type && openTex == tex && openTex1 == tex1 && ops > 0) {
+            opCount[ops - 1]++;
+            return;
+        }
+        if (ops < opType.length) {
+            opType[ops] = type;
+            opStart[ops] = start;
+            opCount[ops] = 1;
+            opTex[ops] = tex;
+            opTex1[ops] = tex1;
+            ops++;
+            openType = type;
+            openTex = tex;
+            openTex1 = tex1;
+        }
+    }
+
+    /** Whether a glyph emitted right now lands in the Java batch. Font loading
+     * is lazy because the probe initializes before the resource manager. */
+    public static boolean active() {
+        if (!scopeOpen || pipeline == null) {
+            return false;
+        }
+        if (!fontsReady) {
+            fontsReady = JavaFont.uploadBase(pipeline);
+        }
+        return fontsReady;
+    }
+
+    public static int glyphsThisFrame() {
+        return glyphsThisFrame;
+    }
+
+    /** 2D affine of the modelview the current string is emitted under, as
+     * x' = aff0*x + aff2*y + aff4, y' = aff1*x + aff3*y + aff5. */
+    private static float aff0 = 1, aff1, aff2, aff3 = 1, aff4, aff5;
+
+    /** Snapshots the current modelview's 2D affine for the glyphs of one
+     * string. {@code mv} is GL column-major: x' = m0*x + m4*y + m12 (z=0). */
+    public static void setTransform(float[] mv) {
+        float[] pj = com.rustvulkan.gl.GlState.projection();
+        if (pj[3] != 0f || pj[7] != 0f || pj[11] != 0f || pj[15] != 1f) {
+            aff0 = mv[0];
+            aff1 = mv[1];
+            aff2 = mv[4];
+            aff3 = mv[5];
+            aff4 = mv[12];
+            aff5 = mv[13];
+            return;
+        }
+        // The pipelines apply vanilla's GUI ortho (0..sw, sh..0) themselves, so
+        // fold the live projection in relative to it: mods that set their own
+        // ortho (minimap widgets drawing in framebuffer pixels) still land
+        // where the fixed-function pipeline would put them.
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (scaledRes == null || scaledW != mc.displayWidth || scaledH != mc.displayHeight
+                || scaledFactor != mc.gameSettings.guiScale) {
+            scaledRes = new net.minecraft.client.gui.ScaledResolution(mc);
+            scaledW = mc.displayWidth;
+            scaledH = mc.displayHeight;
+            scaledFactor = mc.gameSettings.guiScale;
+        }
+        float sw = scaledRes.getScaledWidth();
+        float sh = scaledRes.getScaledHeight();
+        float[] o = affScratch;
+        gui(mv, pj, 0f, 0f, sw, sh, o, 0);
+        gui(mv, pj, 1f, 0f, sw, sh, o, 2);
+        gui(mv, pj, 0f, 1f, sw, sh, o, 4);
+        aff4 = o[0];
+        aff5 = o[1];
+        aff0 = o[2] - o[0];
+        aff1 = o[3] - o[1];
+        aff2 = o[4] - o[0];
+        aff3 = o[5] - o[1];
+    }
+
+    private static net.minecraft.client.gui.ScaledResolution scaledRes;
+    private static int scaledW;
+    private static int scaledH;
+    private static int scaledFactor;
+    private static final float[] affScratch = new float[6];
+
+    /** Object-space (x, y) through modelview and projection into scaled GUI coordinates. */
+    private static void gui(float[] mv, float[] pj, float x, float y, float sw, float sh, float[] out, int at) {
+        float px = mv[0] * x + mv[4] * y + mv[12];
+        float py = mv[1] * x + mv[5] * y + mv[13];
+        float nx = pj[0] * px + pj[4] * py + pj[12];
+        float ny = pj[1] * px + pj[5] * py + pj[13];
+        out[at] = (nx + 1f) * 0.5f * sw;
+        out[at + 1] = (1f - ny) * 0.5f * sh;
+    }
+
+    /** Queues one glyph. {@code packed} matches {@link TextPipeline#glyph};
+     * {@code rgba} packs r in bits 0..7 through a in bits 24..31. */
+    public static void glyph(int packed, float x, float y, int rgba) {
+        TextPipeline target = pipeline;
+        if (target == null) {
+            return;
+        }
+        if ((packed & TextPipeline.ASCII_FLAG << 16) == 0) {
+            int page = (packed & 0xffff) >> 8;
+            if ((pagesLoaded[page >> 6] & 1L << (page & 63)) == 0) {
+                if (!JavaFont.uploadUnicodePage(target, page)) {
+                    // Missing pages are missing glyphs in vanilla too: the
+                    // bounds byte is zero and nothing renders.
+                    return;
+                }
+                pagesLoaded[page >> 6] |= 1L << (page & 63);
+            }
+        }
+        op(0, target.glyphCount());
+        target.glyph(x, y, packed, rgba, aff0, aff1, aff2, aff3, aff4, aff5);
+        glyphsThisFrame++;
+    }
+
+    /** Vanilla ARGB to the pipeline's r-in-low-byte packing. */
+    private static int packArgb(int argb) {
+        return (argb & 0xff00ff00) | (argb & 0xff) << 16 | argb >>> 16 & 0xff;
+    }
+
+    /** Queues one untextured solid rect in the current transform, in vanilla's
+     * ARGB color format — strike/underline lines and {@code Gui.drawRect}. */
+    public static void rect(float x0, float y0, float x1, float y1, int argb) {
+        rectGradient(x0, y0, x1, y1, argb, argb);
+    }
+
+    /** Queues one vertical-gradient rect: {@code argbTop} at the top edge,
+     * {@code argbBottom} at the bottom — {@code Gui.drawGradientRect}. */
+    public static void rectGradient(float x0, float y0, float x1, float y1, int argbTop, int argbBottom) {
+        com.rustvulkan.javagpu.RectPipeline target = rects;
+        if (target == null) {
+            return;
+        }
+        op(1, target.rectCount());
+        target.rect(x0, y0, x1, y1, packArgb(argbTop), packArgb(argbBottom), aff0, aff1, aff2, aff3, aff4, aff5);
+    }
+
+    /** Queues one textured rect in the current transform — the
+     * {@code Gui.drawTexturedModalRect} family. {@code glTexture} is the GL id
+     * bound for the draw; pixels capture lazily on first use while the binding
+     * still holds. UVs are normalized; the modulation is the current fixed-
+     * function color, which {@code GuiCapture.imColorValues} already tracks. */
+    public static void texturedRect(int glTexture, float x0, float y0, float x1, float y1,
+            float u0, float v0, float u1, float v1) {
+        com.rustvulkan.javagpu.TexturedRectPipeline target = texRects;
+        if (target == null || glTexture == 0) {
+            return;
+        }
+        float[] color = GuiCapture.imColorValues();
+        int rgba = (int) (color[0] * 255f + 0.5f) & 0xff
+                | ((int) (color[1] * 255f + 0.5f) & 0xff) << 8
+                | ((int) (color[2] * 255f + 0.5f) & 0xff) << 16
+                | ((int) (color[3] * 255f + 0.5f) & 0xff) << 24;
+        op(2, target.rectCount(), glTexture);
+        target.rect(x0, y0, x1, y1, u0, v0, u1, v1, rgba, aff0, aff1, aff2, aff3, aff4, aff5);
+    }
+
+    /** Full modelview rows for item quads — item rotations are 3D, so x' and
+     * y' mix z in and the 2D affine extraction can't express them. */
+    private static final float[] rx = new float[4];
+    private static final float[] ry = new float[4];
+    private static final float[] rz = new float[4];
+
+    /** Snapshots the current modelview's screen-x/y rows for the quads of one
+     * item draw. GL column-major: x' = m0·x + m4·y + m8·z + m12. The z row
+     * feeds the item pipeline's depth ordering — faces of one 3D item overlap
+     * in screen space and must composite by depth, not emission order. */
+    public static void setItemTransform(float[] mv) {
+        rx[0] = mv[0];
+        rx[1] = mv[4];
+        rx[2] = mv[8];
+        rx[3] = mv[12];
+        ry[0] = mv[1];
+        ry[1] = mv[5];
+        ry[2] = mv[9];
+        ry[3] = mv[13];
+        rz[0] = mv[2];
+        rz[1] = mv[6];
+        rz[2] = mv[10];
+        rz[3] = mv[14];
+    }
+
+    /** Queues one item quad: {@code converted32} is the stride-32
+     * {@code ItemModels.convert} output; {@code argb} is the quad's color in
+     * vanilla ARGB (the renderQuadColor argument). */
+    public static void itemQuad(int glTexture, float[] converted32, int argb) {
+        com.rustvulkan.javagpu.ItemPipeline target = items;
+        if (target == null || glTexture == 0) {
+            return;
+        }
+        op(3, target.quadCount(), glTexture);
+        target.quad(converted32, rx, ry, rz, packArgb(argb));
+    }
+
+    /** Residual tessellator floor: canonicalizes the draw's vertices into
+     * pos3 uv2 color-packed stride-6 floats and queues one mesh instance.
+     * {@code elements} is the capture's 4-ints-per-element table
+     * (usage+index·256, type ordinal, count, byte offset). Fixed-function
+     * semantics: a format with vertex colors ignores the current color
+     * entirely (modulation forced white); without them every vertex is white
+     * and the modulation — the fixed-function color, packed r in bits 0..7 —
+     * carries it. Only quads and triangles convert; strips/lines would need
+     * their own expansion and are rare enough in GUI scope to skip for now.
+     * {@code mv}/{@code pj} are the draw's GL column-major modelview and
+     * projection — mods reconfigure both for their own content, so the floor
+     * replicates the full composition instead of assuming vanilla's ortho. */
+    public static void mesh(int glTexture, java.nio.ByteBuffer data, int vertexCount, int stride,
+            int[] elements, int elementEntries, int drawMode, int modulateRgba,
+            float[] mv, float[] pj, boolean scissored, int sx, int sy, int sw, int sh,
+            int vx, int vy, int vw, int vh, int glFlags, int depthFunc, int alphaFunc, float alphaRef,
+            int bf0, int bf1, int bf2, int bf3, int tex1) {
+        com.rustvulkan.javagpu.MeshPipeline target = meshes;
+        if (target == null || vertexCount <= 0) {
+            return;
+        }
+        if (drawMode != 7 && drawMode != 4 && drawMode != 5 && drawMode != 6) {
+            meshSkipped++;
+            return;
+        }
+        if (drawMode == 7 && vertexCount < 4 || drawMode != 7 && vertexCount < 3) {
+            return;
+        }
+        int posOff = -1;
+        int uvOff = -1;
+        int colorOff = -1;
+        int colorType = -1;
+        int uv1Off = -1;
+        int uv1Type = -1;
+        for (int i = 0; i + 3 < elementEntries && i + 3 < elements.length; i += 4) {
+            int usage = elements[i] & 0xff;
+            int index = (elements[i] >> 8) & 0xff;
+            int type = elements[i + 1];
+            int count = elements[i + 2];
+            int offset = elements[i + 3];
+            if (usage == 0 && type == 0 && count >= 3) {
+                posOff = offset;
+            } else if (usage == 3 && index == 0 && type == 0 && count >= 2) {
+                uvOff = offset;
+            } else if (usage == 3 && index == 1 && count >= 2) {
+                // Unit-1 texture coords — vanilla's lightmap element is
+                // SHORT2; mod formats can carry floats. Read raw, texture
+                // matrix applied below, exactly like fixed-function
+                // multitexturing.
+                uv1Off = offset;
+                uv1Type = type;
+            } else if (usage == 2 && count >= 4 && (type == 1 || type == 0)) {
+                // Ubyte4 in tessellator formats, float4 in the immediate-mode
+                // layout — the conversion branches on colorType below.
+                colorOff = offset;
+                colorType = type;
+            }
+        }
+        if (posOff < 0) {
+            meshSkipped++;
+            return;
+        }
+        // GL's vertex-color-wins rule: vertex-colored formats ignore the
+        // fixed-function color entirely.
+        int modulation = colorOff >= 0 ? 0xffffffff : modulateRgba;
+        if (meshScratch.length < vertexCount * 8) {
+            meshScratch = new float[Math.max(vertexCount * 8, meshScratch.length * 2)];
+        }
+        float[] scratch = meshScratch;
+        java.nio.ByteBuffer src = data.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        // Unit-1 texture matrix, applied CPU-side per vertex: GL transforms
+        // texture coordinates by the unit's matrix before rasterization, so
+        // the shader receives final coordinates. Column-major, z=0, w=1.
+        float[] tm = tex1 != 0 && uv1Off >= 0 ? com.rustvulkan.gl.GlState.textureMatrix(1) : null;
+        for (int v = 0; v < vertexCount; v++) {
+            int base = v * stride;
+            int o = v * 8;
+            scratch[o] = src.getFloat(base + posOff);
+            scratch[o + 1] = src.getFloat(base + posOff + 4);
+            scratch[o + 2] = src.getFloat(base + posOff + 8);
+            if (uvOff >= 0) {
+                scratch[o + 3] = src.getFloat(base + uvOff);
+                scratch[o + 4] = src.getFloat(base + uvOff + 4);
+            }
+            if (tm != null) {
+                float u1;
+                float v1;
+                if (uv1Type == 0) {
+                    u1 = src.getFloat(base + uv1Off);
+                    v1 = src.getFloat(base + uv1Off + 4);
+                } else if (uv1Type == 3) {
+                    u1 = src.getShort(base + uv1Off) & 0xffff;
+                    v1 = src.getShort(base + uv1Off + 2) & 0xffff;
+                } else {
+                    u1 = src.getShort(base + uv1Off);
+                    v1 = src.getShort(base + uv1Off + 2);
+                }
+                scratch[o + 6] = tm[0] * u1 + tm[4] * v1 + tm[12];
+                scratch[o + 7] = tm[1] * u1 + tm[5] * v1 + tm[13];
+            }
+            int packed = 0xffffffff;
+            if (colorOff >= 0) {
+                if (colorType == 1) {
+                    int r = src.get(base + colorOff) & 0xff;
+                    int g = src.get(base + colorOff + 1) & 0xff;
+                    int b = src.get(base + colorOff + 2) & 0xff;
+                    int a = src.get(base + colorOff + 3) & 0xff;
+                    packed = r | g << 8 | b << 16 | a << 24;
+                } else {
+                    // Immediate-mode float colors: clamp into the packed byte
+                    // range — GL clamps fixed-function colors at rasterization.
+                    int r = (int) (Math.min(1f, Math.max(0f, src.getFloat(base + colorOff))) * 255f + 0.5f);
+                    int g = (int) (Math.min(1f, Math.max(0f, src.getFloat(base + colorOff + 4))) * 255f + 0.5f);
+                    int b = (int) (Math.min(1f, Math.max(0f, src.getFloat(base + colorOff + 8))) * 255f + 0.5f);
+                    int a = (int) (Math.min(1f, Math.max(0f, src.getFloat(base + colorOff + 12))) * 255f + 0.5f);
+                    packed = r | g << 8 | b << 16 | a << 24;
+                }
+            }
+            scratch[o + 5] = Float.intBitsToFloat(packed);
+        }
+        if (drawMode == 5 || drawMode == 6) {
+            // Strips and fans (vanilla's glyph quads are triangle strips) expand
+            // to a triangle list; strip winding alternates per triangle.
+            int triangles = vertexCount - 2;
+            if (stripScratch.length < triangles * 24) {
+                stripScratch = new float[Math.max(triangles * 24, stripScratch.length * 2)];
+            }
+            for (int t = 0; t < triangles; t++) {
+                int a = drawMode == 6 ? 0 : t;
+                int b = drawMode == 6 ? t + 1 : t + 1 + (t & 1);
+                int c = drawMode == 6 ? t + 2 : t + 2 - (t & 1);
+                System.arraycopy(scratch, a * 8, stripScratch, t * 24, 8);
+                System.arraycopy(scratch, b * 8, stripScratch, t * 24 + 8, 8);
+                System.arraycopy(scratch, c * 8, stripScratch, t * 24 + 16, 8);
+            }
+            scratch = stripScratch;
+            vertexCount = triangles * 3;
+            drawMode = 4;
+        }
+        // mvp = projection · modelview, GL column-major: element (row r,
+        // col c) at index c·4+r — (P·M)(r,c) = Σₖ P(r,k)·M(k,c).
+        float[] mvp = mvpScratch;
+        for (int c = 0; c < 4; c++) {
+            for (int r = 0; r < 4; r++) {
+                mvp[c * 4 + r] = pj[r] * mv[c * 4] + pj[4 + r] * mv[c * 4 + 1]
+                        + pj[8 + r] * mv[c * 4 + 2] + pj[12 + r] * mv[c * 4 + 3];
+            }
+        }
+        op(4, target.meshCount(), glTexture, tex1);
+        // Depth-state key for the pipeline variants: ordinal(GL func - 0x200)
+        // in bits 0-2, write bit 3, test bit 4. GL_DEPTH_TEST is flag bit 2,
+        // depth-write bit 4; test off means the depth-off pipeline either way.
+        int depthKey = 0;
+        if ((glFlags & 2) != 0) {
+            int func = depthFunc >= 0x200 && depthFunc <= 0x207 ? depthFunc : 0x203;
+            depthKey = (func - 0x200) | 16 | ((glFlags & 4) != 0 ? 8 : 0);
+        }
+        // Alpha test: flag bit 32; ALWAYS (519) is a no-op — save the shader work.
+        int alphaFuncOut = (glFlags & 32) != 0 && alphaFunc != 519 ? alphaFunc : 0;
+        // Blend key: 4-bit factor ordinals (GL enum mapping below) in bits
+        // 0-15, blend-off bit 16, the color-mask-off bits (glFlags 9-12) in
+        // bits 17-20. Bit 8 of glFlags is GL_BLEND's enable.
+        int blendKey = blendOrdinal(bf0) | blendOrdinal(bf1) << 4 | blendOrdinal(bf2) << 8
+                | blendOrdinal(bf3) << 12
+                | ((glFlags & 8) == 0 ? 1 << 16 : 0)
+                | (((glFlags >> 9) & 0xf) << 17);
+        target.mesh(scratch, vertexCount, mvp, modulation, drawMode, scissored, sx, sy, sw, sh,
+                true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef);
+    }
+
+    /** 4-bit ordinal for a GL blend factor: 0/1 = ZERO/ONE, 2-10 = the
+     * 0x300-0x308 family, 11-14 = the constant family, 15 unknown. */
+    private static int blendOrdinal(int gl) {
+        if (gl == 0) {
+            return 0;
+        }
+        if (gl == 1) {
+            return 1;
+        }
+        if (gl >= 0x300 && gl <= 0x308) {
+            return gl - 0x300 + 2;
+        }
+        if (gl >= 0x8001 && gl <= 0x8004) {
+            return gl - 0x8001 + 11;
+        }
+        return 15;
+    }
+
+    private static final float[] mvpScratch = new float[16];
+    private static float[] stripScratch = new float[768];
+
+    /** Scratch for canonical mesh conversion; grows, never shrinks. */
+    private static float[] meshScratch = new float[1536];
+    /** Bounded visibility for draws the floor can't represent yet. */
+    private static int meshSkipped;
+
+    /** Count of mesh draws skipped for unsupported modes/formats — surfaced
+     * in the probe's periodic summary, never per occurrence. */
+    public static int meshSkipped() {
+        return meshSkipped;
+    }
+}

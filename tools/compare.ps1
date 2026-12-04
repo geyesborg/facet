@@ -20,6 +20,8 @@ public static class Cmp {
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  public static void PhysicalPixels() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 
   public static IntPtr Find(string prefix, uint pid) {
@@ -81,6 +83,7 @@ public static class Cmp {
   }
 }
 '@
+[Cmp]::PhysicalPixels()
 $rust = [Cmp]::Find('Rust Vulkan', 0)
 if ($rust -eq [IntPtr]::Zero) { throw 'the Rust debug window is not open' }
 $game = [Cmp]::Find('Cleanroom', [Cmp]::Pid($rust))

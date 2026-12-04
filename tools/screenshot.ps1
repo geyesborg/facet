@@ -13,6 +13,8 @@ public static class Shot {
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint f);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  public static void PhysicalPixels() { SetThreadDpiAwarenessContext(new IntPtr(-4)); }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
   public static uint FindPid(string titlePrefix) {
     uint found = 0;
@@ -48,6 +50,8 @@ public static class Shot {
 }
 '@
 # Cleanroom relaunches the game in a child JVM; find it through the debug window it owns.
+[Shot]::PhysicalPixels()
 $gamePid = [Shot]::FindPid('Rust Vulkan')
-if ($gamePid -eq 0) { throw 'game (with the Rust debug window) is not running' }
+if ($gamePid -eq 0) { $gamePid = [Shot]::FindPid('Cleanroom') }
+if ($gamePid -eq 0) { throw 'game (with the Rust debug window or SDL game window) is not running' }
 [Shot]::Capture($gamePid, $OutDir)

@@ -1,7 +1,7 @@
 plugins {
     id 'java'
     id 'com.cleanroommc.cleanroomgradle'
-    id 'com.cleanroommc.conventions' version '1.4.0'
+    id 'com.cleanroommc.conventions' version '1.8.0'
 }
 
 group = root_package
@@ -63,6 +63,9 @@ dependencies {
     implementation cleanroom.userdev(cleanroom_version) {
         accessTransformers.from(accessTransformerNames.collect { "src/main/resources/META-INF/$it" })
     }
+    // The deployed Cleanroom build ships lwjgly 2.7.0 (KeyEvent carries `mods`);
+    // the userdev bundle resolves an older one for compilation. Compile against what runs.
+    compileOnly 'com.cleanroommc:lwjgly:2.7.0'
     if (dependOnHei) {
         implementation 'mezz:jei:4.36.1:dev'
     } else {
@@ -96,13 +99,91 @@ tasks.register('buildNative', Exec) {
     group = 'build'
     description = 'Builds the Rust renderer into native/target/release'
     workingDir file('native')
-    commandLine 'cargo', 'build', '--release'
+    commandLine(['cargo', 'build', '--release'] +
+        (providers.gradleProperty('rustvulkanAcquireProfile').map { it.toBoolean() }.getOrElse(false)
+            ? ['--features', 'acquire-profile'] : []))
+}
+
+def wgpuNativeVersion = '29.0.1.1'
+def wgpuNativeAsset = 'wgpu-windows-x86_64-msvc-release.zip'
+def wgpuNativeZip = layout.buildDirectory.file("wgpu-native/${wgpuNativeAsset}")
+def wgpuNativeDist = layout.buildDirectory.dir('wgpu-native/dist')
+def jextractVersion = '25-jextract+2-4'
+def jextractAsset = 'openjdk-25-jextract+2-4_windows-x64_bin.tar.gz'
+def jextractArchive = layout.buildDirectory.file("tools/${jextractAsset}")
+def jextractHome = layout.buildDirectory.dir('tools/jextract25/jextract-25')
+def wgpuGenerated = layout.buildDirectory.dir('generated/jextract')
+
+tasks.register('downloadWgpuNative') {
+    inputs.property 'wgpuNativeVersion', wgpuNativeVersion
+    outputs.file(wgpuNativeZip)
+    doLast {
+        def out = wgpuNativeZip.get().asFile
+        out.parentFile.mkdirs()
+        def url = new URL("https://github.com/gfx-rs/wgpu-native/releases/download/v${wgpuNativeVersion}/${wgpuNativeAsset}")
+        def input = url.openStream()
+        try {
+            java.nio.file.Files.copy(input, out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            input.close()
+        }
+    }
+}
+
+tasks.register('unpackWgpuNative', Copy) {
+    dependsOn 'downloadWgpuNative'
+    inputs.file(wgpuNativeZip)
+    outputs.dir(wgpuNativeDist)
+    from zipTree(wgpuNativeZip)
+    into wgpuNativeDist
+}
+
+tasks.register('downloadJextract') {
+    inputs.property 'jextractVersion', jextractVersion
+    outputs.file(jextractArchive)
+    doLast {
+        def out = jextractArchive.get().asFile
+        out.parentFile.mkdirs()
+        def url = new URL("https://download.java.net/java/early_access/jextract/25/2/${jextractAsset}")
+        def input = url.openStream()
+        try {
+            java.nio.file.Files.copy(input, out.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            input.close()
+        }
+    }
+}
+
+tasks.register('unpackJextract', Copy) {
+    dependsOn 'downloadJextract'
+    inputs.file(jextractArchive)
+    outputs.dir(jextractHome)
+    from tarTree(jextractArchive)
+    into layout.buildDirectory.dir('tools/jextract25')
+}
+
+tasks.register('generateWgpuBindings', Exec) {
+    dependsOn 'unpackWgpuNative', 'unpackJextract'
+    def header = wgpuNativeDist.map { it.file('include/webgpu/wgpu.h').asFile }
+    def jextract = jextractHome.map { it.file('bin/jextract.bat').asFile }
+    inputs.file(header)
+    inputs.file(jextract)
+    outputs.dir(wgpuGenerated)
+    commandLine 'cmd', '/c', jextract.get().absolutePath,
+        '--output', wgpuGenerated.get().asFile.absolutePath,
+        '-t', 'com.rustvulkan.wgpu',
+        '--header-class-name', 'WebGPU',
+        '-I', wgpuNativeDist.map { it.file('include').asFile }.get().absolutePath,
+        header.get().absolutePath
 }
 
 tasks.register('bundleNatives', Copy) {
-    dependsOn 'buildNative'
+    dependsOn 'buildNative', 'unpackWgpuNative'
     from "$rootDir/native/target/release"
     include 'rustvulkan.dll'
+    from(wgpuNativeDist.map { it.file('lib').asFile }) {
+        include 'wgpu_native.dll'
+    }
     into "$buildDir/natives"
 }
 
@@ -149,4 +230,29 @@ tasks.matching { it.name in ['clearSkiesCheck', 'formatJavaCheck'] }.configureEa
 // TODO: fundamental Foundation issue
 tasks.withType(JavaExec).configureEach {
     systemProperty 'foundation.loadsall', 'true'
+}
+
+sourceSets {
+    main {
+        java.srcDir wgpuGenerated
+    }
+    bridgeCheck {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+tasks.named('compileJava') {
+    dependsOn 'generateWgpuBindings'
+}
+
+tasks.register('entityBridgeCheck', JavaExec) {
+    dependsOn bridgeCheckClasses
+    classpath = sourceSets.bridgeCheck.runtimeClasspath
+    mainClass = 'com.rustvulkan.EntityBridgeCheck'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
+}
+
+tasks.named('check') {
+    dependsOn 'entityBridgeCheck'
 }

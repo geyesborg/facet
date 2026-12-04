@@ -1,0 +1,373 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan.javagpu;
+
+import com.rustvulkan.EntityTextures;
+import com.rustvulkan.wgpu.WebGPU;
+import com.rustvulkan.wgpu.WGPUExtent3D;
+import com.rustvulkan.wgpu.WGPUOrigin3D;
+import com.rustvulkan.wgpu.WGPUTexelCopyBufferLayout;
+import com.rustvulkan.wgpu.WGPUTexelCopyTextureInfo;
+import com.rustvulkan.wgpu.WGPUTextureDescriptor;
+
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL13;
+
+import java.lang.foreign.Arena;
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * GL-texture → wgpu texture cache for the Java renderer. Pixels come from the
+ * same readback the Rust capture uses ({@link EntityTextures#readBoundLevel0}) —
+ * in GL-less mode the stub serves them from memory. Capture happens at emission
+ * time while the texture is still bound, never later.
+ *
+ * <p>Invalidation mirrors the Rust cache: the GlStateManager upload/delete
+ * hooks funnel through {@link EntityTextures}, which calls {@link #invalidate}
+ * here, so both backends age out together.
+ */
+public final class JavaTextures {
+    private static final int MAX_SIDE = 4096;
+
+    private static MemorySegment device;
+    private static MemorySegment queue;
+    private static Arena arena;
+    private static TexturedRectPipeline pipeline;
+    private static ItemPipeline itemPipeline;
+    private static MeshPipeline meshPipeline;
+
+    private static final class Entry {
+        MemorySegment texture;
+        MemorySegment view;
+        int sampler = 1 << 2 | 1 << 4;
+        int width;
+        int height;
+        int levels = 1;
+        boolean samplerDirty;
+    }
+
+    private static final Map<Integer, Entry> ENTRIES = new HashMap<>();
+
+    private JavaTextures() {
+    }
+
+    public static void attach(MemorySegment dev, MemorySegment q, Arena a, TexturedRectPipeline owner) {
+        device = dev;
+        queue = q;
+        arena = a;
+        pipeline = owner;
+    }
+
+    /** The item pipeline shares the texture objects and keeps its own bind
+     * groups (they are layout-specific); registered here so invalidation can
+     * drop its cache too. */
+    public static void attachItems(ItemPipeline items) {
+        itemPipeline = items;
+    }
+
+    /** Same registration for the residual mesh pipeline. */
+    public static void attachMeshes(MeshPipeline meshes) {
+        meshPipeline = meshes;
+    }
+
+    public static void detach() {
+        for (Entry entry : ENTRIES.values()) {
+            WebGPU.wgpuTextureViewRelease(entry.view);
+            WebGPU.wgpuTextureDestroy(entry.texture);
+            WebGPU.wgpuTextureRelease(entry.texture);
+        }
+        ENTRIES.clear();
+        device = null;
+        queue = null;
+        pipeline = null;
+    }
+
+    /** Captures the glId's pixels if they aren't cached yet. Must be called at
+     * emission time, while the texture is still bound — the readback answers
+     * the current binding, so a lazy capture at draw time would read whatever
+     * texture the game happened to leave bound. The wgpu upload is a queue
+     * write: it orders before the frame's not-yet-submitted command buffer,
+     * so same-frame use is correct. */
+    public static void captureAtEmission(int glId, int unit) {
+        Entry known = ENTRIES.get(glId);
+        if (known != null && !known.samplerDirty) {
+            return;
+        }
+        int active = com.rustvulkan.gl.GlState.activeUnit();
+        if (active == unit) {
+            captureAtEmission(glId);
+            return;
+        }
+        GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit);
+        try {
+            captureAtEmission(glId);
+        } finally {
+            GL13.glActiveTexture(active);
+        }
+    }
+
+    public static void captureAtEmission(int glId) {
+        captureBound(glId, 1);
+    }
+
+    /** Like {@link #captureAtEmission(int, int)} with a full mip chain generated in
+     * Java ({@code levels} including the base): the GL-less stub stores only level 0,
+     * so the chain vanilla uploaded is not readable — rebuild it with an alpha-weighted
+     * 2x2 box filter. */
+    public static void captureMipmapped(int glId, int unit, int levels) {
+        Entry known = ENTRIES.get(glId);
+        if (known != null && !known.samplerDirty) {
+            return;
+        }
+        int active = com.rustvulkan.gl.GlState.activeUnit();
+        if (active != unit) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit);
+        }
+        try {
+            captureBound(glId, levels);
+        } finally {
+            if (active != unit) {
+                GL13.glActiveTexture(active);
+            }
+        }
+    }
+
+    private static void captureBound(int glId, int levels) {
+        if (device == null || glId == 0) {
+            return;
+        }
+        Entry known = ENTRIES.get(glId);
+        if (known != null) {
+            if (known.samplerDirty) {
+                known.samplerDirty = false;
+                int flags = queryBoundSampler();
+                if (flags != known.sampler) {
+                    known.sampler = flags;
+                    if (meshPipeline != null) {
+                        meshPipeline.forget(glId);
+                    }
+                }
+            }
+            return;
+        }
+        int width = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_WIDTH);
+        int height = GL11.glGetTexLevelParameteri(GL11.GL_TEXTURE_2D, 0, GL11.GL_TEXTURE_HEIGHT);
+        if (width <= 0 || height <= 0 || width > MAX_SIDE || height > MAX_SIDE) {
+            return;
+        }
+        ByteBuffer pixels = EntityTextures.readBoundLevel0(width, height);
+        int maxLevels = 32 - Integer.numberOfLeadingZeros(Math.min(width, height));
+        Entry entry = upload(glId, width, height, pixels, Math.max(1, Math.min(levels, maxLevels)));
+        if (entry != null) {
+            entry.sampler = queryBoundSampler();
+            ENTRIES.put(glId, entry);
+        }
+    }
+
+    /** The bound texture's GL sampler state in {@link EntityTextures#samplerFlags}
+     * bits (0 min linear, 1 mag linear, 2-3 wrap S, 4-5 wrap T). */
+    private static int queryBoundSampler() {
+        return EntityTextures.samplerFlags(
+                GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MIN_FILTER),
+                GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER),
+                GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S),
+                GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T)) & 0x3f;
+    }
+
+    /** A sampler parameter of this texture changed: re-query it on its next emission. */
+    public static void samplerChanged(int glId) {
+        Entry entry = ENTRIES.get(glId);
+        if (entry != null) {
+            entry.samplerDirty = true;
+        }
+    }
+
+    /** Captured sampler bits for the glId; nearest/clamp for the white fallback. */
+    public static int samplerFlags(int glId) {
+        Entry entry = ENTRIES.get(glId);
+        return entry == null ? (1 << 2 | 1 << 4) : entry.sampler;
+    }
+
+    /** The glId's cached texture view for a pipeline's {@code bindGroupFor} —
+     * a pure lookup at draw time; capture belongs to emission. glId 0 is the
+     * fixed-function "no texture" binding: a lazily created 1×1 white, so
+     * untextured draws sample 1.0 and modulate to their vertex color exactly
+     * like the fixed-function pipeline. */
+    public static MemorySegment viewFor(int glId) {
+        if (glId == 0) {
+            return whiteView();
+        }
+        Entry entry = ENTRIES.get(glId);
+        return entry == null ? MemorySegment.NULL : entry.view;
+    }
+
+    private static MemorySegment whiteView;
+
+    private static MemorySegment whiteView() {
+        if (whiteView == null && device != null) {
+            ByteBuffer pixel = ByteBuffer.allocateDirect(4);
+            pixel.put(new byte[] { (byte) 255, (byte) 255, (byte) 255, (byte) 255 });
+            pixel.flip();
+            Entry entry = upload(0, 1, 1, pixel);
+            whiteView = entry == null ? MemorySegment.NULL : entry.view;
+        }
+        return whiteView == null ? MemorySegment.NULL : whiteView;
+    }
+
+    private static Entry upload(int glId, int width, int height, ByteBuffer pixels) {
+        return upload(glId, width, height, pixels, 1);
+    }
+
+    private static Entry upload(int glId, int width, int height, ByteBuffer pixels, int levels) {
+        Entry entry = new Entry();
+        MemorySegment extent = arena.allocate(WGPUExtent3D.layout()).fill((byte) 0);
+        WGPUExtent3D.width(extent, width);
+        WGPUExtent3D.height(extent, height);
+        WGPUExtent3D.depthOrArrayLayers(extent, 1);
+        MemorySegment descriptor = arena.allocate(WGPUTextureDescriptor.layout()).fill((byte) 0);
+        WGPUTextureDescriptor.usage(descriptor, Wgpu.TEXTURE_USAGE_COPY_DST | Wgpu.TEXTURE_USAGE_TEXTURE_BINDING);
+        WGPUTextureDescriptor.dimension(descriptor, WebGPU.WGPUTextureDimension_2D());
+        WGPUTextureDescriptor.size(descriptor, extent);
+        WGPUTextureDescriptor.format(descriptor, WebGPU.WGPUTextureFormat_RGBA8Unorm());
+        WGPUTextureDescriptor.mipLevelCount(descriptor, levels);
+        WGPUTextureDescriptor.sampleCount(descriptor, 1);
+        entry.texture = Wgpu.require(WebGPU.wgpuDeviceCreateTexture(device, descriptor), "gui texture");
+        if (entry.texture.equals(MemorySegment.NULL)) {
+            return null;
+        }
+        // NULL view descriptor: a zeroed struct means literally zero mip
+        // levels in wgpu-native and panics fatally — NULL asks for the default.
+        entry.view = Wgpu.require(WebGPU.wgpuTextureCreateView(entry.texture, MemorySegment.NULL), "gui texture view");
+        entry.width = width;
+        entry.height = height;
+        entry.levels = levels;
+        write(entry, pixels);
+        return entry;
+    }
+
+    /** Java-owned pixels under a synthetic key (no GL readback): rewrites the texture in
+     * place when the size matches, so views and bind groups stay valid. */
+    public static void putPixels(int key, int width, int height, ByteBuffer rgba) {
+        if (device == null) {
+            return;
+        }
+        Entry entry = ENTRIES.get(key);
+        if (entry != null && entry.width == width && entry.height == height) {
+            write(entry, rgba);
+            return;
+        }
+        invalidate(key);
+        entry = upload(key, width, height, rgba);
+        if (entry != null) {
+            ENTRIES.put(key, entry);
+        }
+    }
+
+    private static void write(Entry entry, ByteBuffer pixels) {
+        writeLevel(entry, 0, entry.width, entry.height, pixels);
+        ByteBuffer level = pixels;
+        int w = entry.width;
+        int h = entry.height;
+        for (int i = 1; i < entry.levels; i++) {
+            level = downsample(level, w, h);
+            w = Math.max(1, w >> 1);
+            h = Math.max(1, h >> 1);
+            writeLevel(entry, i, w, h, level);
+        }
+    }
+
+    /** One mip step, RGBA8: colour averaged weighted by alpha (so transparent
+     * texels don't darken cutout edges), alpha averaged plainly. */
+    private static ByteBuffer downsample(ByteBuffer src, int w, int h) {
+        int nw = Math.max(1, w >> 1);
+        int nh = Math.max(1, h >> 1);
+        ByteBuffer dst = ByteBuffer.allocateDirect(nw * nh * 4);
+        for (int y = 0; y < nh; y++) {
+            for (int x = 0; x < nw; x++) {
+                int r = 0, g = 0, b = 0, a = 0, rr = 0, gg = 0, bb = 0;
+                for (int dy = 0; dy < 2; dy++) {
+                    for (int dx = 0; dx < 2; dx++) {
+                        int sx = Math.min(w - 1, x * 2 + dx);
+                        int sy = Math.min(h - 1, y * 2 + dy);
+                        int p = (sy * w + sx) * 4;
+                        int pa = src.get(p + 3) & 0xff;
+                        r += (src.get(p) & 0xff) * pa;
+                        g += (src.get(p + 1) & 0xff) * pa;
+                        b += (src.get(p + 2) & 0xff) * pa;
+                        rr += src.get(p) & 0xff;
+                        gg += src.get(p + 1) & 0xff;
+                        bb += src.get(p + 2) & 0xff;
+                        a += pa;
+                    }
+                }
+                int q = (y * nw + x) * 4;
+                if (a > 0) {
+                    dst.put(q, (byte) (r / a)).put(q + 1, (byte) (g / a)).put(q + 2, (byte) (b / a));
+                } else {
+                    dst.put(q, (byte) (rr / 4)).put(q + 1, (byte) (gg / 4)).put(q + 2, (byte) (bb / 4));
+                }
+                dst.put(q + 3, (byte) (a / 4));
+            }
+        }
+        return dst;
+    }
+
+    private static void writeLevel(Entry entry, int mipLevel, int width, int height, ByteBuffer pixels) {
+
+        // The upload pads rows to wgpu's 256-byte alignment, same dance as the
+        // font pages. Staging is transient: the shared arena never frees, so
+        // per-upload scratch keeps repeated re-uploads from leaking.
+        int stride = width * 4;
+        int paddedStride = (stride + 255) & ~255;
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment data = scratch.allocate((long) paddedStride * height);
+            MemorySegment source = MemorySegment.ofBuffer(pixels);
+            for (int row = 0; row < height; row++) {
+                MemorySegment.copy(source, (long) row * stride, data,
+                        (long) row * paddedStride, stride);
+            }
+            MemorySegment destination = scratch.allocate(WGPUTexelCopyTextureInfo.layout()).fill((byte) 0);
+            WGPUTexelCopyTextureInfo.texture(destination, entry.texture);
+            WGPUTexelCopyTextureInfo.mipLevel(destination, mipLevel);
+            WGPUTexelCopyTextureInfo.aspect(destination, WebGPU.WGPUTextureAspect_All());
+            MemorySegment origin = scratch.allocate(WGPUOrigin3D.layout()).fill((byte) 0);
+            WGPUTexelCopyTextureInfo.origin(destination, origin);
+            MemorySegment dataLayout = scratch.allocate(WGPUTexelCopyBufferLayout.layout()).fill((byte) 0);
+            WGPUTexelCopyBufferLayout.offset(dataLayout, 0);
+            WGPUTexelCopyBufferLayout.bytesPerRow(dataLayout, paddedStride);
+            WGPUTexelCopyBufferLayout.rowsPerImage(dataLayout, height);
+            MemorySegment writeExtent = scratch.allocate(WGPUExtent3D.layout()).fill((byte) 0);
+            WGPUExtent3D.width(writeExtent, width);
+            WGPUExtent3D.height(writeExtent, height);
+            WGPUExtent3D.depthOrArrayLayers(writeExtent, 1);
+            WebGPU.wgpuQueueWriteTexture(queue, destination, data, (long) paddedStride * height,
+                    dataLayout, writeExtent);
+        }
+    }
+
+    /** The texture's pixels changed or it was deleted: drop the cached copy so
+     * the next use re-captures. Called from {@link EntityTextures}' invalidation
+     * paths, which the GL hooks already funnel through. */
+    public static void invalidate(int glId) {
+        Entry entry = ENTRIES.remove(glId);
+        if (entry == null || pipeline == null) {
+            return;
+        }
+        pipeline.forget(glId);
+        if (itemPipeline != null) {
+            itemPipeline.forget(glId);
+        }
+        if (meshPipeline != null) {
+            meshPipeline.forget(glId);
+        }
+        WebGPU.wgpuTextureViewRelease(entry.view);
+        WebGPU.wgpuTextureDestroy(entry.texture);
+        WebGPU.wgpuTextureRelease(entry.texture);
+    }
+}

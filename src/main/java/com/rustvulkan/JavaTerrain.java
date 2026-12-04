@@ -1,0 +1,207 @@
+/*
+ * Copyright (c) 2026 Matthew
+ * SPDX-License-Identifier: MIT
+ */
+
+package com.rustvulkan;
+
+import java.lang.foreign.MemorySegment;
+import java.nio.ByteBuffer;
+
+import com.rustvulkan.javagpu.JavaTextures;
+import com.rustvulkan.javagpu.TerrainPipeline;
+import com.rustvulkan.mixin.VertexBufferAccessor;
+
+import net.minecraft.client.renderer.chunk.RenderChunk;
+import net.minecraft.client.renderer.vertex.VertexBuffer;
+import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.math.BlockPos;
+
+/** Java-owned terrain (experimental, behind the {@code javaterrain} vanilla-off token).
+ *
+ * <p>Vanilla compiles chunks itself (Java, on its worker threads) and uploads each layer
+ * into a {@link VertexBuffer}; those bytes go straight into {@link TerrainPipeline}'s
+ * persistent arena. Each frame vanilla's own visibility walk feeds
+ * {@code ChunkRenderContainer.addRenderChunk}, which becomes one terrain draw. No Rust
+ * meshing, no feed records, no per-frame vertex traffic. */
+public final class JavaTerrain {
+    private static TerrainPipeline pipeline;
+    private static double viewX;
+    private static double viewY;
+    private static double viewZ;
+    private static boolean frameOpen;
+    private static int atlasId;
+    /** Synthetic texture key for the Java-uploaded lightmap (never a GL name). */
+    private static final int LIGHT_KEY = Integer.MIN_VALUE + 1;
+    private static final ByteBuffer LIGHT_RGBA = ByteBuffer.allocateDirect(256 * 4)
+            .order(java.nio.ByteOrder.LITTLE_ENDIAN);
+    private static long nextLog;
+    private static final float[] MVP = new float[16];
+    private static final float[] FOG = new float[8];
+
+    private JavaTerrain() {
+    }
+
+    public static boolean enabled() {
+        return EntityCapture.vanillaOff("javaterrain");
+    }
+
+    public static void attach(TerrainPipeline target) {
+        pipeline = target;
+    }
+
+    public static void detach() {
+        pipeline = null;
+    }
+
+    /** {@code VertexBuffer.bufferData} TAIL (client thread). */
+    public static void uploaded(int glBuffer, net.minecraft.client.renderer.vertex.VertexFormat format, int vertexCount,
+            ByteBuffer data) {
+        TerrainPipeline target = pipeline;
+        if (target == null || !enabled() || !data.isDirect()
+                || format != net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK) {
+            return;
+        }
+        target.upload(glBuffer, MemorySegment.ofBuffer(data), vertexCount);
+    }
+
+    public static void deleted(int glBuffer) {
+        TerrainPipeline target = pipeline;
+        if (target != null) {
+            target.release(glBuffer);
+        }
+    }
+
+    /** {@code RenderGlobal.renderBlockLayer} HEAD: the camera matrices are live. */
+    public static void beginLayer(BlockRenderLayer layer) {
+        TerrainPipeline target = pipeline;
+        if (target == null || layer != BlockRenderLayer.SOLID || !enabled()) {
+            return;
+        }
+        float[] pj = com.rustvulkan.gl.GlState.projection();
+        float[] mv = com.rustvulkan.gl.GlState.modelview();
+        for (int c = 0; c < 4; c++) {
+            for (int r = 0; r < 4; r++) {
+                MVP[c * 4 + r] = pj[r] * mv[c * 4] + pj[4 + r] * mv[c * 4 + 1]
+                        + pj[8 + r] * mv[c * 4 + 2] + pj[12 + r] * mv[c * 4 + 3];
+            }
+        }
+        FogCapture.snapshot(FOG);
+        target.beginFrame(MVP, mv, FOG);
+        frameOpen = true;
+        atlasId = 0;
+        // Vanilla keeps the lightmap's CPU copy (updateLightmap writes it every
+        // frame): upload it straight, no GL readback.
+        int[] argb = ((com.rustvulkan.mixin.EntityRendererAccessor) net.minecraft.client.Minecraft.getMinecraft()
+                .entityRenderer).rvLightmapColors();
+        for (int i = 0; i < 256; i++) {
+            int c = argb[i];
+            LIGHT_RGBA.putInt(i * 4, (c >>> 16 & 0xff) | (c & 0xff00) | (c & 0xff) << 16 | 0xff000000);
+        }
+        JavaTextures.putPixels(LIGHT_KEY, 16, 16, LIGHT_RGBA);
+    }
+
+    /** {@code ChunkRenderContainer.initialize}: the interpolated view position. */
+    public static void view(double x, double y, double z) {
+        viewX = x;
+        viewY = y;
+        viewZ = z;
+    }
+
+    /** {@code ChunkRenderContainer.addRenderChunk}: one visible, non-empty chunk layer. */
+    public static void add(RenderChunk chunk, BlockRenderLayer layer) {
+        TerrainPipeline target = pipeline;
+        if (target == null || !frameOpen) {
+            return;
+        }
+        if (atlasId == 0) {
+            // Inside renderBlockLayer: atlas on unit 0, lightmap on unit 1.
+            atlasId = com.rustvulkan.gl.GlState.boundTexture(0);
+            // Vanilla's atlas has gameSettings.mipmapLevels levels above the base.
+            JavaTextures.captureMipmapped(atlasId, 0,
+                    net.minecraft.client.Minecraft.getMinecraft().gameSettings.mipmapLevels + 1);
+        }
+        VertexBuffer buffer = chunk.getVertexBufferByLayer(layer.ordinal());
+        if (buffer == null) {
+            return;
+        }
+        BlockPos pos = chunk.getPosition();
+        target.add(((VertexBufferAccessor) buffer).rvGlBufferId(),
+                (float) (pos.getX() - viewX), (float) (pos.getY() - viewY), (float) (pos.getZ() - viewZ),
+                layer == BlockRenderLayer.TRANSLUCENT);
+    }
+
+    private static final float[] CLEAR = new float[3];
+
+    // Chunk-compile timing (vanilla worker threads): count, summed nanos, max nanos.
+    private static final ThreadLocal<long[]> COMPILE_START = ThreadLocal.withInitial(() -> new long[1]);
+    private static final java.util.concurrent.atomic.LongAdder COMPILES = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAdder COMPILE_NANOS = new java.util.concurrent.atomic.LongAdder();
+    private static final java.util.concurrent.atomic.LongAccumulator COMPILE_MAX =
+            new java.util.concurrent.atomic.LongAccumulator(Math::max, 0);
+    // Sliding window over the last 512 compiles so steady-state cost is visible
+    // even while the cumulative average is still dominated by world-load JIT.
+    private static final int COMPILE_WINDOW = 512;
+    private static final long[] WINDOW_NANOS = new long[COMPILE_WINDOW];
+    private static final java.util.concurrent.atomic.AtomicLong WINDOW_SEQ =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    public static void compileStart() {
+        COMPILE_START.get()[0] = System.nanoTime();
+    }
+
+    public static void compileEnd() {
+        long took = System.nanoTime() - COMPILE_START.get()[0];
+        COMPILES.increment();
+        COMPILE_NANOS.add(took);
+        COMPILE_MAX.accumulate(took);
+        WINDOW_NANOS[(int) (WINDOW_SEQ.getAndIncrement() & (COMPILE_WINDOW - 1))] = took;
+    }
+
+    private static double compileWindowMs() {
+        long count = Math.min(COMPILES.sum(), COMPILE_WINDOW);
+        if (count == 0) {
+            return 0.0;
+        }
+        long sum = 0;
+        for (long v : WINDOW_NANOS) {
+            sum += v;
+        }
+        return sum / 1e6 / count;
+    }
+
+    /** Vanilla's frame clear colour (EntityRenderer.updateFogColor feeds glClearColor
+     * with the fog colour) while a world is rendering; null otherwise. */
+    public static float[] clearColor() {
+        net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+        if (pipeline == null || !frameOpen || mc.world == null || !enabled()) {
+            return null;
+        }
+        com.rustvulkan.mixin.EntityRendererAccessor renderer = (com.rustvulkan.mixin.EntityRendererAccessor) mc.entityRenderer;
+        CLEAR[0] = renderer.getRvFogRed();
+        CLEAR[1] = renderer.getRvFogGreen();
+        CLEAR[2] = renderer.getRvFogBlue();
+        return CLEAR;
+    }
+
+    /** Probe pass: draws the latest world frame's terrain. */
+    public static void draw(MemorySegment pass) {
+        TerrainPipeline target = pipeline;
+        if (target == null || !frameOpen) {
+            return;
+        }
+        target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
+        long now = System.nanoTime();
+        if (now >= nextLog) {
+            nextLog = now + 10_000_000_000L;
+            System.err.println("[javaterrain] draws=" + target.drawCount() + " resident=" + target.residentChunks()
+                    + " pages=" + target.pages() + " arenaMiB=" + (target.arenaBytes() >> 20) + " freeMiB=" + (target.freeBytes() >> 20)
+                    + " grows=" + target.grows() + " indirect=" + target.indirect()
+                    + " compiles=" + COMPILES.sum() + " compileAvgMs="
+                    + String.format(java.util.Locale.ROOT, "%.3f", COMPILES.sum() == 0 ? 0.0 : COMPILE_NANOS.sum() / 1e6 / COMPILES.sum())
+                    + " compileWinMs=" + String.format(java.util.Locale.ROOT, "%.3f", compileWindowMs())
+                    + " compileMaxMs=" + String.format(java.util.Locale.ROOT, "%.2f", COMPILE_MAX.get() / 1e6)
+                    + " overflowed=" + target.overflowed() + " atlas=" + atlasId);
+        }
+    }
+}
