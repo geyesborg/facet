@@ -47,6 +47,8 @@ public class FacetConfig {
     public TerrainSettings terrain = new TerrainSettings();
     public DebugSettings debug = new DebugSettings();
     public ZoomSettings zoom = new ZoomSettings();
+    public LodSettings lod = new LodSettings();
+    public ElementsSettings elements = new ElementsSettings();
 
     private transient boolean readOnly;
     private transient Path configPath;
@@ -103,6 +105,56 @@ public class FacetConfig {
         public float zoomFactor = 4.0f;
         public boolean smoothZoom = true;
         public boolean cinematicCamera = false;
+    }
+
+    public static class LodSettings {
+        /** Lane 4 native distant LOD terrain (DESIGN-LANE4 §6). Default OFF until K-L4 gates pass. */
+        public boolean lodEnabled = false;
+        /** Maximum Lane 4 LOD distance in chunks (32, 64, 128). */
+        public int lodDistanceChunks = 32;
+        /** CPU columnar cache hard limit in MiB (48..256). */
+        public int lodCacheLimitMiB = 96;
+    }
+
+    /**
+     * Element toggles and the per-type tables of issue #429 sections 12 and 13.
+     *
+     * <p>Every default here is the vanilla behaviour: all three element families draw, no entity rule is
+     * configured (a negative limit means "no limit"), and every particle spawn is admitted at rate 1.0.
+     * The tables are consulted by {@code FacetRenderSettings}, which re-reads this section at most once a
+     * second, so an edit here (settings screen or file) takes effect without a restart.
+     */
+    public static class ElementsSettings {
+        /** Draw entities at all. Off is the element toggle, not a distance: nothing entity-shaped is drawn. */
+        public boolean drawEntities = true;
+        /** Draw block entities (TESRs). */
+        public boolean drawBlockEntities = true;
+        /** Draw particles (both the lit and the unlit particle passes). */
+        public boolean drawParticles = true;
+        /** Default maximum entity draw distance in blocks; negative means no limit. */
+        public double entityMaxDistanceBlocks = -1.0;
+        /** Default maximum vertical distance in blocks; negative means no vertical limit. */
+        public double entityMaxYDifferenceBlocks = -1.0;
+        /**
+         * Per entity-type distance rules, keyed by registry name ({@code minecraft:zombie}) or by the entity
+         * class's simple name. A rule's distance uses {@link #entityMaxYDifferenceBlocks} as its vertical limit,
+         * so naming a type is "this family, and the table's vertical cap".
+         */
+        public java.util.Map<String, Double> entityMaxDistanceByType = new java.util.LinkedHashMap<>();
+        /**
+         * Default particle spawn rate: 1.0 is vanilla (every spawn admitted), 0 drops every spawn, and 0.25
+         * admits one in four deterministically (see {@code FacetParticleSpawnBudget}).
+         */
+        public double particleSpawnRate = 1.0;
+        /** Per particle-type spawn rates, keyed by the numeric particle id as a string. */
+        public java.util.Map<String, Double> particleSpawnRateByType = new java.util.LinkedHashMap<>();
+        /**
+         * Opt-in async ticking for allowlisted pure-physics vanilla particles (issue #429 section 12).
+         * Default is {@code false} (synchronous) for mod-particle thread safety.
+         */
+        public boolean asyncParticleTick = false;
+        /** Per-tick spatial light cache for particles (issue #429 section 12). */
+        public boolean particleLightCache = true;
     }
 
     public static class AdvancedSettings {
@@ -320,7 +372,8 @@ public class FacetConfig {
                 && config.shaders != null
                 && config.presentation != null
                 && config.terrain != null
-                && config.debug != null;
+                && config.debug != null
+                && config.elements != null;
     }
 
     /**
@@ -363,6 +416,38 @@ public class FacetConfig {
             config.zoom = new ZoomSettings();
         }
         config.zoom.zoomFactor = org.soutalab.facet.forge.zoom.FacetZoomState.clampFactor(config.zoom.zoomFactor);
+        if (config.lod == null) {
+            config.lod = new LodSettings();
+        }
+        config.lod.lodDistanceChunks = clamp(config.lod.lodDistanceChunks, 32, 128);
+        config.lod.lodCacheLimitMiB = clamp(config.lod.lodCacheLimitMiB, 48, 256);
+        if (config.elements == null) {
+            config.elements = new ElementsSettings();
+        }
+        if (config.elements.entityMaxDistanceByType == null) {
+            config.elements.entityMaxDistanceByType = new java.util.LinkedHashMap<>();
+        }
+        if (config.elements.particleSpawnRateByType == null) {
+            config.elements.particleSpawnRateByType = new java.util.LinkedHashMap<>();
+        }
+        // A NaN or out-of-range rate would make the throttle's decision arbitrary; clamp it where it is read.
+        config.elements.entityMaxDistanceBlocks = sanitizeLimit(config.elements.entityMaxDistanceBlocks);
+        config.elements.entityMaxYDifferenceBlocks = sanitizeLimit(config.elements.entityMaxYDifferenceBlocks);
+        config.elements.particleSpawnRate = sanitizeRate(config.elements.particleSpawnRate);
+        config.elements.entityMaxDistanceByType.replaceAll((key, value) ->
+                value == null ? -1.0 : sanitizeLimit(value));
+        config.elements.particleSpawnRateByType.replaceAll((key, value) ->
+                value == null ? 1.0 : sanitizeRate(value));
+    }
+
+    /** {@return {@code blocks} clamped into the table's unit: negative means unset, never NaN}. */
+    private static double sanitizeLimit(double blocks) {
+        return Double.isNaN(blocks) ? -1.0 : Math.max(-1.0, blocks);
+    }
+
+    /** {@return {@code rate} clamped into 0..1, never NaN (a NaN would make the spawn decision arbitrary)}. */
+    private static double sanitizeRate(double rate) {
+        return Double.isNaN(rate) ? 1.0 : Math.max(0.0, Math.min(1.0, rate));
     }
 
     private static int clamp(int value, int min, int max) {
