@@ -170,6 +170,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final Map<Long, FboRec> framebuffers = new HashMap<>();
     private final Map<Long, ProgramRec> programs = new HashMap<>();
     private final Map<PipelineKey, Long> pipelineCache = new HashMap<>();
+    /** Reusable lookup key for pipelineCache so cache hits allocate zero objects (DS-3 / q-0176). */
+    private final PipelineKey pipelineLookup = new PipelineKey(16);
     private long nextBufferId = 1L;
     private long nextFramebufferId = 1L;
     private long nextProgramHandle = 1L;
@@ -1194,9 +1196,111 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     // -- pipeline cache --------------------------------------------------------
 
-    private record PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
-                               List<Integer> colorFormats, int depthFormat, boolean stencilAttached,
-                               long pipelineLayout) {
+    static final class PipelineKey {
+        private DirectGlDrawState state;
+        private long extendedHash;
+        private long vertexLayoutHash;
+        private int[] colorFormats;
+        private int colorFormatCount;
+        private int depthFormat;
+        private boolean stencilAttached;
+        private long pipelineLayout;
+        private int hash;
+
+        PipelineKey(int initialCapacity) {
+            this.colorFormats = new int[initialCapacity];
+        }
+
+        private PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
+                            int[] colorFormats, int depthFormat, boolean stencilAttached,
+                            long pipelineLayout, int hash) {
+            this.state = state;
+            this.extendedHash = extendedHash;
+            this.vertexLayoutHash = vertexLayoutHash;
+            this.colorFormats = colorFormats;
+            this.colorFormatCount = colorFormats.length;
+            this.depthFormat = depthFormat;
+            this.stencilAttached = stencilAttached;
+            this.pipelineLayout = pipelineLayout;
+            this.hash = hash;
+        }
+
+        DirectGlDrawState state() {
+            return this.state;
+        }
+
+        int[] colorFormats() {
+            return this.colorFormats;
+        }
+
+        void set(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
+                 List<ActiveRenderTargets.RenderTargetView> attachments, int depthFormat,
+                 boolean stencilAttached, long pipelineLayout) {
+            int n = attachments.size();
+            if (this.colorFormats.length < n) {
+                this.colorFormats = new int[n];
+            }
+            int fmtHash = 1;
+            for (int i = 0; i < n; i++) {
+                int fmt = attachments.get(i).format();
+                this.colorFormats[i] = fmt;
+                fmtHash = 31 * fmtHash + fmt;
+            }
+            this.state = state;
+            this.extendedHash = extendedHash;
+            this.vertexLayoutHash = vertexLayoutHash;
+            this.colorFormatCount = n;
+            this.depthFormat = depthFormat;
+            this.stencilAttached = stencilAttached;
+            this.pipelineLayout = pipelineLayout;
+            int h = state.hashCode();
+            h = 31 * h + Long.hashCode(extendedHash);
+            h = 31 * h + Long.hashCode(vertexLayoutHash);
+            h = 31 * h + fmtHash;
+            h = 31 * h + depthFormat;
+            h = 31 * h + Boolean.hashCode(stencilAttached);
+            h = 31 * h + Long.hashCode(pipelineLayout);
+            this.hash = h;
+        }
+
+        PipelineKey copy() {
+            int[] formats = new int[this.colorFormatCount];
+            System.arraycopy(this.colorFormats, 0, formats, 0, this.colorFormatCount);
+            return new PipelineKey(this.state, this.extendedHash, this.vertexLayoutHash,
+                    formats, this.depthFormat, this.stencilAttached, this.pipelineLayout, this.hash);
+        }
+
+        void clearStateRef() {
+            this.state = null;
+        }
+
+        @Override
+        public int hashCode() {
+            return this.hash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof PipelineKey other)
+                    || this.hash != other.hash
+                    || this.extendedHash != other.extendedHash
+                    || this.vertexLayoutHash != other.vertexLayoutHash
+                    || this.depthFormat != other.depthFormat
+                    || this.stencilAttached != other.stencilAttached
+                    || this.pipelineLayout != other.pipelineLayout
+                    || this.colorFormatCount != other.colorFormatCount) {
+                return false;
+            }
+            for (int i = 0; i < this.colorFormatCount; i++) {
+                if (this.colorFormats[i] != other.colorFormats[i]) {
+                    return false;
+                }
+            }
+            return java.util.Objects.equals(this.state, other.state);
+        }
     }
 
     private long pipelineFor(DirectGlDrawState state, ExtendedFixedState ext,
@@ -1221,8 +1325,6 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         // order (VK_FORMAT_UNDEFINED where a routed location has no attachment): two
         // draws whose outputs land on different points are different pipelines, and a
         // single-attachment draw keeps the one-element tuple it has always keyed on.
-        List<Integer> colorFormats = targets.colorAttachments().stream()
-                .map(ActiveRenderTargets.RenderTargetView::format).toList();
         int depthFormat = targets.depthAttachment() == null
                 ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
         // The pipeline's vertex input follows the layout the span carries - the layout the
@@ -1236,23 +1338,26 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
         long pipelineLayout = programLayoutFor(program);
-        PipelineKey key = new PipelineKey(state, ext.hash(), layoutHash, colorFormats, depthFormat,
+        this.pipelineLookup.set(state, ext.hash(), layoutHash, targets.colorAttachments(), depthFormat,
                 stencil, pipelineLayout);
-        Long cached = this.pipelineCache.get(key);
+        Long cached = this.pipelineCache.get(this.pipelineLookup);
         if (cached != null) {
+            this.pipelineLookup.clearStateRef();
             return cached;
         }
-        long created = createPipeline(state, ext, program, targets, vertices, colorFormats, depthFormat, stencil,
-                pipelineLayout);
+        PipelineKey stored = this.pipelineLookup.copy();
+        this.pipelineLookup.clearStateRef();
+        long created = createPipeline(state, ext, program, targets, vertices, stored.colorFormats(), depthFormat,
+                stencil, pipelineLayout);
         if (created != VK_NULL_HANDLE) {
-            this.pipelineCache.put(key, created);
+            this.pipelineCache.put(stored, created);
         }
         return created;
     }
 
     private long createPipeline(DirectGlDrawState state, ExtendedFixedState ext,
                                 ProgramRec program, ActiveRenderTargets targets,
-                                VertexBindingSpan vertices, List<Integer> colorFormats, int depthFormat,
+                                VertexBindingSpan vertices, int[] colorFormats, int depthFormat,
                                 boolean stencilAttached, long pipelineLayout) {
         RenderStateKey key = state.renderState();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1342,7 +1447,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // any device that does not report the feature (state census B-4).
                     .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
                     .logicOp(ext.logicOp());
-            if (!colorFormats.isEmpty()) {
+            if (colorFormats.length > 0) {
                 // One blend state per colour location, each a copy of the draw's single
                 // fixed state: GL's blend enable, factors and write mask govern every
                 // draw buffer alike (the per-buffer indexed forms are not tracked), and
@@ -1350,8 +1455,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // exposes independent blending. A location with no attachment
                 // (VK_FORMAT_UNDEFINED in the tuple) still takes its entry - the blend
                 // array runs parallel to the rendering tuple - and never blends.
-                attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.size(), stack);
-                for (int i = 0; i < colorFormats.size(); i++) {
+                attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.length, stack);
+                for (int i = 0; i < colorFormats.length; i++) {
                     attachment.get(i)
                             .blendEnable(key.blendEnabled())
                             .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
@@ -1369,15 +1474,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             VK13.VK_DYNAMIC_STATE_FRONT_FACE));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
-                    .colorAttachmentCount(colorFormats.size())
+                    .colorAttachmentCount(colorFormats.length)
                     .depthAttachmentFormat(depthFormat)
                     .stencilAttachmentFormat(stencilAttached ? depthFormat : VK10.VK_FORMAT_UNDEFINED);
-            if (!colorFormats.isEmpty()) {
-                int[] formats = new int[colorFormats.size()];
-                for (int i = 0; i < formats.length; i++) {
-                    formats[i] = colorFormats.get(i);
-                }
-                rendering.pColorAttachmentFormats(stack.ints(formats));
+            if (colorFormats.length > 0) {
+                rendering.pColorAttachmentFormats(stack.ints(colorFormats));
             }
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0).sType$Default()

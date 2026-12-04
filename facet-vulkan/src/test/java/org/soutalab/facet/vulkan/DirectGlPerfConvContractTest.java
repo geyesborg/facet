@@ -1,14 +1,21 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.glcompat.DirectGlDrawState;
+import org.soutalab.facet.core.glcompat.PrimitiveTopology;
+import org.soutalab.facet.core.state.RenderStateKey;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.BufferRec;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.CachedProgramSet;
+import org.soutalab.facet.vulkan.VulkanDirectGlSink.PipelineKey;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.ProgramSetSlotCache;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.ResolvedSampler;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.SamplerSetFrameCache;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -112,5 +119,29 @@ class DirectGlPerfConvContractTest {
         assertEquals(0, cache.size());
         cache.put(2L, s1, 601L);
         assertEquals(601L, cache.find(2L, s1));
+    }
+
+    @Test
+    void reusablePipelineKeyMatchesCopiedKeyWithoutAllocatingList() {
+        Map<PipelineKey, Long> cache = new HashMap<>();
+        PipelineKey lookup = new PipelineKey(4);
+        DirectGlDrawState state1 = new DirectGlDrawState(RenderStateKey.DEFAULT, 7L, PrimitiveTopology.TRIANGLES, 0);
+        DirectGlDrawState state2 = new DirectGlDrawState(RenderStateKey.DEFAULT, 8L, PrimitiveTopology.TRIANGLES, 0);
+        List<ActiveRenderTargets.RenderTargetView> colorsA = List.of(
+                new ActiveRenderTargets.RenderTargetView(1L, 37, 0));
+        List<ActiveRenderTargets.RenderTargetView> colorsB = List.of(
+                new ActiveRenderTargets.RenderTargetView(2L, 44, 0));
+
+        lookup.set(state1, 11L, 22L, colorsA, 126, false, 99L);
+        PipelineKey stored = lookup.copy();
+        cache.put(stored, 777L);
+
+        // Mutate lookup to a different key, then back to the first: stored key must stay immutable and match.
+        lookup.set(state2, 11L, 22L, colorsB, 126, true, 99L);
+        assertNull(cache.get(lookup));
+
+        lookup.set(state1, 11L, 22L, colorsA, 126, false, 99L);
+        assertEquals(777L, cache.get(lookup));
+        assertEquals(7L, stored.state().programHandle());
     }
 }
