@@ -1576,7 +1576,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         Consumer<TerrainStageProgram> binder =
                 program -> bindTerrainProgram(cmd, program, slot, env, slice,
                         targetWidth, targetHeight);
-        return new Lane1CommandStream(context, cmd.address(), binder, clearColors, clearDepth, 0,
+        return new Lane1CommandStream(cmd, binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
     }
 

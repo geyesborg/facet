@@ -157,6 +157,16 @@ class Lane1StreamContractTest {
     }
 
     @Test
+    void executorCommandBufferWrapperIsReusedAcrossDraws() throws Exception {
+        VulkanContext context = testContext();
+        Lane1TerrainFrontend frontend = newFrontend(context);
+        Lane1CommandStream stream = executorStream(context, program -> { }, 7L, 1);
+        org.junit.jupiter.api.Assertions.assertSame(stream.commandBuffer(), frontend.commandBufferFor(stream));
+        callSinkDraw(frontend, stream);
+        org.junit.jupiter.api.Assertions.assertSame(stream.commandBuffer(), frontend.commandBufferFor(stream));
+    }
+
+    @Test
     void sinkResetKeysOnThePresentedFrameId() throws Exception {
         VulkanContext context = testContext();
         Lane1TerrainFrontend frontend = newFrontend(context);

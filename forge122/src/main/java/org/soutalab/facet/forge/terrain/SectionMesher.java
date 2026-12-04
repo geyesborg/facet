@@ -83,7 +83,6 @@ public final class SectionMesher {
     /** Scratch for the sprite rectangle of the face currently being emitted ({minU, minV, sizeU, sizeV}). */
     private final float[] spriteRect = new float[4];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
-    private final int[] cornerCell = new int[3];
     /** Scratch cell coordinates of the greedy rectangle currently being emitted. */
     private final int[] greedyCell = new int[3];
     /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
@@ -333,11 +332,20 @@ public final class SectionMesher {
                         singles[w] = mask[w];
                     }
                     emitSingles(snapshot, data, options, out, dir, layer);
-                } else {
+                } else if (hasExposedFaces(mask)) {
                     greedyLayer(snapshot, data, options, out, dir, layer);
                 }
             }
         }
+    }
+
+    static boolean hasExposedFaces(long[] mask) {
+        for (long word : mask) {
+            if (word != 0L) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -453,8 +461,9 @@ public final class SectionMesher {
                 if (!WorldSectionSnapshot.isInner(x, y, z)) {
                     continue;
                 }
+                long light = axisCornerFields(snapshot, data, dir, x - 1, y - 1, z - 1);
                 emitQuad(snapshot, data, options, out, dir, layer,
-                        x - 1, y - 1, z - 1, 1, 1);
+                        x - 1, y - 1, z - 1, 1, 1, light);
             }
         }
     }
@@ -505,8 +514,10 @@ public final class SectionMesher {
                     greedyCell[axis] = a;
                     greedyCell[uAxis] = u;
                     greedyCell[vAxis] = v;
+                    // Every cell in the rectangle has the same four fields. Each
+                    // outer corner therefore uses the same slot of this shared key.
                     emitQuad(snapshot, data, options, out, dir, layer,
-                            greedyCell[0], greedyCell[1], greedyCell[2], width, height);
+                            greedyCell[0], greedyCell[1], greedyCell[2], width, height, keyC);
                 }
             }
         }
@@ -578,11 +589,8 @@ public final class SectionMesher {
                 // darkening then stays within the faces whose corners actually change
                 // instead of stretching into a band across a whole terrace (the
                 // banding seat, DIAG-BANDING-SEAT-2026-12-03).
-                axisCornerFields(snapshot, data, dir, cell[0] - 1, cell[1] - 1, cell[2] - 1, 1, 1);
-                gridKeyC[g] = (cornerFields[0] & 0xFFFFL)
-                        | ((cornerFields[1] & 0xFFFFL) << 16)
-                        | ((cornerFields[2] & 0xFFFFL) << 32)
-                        | ((cornerFields[3] & 0xFFFFL) << 48);
+                gridKeyC[g] = axisCornerFields(snapshot, data, dir,
+                        cell[0] - 1, cell[1] - 1, cell[2] - 1);
             }
         }
     }
@@ -593,7 +601,7 @@ public final class SectionMesher {
      */
     private void emitQuad(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
                           MeshBuffers out, int dir, int layer,
-                          int cellX, int cellY, int cellZ, int extentU, int extentV) {
+                          int cellX, int cellY, int cellZ, int extentU, int extentV, long light) {
         int axis = TerrainDirs.AXIS[dir];
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
@@ -653,13 +661,11 @@ public final class SectionMesher {
             midU = spriteRect[0] + spriteRect[2] * 0.5f;
             midV = spriteRect[1] + spriteRect[3] * 0.5f;
         }
-        axisCornerFields(snapshot, data, dir, cellX, cellY, cellZ, extentU, extentV);
         if (out.midBlockEnabled()) {
             axisMidBlockFields(dir, data.lightValue(state));
         }
         out.addAxisQuad(layer, quad, aux,
-                cornerFields[0] | (cornerFields[1] << 16),
-                cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+                (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
         // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
         if (overlay != null) {
             int overlayCell = overlay.cell();
@@ -673,8 +679,7 @@ public final class SectionMesher {
                 midV = spriteRect[1] + spriteRect[3] * 0.5f;
             }
             out.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), decal, aux,
-                    cornerFields[0] | (cornerFields[1] << 16),
-                    cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+                    (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
         }
     }
 
@@ -840,42 +845,36 @@ public final class SectionMesher {
     }
 
     /**
-     * The corner fields of an axis rectangle, in slot order {@code cu + 2 * cv} (cu along the
-     * face's +U axis, cv along +V, from the rectangle's minimum corner) - the order the axis
-     * vertex shader's post-mirror corner indexes. Each slot samples at the rectangle's own
-     * corner cell: merged rectangles therefore carry the true corner values of their four
-     * outer corners and the GPU interpolates between them, where vanilla (which never merges)
-     * would interpolate per unit face.
+     * Packs a unit axis face's corner fields, 16 bits per slot in {@code cu + 2 * cv}
+     * order, from the face's minimum U/V corner.
      */
-    private void axisCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data, int dir,
-                                  int cellX, int cellY, int cellZ, int extentU, int extentV) {
+    private long axisCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data, int dir,
+                                  int cellX, int cellY, int cellZ) {
         int uAxis = TerrainDirs.uAxis(dir);
-        int vAxis = TerrainDirs.vAxis(dir);
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
         int axisA = TerrainDirs.AXIS[a0];
         int axisB = TerrainDirs.AXIS[b0];
         int compA = dirComponent(a0, axisA);
         int compB = dirComponent(b0, axisB);
-        int[] cc = cornerCell;
-        cc[0] = cellX;
-        cc[1] = cellY;
-        cc[2] = cellZ;
+        int x = cellX + 1;
+        int y = cellY + 1;
+        int z = cellZ + 1;
+        int emission = data.lightValue(snapshot.stateAt(WorldSectionSnapshot.index(x, y, z)));
+        long fields = 0L;
         for (int cv = 0; cv <= 1; cv++) {
             for (int cu = 0; cu <= 1; cu++) {
-                cc[uAxis] = (uAxis == 0 ? cellX : uAxis == 1 ? cellY : cellZ) + (cu == 1 ? extentU - 1 : 0);
-                cc[vAxis] = (vAxis == 0 ? cellX : vAxis == 1 ? cellY : cellZ) + (cv == 1 ? extentV - 1 : 0);
-                int emission = data.lightValue(snapshot.stateAt(
-                        WorldSectionSnapshot.index(cc[0] + 1, cc[1] + 1, cc[2] + 1)));
                 int signU = cu == 1 ? 1 : -1;
                 int signV = cv == 1 ? 1 : -1;
                 int signA = (axisA == uAxis ? signU : signV) * compA;
                 int signB = (axisB == uAxis ? signU : signV) * compB;
-                cornerFields[cu + 2 * cv] = cornerLightField(snapshot, data,
-                        cc[0] + 1 + TerrainDirs.DX[dir], cc[1] + 1 + TerrainDirs.DY[dir],
-                        cc[2] + 1 + TerrainDirs.DZ[dir], dir, signA, signB, emission);
+                int field = cornerLightField(snapshot, data,
+                        x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
+                        z + TerrainDirs.DZ[dir], dir, signA, signB, emission);
+                fields |= (field & 0xFFFFL) << (16 * (cu + 2 * cv));
             }
         }
+        return fields;
     }
 
     /**

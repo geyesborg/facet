@@ -201,6 +201,10 @@ public final class SectionQuadCensus {
         return out;
     }
 
+    public static boolean hasWatchedSections() {
+        return WATCHED.length != 0;
+    }
+
     public static boolean isWatched(int x, int y, int z) {
         if (WATCHED.length == 0) return false;
         return Arrays.binarySearch(WATCHED, key(x, y, z)) >= 0;

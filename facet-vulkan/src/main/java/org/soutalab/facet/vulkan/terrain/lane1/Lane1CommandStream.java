@@ -30,7 +30,14 @@ public final class Lane1CommandStream implements VulkanCommandStream {
                               Consumer<TerrainStageProgram> pipelineBinder,
                               float[][] clearColors, float clearDepth, int clearStencil,
                               long frameId, int frameSlot) {
-        this.commandBuffer = new VkCommandBuffer(nativeCommandBuffer, context.device());
+        this(new VkCommandBuffer(nativeCommandBuffer, context.device()), pipelineBinder,
+                clearColors, clearDepth, clearStencil, frameId, frameSlot);
+    }
+
+    public Lane1CommandStream(VkCommandBuffer commandBuffer, Consumer<TerrainStageProgram> pipelineBinder,
+                              float[][] clearColors, float clearDepth, int clearStencil,
+                              long frameId, int frameSlot) {
+        this.commandBuffer = commandBuffer;
         this.pipelineBinder = pipelineBinder;
         this.clearColors = clearColors;
         this.clearDepth = clearDepth;
