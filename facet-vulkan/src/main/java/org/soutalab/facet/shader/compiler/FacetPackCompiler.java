@@ -299,6 +299,24 @@ public final class FacetPackCompiler {
             catalogPatches.add(new CatalogPatch(id, src, patched, isShadow));
         }
 
+        // A flip.* directive addressed to a terrain or catalog program has
+        // no seat to land on (issue #429 section 8-1): those passes carry no
+        // flipTargets - their feedback isolation is a separate executor
+        // mechanism that never reads flip.* - so the directive is ignored,
+        // with the ignore made visible here, the same treatment compute
+        // passes get in addComputePasses. Fullscreen programs (begin /
+        // shadowcomp / prepare / deferred / composite) are not in these
+        // lists; the flip seat itself consumes their directives.
+        {
+            Set<String> warnedFlipPrograms = new LinkedHashSet<>();
+            for (TerrainPatch patch : terrainPatches) {
+                warnOnSeatlessFlips(patch.source(), warnedFlipPrograms);
+            }
+            for (CatalogPatch patch : catalogPatches) {
+                warnOnSeatlessFlips(patch.source(), warnedFlipPrograms);
+            }
+        }
+
         Map<ProgramSource, PatchedSources> fullscreenPatches = new java.util.IdentityHashMap<>();
         List<PatchedSources> orderedFullscreenPatches = new ArrayList<>();
         patchFullscreenGroup(programSet.getBegin(), directives, caps, TextureStage.BEGIN,
@@ -998,16 +1016,19 @@ public final class FacetPackCompiler {
 
     /**
      * P1-5: compute on-demand {@code pingPong} flags for {@code colortex0..N}
-     * from the compiled pass graph. Only targets actually flipped by a
-     * fullscreen pass or feedback-isolated (both sampled and written by a
-     * GBuffer/Hand stage) allocate a ping-pong pair; all other color targets
-     * allocate a single image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     * and {@code shadowcolor0..N} from the compiled pass graph. Only targets
+     * actually flipped by a fullscreen pass (including {@code shadowcomp}) or
+     * feedback-isolated (both sampled and written by a GBuffer/Hand stage)
+     * allocate a ping-pong pair; all other color targets allocate a single
+     * image, cutting VRAM and LLC pressure on iGPU/dGPU.
      */
     private static void refineColorPingPong(
             List<RenderTargetSpec> renderTargets, List<OrderedPass> passes) {
         Set<String> flipped = new LinkedHashSet<>();
         for (OrderedPass pass : passes) {
             if (pass instanceof OrderedPass.BeginPass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.ShadowCompositePass p) {
                 flipped.addAll(p.flipTargets());
             } else if (pass instanceof OrderedPass.PreparePass p) {
                 flipped.addAll(p.flipTargets());
@@ -1031,7 +1052,8 @@ public final class FacetPackCompiler {
         }
         for (int i = 0; i < renderTargets.size(); i++) {
             RenderTargetSpec spec = renderTargets.get(i);
-            if (spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+            if ((spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+                    || spec.kind() == RenderTargetSpec.Kind.SHADOW_COLOR)
                     && spec.pingPong() != flipped.contains(spec.name())) {
                 renderTargets.set(i, new RenderTargetSpec(
                         spec.name(),
@@ -1213,10 +1235,13 @@ public final class FacetPackCompiler {
                             unionInputs(floor, compiled.namedBindings(), renderTargetNames),
                             List.copyOf(outputs),
                             BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                            // The implicit draw-buffer flips only: resolving the
-                            // explicit flip.* directives against the shadow colour
-                            // namespace is the flip seat's own work (bundle L-F).
-                            List.copyOf(outputs),
+                            // The flip seat decides this pass's flips too
+                            // (issue #429 section 8-1): the implicit draw-buffer
+                            // flips plus the pack's explicit flip.shadowcomp.*
+                            // directives, resolved by fullscreenFlips against
+                            // the shadow colour namespace the targets already
+                            // carry - no call-site decision of its own.
+                            fullscreenFlips(src, outputs, renderTargetNames),
                             viewportOf(src)));
                 });
             }
@@ -1401,6 +1426,10 @@ public final class FacetPackCompiler {
                     TextureStage.COMPOSITE_AND_FINAL, enablement, true);
             if (compiled.isPresent()) {
                 namedBindings.put(src.getName(), compiled.get().namedBindings());
+                // Presentation adds no flip (semantics F4): a flip.final.*
+                // directive is seatless here too, so warn instead of
+                // dropping it silently (issue #429 section 8-1).
+                warnOnSeatlessFlips(src, new LinkedHashSet<>());
                 passes.add(new OrderedPass.FinalPass(
                         src.getName(),
                         compiled.get().spirv(),
@@ -1546,6 +1575,25 @@ public final class FacetPackCompiler {
             }
         });
         return List.copyOf(flips);
+    }
+
+    /**
+     * The visible ignore for a flip directive addressed to a pass with no
+     * flip seat (issue #429 section 8-1): terrain, catalog and final passes
+     * carry no {@code flipTargets}, so a {@code flip.<program>.*} directive
+     * naming one of them is unsupported and ignored - never silently. The
+     * {@code warned} set dedupes programs reached through several pass
+     * kinds in one compile.
+     */
+    private static void warnOnSeatlessFlips(ProgramSource source, Set<String> warned) {
+        if (!source.getDirectives().getExplicitFlips().isEmpty()
+                && warned.add(source.getName())) {
+            ShaderLogger.LOGGER.warn(
+                    "flip.* directives addressed to {} are unsupported and ignored;"
+                            + " that pass carries no flipTargets (flip parity lives"
+                            + " in fullscreenFlips alone)",
+                    source.getName());
+        }
     }
 
     private void addComputePasses(
