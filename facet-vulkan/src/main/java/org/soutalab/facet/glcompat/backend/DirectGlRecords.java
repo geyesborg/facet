@@ -165,10 +165,11 @@ final class DirectGlRecords {
         long sinkHandle;
         /** R-287 F1': whether {@link #sinkHandle} was compiled under GL_ZERO_TO_ONE. */
         boolean linkedZeroToOne;
-        /** Retained sources so draw-time clipControl switches can lazily compile the opposite depth-remap variant. */
+        /** Retained sources so draw-time clipControl switches and identical-source relinks can reuse compilation. */
         String linkedVertexSource;
         String linkedFragmentSource;
         String linkedGeometrySource;
+        String linkedComputeSource;
         /** Lazily compiled variant for the opposite ClipControl depthMode (0 until needed). */
         long altSinkHandle;
         boolean altCompileFailed;
