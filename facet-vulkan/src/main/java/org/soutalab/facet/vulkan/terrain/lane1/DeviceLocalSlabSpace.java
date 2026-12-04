@@ -6,38 +6,72 @@ import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * A {@link SlabSpace} backed by a {@code DEVICE_LOCAL} {@link VulkanBuffer} for discrete GPUs
  * without ReBAR ({@link org.soutalab.facet.vulkan.hal.VulkanMemoryProfile#DGPU_STAGED}).
  *
- * <p>Writes land in a cached CPU shadow segment and {@link #flushRange(long, long)} enqueues a
+ * <p>Writes land in CPU-side staging and {@link #flushRange(long, long)} enqueues a
  * batched async {@code vkCmdCopyBuffer} via {@link VulkanContext#uploadToBuffer} (flushed once per
  * frame before draws), keeping every Lane 1 terrain vertex pull in fast device-local VRAM instead
  * of traversing PCIe.
+ *
+ * <p>D-5 (q-facet-v040-0157): the original shape kept a full-capacity CPU shadow mirror of every
+ * slab (96+192+160 = 448 MiB of native memory regardless of residency) and every flush copied
+ * out of it. A space created with {@code transientStaging} instead backs each {@link #segment}
+ * call with a staging chunk sized to that call and drops the chunk at {@link #flushRange}: in
+ * every current flow a range is written in full, optionally read back within the same upload
+ * (face bucketing, the watched-section census), flushed, and never read again, so a persistent
+ * mirror of it buys nothing. The transient path is taken only for 4-byte aligned ranges, where
+ * flushRange's alignment expansion is the identity; anything else (and the aux space, whose
+ * 2-byte aligned columns rely on flushRange expanding into neighbour bytes held in the mirror)
+ * falls back to the persistent shadow, which is then allocated lazily on first use. The aux
+ * space keeps the mirror entirely: its columns are materialized from retained arrays at
+ * requirement switches and its sub-4-byte ranges make the neighbour-byte contract load-bearing.
  */
 public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
 
     private final VulkanContext context;
     private final VulkanBuffer deviceBuffer;
-    private final Arena shadowArena;
-    private final MemorySegment shadow;
+    private final boolean transientStaging;
     private final long capacity;
+    private Arena shadowArena;
+    private MemorySegment shadow;
+    private final Map<Long, Arena> stagingArenas = new HashMap<>();
+    private final Map<Long, MemorySegment> stagingSegments = new HashMap<>();
+    private final java.util.List<Arena> retiredArenas = new java.util.ArrayList<>();
 
     public DeviceLocalSlabSpace(VulkanContext context, long capacityBytes) {
+        this(context, capacityBytes, false);
+    }
+
+    public DeviceLocalSlabSpace(VulkanContext context, long capacityBytes, boolean transientStaging) {
         this.context = context;
         this.capacity = capacityBytes;
+        this.transientStaging = transientStaging;
         this.deviceBuffer = new VulkanBuffer(context, capacityBytes,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                         | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT
                         | VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        this.shadowArena = Arena.ofShared();
-        this.shadow = shadowArena.allocate(capacityBytes, 16L);
+        if (!transientStaging) {
+            this.shadowArena = Arena.ofShared();
+            this.shadow = shadowArena.allocate(capacityBytes, 16L);
+        }
     }
 
     @Override
     public long capacity() {
         return capacity;
+    }
+
+    private MemorySegment shadow() {
+        if (shadow == null) {
+            shadowArena = Arena.ofShared();
+            shadow = shadowArena.allocate(capacity, 16L);
+        }
+        return shadow;
     }
 
     @Override
@@ -46,7 +80,19 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
             throw new IndexOutOfBoundsException("range [" + offset + ", +" + length
                     + ") is outside the device-local slab space of " + capacity + " bytes");
         }
-        return shadow.asSlice(offset, length);
+        if (transientStaging && (offset & 3L) == 0L && (length & 3L) == 0L && length > 0L) {
+            Arena arena = Arena.ofShared();
+            MemorySegment segment = arena.allocate(length, 16L);
+            Arena previous = stagingArenas.put(offset, arena);
+            stagingSegments.put(offset, segment);
+            if (previous != null) {
+                // A range re-segmented before its flush: the earlier chunk's segment may
+                // still be referenced by its writer, so it is retired at close() instead.
+                retiredArenas.add(previous);
+            }
+            return segment;
+        }
+        return shadow().asSlice(offset, length);
     }
 
     @Override
@@ -65,7 +111,21 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
         long alignedStart = offset & ~3L;
         long alignedEnd = Math.min(capacity, (offset + length + 3L) & ~3L);
         long alignedLength = alignedEnd - alignedStart;
-        context.uploadToBuffer(deviceBuffer, alignedStart, shadow.address() + alignedStart, alignedLength, 0);
+        MemorySegment staging = stagingSegments.get(offset);
+        if (staging != null && alignedStart == offset && alignedEnd == offset + length) {
+            // Transient path: upload out of the per-segment chunk, then drop it. The chunk is
+            // removed before the upload is enqueued so a re-entrant flush cannot reuse it; the
+            // upload itself copies out of the chunk synchronously into the upload ring
+            // (VulkanContext.uploadToBuffer memCopy), so closing the arena afterwards is safe.
+            stagingSegments.remove(offset);
+            Arena arena = stagingArenas.remove(offset);
+            context.uploadToBuffer(deviceBuffer, offset, staging.address(), length, 0);
+            if (arena != null) {
+                arena.close();
+            }
+            return;
+        }
+        context.uploadToBuffer(deviceBuffer, alignedStart, shadow().address() + alignedStart, alignedLength, 0);
     }
 
     @Override
@@ -81,6 +141,17 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
     @Override
     public void close() {
         deviceBuffer.delete();
-        shadowArena.close();
+        for (Arena arena : stagingArenas.values()) {
+            arena.close();
+        }
+        stagingArenas.clear();
+        stagingSegments.clear();
+        for (Arena arena : retiredArenas) {
+            arena.close();
+        }
+        retiredArenas.clear();
+        if (shadowArena != null) {
+            shadowArena.close();
+        }
     }
 }
