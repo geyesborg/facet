@@ -255,30 +255,17 @@ public final class Lane4Shaders {
 
             void main() {
                 // Tier 1 non-destructive near-scene protection (D-L4-5):
-                // never overwrite any pixel occupied by near opaque geometry in depthtex1
+                // depthtex1 already masks every pixel occupied by near opaque geometry exactly,
+                // so Pack compose must NOT also discard on nearOverlapMask16 or nearFade (doing so
+                // opens sky holes whenever Lane 1 has partial-section residency or Hi-Z/edge gaps).
                 vec2 screenUv = gl_FragCoord.xy / vec2(max(1.0, pc.fogParams.w), max(1.0, pc.sunAndViewport.w));
                 float nearDepth = texture(depthtex1, screenUv).r;
                 if (nearDepth < 0.999999) {
                     discard;
                 }
 
-                uint subChunkBit = vOverlapInfo & 15u;
-                uint overlapMask = (vOverlapInfo >> 4u) & 65535u;
-                uint lodLevel = (vOverlapInfo >> 20u) & 7u;
                 bool isEmissive = ((vOverlapInfo >> 23u) & 1u) != 0u;
                 bool isWater = ((vOverlapInfo >> 24u) & 1u) != 0u;
-
-                if (lodLevel == 1u && ((overlapMask >> subChunkBit) & 1u) != 0u) {
-                    discard;
-                }
-
-                float nearFade = pc.cameraPos.w;
-                if (nearFade > 0.0 && vCamDist < nearFade) {
-                    float t = clamp((vCamDist - (nearFade - 16.0)) / 16.0, 0.0, 1.0);
-                    if (t < bayer4x4(ivec2(gl_FragCoord.xy))) {
-                        discard;
-                    }
-                }
 
                 vec3 light = isEmissive ? vec3(1.0) : texture(lightmapTex, vLightUv).rgb;
                 // Directional sun shading using PackUniformBuffer sunDir (P2 shadow tax = 0.00 ms)
