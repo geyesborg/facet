@@ -26,11 +26,12 @@ import java.util.Map;
  * every current flow a range is written in full, optionally read back within the same upload
  * (face bucketing, the watched-section census), flushed, and never read again, so a persistent
  * mirror of it buys nothing. The transient path is taken only for 4-byte aligned ranges, where
- * flushRange's alignment expansion is the identity; anything else (and the aux space, whose
- * 2-byte aligned columns rely on flushRange expanding into neighbour bytes held in the mirror)
- * falls back to the persistent shadow, which is then allocated lazily on first use. The aux
- * space keeps the mirror entirely: its columns are materialized from retained arrays at
- * requirement switches and its sub-4-byte ranges make the neighbour-byte contract load-bearing.
+ * flushRange's alignment expansion is the identity; anything else falls back to the persistent
+ * shadow, which is then allocated lazily on first use. Since q-facet-v040-0189 every terrain
+ * space is transient: TerrainSectionStore allocates every aux column 4-byte aligned with
+ * 4-byte-multiple sizes (the mc_Entity column was the last 2-byte holdout), so the aux slab's
+ * 160 MiB mirror is gone as well and the shadow fallback survives only as a safety net for
+ * ranges outside the discipline, which no current column produces.
  */
 public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
 
@@ -112,8 +113,9 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
         }
         // vkCmdCopyBuffer / VulkanContext.uploadToBuffer requires 4-byte aligned destinationOffset
         // and pads length up to a multiple of 4. Expand to enclosing 4-byte boundaries in the
-        // complete CPU shadow so 2-byte aligned aux ranges (e.g. mcEntityIds) never throw or
-        // overwrite neighboring bytes with zero padding.
+        // complete CPU shadow so a range outside the 4-byte discipline never throws or
+        // overwrites neighboring bytes with zero padding. (Every current terrain column is
+        // inside the discipline, so this expansion is the identity in practice.)
         long alignedStart = offset & ~3L;
         long alignedEnd = Math.min(capacity, (offset + length + 3L) & ~3L);
         long alignedLength = alignedEnd - alignedStart;
