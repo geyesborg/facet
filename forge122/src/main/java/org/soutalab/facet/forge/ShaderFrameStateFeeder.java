@@ -490,16 +490,16 @@ public final class ShaderFrameStateFeeder {
                 shadowRotation.m20() * dx + shadowRotation.m21() * dy);
     }
 
-    /** The shadow camera's pose: the frame camera displaced along the light direction. */
+    /** The shadow camera sits toward the light and looks along the incoming rays. */
     static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
                                        float distance) {
         return new CameraPose(
                 cameraPosition.x() + lightDir.x() * distance,
                 cameraPosition.y() + lightDir.y() * distance,
                 cameraPosition.z() + lightDir.z() * distance,
-                (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
+                (float) Math.toDegrees(Math.atan2(lightDir.x(), -lightDir.z())),
                 (float) Math.toDegrees(Math.asin(
-                        Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+                        Math.max(-1.0f, Math.min(1.0f, lightDir.y())))));
     }
 
     /**
