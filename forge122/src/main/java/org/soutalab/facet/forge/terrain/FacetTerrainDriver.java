@@ -179,7 +179,10 @@ public final class FacetTerrainDriver {
     /** The thread count a scheduler created now would use. */
     private static int resolvedMeshThreads() {
         int configured = configuredMeshThreads;
-        return configured > 0 ? Math.max(2, configured)
+        // An explicit count is honoured as configured, including 1 (D-4 /
+        // q-facet-v040-0161): the old Math.max(2, configured) silently turned a
+        // user's "1" into 2 while the settings UI kept showing and saving 1.
+        return configured > 0 ? Math.max(1, configured)
                 : Math.max(2, Runtime.getRuntime().availableProcessors() - 2);
     }
 
@@ -722,11 +725,8 @@ public final class FacetTerrainDriver {
         this.world = world;
     }
 
-    /** Resource reload: the atlas changed, so every resident section is stale. */
-    public void reload() {
-        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
-            setupStats.noteTerrainUpdateAll();
-        }
+    /** Retires the build scheduler when the configured mesh thread count has moved. */
+    private void retireSchedulerIfThreadsChanged() {
         if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
             // The settings' thread count changed since this scheduler was built: retire
             // it (in-flight builds finish on the old pools) so the next build recreates
@@ -734,6 +734,24 @@ public final class FacetTerrainDriver {
             scheduler.close();
             scheduler = null;
         }
+    }
+
+    /**
+     * A mesh-thread-count-only settings change (D-4 / q-facet-v040-0161): the pool is
+     * resized, but already-built section meshes do not depend on how many threads built
+     * them, so the face-data discard and the all-resident dirtying of {@link #reload()}
+     * must not run for this change alone.
+     */
+    public void onMeshThreadsChanged() {
+        retireSchedulerIfThreadsChanged();
+    }
+
+    /** Resource reload: the atlas changed, so every resident section is stale. */
+    public void reload() {
+        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+            setupStats.noteTerrainUpdateAll();
+        }
+        retireSchedulerIfThreadsChanged();
         faceData = null;
         dirty.addAll(resident);
         for (long k : resident) {
@@ -996,7 +1014,7 @@ public final class FacetTerrainDriver {
         if (scheduler == null) {
             int configured = configuredMeshThreads;
             scheduler = configured > 0
-                    ? new TerrainBuildScheduler(Math.max(2, configured))
+                    ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
         }

@@ -440,6 +440,14 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         if (client.world != null) {
             if (flags.contains(OptionFlag.REQUIRES_RENDERER_RELOAD)) {
                 client.renderGlobal.loadRenderers();
+            } else if (flags.contains(OptionFlag.REQUIRES_MESH_THREADS_UPDATE)
+                    && !flags.contains(OptionFlag.REQUIRES_RENDERER_UPDATE)) {
+                // Thread-count-only change (D-4): resize the build pool without the
+                // full terrain reload reload() would run.
+                FacetTerrainDriver driver = FacetTerrainDriver.instanceNullable();
+                if (driver != null) {
+                    driver.onMeshThreadsChanged();
+                }
             } else if (flags.contains(OptionFlag.REQUIRES_RENDERER_UPDATE)) {
                 // Renderer-affecting settings changed: reload the terrain driver
                 // explicitly. This used to poke RenderGlobal.setDisplayListEntitiesDirty
