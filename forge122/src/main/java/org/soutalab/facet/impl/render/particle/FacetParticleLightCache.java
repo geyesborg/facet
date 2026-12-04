@@ -1,0 +1,148 @@
+package org.soutalab.facet.impl.render.particle;
+
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntSupplier;
+
+/**
+ * Per-tick thread-safe spatial light cache for particles (issue #429 section 12).
+ * <p>
+ * Vanilla evaluates {@code World.getCombinedLight} for every particle every render pass. Dense emitters
+ * (explosions, farms, rain, portals) place dozens of particles in the same block cell, paying redundant chunk
+ * and lightmap lookups. This cache memoises packed lightmap values keyed by integer block coordinates for the
+ * duration of one client tick and clears cleanly at {@link #advanceTick()}.
+ * <p>
+ * Thread-safety: backed by a bounded {@link ConcurrentHashMap} so both the client main thread and any
+ * allowlisted async particle worker can query or prefetch light values without corrupting state. Entries
+ * beyond {@link #maxEntries} bypass insertion rather than evicting under lock, keeping the hot path bounded
+ * and wait-free on hits.
+ */
+public final class FacetParticleLightCache {
+
+    /** Default per-tick block-cell capacity; covers dense particle clusters without unbounded heap growth. */
+    public static final int DEFAULT_MAX_ENTRIES = 4096;
+
+    private final int maxEntries;
+    private final ConcurrentHashMap<Long, Integer> cache = new ConcurrentHashMap<>(512);
+    private final AtomicInteger sizeApprox = new AtomicInteger();
+    private final AtomicLong hits = new AtomicLong();
+    private final AtomicLong misses = new AtomicLong();
+    private final AtomicLong capped = new AtomicLong();
+    private final AtomicLong tickGeneration = new AtomicLong();
+    private volatile boolean enabled = true;
+
+    public FacetParticleLightCache() {
+        this(DEFAULT_MAX_ENTRIES);
+    }
+
+    public FacetParticleLightCache(int maxEntries) {
+        this.maxEntries = Math.max(1, maxEntries);
+    }
+
+    /** Packs integer block coordinates into the same 26/12/26-bit layout as Minecraft's {@code BlockPos.toLong()}. */
+    public static long packBlockPos(int bx, int by, int bz) {
+        return (((long) bx & 0x3FFFFFFL) << 38)
+                | (((long) by & 0xFFFL) << 26)
+                | ((long) bz & 0x3FFFFFFL);
+    }
+
+    public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+        if (!enabled) {
+            clear();
+        }
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    /**
+     * Returns the cached packed light for {@code (bx, by, bz)}, or computes and caches it via
+     * {@code lightLookup} on a miss. When disabled, invokes {@code lightLookup} directly.
+     */
+    public int getOrCompute(int bx, int by, int bz, IntSupplier lightLookup) {
+        if (!enabled) {
+            return lightLookup.getAsInt();
+        }
+        long key = packBlockPos(bx, by, bz);
+        Integer existing = cache.get(key);
+        if (existing != null) {
+            hits.incrementAndGet();
+            return existing;
+        }
+        misses.incrementAndGet();
+        int value = lightLookup.getAsInt();
+        if (sizeApprox.get() < maxEntries) {
+            if (cache.putIfAbsent(key, value) == null) {
+                sizeApprox.incrementAndGet();
+            }
+        } else {
+            capped.incrementAndGet();
+        }
+        return value;
+    }
+
+    /**
+     * Stores a precomputed packed light value for {@code (bx, by, bz)} (for example, from an async prefetch pass).
+     */
+    public void prefetch(int bx, int by, int bz, int packedLight) {
+        if (!enabled) {
+            return;
+        }
+        if (sizeApprox.get() >= maxEntries) {
+            capped.incrementAndGet();
+            return;
+        }
+        long key = packBlockPos(bx, by, bz);
+        if (cache.putIfAbsent(key, packedLight) == null) {
+            sizeApprox.incrementAndGet();
+        }
+    }
+
+    /** Invalidates all cached light entries at a client tick boundary. */
+    public void advanceTick() {
+        tickGeneration.incrementAndGet();
+        clear();
+    }
+
+    public void clear() {
+        cache.clear();
+        sizeApprox.set(0);
+    }
+
+    public int size() {
+        return cache.size();
+    }
+
+    public long hits() {
+        return hits.get();
+    }
+
+    public long misses() {
+        return misses.get();
+    }
+
+    public long capped() {
+        return capped.get();
+    }
+
+    public long tickGeneration() {
+        return tickGeneration.get();
+    }
+
+    public void resetCounters() {
+        hits.set(0);
+        misses.set(0);
+        capped.set(0);
+    }
+
+    public String summary() {
+        return "particleLightCache enabled=" + enabled
+                + " size=" + size()
+                + " hits=" + hits()
+                + " misses=" + misses()
+                + " capped=" + capped();
+    }
+}
