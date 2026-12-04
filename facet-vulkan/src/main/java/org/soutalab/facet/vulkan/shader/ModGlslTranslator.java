@@ -1658,117 +1658,9 @@ public final class ModGlslTranslator {
         // vertex-to-fragment path no longer exists once a geometry stage sits
         // between them, and there is no honest value to synthesize into an
         // already-emitted vertex) are refusals, not guesses.
-        String geometryText = null;
-        if (geometry != null) {
-            Map<String, Declaration> geometryIns = new LinkedHashMap<>();
-            Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
-            for (Declaration d : geometryDecls) {
-                if ("geomin".equals(d.qualifier)) {
-                    geometryIns.put(d.name, d);
-                } else if ("geomout".equals(d.qualifier)) {
-                    geometryOuts.put(d.name, d);
-                }
-            }
-            for (Declaration d : geometryIns.values()) {
-                Declaration v = vertexVaryings.get(d.name);
-                if (v == null) {
-                    throw new IllegalArgumentException(
-                            "geometry input " + d.name + " has no vertex output of the same name");
-                }
-                if (d.arrayLength == 0) {
-                    throw new IllegalArgumentException("geometry input " + d.name
-                            + " is not declared as an array over the primitive's vertices");
-                }
-                if (v.arrayLength != 0) {
-                    throw new IllegalArgumentException("varying " + d.name + " is an array of "
-                            + v.arrayLength + " in the vertex stage; an arrayed varying through a "
-                            + "geometry stage is not lowered");
-                }
-                if (!v.type.equals(d.type)) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " is declared as "
-                            + d.type + " and the vertex output as " + v.type);
-                }
-                if (!effectiveInterpolation(v).equals(effectiveInterpolation(d))) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " is "
-                            + effectiveInterpolation(d) + " and the vertex output is "
-                            + effectiveInterpolation(v));
-                }
-                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " declares location "
-                            + d.explicitLocation + " and the vertex output sits at "
-                            + varyingLocationByName.get(d.name));
-                }
-            }
-            for (Declaration d : geometryOuts.values()) {
-                Declaration f = fragmentVaryings.get(d.name);
-                if (f == null) {
-                    continue;
-                }
-                if (!f.type.equals(d.type)) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " is declared as "
-                            + d.type + " and the fragment input as " + f.type);
-                }
-                if (!effectiveInterpolation(f).equals(effectiveInterpolation(d))) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " is "
-                            + effectiveInterpolation(d) + " and the fragment input is "
-                            + effectiveInterpolation(f));
-                }
-                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " declares location "
-                            + d.explicitLocation + " and the fragment input sits at "
-                            + varyingLocationByName.get(d.name));
-                }
-            }
-            for (Declaration f : fragmentVaryings.values()) {
-                if (!geometryOuts.containsKey(f.name)) {
-                    throw new IllegalArgumentException("fragment varying " + f.name
-                            + " is not written by the geometry stage");
-                }
-            }
-            geometry = renameMain(geometry, "geometry");
-            geometry = lowerTextureCalls(lowerModernShadowFetches(
-                    lowerShadowCalls(guardFractionalPow(geometry)), shadowSamplers));
-            // The depth remap the vertex wrapper performs (see below) belongs
-            // to the LAST vertex-processing stage: with a geometry stage
-            // present the vertex stage's outputs feed it in GL depth range,
-            // and the remap moves to the one seat every emitted vertex passes
-            // through, the EmitVertex call itself.
-            boolean emits = EMIT_VERTEX_PATTERN.matcher(geometry).find();
-            if (emits) {
-                geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
-            }
-            StringBuilder gs = new StringBuilder("#version 450\n").append(common);
-            boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
-            if (emits) {
-                org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
-                gs.append("void facet_emitVertex() {\n")
-                        // R-287 F1': a guest that set GL_ZERO_TO_ONE clip depth (FP2's
-                        // Reversed-Z) already emits z in [0, w]; the [-1, 1] remap would
-                        // compress it into [0.5, 1] and halve its depth range, so the
-                        // remap is skipped while the ledger is in that mode.
-                        .append(zeroToOne
-                                ? "" : "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
-                        .append("    EmitVertex();\n}\n");
-            }
-            for (Declaration d : geometryIns.values()) {
-                gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
-                        .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
-                        .append(d.name).append("[];\n");
-            }
-            for (Declaration d : geometryOuts.values()) {
-                Integer shared = varyingLocationByName.get(d.name);
-                int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
-                int location = shared != null ? shared
-                        : claimLocation(varyingLocations, d.explicitLocation, width,
-                                "geometry output " + d.name);
-                String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
-                gs.append("layout(location = ").append(location).append(") ")
-                        .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
-                        .append(d.name).append(array).append(";\n");
-            }
-            gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
-            geometryText = gs.toString();
-        }
+        String geometryText = geometry == null ? null : buildGeometryStage(
+                geometry, geometryDecls, vertexVaryings, fragmentVaryings,
+                varyingLocationByName, varyingLocations, shadowSamplers, common);
 
         boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
         if (geometryText == null) {
@@ -1801,6 +1693,125 @@ public final class ModGlslTranslator {
                 Collections.unmodifiableList(glsmExtracted),
                 Collections.unmodifiableList(blocks),
                 geometryText);
+    }
+
+    private static String buildGeometryStage(
+            String geometry,
+            List<Declaration> geometryDecls,
+            Map<String, Declaration> vertexVaryings,
+            Map<String, Declaration> fragmentVaryings,
+            Map<String, Integer> varyingLocationByName,
+            java.util.BitSet varyingLocations,
+            java.util.Set<String> shadowSamplers,
+            StringBuilder common) {
+        Map<String, Declaration> geometryIns = new LinkedHashMap<>();
+        Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
+        for (Declaration d : geometryDecls) {
+            if ("geomin".equals(d.qualifier)) {
+                geometryIns.put(d.name, d);
+            } else if ("geomout".equals(d.qualifier)) {
+                geometryOuts.put(d.name, d);
+            }
+        }
+        for (Declaration d : geometryIns.values()) {
+            Declaration v = vertexVaryings.get(d.name);
+            if (v == null) {
+                throw new IllegalArgumentException(
+                        "geometry input " + d.name + " has no vertex output of the same name");
+            }
+            if (d.arrayLength == 0) {
+                throw new IllegalArgumentException("geometry input " + d.name
+                        + " is not declared as an array over the primitive's vertices");
+            }
+            if (v.arrayLength != 0) {
+                throw new IllegalArgumentException("varying " + d.name + " is an array of "
+                        + v.arrayLength + " in the vertex stage; an arrayed varying through a "
+                        + "geometry stage is not lowered");
+            }
+            if (!v.type.equals(d.type)) {
+                throw new IllegalArgumentException("geometry input " + d.name + " is declared as "
+                        + d.type + " and the vertex output as " + v.type);
+            }
+            if (!effectiveInterpolation(v).equals(effectiveInterpolation(d))) {
+                throw new IllegalArgumentException("geometry input " + d.name + " is "
+                        + effectiveInterpolation(d) + " and the vertex output is "
+                        + effectiveInterpolation(v));
+            }
+            if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                throw new IllegalArgumentException("geometry input " + d.name + " declares location "
+                        + d.explicitLocation + " and the vertex output sits at "
+                        + varyingLocationByName.get(d.name));
+            }
+        }
+        for (Declaration d : geometryOuts.values()) {
+            Declaration f = fragmentVaryings.get(d.name);
+            if (f == null) {
+                continue;
+            }
+            if (!f.type.equals(d.type)) {
+                throw new IllegalArgumentException("geometry output " + d.name + " is declared as "
+                        + d.type + " and the fragment input as " + f.type);
+            }
+            if (!effectiveInterpolation(f).equals(effectiveInterpolation(d))) {
+                throw new IllegalArgumentException("geometry output " + d.name + " is "
+                        + effectiveInterpolation(d) + " and the fragment input is "
+                        + effectiveInterpolation(f));
+            }
+            if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                throw new IllegalArgumentException("geometry output " + d.name + " declares location "
+                        + d.explicitLocation + " and the fragment input sits at "
+                        + varyingLocationByName.get(d.name));
+            }
+        }
+        for (Declaration f : fragmentVaryings.values()) {
+            if (!geometryOuts.containsKey(f.name)) {
+                throw new IllegalArgumentException("fragment varying " + f.name
+                        + " is not written by the geometry stage");
+            }
+        }
+        geometry = renameMain(geometry, "geometry");
+        geometry = lowerTextureCalls(lowerModernShadowFetches(
+                lowerShadowCalls(guardFractionalPow(geometry)), shadowSamplers));
+        // The depth remap the vertex wrapper performs (see below) belongs
+        // to the LAST vertex-processing stage: with a geometry stage
+        // present the vertex stage's outputs feed it in GL depth range,
+        // and the remap moves to the one seat every emitted vertex passes
+        // through, the EmitVertex call itself.
+        boolean emits = EMIT_VERTEX_PATTERN.matcher(geometry).find();
+        if (emits) {
+            geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
+        }
+        StringBuilder gs = new StringBuilder("#version 450\n").append(common);
+        boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
+        if (emits) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
+            gs.append("void facet_emitVertex() {\n")
+                    // R-287 F1': a guest that set GL_ZERO_TO_ONE clip depth (FP2's
+                    // Reversed-Z) already emits z in [0, w]; the [-1, 1] remap would
+                    // compress it into [0.5, 1] and halve its depth range, so the
+                    // remap is skipped while the ledger is in that mode.
+                    .append(zeroToOne
+                            ? "" : "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
+                    .append("    EmitVertex();\n}\n");
+        }
+        for (Declaration d : geometryIns.values()) {
+            gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
+                    .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
+                    .append(d.name).append("[];\n");
+        }
+        for (Declaration d : geometryOuts.values()) {
+            Integer shared = varyingLocationByName.get(d.name);
+            int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
+            int location = shared != null ? shared
+                    : claimLocation(varyingLocations, d.explicitLocation, width,
+                            "geometry output " + d.name);
+            String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
+            gs.append("layout(location = ").append(location).append(") ")
+                    .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
+                    .append(d.name).append(array).append(";\n");
+        }
+        gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
+        return gs.toString();
     }
 
     // -- the borrowed-present window-coordinate flip (P21) ---------------------------------------
