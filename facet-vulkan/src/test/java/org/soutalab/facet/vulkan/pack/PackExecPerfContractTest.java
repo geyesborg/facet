@@ -248,4 +248,37 @@ class PackExecPerfContractTest {
                     "composite with discard must report fragmentHasDiscard=true");
         }
     }
+
+    @Test
+    void b3CenterDepthSmoothUsageDetectedAndHalfLifeWired(@TempDir Path tempDir) throws IOException {
+        Path unusedShaders = writeMinimalPack(tempDir.resolve("unused"));
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                unusedShaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertFalse(compiled.usesCenterDepthSmooth(),
+                    "B-3: pack not referencing centerDepthSmooth must skip center-depth sampling");
+        }
+
+        Path usedShaders = writeMinimalPack(tempDir.resolve("used"));
+        String cdsFinal = """
+                #version 120
+                /*
+                const float centerDepthHalflife = 2.5;
+                */
+                uniform sampler2D colortex0;
+                uniform float centerDepthSmooth;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragColor = texture2D(colortex0, texcoord) * centerDepthSmooth;
+                }
+                """;
+        Files.writeString(usedShaders.resolve("final.fsh"), cdsFinal, StandardCharsets.UTF_8);
+        try (CompiledShaderPack compiled = compiler.compile(
+                usedShaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(compiled.usesCenterDepthSmooth(),
+                    "B-3: pack referencing centerDepthSmooth must enable center-depth sampling");
+            assertTrue(Math.abs(compiled.centerDepthHalfLife() - 2.5f) < 1e-4f,
+                    "B-3: PackDirectives centerDepthHalflife must reach CompiledShaderPack");
+        }
+    }
 }

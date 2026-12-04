@@ -253,6 +253,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
     private final boolean hasPlannedShadowPass;
     private final boolean needsShadowUniformSlice;
+    private final boolean usesCenterDepthSmooth;
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
                              PackTerrainDriver terrainDriver, PackSubmitter submitter,
@@ -265,6 +266,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackExecutionPlan plan = pack.executionPlan();
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
+        this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
         // Construction rolls back on failure (BH6-2): a constructor that throws
         // leaves the caller with no executor to retire - ShaderPackRuntime's
         // retireExecutor() is a no-op while its executor field is unassigned -
@@ -300,6 +302,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtCustomImages = new PackCustomImages(context, plan.customImages());
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
+            builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
             // declarations collide across stages and left a stage's override of a
@@ -697,7 +700,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // same slot discipline readBackTimings relies on - before the supply
         // below reads the state, so the freshest smoothed value reaches both
         // supply paths in this same frame.
-        centerDepthSampler.pollSample(slot, pack.frameState());
+        if (usesCenterDepthSmooth) {
+            centerDepthSampler.pollSample(slot, pack.frameState());
+        }
         if (attachmentReadback != null) {
             // The readback probe's poll (debug instrument): prints the
             // regions this slot captured on its previous use and advances
@@ -872,7 +877,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // The span closes where the pass' span opens, so no extra query
                 // is spent on the shared boundary.
                 int hizStartQuery = writeTimestamp(cmd, slot);
-                centerDepthSampler.recordSample(cmd, attachments, slot);
+                if (usesCenterDepthSmooth) {
+                    centerDepthSampler.recordSample(cmd, attachments, slot);
+                }
                 recordPackHiZFromDepth(cmd, slot);
                 centerDepthSampleRecorded = true;
                 int hizEndQuery = writeTimestamp(cmd, slot);
@@ -1002,7 +1009,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (!centerDepthSampleRecorded) {
             // A plan with no composite or final stage still owes the series
             // its sample: depthtex0's content is final by now.
-            centerDepthSampler.recordSample(cmd, attachments, slot);
+            if (usesCenterDepthSmooth) {
+                centerDepthSampler.recordSample(cmd, attachments, slot);
+            }
             recordPackHiZFromDepth(cmd, slot);
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {

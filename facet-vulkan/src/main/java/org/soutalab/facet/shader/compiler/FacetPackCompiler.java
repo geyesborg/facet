@@ -617,6 +617,10 @@ public final class FacetPackCompiler {
                 uniformPacker.unsuppliedUniformCount(),
                 uniformPacker.unsuppliedUniforms());
 
+        boolean usesCenterDepthSmooth = detectCenterDepthSmoothUsage(
+                terrainPatches, catalogPatches, orderedFullscreenPatches,
+                orderedComputePatches, namedBindings);
+
         return new CompiledShaderPack(
                 executionPlan,
                 terrainProgramSet,
@@ -629,7 +633,55 @@ public final class FacetPackCompiler {
                 computeIndirectPointers,
                 directives.getNoiseTextureResolution(),
                 dimensionName,
-                uniformPacker.unsuppliedUniformCount());
+                uniformPacker.unsuppliedUniformCount(),
+                usesCenterDepthSmooth);
+    }
+
+    private static boolean detectCenterDepthSmoothUsage(
+            List<TerrainPatch> terrainPatches,
+            List<CatalogPatch> catalogPatches,
+            List<PatchedSources> fullscreenPatches,
+            List<String> computePatches,
+            Map<String, List<NamedDescriptorBinding>> namedBindings) {
+        for (List<NamedDescriptorBinding> list : namedBindings.values()) {
+            for (NamedDescriptorBinding b : list) {
+                if ("iris_centerDepthSmooth".equals(b.name())
+                        || "centerDepthSmooth".equals(b.name())) {
+                    return true;
+                }
+            }
+        }
+        for (TerrainPatch p : terrainPatches) {
+            if (patchedSourcesMentionCenterDepth(p.axis())
+                    || patchedSourcesMentionCenterDepth(p.general())) {
+                return true;
+            }
+        }
+        for (CatalogPatch p : catalogPatches) {
+            if (patchedSourcesMentionCenterDepth(p.patched())) {
+                return true;
+            }
+        }
+        for (PatchedSources p : fullscreenPatches) {
+            if (patchedSourcesMentionCenterDepth(p)) {
+                return true;
+            }
+        }
+        for (String cs : computePatches) {
+            if (cs != null && cs.contains("centerDepthSmooth")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean patchedSourcesMentionCenterDepth(PatchedSources p) {
+        if (p == null) {
+            return false;
+        }
+        return (p.vertex() != null && p.vertex().contains("centerDepthSmooth"))
+                || (p.fragment() != null && p.fragment().contains("centerDepthSmooth"))
+                || (p.geometry() != null && p.geometry().contains("centerDepthSmooth"));
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
