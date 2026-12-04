@@ -524,6 +524,11 @@ public final class FacetFontGlyphCapture {
      * @return the advance vanilla would have returned, or -1 when this glyph must take the window path
      */
     public static float fastDefaultGlyph(int[] charWidth, float posX, float posY, int ch, boolean italic) {
+        return fastDefaultGlyph(charWidth, posX, posY, ch, italic, null);
+    }
+
+    public static float fastDefaultGlyph(int[] charWidth, float posX, float posY, int ch, boolean italic,
+            PackFont.Metrics pack) {
         FacetBackend backend = FacetBackends.current();
         if (backend == null || charWidth == null || ch < 0 || ch >= charWidth.length) {
             return -1.0F;
@@ -532,7 +537,9 @@ public final class FacetFontGlyphCapture {
         int j = ch / 16 * 8;
         int k = italic ? 1 : 0;
         int l = charWidth[ch];
-        float f = (float) l - 0.01F;
+        float ink = pack == null ? l - 0.01F - 1.0F : pack.inkWidth(ch);
+        if (pack != null && ink == 0.0F) return l;
+        float f = pack == null ? l - 0.01F : ink + 1.0F;
         windows++;
         defaultWindows++;
         fastGlyphs++;
@@ -741,7 +748,7 @@ public final class FacetFontGlyphCapture {
      * @return the advance vanilla would return, 0 for a glyph vanilla skips, or -1 to take the window path
      */
     public static float fastAtlasGlyph(byte[] glyphWidth, int[] charWidth, float posX, float posY, char ch,
-            boolean italic, boolean unicodePath) {
+            boolean italic, boolean unicodePath, PackFont.Metrics pack) {
         FacetBackend backend = FacetBackends.current();
         if (backend == null || !FacetFontAtlas.active()) {
             return -1.0F;
@@ -787,8 +794,11 @@ public final class FacetFontGlyphCapture {
             }
             int width = charWidth[index];
             float k = italic ? 1.0F : 0.0F;
-            float f = (float) width - 0.01F;
-            FacetFontAtlas.asciiUV(index, width, ATLAS_UV);
+            float ink = pack == null ? width - 0.01F - 1.0F : pack.inkWidth(index);
+            if (pack != null && ink == 0.0F) return width;
+            float f = pack == null ? width - 0.01F : ink + 1.0F;
+            if (pack == null) FacetFontAtlas.asciiUV(index, width, ATLAS_UV);
+            else FacetFontAtlas.packAsciiUV(index, ink, ATLAS_UV);
             x0 = posX + k;
             y0 = posY;
             x1 = posX - k;
