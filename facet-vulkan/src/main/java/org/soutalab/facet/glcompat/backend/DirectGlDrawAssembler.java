@@ -1107,17 +1107,8 @@ final class DirectGlDrawAssembler {
         // block buffers are resolved against the bindings as they stand for this
         // dispatch, so a rebind since the last dispatch is what the sink sees.
         if (program.samplerUnits.length > 0) {
-            long[] samplerTextures = new long[program.samplerUnits.length];
-            for (int i = 0; i < samplerTextures.length; i++) {
-                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
-                if (target == 0) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-                if (name != null) {
-                    long texture = this.shell.framebufferController.sinkTextureId(name);
-                    samplerTextures[i] = texture == 0 ? name : texture;
-                }
-            }
-            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
+            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle,
+                    resolveSamplerTextures(program));
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             this.shell.sink().shaderOps().setProgramBlockBuffers(program.sinkHandle,
@@ -1487,6 +1478,29 @@ final class DirectGlDrawAssembler {
         submit(program, topologyOf(mode), span, indexSpan, command);
     }
 
+    private long[] resolveSamplerTextures(DirectGlRecords.Program program) {
+        int count = program.samplerUnits.length;
+        long[] samplerTextures = program.samplerTexturesScratch;
+        if (samplerTextures == null || samplerTextures.length != count) {
+            samplerTextures = new long[count];
+            program.samplerTexturesScratch = samplerTextures;
+        }
+        for (int i = 0; i < count; i++) {
+            long resolved = 0L;
+            int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+            if (target != 0) {
+                Integer name = this.shell.resourceStore.boundTextures.get(
+                        DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
+                if (name != null) {
+                    long texture = this.shell.framebufferController.sinkTextureId(name);
+                    resolved = texture == 0 ? name : texture;
+                }
+            }
+            samplerTextures[i] = resolved;
+        }
+        return samplerTextures;
+    }
+
     private void submit(DirectGlRecords.Program program, PrimitiveTopology topology,
                         VertexBindingSpan span, IndexSpan indexSpan, DrawCommand command) {
         int fboId = this.shell.framebufferController.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
@@ -1531,17 +1545,8 @@ final class DirectGlDrawAssembler {
             return;
         }
         if (program.samplerUnits.length > 0) {
-            long[] samplerTextures = new long[program.samplerUnits.length];
-            for (int i = 0; i < samplerTextures.length; i++) {
-                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
-                if (target == 0) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-                if (name != null) {
-                    long texture = this.shell.framebufferController.sinkTextureId(name);
-                    samplerTextures[i] = texture == 0 ? name : texture;
-                }
-            }
-            this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle, samplerTextures);
+            this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle,
+                    resolveSamplerTextures(program));
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             // The block seat beside the sampler push: the guest buffers feeding the

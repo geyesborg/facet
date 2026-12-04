@@ -182,6 +182,8 @@ final class DirectGlRecords {
         ByteBuffer uniformBlock;
         boolean uniformsDirty;
         int[] samplerUnits = new int[0];
+        /** Reusable per-draw/dispatch resolved texture handle buffer, sized to {@link #samplerUnits}. */
+        long[] samplerTexturesScratch;
         /**
          * Per-sampler GL binding targets (GL_TEXTURE_1D/2D/3D), computed once at link
          * from the compiled sampler table; 0 for a sampler with no sampled-image
