@@ -26,6 +26,8 @@ naming them. Remove them from the instance; Facet provides the corresponding fun
 | Celeritas Extra | Targets retired Celeritas internal GUI/renderer hooks — core optimization features (visible-only animated textures, idle frame cap) are built into Facet natively |
 | Actinium | The terrain renderer, the GL/shader pipeline and shader pack support — Facet provides all of these itself and cannot run together with Actinium |
 | Demonica | The shader pipeline — Facet interprets shader packs itself now; the Facet + Demonica combination is no longer supported |
+| EntityCulling (tr7zw) | Per-entity / block-entity occlusion culling — Facet culls entities and block entities itself (issue #429 section 1), so a second culling verdict would fight Facet's own |
+| Entity Culling (meldexun) | Per-entity / block-entity occlusion culling — same seat as the tr7zw build above; Facet's native implementation supersedes it |
 
 ## Unsupported
 
