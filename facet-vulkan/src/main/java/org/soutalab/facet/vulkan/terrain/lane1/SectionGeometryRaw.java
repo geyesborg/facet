@@ -1,5 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import org.soutalab.facet.core.geometry.GeneralQuad;
+
 import java.util.Objects;
 
 /**
