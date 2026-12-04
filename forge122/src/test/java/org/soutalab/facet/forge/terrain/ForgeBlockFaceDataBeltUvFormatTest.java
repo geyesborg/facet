@@ -156,7 +156,7 @@ class ForgeBlockFaceDataBeltUvFormatTest {
 
         boolean append(BakedQuad quad) {
             return ForgeBlockFaceData.appendQuad(positions, meta, uvs, atlasUvs,
-                    needsCorrection, sprites, quad, cullFaces, -1, layerFaces, false);
+                    needsCorrection, sprites, quad, cullFaces, -1, layerFaces);
         }
     }
 

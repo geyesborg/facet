@@ -213,11 +213,14 @@ class SectionMesherGeneralLightContractTest {
 
     @Test
     void beltQuadTakesDeclaredFaceCellLightNotOwnCellLight() {
-        // FIX-AO-BELT-LAYER-STATIC-2026-12-03: vanilla's AmbientOcclusionFace
-        // offsets the centre cell by shape bit0 even for a null-list quad, so
-        // the belt quad (declared UP, planar, full-cube state) is lit from
-        // the cell above - the pre-fix form read its own cell's stored light
-        // and rendered the belt about 0.63x as bright as the GL reference.
+        // FIX-AO-BELT-LAYER-STATIC-2026-12-03, premise corrected by
+        // DIAG-AO-BELT-2026-12-04: the GL reference's Forge lighter shifts a
+        // vertex along its normal before sampling even for a null-list quad,
+        // so the belt quad (declared UP, planar at y=0.13; the conveyor state
+        // is NOT a full cube) is lit from the cell above - the pre-fix form
+        // read its own cell's stored light and rendered the belt about 0.63x
+        // as bright as the GL reference. This stub hands the mesher the
+        // record the corrected record side now writes for that shape.
         WorldSectionSnapshot snap = snapshot();
         set(snap, 8, 8, 8, PLANT);
         light(snap, 8, 8, 8, 2, 1);
