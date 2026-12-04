@@ -72,10 +72,12 @@ public final class HudCacheTarget implements AutoCloseable {
 
     private final long[] faceImages = new long[FACE_COUNT];
     private final long[] faceViews = new long[FACE_COUNT];
+    private final int[] faceLayouts = new int[FACE_COUNT];
     private final TransientAttachmentSlab.Allocation[] faceAllocations =
             new TransientAttachmentSlab.Allocation[FACE_COUNT];
     private long depthImage;
     private long depthView;
+    private int depthLayout;
     private TransientAttachmentSlab.Allocation depthAllocation;
     private long allocatedBytes;
     private long allocationsMade;
@@ -153,6 +155,18 @@ public final class HudCacheTarget implements AutoCloseable {
         return face >= 0 && face < FACE_COUNT ? this.faceViews[face] : 0L;
     }
 
+    /** {@return the last recorded Vulkan image layout of one face (0 = {@code VK_IMAGE_LAYOUT_UNDEFINED})}. */
+    public int faceLayout(int face) {
+        return face >= 0 && face < FACE_COUNT ? this.faceLayouts[face] : 0;
+    }
+
+    /** Records the Vulkan image layout a face now rests in after a barrier transition. */
+    public void noteFaceLayout(int face, int layout) {
+        if (face >= 0 && face < FACE_COUNT) {
+            this.faceLayouts[face] = layout;
+        }
+    }
+
     /** {@return the shared depth view, or 0 when nothing is allocated}. */
     public long depthView() {
         return this.depthView;
@@ -161,6 +175,16 @@ public final class HudCacheTarget implements AutoCloseable {
     /** {@return the shared depth image, or 0 when nothing is allocated}. */
     public long depthImage() {
         return this.depthImage;
+    }
+
+    /** {@return the last recorded Vulkan image layout of the depth image (0 = {@code VK_IMAGE_LAYOUT_UNDEFINED})}. */
+    public int depthLayout() {
+        return this.depthLayout;
+    }
+
+    /** Records the Vulkan image layout the depth image now rests in after a barrier transition. */
+    public void noteDepthLayout(int layout) {
+        this.depthLayout = layout;
     }
 
     public int width() {
@@ -210,6 +234,7 @@ public final class HudCacheTarget implements AutoCloseable {
                 this.backing.destroyImage(this.faceImages[face]);
                 this.faceImages[face] = 0L;
             }
+            this.faceLayouts[face] = 0;
             if (this.faceAllocations[face] != null) {
                 this.slab.release(this.faceAllocations[face]);
                 this.faceAllocations[face] = null;
@@ -224,6 +249,7 @@ public final class HudCacheTarget implements AutoCloseable {
             this.backing.destroyImage(this.depthImage);
             this.depthImage = 0L;
         }
+        this.depthLayout = 0;
         if (this.depthAllocation != null) {
             this.slab.release(this.depthAllocation);
             this.depthAllocation = null;

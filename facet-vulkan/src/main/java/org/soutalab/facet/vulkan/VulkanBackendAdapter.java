@@ -69,6 +69,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.reports = new BackendDiagnostics();
         this.frameCoordinator = new FrameCoordinator(context, this.reports);
         this.funnel = new Lane2ImmediateRecorder(context, this.frameCoordinator, this.reports);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.bind(context);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.registerCompositeSeat(this.funnel);
         this.frameCoordinator.funnel = this.funnel;
         this.frameCoordinator.owner = this;
         this.presentSwapchain = new PresentSwapchain(this.frameCoordinator, this.funnel);
@@ -522,6 +524,27 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     @Override
     public int facet$lane1SectionCount() {
         return this.lane1 == null ? 0 : this.lane1.sectionCount();
+    }
+
+    @Override
+    public boolean facet$isSectionOcclusionVisible(int sx, int sy, int sz) {
+        return this.lane1 == null || this.lane1.isSectionOcclusionVisible(sx, sy, sz);
+    }
+
+    @Override
+    public boolean facet$queryBoxOcclusionVisible(long objectKey,
+                                                  double minX, double minY, double minZ,
+                                                  double maxX, double maxY, double maxZ,
+                                                  double vx, double vy, double vz) {
+        return this.lane1 == null || this.lane1.queryBoxOcclusionVisible(
+                objectKey, minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz);
+    }
+
+    @Override
+    public void facet$noteOcclusionNeighborhoodChanged(int sx, int sy, int sz) {
+        if (this.lane1 != null) {
+            this.lane1.noteOcclusionNeighborhoodChanged(sx, sy, sz);
+        }
     }
 
 
@@ -1296,6 +1319,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * is the one exception: that instance stays alive as the window backend, so its registration must stay.
      */
     void facet$detachRegistration() {
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
         if (org.soutalab.facet.vulkan.FacetBackends.current() == this) {
             org.soutalab.facet.vulkan.FacetBackends.install(null);
             // The register attachment the constructor made retires with the
@@ -1405,6 +1429,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.openModelRunGroup = null;
         segmentStarted = facet$deleteSegment("modelInstances", segmentStarted);
         this.nativePassExecutor.delete();
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
+        this.funnel.facet$destroyHudCacheComposite();
         facet$deleteSegment("nativePass", segmentStarted);
         this.deleteCalls++;
         System.out.println("[Facet] FACET_BACKEND_DELETE backend@" + Integer.toHexString(System.identityHashCode(this))

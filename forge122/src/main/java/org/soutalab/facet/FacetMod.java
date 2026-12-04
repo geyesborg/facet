@@ -54,6 +54,7 @@ public class FacetMod {
         FacetCompetitors.check(loader);
         VERSION = Loader.instance().getIndexedModList().get(MODID).getVersion();
         MinecraftForge.EVENT_BUS.register(new FacetF3Overlay());
+        MinecraftForge.EVENT_BUS.register(org.soutalab.facet.forge.hud.HudCacheController.INSTANCE);
     }
 
     @EventHandler
@@ -109,5 +110,16 @@ public class FacetMod {
         } else {
             return CONFIG;
         }
+    }
+
+    /**
+     * {@return the live config, or {@code null} before it is loaded}.
+     * <p>
+     * The render-side hot paths (particle spawn throttle, entity distance table, element toggles) are
+     * reachable from the very first frame and from a mod's pre-init, where {@link #options()} would throw.
+     * They treat "no config yet" as "vanilla defaults" rather than crashing a launch.
+     */
+    public static FacetConfig optionsOrNull() {
+        return CONFIG;
     }
 }

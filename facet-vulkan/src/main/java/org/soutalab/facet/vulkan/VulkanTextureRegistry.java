@@ -241,6 +241,12 @@ public final class VulkanTextureRegistry {
      */
     private int capturesRefusedWithoutGamePixels;
     /**
+     * Announcements dropped because the whole image was transparent (issue #429 section 14, the load-time
+     * pruning half): a mirror for one of these would cost an upload and VRAM for pixels nothing can show.
+     * {@link TexturePrunePolicy} owns the decision and its own counters; this one counts the seat's applications.
+     */
+    private int prunedBlankAnnouncements;
+    /**
      * Under the GL stub, readbacks that were not attempted because neither an announcement nor a captured upload held
      * pixels. The mirror keeps the content it already had, which is nothing when it never received any - and a mirror
      * whose whole content never arrived is refused by the sampling side rather than drawn.
@@ -1302,6 +1308,13 @@ public final class VulkanTextureRegistry {
             // framebuffer texture, say) does not describe its content, and storing it would let a later path build a
             // mirror from pixels the image is not made of.
             this.externalInvalidatesIgnored++;
+            return;
+        }
+        if (TexturePrunePolicy.pruneFullyTransparent(image)) {
+            // Issue #429 section 14: a fully transparent sheet draws nothing, so its mirror would only cost VRAM and
+            // an upload. The announcement is dropped here, before a mirror exists; a texture that later gains pixels
+            // is announced again and mirrored then (the decision is per announcement, never permanent).
+            this.prunedBlankAnnouncements++;
             return;
         }
         this.announcedImages.put(glTextureId, image);

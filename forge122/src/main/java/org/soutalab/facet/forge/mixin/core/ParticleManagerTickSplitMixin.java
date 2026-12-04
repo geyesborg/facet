@@ -21,6 +21,7 @@ public abstract class ParticleManagerTickSplitMixin {
 
     @Inject(method = "updateEffects", at = @At("HEAD"), require = 0)
     private void facet$tickParticlesBegin(CallbackInfo ci) {
+        org.soutalab.facet.impl.render.FacetRenderSettings.particleLightCache().advanceTick();
         TickTimings.begin(TickSplit2Index.TICK_PARTICLES);
     }
 
