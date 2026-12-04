@@ -11,6 +11,7 @@ import net.minecraft.scoreboard.ScoreObjective;
 import net.minecraft.scoreboard.Scoreboard;
 import net.minecraft.world.World;
 import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import org.soutalab.facet.forge.ui.ShaderPackAccess;
 import org.soutalab.facet.vulkan.hud.HudCacheRuntime;
@@ -87,6 +88,8 @@ public final class HudCacheController {
     private int lastWidth = -1;
     private int lastHeight = -1;
     private int lastScale = -1;
+    private int lastDisplayWidth = -1;
+    private int lastDisplayHeight = -1;
     private World lastWorld;
     private int lastDimension = Integer.MIN_VALUE;
     private boolean lastScreenOpen;
@@ -97,6 +100,7 @@ public final class HudCacheController {
 
     static boolean isLiveElement(RenderGameOverlayEvent.ElementType type, Set<String> userExclusions) {
         switch (type) {
+            case ALL:
             case CROSSHAIRS:
             case VIGNETTE:
             case HELMET:
@@ -109,17 +113,35 @@ public final class HudCacheController {
         }
     }
 
-    /** The element gate: cached elements are skipped only behind a presentable, wired front face. */
-    @SubscribeEvent
+    /**
+     * The element gate: on a HIT frame behind a presentable, wired front face, cached elements are
+     * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
+     * while Live elements always draw to main.
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
         if (!this.active) {
             return;
         }
         if (isLiveElement(event.getType(), LIVE_BY_NAME)) {
+            HudCacheRuntime.setRedirectToBackFace(false);
             return;
         }
-        if (HudCacheRuntime.presentable() && HudCacheRuntime.compositeWired()) {
+        if (HudCacheRuntime.canSkipCachedElements()) {
             event.setCanceled(true);
+        } else if (HudCacheRuntime.rebuilding()) {
+            HudCacheRuntime.setRedirectToBackFace(true);
+        }
+    }
+
+    /** Restores main-target recording after each cached element completes on a MISS frame. */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onOverlayPost(RenderGameOverlayEvent.Post event) {
+        if (!this.active) {
+            return;
+        }
+        if (HudCacheRuntime.rebuilding()) {
+            HudCacheRuntime.setRedirectToBackFace(false);
         }
     }
 
@@ -137,10 +159,13 @@ public final class HudCacheController {
         ScaledResolution resolution = new ScaledResolution(mc);
         int width = resolution.getScaledWidth();
         int height = resolution.getScaledHeight();
+        int fbWidth = mc.displayWidth > 0 ? mc.displayWidth : width;
+        int fbHeight = mc.displayHeight > 0 ? mc.displayHeight : height;
 
         boolean structural = false;
         if (width != this.lastWidth || height != this.lastHeight
-                || resolution.getScaleFactor() != this.lastScale) {
+                || resolution.getScaleFactor() != this.lastScale
+                || fbWidth != this.lastDisplayWidth || fbHeight != this.lastDisplayHeight) {
             structural = true;
         }
         if (mc.world != this.lastWorld || mc.player.dimension != this.lastDimension) {
@@ -157,6 +182,8 @@ public final class HudCacheController {
         this.lastWidth = width;
         this.lastHeight = height;
         this.lastScale = resolution.getScaleFactor();
+        this.lastDisplayWidth = fbWidth;
+        this.lastDisplayHeight = fbHeight;
         this.lastWorld = mc.world;
         this.lastDimension = mc.player.dimension;
         this.lastScreenOpen = screenOpen;
@@ -181,13 +208,15 @@ public final class HudCacheController {
             this.lastRefreshNanos = now;
         }
 
-        HudCacheRuntime.onFrameHead(width, height, HudCacheRuntime.groupCountHint());
+        HudCacheRuntime.onFrameHead(fbWidth, fbHeight, HudCacheRuntime.groupCountHint());
     }
 
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
     public void frameEnd(long guiNanos) {
         if (this.active) {
+            HudCacheRuntime.setRedirectToBackFace(false);
             HudCacheRuntime.onFrameEnd(guiNanos);
+            HudCacheRuntime.compositeFrontIfReady();
         }
         this.active = false;
     }

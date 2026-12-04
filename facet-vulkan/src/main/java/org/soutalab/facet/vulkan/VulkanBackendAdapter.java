@@ -70,6 +70,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.frameCoordinator = new FrameCoordinator(context, this.reports);
         this.funnel = new Lane2ImmediateRecorder(context, this.frameCoordinator, this.reports);
         org.soutalab.facet.vulkan.hud.HudCacheRuntime.bind(context);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.registerCompositeSeat(this.funnel);
         this.frameCoordinator.funnel = this.funnel;
         this.frameCoordinator.owner = this;
         this.presentSwapchain = new PresentSwapchain(this.frameCoordinator, this.funnel);
@@ -1366,6 +1367,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * is the one exception: that instance stays alive as the window backend, so its registration must stay.
      */
     void facet$detachRegistration() {
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
         if (org.soutalab.facet.vulkan.FacetBackends.current() == this) {
             org.soutalab.facet.vulkan.FacetBackends.install(null);
             // The register attachment the constructor made retires with the
@@ -1475,6 +1477,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.openModelRunGroup = null;
         segmentStarted = facet$deleteSegment("modelInstances", segmentStarted);
         this.nativePassExecutor.delete();
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
+        this.funnel.facet$destroyHudCacheComposite();
         facet$deleteSegment("nativePass", segmentStarted);
         this.deleteCalls++;
         System.out.println("[Facet] FACET_BACKEND_DELETE backend@" + Integer.toHexString(System.identityHashCode(this))

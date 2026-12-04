@@ -58,7 +58,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * handoff, texture mirrors and the batcher - lives here, reached from the frame coordinator
  * for frame state and from the thin backend adapter for the installed surface.
  */
-public final class Lane2ImmediateRecorder {
+public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.hud.HudCacheRuntime.CompositeSeat {
 
     final VulkanContext context;
     final FrameCoordinator frame;
@@ -7566,6 +7566,99 @@ public final class Lane2ImmediateRecorder {
     long hudCacheFrameId = -1L;
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
+    boolean hudCacheRedirectActive;
+    private HudCacheCompositePass hudCacheCompositePass;
+
+    @Override
+    public void setHudCacheRedirect(boolean active) {
+        if (this.hudCacheRedirectActive == active) {
+            return;
+        }
+        if (!this.immediateWindowBusy) {
+            this.fontBatch.facet$flushPendingFontBatch("hud-cache-boundary");
+            flushPendingBeforeGlDraw();
+        }
+        this.hudCacheRedirectActive = active;
+        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+    }
+
+    @Override
+    public void compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
+        if (!this.immediateWindowBusy) {
+            this.fontBatch.facet$flushPendingFontBatch("hud-cache-composite");
+            flushPendingBeforeGlDraw();
+        }
+        if (this.frame.gpuStalled || this.immediateWindowBusy || this.frameTarget == null
+                || hudTarget == null || !hudTarget.allocated()) {
+            return;
+        }
+        if (hudTarget.faceImage(frontFace) == 0L || hudTarget.faceView(frontFace) == 0L
+                || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return;
+        }
+        if (this.frame.commandState.inRenderPass()
+                || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
+            return;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return;
+        }
+        GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
+                ? (GllessFrameTarget) this.frameTarget : null;
+        this.immediateWindowBusy = true;
+        boolean opened = false;
+        try {
+            this.frame.frameSubmitReachedQueue = false;
+            this.frameTarget.beginFrame();
+            opened = true;
+            this.windowOpen = true;
+            this.frame.beginFrame(false);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                if (gllessTarget != null) {
+                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                }
+                if (this.hudCacheCompositePass == null) {
+                    this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
+                }
+                this.hudCacheCompositePass.record(
+                        this.frame.commandBuffer, stack, hudTarget, frontFace,
+                        this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
+                        this.targetWidth, this.targetHeight);
+                if (gllessTarget != null) {
+                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
+                }
+            }
+            org.soutalab.facet.vulkan.FrameCoordinator.Submission submission = this.frame.submitCommands();
+            if (facet$windowPollNeeded(submission)) {
+                this.frame.facet$pollCompletedSlots();
+            }
+            this.frameTarget.endFrame();
+            opened = false;
+        } finally {
+            this.windowOpen = false;
+            if (opened) {
+                try {
+                    this.frameTarget.endFrame();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup on abort.
+                }
+            }
+            this.immediateWindowBusy = false;
+        }
+    }
+
+    void facet$destroyHudCacheComposite() {
+        this.hudCacheRedirectActive = false;
+        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        if (this.hudCacheCompositePass != null) {
+            this.hudCacheCompositePass.destroyIdle();
+            this.hudCacheCompositePass = null;
+        }
+    }
 
     void facet$noteHudCacheGroup() {
         if (!FramePassTimings.guiSectionActive()) {
@@ -16174,6 +16267,51 @@ public final class Lane2ImmediateRecorder {
         this.passAttachedColorImage = this.frameTarget.colorImage();
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
+        boolean hudCacheClear = false;
+        if (offTarget == null && this.hudCacheRedirectActive) {
+            org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
+                    org.soutalab.facet.vulkan.hud.HudCacheRuntime.target();
+            if (hudTarget != null && hudTarget.allocated()
+                    && hudTarget.width() == this.targetWidth && hudTarget.height() == this.targetHeight
+                    && hudTarget.colorFormat() == passColorFormat && hudTarget.depthFormat() == passDepthFormat) {
+                int backFace = org.soutalab.facet.vulkan.hud.HudCacheRuntime.backFace();
+                long backImage = hudTarget.faceImage(backFace);
+                long backView = hudTarget.faceView(backFace);
+                long cacheDepthImage = hudTarget.depthImage();
+                long cacheDepthView = hudTarget.depthView();
+                if (backImage != 0L && backView != 0L && cacheDepthImage != 0L && cacheDepthView != 0L) {
+                    int backLayout = hudTarget.faceLayout(backFace);
+                    if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, backImage,
+                                VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
+                                VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                                VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                                        | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                        hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+                    }
+                    int depthLayout = hudTarget.depthLayout();
+                    if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+                        int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
+                                | (VulkanDepthFormat.hasStencil(passDepthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, cacheDepthImage,
+                                depthAspect, depthLayout,
+                                VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                                VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                                        | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                        | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                        hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
+                    }
+                    passColorViews.put(0, backView);
+                    passDepthView = cacheDepthView;
+                    this.passAttachedColorImage = backImage;
+                    this.passAttachedDepthImage = cacheDepthImage;
+                    hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
+                }
+            }
+        }
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsRouteNanos += now - this.wsMark;
@@ -16583,7 +16721,7 @@ public final class Lane2ImmediateRecorder {
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth);
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -18415,19 +18553,30 @@ public final class Lane2ImmediateRecorder {
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth) {
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height, discardDepth, false);
+    }
+
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
         int colorCount = colorViews.remaining();
         facet$requireWindowViews(colorViews, colorCount, depthView);
         VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
         for (int slot = 0; slot < colorCount; slot++) {
-            colors.get(slot).sType$Default().imageView(colorViews.get(colorViews.position() + slot))
+            VkRenderingAttachmentInfo color = colors.get(slot).sType$Default()
+                    .imageView(colorViews.get(colorViews.position() + slot))
                     .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+                    .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+            if (clearTarget) {
+                color.clearValue().color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 0.0f);
+            }
         }
+        boolean clearDepth = discardDepth || clearTarget;
         VkRenderingAttachmentInfo depth = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
                 .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
-                .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
                 .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
-        if (discardDepth) {
+        if (clearDepth) {
             depth.clearValue().depthStencil().set(1.0f, 0);
         }
         VkRenderingInfo info = VkRenderingInfo.calloc(stack).sType$Default()
@@ -18437,7 +18586,7 @@ public final class Lane2ImmediateRecorder {
         if (VulkanDepthFormat.hasStencil(depthFormat)) {
             VkRenderingAttachmentInfo stencil = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
                     .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
-                    .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
                     .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
             info.pStencilAttachment(stencil);
         }
