@@ -72,6 +72,14 @@ public final class FacetTerrainTransformer {
         return FacetTerrainFetch.headerGlsl(generalStream(parameters), separateAo(parameters));
     }
 
+    /**
+     * The pruned header for a parameter set and the post-transform vertex body's actual
+     * attribute usage (S-3 dead-fetch pruning).
+     */
+    public static String terrainVertexHeader(Parameters parameters, FacetTerrainFetch.FetchUsage usage) {
+        return FacetTerrainFetch.headerGlsl(generalStream(parameters), separateAo(parameters), usage);
+    }
+
     /** The quad stream a parameter set targets; AXIS for anything not terrain-shaped. */
     public static boolean generalStream(Parameters parameters) {
         return parameters instanceof FacetTerrainParameters terrain
@@ -81,6 +89,11 @@ public final class FacetTerrainTransformer {
     /** Whether a parameter set asks for the separate-AO fetch header form. */
     public static boolean separateAo(Parameters parameters) {
         return parameters instanceof FacetTerrainParameters terrain && terrain.separateAo();
+    }
+
+    /** Whether a parameter set targets a shadow pass. */
+    public static boolean shadowPass(Parameters parameters) {
+        return parameters instanceof FacetTerrainParameters terrain && terrain.shadowPass();
     }
 
     public static void transform(Transformer transformer, Parameters parameters, int glslVersion) {

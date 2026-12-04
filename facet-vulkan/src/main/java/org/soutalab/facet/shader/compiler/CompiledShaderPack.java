@@ -33,8 +33,31 @@ public record CompiledShaderPack(
         java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
         int noiseTextureResolution,
         String dimensionName,
-        int unsuppliedUniformCount)
+        int unsuppliedUniformCount,
+        boolean usesCenterDepthSmooth)
         implements AutoCloseable {
+
+    public CompiledShaderPack(
+            PackExecutionPlan executionPlan,
+            TerrainPackProgramSet terrainPrograms,
+            NonTerrainProgramCatalog nonTerrainPrograms,
+            BlockRenderingSettings blockSettings,
+            ShaderFrameState frameState,
+            ShaderPack sourcePack,
+            java.util.Map<String, java.util.List<NamedDescriptorBinding>> namedBindings,
+            java.util.Map<String, int[]> computeModules,
+            java.util.Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
+            int noiseTextureResolution,
+            String dimensionName,
+            int unsuppliedUniformCount) {
+        this(executionPlan, terrainPrograms, nonTerrainPrograms, blockSettings, frameState,
+                sourcePack, namedBindings, computeModules, computeIndirectPointers,
+                noiseTextureResolution, dimensionName, unsuppliedUniformCount, true);
+    }
+
+    public float centerDepthHalfLife() {
+        return sourcePack.getProgramSet(dimensionName).getPackDirectives().getCenterDepthHalfLife();
+    }
 
     public CompiledShaderPack {
         Objects.requireNonNull(executionPlan, "executionPlan");
