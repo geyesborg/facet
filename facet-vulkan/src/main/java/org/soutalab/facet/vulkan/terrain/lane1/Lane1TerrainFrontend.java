@@ -401,11 +401,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.computeQueue = (this.gpuCull || this.hiZ) && supportsCompute(context);
         boolean stagedDeviceLocal = context.memoryProfile()
                 == org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.DGPU_STAGED;
+        // D-5 (q-facet-v040-0157): axis/general ranges are always 4-byte aligned (16 B axis
+        // quads, 84 B general quads) and are written, optionally read back within the same
+        // upload, flushed and never read again, so they use transient per-segment staging
+        // instead of a persistent full-capacity CPU shadow mirror. The aux space keeps its
+        // mirror: its 2-byte aligned columns rely on flushRange's neighbour-byte expansion.
         this.axisSpace = stagedDeviceLocal
-                ? new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES)
+                ? new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, AXIS_SLAB_BYTES);
         this.generalSpace = stagedDeviceLocal
-                ? new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES)
+                ? new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, GENERAL_SLAB_BYTES);
         this.auxSpace = stagedDeviceLocal
                 ? new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES)
