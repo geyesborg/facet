@@ -129,6 +129,60 @@ class DynamicModelMeshContractTest {
                 "a TESR-only block's model is never consulted by the game either");
     }
 
+    @Test
+    void plainContainerReturningDistinctExtendedStateWrapperIsDynamic() {
+        // S4-CTM shape: plain BlockStateContainer with no unlisted properties,
+        // where getExtendedState wraps the state in a distinct IExtendedBlockState
+        // (such as CTMExtendedState injected by CTM's ASM hook).
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                return new ExtendedBlockState(this, new IProperty[0],
+                        new IUnlistedProperty<?>[]{UNLISTED}).getBaseState();
+            }
+        };
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()),
+                "a plain-container block whose getExtendedState returns a distinct IExtendedBlockState must be dynamic");
+    }
+
+    @Test
+    void throwingGetExtendedStateProbeFallsBackToStatic() {
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                throw new NullPointerException("simulated stub-access failure");
+            }
+        };
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()),
+                "a throwing getExtendedState probe must degrade safely to static");
+    }
+
+    @Test
+    void nonModelRenderTypeDoesNotProbeGetExtendedState() {
+        boolean[] probed = {false};
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public EnumBlockRenderType getRenderType(IBlockState state) {
+                return EnumBlockRenderType.ENTITYBLOCK_ANIMATED;
+            }
+
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                probed[0] = true;
+                return new ExtendedBlockState(this, new IProperty[0], new IUnlistedProperty<?>[0])
+                        .getBaseState();
+            }
+        };
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()));
+        assertFalse(probed[0], "non-MODEL states must return false before probing getExtendedState");
+    }
+
     // ---------------------------------------------------------------------------------------------
     // The capture conversion
     // ---------------------------------------------------------------------------------------------
