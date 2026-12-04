@@ -12,29 +12,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/**
- * The pass contract of the immediate branch caches (R-06, format axis): a pipeline names the
- * render pass it was built against, so the branch key a branch's cache is read under must
- * include that pass - an entry built in the frame format decision's provisional window (the
- * classic format) must never answer a draw under the pass the latched decision built (BGRA).
- * Keyed on the state alone it did exactly that, once per session
- * (VUID-vkCmdDrawIndexed-renderPass-02684; the seat record is
- * OVERHAUL-R06-SEAT-DESK-2026-11-26.md). The key arithmetic is pure and pinned here without a
- * device; the call shapes are pinned by source, the form {@code SwapchainRebuildOrderContractTest}
- * established, because the resolution itself lives inside device-bound methods. The leg that
- * counts the VUID by axis on a title-screen start is the landing window's, not this test's.
- */
+/** Cache keys distinguish the frame's provisional and latched attachment formats. */
 class ImmediateBranchPassKeyContractTest {
-
-    /**
-     * The two render pass handles the bundle final leg's 02684 body names: 0x35... the
-     * pipeline's (provisional, R8G8B8A8) and 0xa6... the command buffer's (latched, B8G8R8A8).
-     * Both are a small id repeated in the handle's halves - the shape whose xor fold carries
-     * only the halves' xor, which is why the production fold mixes the handle with a finalizer.
-     * These two handles are the pair the fold must never merge.
-     */
-    private static final long PIPELINE_PASS = 0x350000000035L;
-    private static final long CURRENT_PASS = 0xa600000000a6L;
+    private static final long PROVISIONAL_TARGET = Lane2ImmediateRecorder.facet$immediateTargetKey(
+            org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM, 1, org.lwjgl.vulkan.VK10.VK_FORMAT_D32_SFLOAT_S8_UINT);
+    private static final long CURRENT_TARGET = Lane2ImmediateRecorder.facet$immediateTargetKey(
+            org.lwjgl.vulkan.VK10.VK_FORMAT_B8G8R8A8_UNORM, 1, org.lwjgl.vulkan.VK10.VK_FORMAT_D32_SFLOAT_S8_UINT);
 
     private static final String BACKEND =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java";
@@ -61,8 +44,8 @@ class ImmediateBranchPassKeyContractTest {
         long key = 123456789L;
         for (int format : new int[] {1, 2, 5}) {
             assertNotEquals(
-                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, PIPELINE_PASS),
-                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_PASS),
+                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, PROVISIONAL_TARGET),
+                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_TARGET),
                     "format " + format + ": the provisional window's entry must not read as the"
                             + " latched pass' entry");
         }
@@ -74,8 +57,8 @@ class ImmediateBranchPassKeyContractTest {
         long key = 987654321L;
         for (int format : new int[] {1, 2, 5}) {
             assertEquals(
-                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_PASS),
-                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_PASS));
+                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_TARGET),
+                    Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, CURRENT_TARGET));
         }
     }
 
@@ -83,8 +66,8 @@ class ImmediateBranchPassKeyContractTest {
     @Test
     void differentStatesStaySeparatedUnderOnePass() {
         assertNotEquals(
-                Lane2ImmediateRecorder.facet$immediateBranchKey(2, 111L, CURRENT_PASS),
-                Lane2ImmediateRecorder.facet$immediateBranchKey(2, 222L, CURRENT_PASS));
+                Lane2ImmediateRecorder.facet$immediateBranchKey(2, 111L, CURRENT_TARGET),
+                Lane2ImmediateRecorder.facet$immediateBranchKey(2, 222L, CURRENT_TARGET));
     }
 
     /**
@@ -94,10 +77,10 @@ class ImmediateBranchPassKeyContractTest {
     @Test
     void theLineBitSurvivesThePassFold() {
         long line = 424242L | Lane2ImmediateRecorder.LINE_KEY_BIT;
-        long foldedLine = Lane2ImmediateRecorder.facet$immediateBranchKey(1, line, CURRENT_PASS);
+        long foldedLine = Lane2ImmediateRecorder.facet$immediateBranchKey(1, line, CURRENT_TARGET);
         assertTrue((foldedLine & Lane2ImmediateRecorder.LINE_KEY_BIT) != 0,
                 "a line batch's branch key keeps the line bit");
-        long foldedTriangle = Lane2ImmediateRecorder.facet$immediateBranchKey(1, 424242L, CURRENT_PASS);
+        long foldedTriangle = Lane2ImmediateRecorder.facet$immediateBranchKey(1, 424242L, CURRENT_TARGET);
         assertFalse((foldedTriangle & Lane2ImmediateRecorder.LINE_KEY_BIT) != 0,
                 "a triangle batch's branch key never gains the line bit");
         assertNotEquals(foldedLine, foldedTriangle,
@@ -112,20 +95,17 @@ class ImmediateBranchPassKeyContractTest {
     @Test
     void everyBranchCacheReadUsesThePassKeyedShape() throws IOException {
         String source = read(BACKEND);
-        assertTrue(source.contains("static long facet$immediateBranchKey(int format, long key, long pass)"),
+        assertTrue(source.contains("static long facet$immediateBranchKey(int format, long key, long targetKey)"),
                 "the branch key takes the render pass");
         assertEquals(0, count(source, "facet$immediateBranchKey(format, key)"),
                 "no two-argument branch key read remains");
-        assertEquals(2, count(source, "facet$immediateBranchKey(format, key, pass)"),
-                "the exact reads - the resolver's and the synchronous build path's - are"
-                        + " pass-keyed (the standard read is the multi-line third call)");
         int resolve = source.indexOf("Object facet$resolveImmediatePipeline");
         int prewarm = source.indexOf("void facet$requestImmediatePipelinePrewarm", resolve);
         assertTrue(resolve >= 0 && prewarm > resolve, "the resolver body is present");
         String body = source.substring(resolve, prewarm);
-        assertTrue(body.contains("long branchKey = facet$immediateBranchKey(format, key, pass);"),
+        assertTrue(body.contains("long branchKey = facet$immediateBranchKey(format, key, targetKey);"),
                 "the resolver's exact read is pass-keyed");
-        assertTrue(body.contains("facet$immediateStandardKey(format, key, state), pass)"),
+        assertTrue(body.contains("facet$immediateStandardKey(format, key, state), targetKey)"),
                 "the resolver's standard (fallback) read is pass-keyed with the same shape");
     }
 

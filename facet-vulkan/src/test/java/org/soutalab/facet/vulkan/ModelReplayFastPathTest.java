@@ -71,7 +71,7 @@ class ModelReplayFastPathTest {
         probe.combineValid = true;
         probe.listId = 24016;
         probe.texture = 23919;
-        probe.renderPass = 0x1234L;
+        probe.targetKey = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
         probe.quads = 6;
         probe.textureIndex = 3;
         probe.lightmapIndex = 4;

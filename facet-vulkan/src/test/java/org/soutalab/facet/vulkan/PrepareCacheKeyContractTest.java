@@ -21,13 +21,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PrepareCacheKeyContractTest {
 
-    private static final Object PASS = new Object();
-    private static final Object OTHER_PASS = new Object();
+    private static final long TARGET = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+    private static final long OTHER_TARGET = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 126);
 
     /** A slot holding one answer, with every input at a known value. */
     private static Lane2ImmediateRecorder.PrepareCacheEntry entry() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = new Lane2ImmediateRecorder.PrepareCacheEntry();
-        entry.pass = PASS;
+        entry.targetKey = TARGET;
         entry.format = 2;
         entry.textureId = 46;
         entry.key = 0x1234L;
@@ -40,12 +40,12 @@ class PrepareCacheKeyContractTest {
     @Test
     void theSameSixInputsHit() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertTrue(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertTrue(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 
     @Test
     void anEmptySlotNeverHits() {
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(null, PASS, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(null, TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 
     /**
@@ -57,47 +57,47 @@ class PrepareCacheKeyContractTest {
     void aSlotWithoutAValueNeverHits() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
         entry.value = null;
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 
-    /** The pass decides the render pass the pipeline was built against. */
+    /** The target signature determines the pipeline attachment formats. */
     @Test
     void thePassIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, OTHER_PASS, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, OTHER_TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 
     /** The format and the state key decide the pipeline. */
     @Test
     void theFormatIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 6, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 6, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 
     @Test
     void theStateKeyIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1235L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1235L, 0x5678L, 0x9abcL));
     }
 
     /** The texture id and its wrapper key decide the descriptor. */
     @Test
     void theTextureIdIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 47, 0x1234L, 0x5678L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 47, 0x1234L, 0x5678L, 0x9abcL));
     }
 
     @Test
     void theTextureWrapperKeyIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1234L, 0x5679L, 0x9abcL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1234L, 0x5679L, 0x9abcL));
     }
 
     /** The light map key decides the lit families' descriptor, which a resource reload replaces. */
     @Test
     void theLightMapKeyIsPartOfTheKey() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
-        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1234L, 0x5678L, 0x9abdL));
+        assertFalse(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abdL));
     }
 
     /**
@@ -108,6 +108,6 @@ class PrepareCacheKeyContractTest {
     void aHitReturnsTheStoredAnswer() {
         Lane2ImmediateRecorder.PrepareCacheEntry entry = entry();
         assertSame(entry.value, entry.value);
-        assertTrue(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, PASS, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
+        assertTrue(Lane2ImmediateRecorder.facet$prepareCacheHit(entry, TARGET, 2, 46, 0x1234L, 0x5678L, 0x9abcL));
     }
 }

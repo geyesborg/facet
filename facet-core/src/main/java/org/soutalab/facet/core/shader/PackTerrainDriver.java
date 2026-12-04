@@ -35,9 +35,10 @@ public interface PackTerrainDriver {
      * Builds the shared Hi-Z depth pyramid from the pack's finalized {@code depthtex0} image
      * for the next frame's Everything Culling dispatch.
      */
-    default void recordPackHiZBuild(long commandBufferHandle, long depthImage,
-                                    int width, int height, int depthFormat,
-                                    int depthLayout, int frameSlot) {
+    default boolean recordPackHiZBuild(long commandBufferHandle, long depthImage,
+                                       int width, int height, int depthFormat,
+                                       int depthLayout, int frameSlot) {
+        return false;
     }
 
     /** Makes the shadow view the culling input for the shadow stage. The pose supplies the frustum origin. */

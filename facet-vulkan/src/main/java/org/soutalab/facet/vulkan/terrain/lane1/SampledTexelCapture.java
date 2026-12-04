@@ -127,21 +127,18 @@ public final class SampledTexelCapture {
 
     /**
      * Part B's staging transform, transcribed from the draw sink: one packed command
-     * {@code (quadCount, firstQuad, slot)} stages as the indirect record
-     * {@code (quadCount, 1, firstQuad * 6, slot)} - vertex counts and first vertices
-     * are in vertices, six per quad, and the instance count is always one.
-     *
-     * @return the four staged words {@code (vertexCount, instanceCount, firstVertex, firstInstance)}
+     * {@code (indexCount, firstQuad, slot)} stages as the indexed indirect record
+     * {@code (indexCount, 1, 0, firstQuad * 4, slot)}.
      */
-    public static int[] expectedStaged(int quadCount, int firstQuad, int slot) {
-        return new int[]{quadCount, 1, firstQuad * 6, slot};
+    public static int[] expectedStaged(int indexCount, int firstQuad, int slot) {
+        return new int[]{indexCount, 1, 0, firstQuad * 4, slot};
     }
 
     /** Whether the staged record at {@code offset} equals the packed command's transform. */
     public static boolean stagedMatches(int[] staged, int offset,
-                                        int quadCount, int firstQuad, int slot) {
-        int[] expected = expectedStaged(quadCount, firstQuad, slot);
-        for (int i = 0; i < 4; i++) {
+                                        int indexCount, int firstQuad, int slot) {
+        int[] expected = expectedStaged(indexCount, firstQuad, slot);
+        for (int i = 0; i < expected.length; i++) {
             if (staged[offset + i] != expected[i]) {
                 return false;
             }

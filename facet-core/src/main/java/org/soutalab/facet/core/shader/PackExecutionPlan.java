@@ -358,6 +358,22 @@ public record PackExecutionPlan(
 
         BarrierSpec barrier();
 
+        /**
+         * The targets this pass' own program declares mipmapped
+         * ({@code colortexNMipmapEnabled} in <em>its</em> directives), resolved to
+         * target names. The executor generates a target's mip chain for a sampled
+         * read only when the reading pass asks for it (C-1a): the plan's
+         * per-target {@link RenderTargetSpec#mipmapEnabled()} stays the union the
+         * pack declared anywhere, because that is what the chain's allocation is
+         * sized from, but the chain is <em>refreshed</em> only for the readers that
+         * can sample it. A non-requesting pass binds a level-0-only sampler
+         * instead, so it never touches a stale chain. Pass kinds that never
+         * sample a mip chain carry the empty list.
+         */
+        default List<String> mipmappedInputs() {
+            return List.of();
+        }
+
         /** The frame-graph position a compute pass belongs to. */
         enum ComputeStage {
             /**
@@ -765,7 +781,8 @@ public record PackExecutionPlan(
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                             List<String> outputTargets, BarrierSpec barrier,
                             List<String> flipTargets, PassViewport viewport,
-                            BlendStateSpec blendSpec) implements OrderedPass {
+                            BlendStateSpec blendSpec, List<String> mipmappedInputs)
+                implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -773,13 +790,22 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport,
+                                BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, List.of());
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                 List<String> outputTargets, BarrierSpec barrier,
                                 List<String> flipTargets, PassViewport viewport) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        viewport, null);
+                        viewport, null, List.of());
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -804,7 +830,8 @@ public record PackExecutionPlan(
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
                              List<String> flipTargets, PassViewport viewport,
-                             BlendStateSpec blendSpec) implements OrderedPass {
+                             BlendStateSpec blendSpec, List<String> mipmappedInputs)
+                implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -812,13 +839,22 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets, PassViewport viewport,
+                                 BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, List.of());
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                  List<String> outputTargets, BarrierSpec barrier,
                                  List<String> flipTargets, PassViewport viewport) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        viewport, null);
+                        viewport, null, List.of());
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -846,7 +882,8 @@ public record PackExecutionPlan(
         /** The final pass: writes the swapchain image directly (the template's P5). */
         record FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                          BarrierSpec barrier, PassViewport viewport,
-                         BlendStateSpec blendSpec) implements OrderedPass {
+                         BlendStateSpec blendSpec, List<String> mipmappedInputs)
+                implements OrderedPass {
             /** The reserved output name of the swapchain image. */
             public static final String SWAPCHAIN = "swapchain";
 
@@ -855,11 +892,18 @@ public record PackExecutionPlan(
                 inputTargets = List.copyOf(inputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+            }
+
+            public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             BarrierSpec barrier, PassViewport viewport,
+                             BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, barrier, viewport, blendSpec, List.of());
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              BarrierSpec barrier, PassViewport viewport) {
-                this(name, spirv, inputTargets, barrier, viewport, null);
+                this(name, spirv, inputTargets, barrier, viewport, null, List.of());
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,

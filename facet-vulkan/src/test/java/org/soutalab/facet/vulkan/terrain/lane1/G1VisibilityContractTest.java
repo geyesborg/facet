@@ -6,6 +6,7 @@ import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.SectionDesc;
 
+import java.nio.IntBuffer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -147,14 +148,8 @@ class G1VisibilityContractTest {
 
     @Test
     void generalVertexSplitCoversTheCyclicQuadExactlyOnce() {
-        Matcher matcher = Pattern.compile(
-                "CORNER_INDEX\\[6\\] = int\\[\\]\\((\\d+), (\\d+), (\\d+), (\\d+), (\\d+), (\\d+)\\)")
-                .matcher(Lane1Shaders.GENERAL_VERTEX);
-        assertTrue(matcher.find(), "GENERAL_VERTEX CORNER_INDEX not found");
         int[] index = new int[6];
-        for (int i = 0; i < 6; i++) {
-            index[i] = Integer.parseInt(matcher.group(i + 1));
-        }
+        Lane1QuadIndices.fill(IntBuffer.wrap(index), 1, true);
         assertEquals(java.util.List.of(0, 1, 2, 0, 2, 3), java.util.Arrays.stream(index).boxed().toList(),
                 "cyclic quads split on the 0-2 diagonal (defect #3)");
         // The cyclic corner embedding (the GEN_UV order): 0=(0,0), 1=(0,1), 2=(1,1), 3=(1,0).

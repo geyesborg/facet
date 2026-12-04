@@ -782,14 +782,34 @@ final class PackAttachments implements AutoCloseable {
                         : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
 
-    /** Transitions the read image of a target to shader-read layout. */
+    /** Transitions the read image of a target to shader-read layout, mip chain requested. */
     void transitionReadToSampled(VkCommandBuffer cmd, String name) {
+        transitionReadToSampled(cmd, name, true);
+    }
+
+    /**
+     * Transitions the read image of a target to shader-read layout, generating the
+     * mip chain only when the reading pass asks for it (C-1a).
+     *
+     * <p>The plan's {@code mipmapEnabled} is the pack-wide union that sizes the
+     * chain's allocation; whether a <em>read</em> needs the chain is the reading
+     * program's own declaration ({@code colortexNMipmapEnabled} in its directives,
+     * carried on the pass as {@link PackExecutionPlan.OrderedPass#mipmappedInputs()}).
+     * A pass that samples no deeper level is handed a level-0-only sampler by the
+     * descriptor seat, so generating a chain for it is pure waste - on Intel ANV
+     * each {@code generateMipmaps} is ten serial {@code vkCmdBlitImage} BLORP
+     * passes plus barriers, and BSL's chain was rebuilt at every composite/final
+     * head whose program never sampled a mip (the C-1 defect). A dirty chain is
+     * left dirty for the next pass that does ask; this pass cannot read levels it
+     * is not granted by its sampler's {@code maxLod}.
+     */
+    void transitionReadToSampled(VkCommandBuffer cmd, String name, boolean needsMip) {
         Target target = targets.get(name);
         if (target == null) {
             return;
         }
         TargetImage read = target.read();
-        if (target.mipLevels > 1 && read.mipDirty) {
+        if (needsMip && target.mipLevels > 1 && read.mipDirty) {
             // The chain is generated from the written level 0 before the image
             // is sampled: LOD reads (bloom, exposure, SSR, DoF) otherwise clamp
             // to level 0 whatever the shader asks for.
@@ -797,6 +817,51 @@ final class PackAttachments implements AutoCloseable {
             read.mipDirty = false;
         }
         transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    /**
+     * Rewrites every colour attachment whose load op is {@code CLEAR} to
+     * {@code DONT_CARE} (C-3a): a fullscreen pass that is opaque (blending off,
+     * full RGBA write mask on every attachment it declares) and covers its whole
+     * viewport overwrites every pixel of those attachments, so loading them - or
+     * clearing them first - is dead bandwidth. The clear arm the caller consumed
+     * stays consumed: the target's clear happened or was made moot by this pass'
+     * own full overwrite.
+     *
+     * <p>The depth attachment is never rewritten: a fullscreen pass may still
+     * depth-test against it.
+     */
+    ActiveRenderTargets discardColorClearLoads(ActiveRenderTargets targets) {
+        List<ActiveRenderTargets.RenderTargetView> colors =
+                new ArrayList<>(targets.colorAttachments().size());
+        boolean changed = false;
+        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                        view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+                changed = true;
+            } else {
+                colors.add(view);
+            }
+        }
+        if (!changed) {
+            return targets;
+        }
+        return new ActiveRenderTargets(colors, targets.depthAttachment(),
+                targets.width(), targets.height());
+    }
+
+    /**
+     * Publishes a layout the read image was moved to by a seat that records its own
+     * barriers outside this tracker (the Lane 1 Hi-Z build, C-2a). The tracker's own
+     * transitions keep working from the recorded layout, so the next boundary is a
+     * no-op instead of a transition from a stale layout.
+     */
+    void noteReadLayout(String name, int layout) {
+        Target target = targets.get(name);
+        if (target != null) {
+            target.read().layout = layout;
+        }
     }
 
     /** Notes a storage-image write of a target's read image (a compute pass output). */

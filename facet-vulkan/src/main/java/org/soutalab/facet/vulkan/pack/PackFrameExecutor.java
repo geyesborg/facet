@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
@@ -149,6 +150,15 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackAttachmentReadbackProbe attachmentReadback;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
+    /**
+     * Each fullscreen pass program's own mipmapped inputs, by pass key (C-1a):
+     * the executor refreshes a target's mip chain only for a reader whose program
+     * declared {@code colortexNMipmapEnabled} for it. See
+     * {@link PackExecutionPlan.OrderedPass#mipmappedInputs()}.
+     */
+    private final Map<String, List<String>> mipmappedInputsByProgram = new java.util.HashMap<>();
+    /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
+    private String resolvingProgramKey;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
             new HashMap<>();
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> terrainPipelines =
@@ -458,6 +468,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass.program().isPresent() && !pass.mipmappedInputs().isEmpty()) {
+                mipmappedInputsByProgram.put(passKey(pass.name()), pass.mipmappedInputs());
+            }
+        }
     }
 
     /**
@@ -750,7 +765,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         terrainDriver.supplyFrameDescriptors(slot);
         // P1-1 / R-369 (§1 S5-A): dispatch GPU compute culling for both main and shadow
         // views outside any rendering scope so both stages execute via dual-buffer
-        // vkCmdDrawIndirectCount.
+        // vkCmdDrawIndexedIndirectCount.
         terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         boolean hasShadow = pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
@@ -801,7 +816,28 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
-            int stageStartQuery = writeTimestamp(cmd, slot);
+            int stageStartQuery;
+            if (!centerDepthSampleRecorded && opensPostDepthPhase(pass)) {
+                // C-2a: the centre-depth sample and the Hi-Z build sit at the head
+                // of the post-gbuffer phase, where depthtex0's content is final.
+                // They run under their own `hiz` label, outside the composite
+                // pass' span: the span measures the pack program's own GPU time,
+                // not the Hi-Z chain the engine builds beside it (the previous
+                // shape folded 10 barriered dispatches into `composite`'s number).
+                // The span closes where the pass' span opens, so no extra query
+                // is spent on the shared boundary.
+                int hizStartQuery = writeTimestamp(cmd, slot);
+                centerDepthSampler.recordSample(cmd, attachments, slot);
+                recordPackHiZFromDepth(cmd, slot);
+                centerDepthSampleRecorded = true;
+                int hizEndQuery = writeTimestamp(cmd, slot);
+                if (hizStartQuery >= 0 && hizEndQuery >= 0) {
+                    recordStageSpan("hiz", hizStartQuery, hizEndQuery);
+                }
+                stageStartQuery = hizEndQuery;
+            } else {
+                stageStartQuery = writeTimestamp(cmd, slot);
+            }
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
@@ -861,15 +897,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
                         deferred.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
-                if (!centerDepthSampleRecorded) {
-                    // The centre-depth sample (ledger R-171): the composite
-                    // phase opens here, so depthtex0's content is final for
-                    // this frame and equal to what the composite programs are
-                    // about to read - sample its centre texel for the series.
-                    centerDepthSampler.recordSample(cmd, attachments, slot);
-                    recordPackHiZFromDepth(cmd, slot);
-                    centerDepthSampleRecorded = true;
-                }
+                // The centre-depth sample and the Hi-Z build ran ahead of this
+                // pass' timestamp span (C-2a, the loop head).
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     // The probe's composite-head seat: the configured
                     // targets as the composite programs are about to read
@@ -883,13 +912,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
                         composite.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
-                if (!centerDepthSampleRecorded) {
-                    // A plan whose first post-gbuffer stage is the final (no
-                    // composite stage): depthtex0 is equally final here.
-                    centerDepthSampler.recordSample(cmd, attachments, slot);
-                    recordPackHiZFromDepth(cmd, slot);
-                    centerDepthSampleRecorded = true;
-                }
+                // A plan whose first post-gbuffer stage is the final (no composite
+                // stage): the loop head already took the sample and the Hi-Z build.
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
@@ -1017,6 +1041,12 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     public boolean lastFrameFinalCompleted() {
         return lastFinalCompleted;
+    }
+
+    /** Whether this pass opens the post-G-buffer phase (the composite/final stage). */
+    private static boolean opensPostDepthPhase(PackExecutionPlan.OrderedPass pass) {
+        return pass instanceof PackExecutionPlan.OrderedPass.CompositePass
+                || pass instanceof PackExecutionPlan.OrderedPass.FinalPass;
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
@@ -1524,6 +1554,31 @@ public final class PackFrameExecutor implements AutoCloseable {
      *         no program and recorded nothing - the distinction the final stage's
      *         completion signal (and with it the Q-B promotion) is built on
      */
+    /**
+     * C-3a: swaps this pass' colour {@code LOAD_OP_CLEAR}s for {@code DONT_CARE} when
+     * the pass provably overwrites every pixel of every colour attachment it declares
+     * - blending disabled, full RGBA write mask, full viewport (the caller checks the
+     * viewport before calling). A {@code null} blend spec is the pipeline factory's
+     * opaque default, which is exactly the same overwrite.
+     */
+    private ActiveRenderTargets discardClearLoadsWhenOpaque(ActiveRenderTargets targets,
+                                                            BlendStateSpec blendSpec) {
+        int colors = targets.colorAttachments().size();
+        if (colors == 0) {
+            return targets;
+        }
+        if (blendSpec != null) {
+            BlendStateSpec covering = blendSpec.covering(colors);
+            for (int i = 0; i < colors; i++) {
+                AttachmentBlendSpec state = covering.forAttachment(i);
+                if (state.blendEnabled() || state.colorWriteMask() != AttachmentBlendSpec.WRITE_RGBA) {
+                    return targets;
+                }
+            }
+        }
+        return attachments.discardColorClearLoads(targets);
+    }
+
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
                                    org.soutalab.facet.core.shader.SpirvModuleBundle program,
                                    List<String> inputs, List<String> outputs,
@@ -1557,6 +1612,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
             }
             targets = attachments.activeTargets(outputs, true, flipTargets);
+            if (viewport == null || viewport.isFull()) {
+                // C-3a: an opaque fullscreen pass overwrites every pixel of the
+                // attachments it declares, so a first-writer clear (or a load) is
+                // dead bandwidth. The clear arm was consumed above either way.
+                targets = discardClearLoadsWhenOpaque(targets, blendSpec);
+            }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
@@ -1778,6 +1839,16 @@ public final class PackFrameExecutor implements AutoCloseable {
      * violation, and one never recorded is the VUID-00344 family. Custom
      * images live in GENERAL permanently and need no transition.
      */
+    /**
+     * Whether the pass program {@code programKey} asks for {@code name}'s mip chain
+     * (C-1a). An unknown program keeps the historical behaviour - a target that
+     * carries a chain gets it refreshed - because only plan passes are known here.
+     */
+    private boolean mipRequested(String programKey, String name) {
+        List<String> needed = mipmappedInputsByProgram.get(programKey);
+        return needed == null || needed.contains(name);
+    }
+
     private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
         ProgramInfo info = programs.get(programKey);
         if (info == null) {
@@ -1791,7 +1862,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             switch (binding.kind()) {
                 case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, name);
                 case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER ->
-                        attachments.transitionReadToSampled(cmd, name);
+                        attachments.transitionReadToSampled(cmd, name,
+                                mipRequested(programKey, name));
                 default -> {
                 }
             }
@@ -1832,8 +1904,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             int h = attachments.heightOf("depthtex0");
             int fmt = attachments.formatOf("depthtex0");
             int layout = attachments.readLayout("depthtex0");
-            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED) {
-                terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot);
+            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED
+                    && terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
+                // C-2a: the Hi-Z build leaves depthtex0 in SHADER_READ_ONLY_OPTIMAL
+                // (it only samples it), never in GENERAL - the round trip to a
+                // storage layout is what forced Gen9.5 to decompress and resync
+                // the Hi-Z/CCS state every frame. Publishing the layout here keeps
+                // the tracker's next boundary a no-op.
+                attachments.noteReadLayout("depthtex0", VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             }
         }
     }
@@ -1932,6 +2010,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
+        resolvingProgramKey = programKey;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
@@ -2085,7 +2164,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             return true;
         }
         if (attachments.has(name)) {
-            return attachments.hasMipChain(name);
+            return attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name);
         }
         if (customImages.has(name)) {
             return false;
@@ -2223,7 +2302,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                     new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
                             !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
                             true),
-                    shadowSampler, attachments.hasMipChain(name));
+                    shadowSampler,
+                    attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name));
             return slot.setCombinedImage(binding.binding(),
                     attachments.readView(name), sampler);
         }
