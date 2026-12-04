@@ -36,4 +36,25 @@ class FfpExtendedAttribsCacheContractTest {
         assertNotNull(FfpExtendedAttribs.getCachedEboPatternForTest(1, 0L, 6, GL11.GL_UNSIGNED_SHORT));
         assertEquals(Boolean.TRUE, FfpExtendedAttribs.getCachedEboPatternForTest(1025, 0L, 6, GL11.GL_UNSIGNED_SHORT));
     }
+
+    @Test
+    void extAttribCacheEvictsOnlyEldestEntryWithoutClearingEboCache() {
+        FfpExtendedAttribs.reset();
+        FfpExtendedAttribs.putEboPatternForTest(77, 0L, 6, GL11.GL_UNSIGNED_SHORT, true);
+        for (int i = 1; i <= 1024; i++) {
+            FfpExtendedAttribs.putExtCacheEntryForTest(i);
+        }
+        assertEquals(1024, FfpExtendedAttribs.extCacheSizeForTest());
+
+        // Touch entry 1 so entry 2 is LRU.
+        assertEquals(true, FfpExtendedAttribs.containsExtCacheEntryForTest(1));
+
+        // Adding entry 1025 evicts only entry 2 and preserves eboPatternCache.
+        FfpExtendedAttribs.putExtCacheEntryForTest(1025);
+        assertEquals(1024, FfpExtendedAttribs.extCacheSizeForTest());
+        assertEquals(false, FfpExtendedAttribs.containsExtCacheEntryForTest(2));
+        assertEquals(true, FfpExtendedAttribs.containsExtCacheEntryForTest(1));
+        assertEquals(true, FfpExtendedAttribs.containsExtCacheEntryForTest(1025));
+        assertEquals(Boolean.TRUE, FfpExtendedAttribs.getCachedEboPatternForTest(77, 0L, 6, GL11.GL_UNSIGNED_SHORT));
+    }
 }

@@ -35,7 +35,6 @@ import org.lwjgl.opengl.GL31;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -78,7 +77,7 @@ public final class FfpExtendedAttribs {
     private static final int MIN_STREAM_SPAN_FRAMES = 4;
     private static final int STREAM_EXPIRE_FRAMES = 60;
 
-    private static final HashMap<Key, ExtBuffer> cache = new HashMap<>();
+    private static final LinkedHashMap<Key, ExtBuffer> cache = new LinkedHashMap<>(64, 0.75f, true);
     private static final Key lookup = new Key();
 
     private static final LinkedHashMap<EboKey, Boolean> eboPatternCache = new LinkedHashMap<>(64, 0.75f, true);
@@ -412,11 +411,8 @@ public final class FfpExtendedAttribs {
         lookup.set(pos, uv, normal, mode, first % vertsPerPrim);
         ExtBuffer buf = cache.get(lookup);
         if (buf == null) {
-            if (cache.size() >= MAX_CACHE) invalidateAll();
             buf = new ExtBuffer();
-            final Key stored = lookup.copy();
-            cache.put(stored, buf);
-            indexKey(stored);
+            putExtBuffer(lookup.copy(), buf);
         }
 
         final long range = (long) first << 32 | (count & 0xFFFFFFFFL);
@@ -425,6 +421,48 @@ public final class FfpExtendedAttribs {
         buildRange(handler, buf.vbo, pos, uv, normal, first, count, vertsPerPrim);
         buf.builtRanges.add(range);
         return buf.vbo;
+    }
+
+    static void putExtBuffer(Key stored, ExtBuffer buf) {
+        if (cache.size() >= MAX_CACHE && !cache.containsKey(stored)) {
+            evictEldestExtBuffer();
+        }
+        cache.put(stored, buf);
+        indexKey(stored);
+    }
+
+    private static void evictEldestExtBuffer() {
+        var it = cache.entrySet().iterator();
+        if (!it.hasNext()) return;
+        Map.Entry<Key, ExtBuffer> eldest = it.next();
+        Key key = eldest.getKey();
+        ExtBuffer buf = eldest.getValue();
+        it.remove();
+        unindexKey(key);
+        if (buf != null && buf.vbo != 0) {
+            beginInternalGl();
+            try {
+                GLSMBuffers.glDeleteBuffers(buf.vbo);
+            } finally {
+                endInternalGl();
+            }
+        }
+    }
+
+    static int extCacheSizeForTest() {
+        return cache.size();
+    }
+
+    static boolean containsExtCacheEntryForTest(int posVbo) {
+        Key probe = new Key();
+        probe.posVBO = posVbo;
+        return cache.get(probe) != null;
+    }
+
+    static void putExtCacheEntryForTest(int posVbo) {
+        Key key = new Key();
+        key.posVBO = posVbo;
+        putExtBuffer(key, new ExtBuffer());
     }
 
     private static boolean ensureCapacity(ExtBuffer buf, int neededVerts) {
@@ -599,7 +637,7 @@ public final class FfpExtendedAttribs {
         }
     }
 
-    private static final class ExtBuffer {
+    static final class ExtBuffer {
         int vbo;
         int capacityVerts;
         final LongOpenHashSet builtRanges = new LongOpenHashSet();
@@ -640,7 +678,7 @@ public final class FfpExtendedAttribs {
         }
     }
 
-    private static final class Key {
+    static final class Key {
         int posVBO;
         int uvVBO;
         int normalVBO;
