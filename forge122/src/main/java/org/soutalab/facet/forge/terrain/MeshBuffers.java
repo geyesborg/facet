@@ -186,6 +186,11 @@ public final class MeshBuffers {
             System.arraycopy(midBlock, 0, axisMidBlock[layer], count * 4, 4);
         }
         axisCounts[layer] = count + 1;
+        if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
+            // A post-build append (the LittleTiles drain append) invalidates the
+            // worker-prepared translucent reduction; toRaw re-prepares on demand.
+            translucentMeta = null;
+        }
         noteTextureIndex(quad.textureIndex());
     }
 
@@ -268,6 +273,9 @@ public final class MeshBuffers {
             System.arraycopy(midBlock, 0, generalMidBlock[layer], count * 4, 4);
         }
         generalCounts[layer] = count + 1;
+        if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
+            translucentMeta = null;
+        }
         noteTextureIndex(textureIndex);
     }
 

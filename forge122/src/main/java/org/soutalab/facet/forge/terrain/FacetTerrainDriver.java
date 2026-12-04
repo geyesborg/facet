@@ -2133,6 +2133,12 @@ public final class FacetTerrainDriver {
      * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
+        if (buffers.translucentMeta() == null) {
+            // The build task prepares the reduction on the worker thread; a null here
+            // means a post-build append (LittleTiles, on this drain thread) invalidated
+            // it, so re-prepare against the final counts before the raw is built.
+            buffers.prepareTranslucentMeta();
+        }
         return new SectionGeometryRaw(
                 new int[][]{buffers.axisWords(0), buffers.axisWords(1), buffers.axisWords(2)},
                 new int[]{buffers.axisCount(0), buffers.axisCount(1), buffers.axisCount(2)},
