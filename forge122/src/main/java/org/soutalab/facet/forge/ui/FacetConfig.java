@@ -47,6 +47,7 @@ public class FacetConfig {
     public TerrainSettings terrain = new TerrainSettings();
     public DebugSettings debug = new DebugSettings();
     public ZoomSettings zoom = new ZoomSettings();
+    public LodSettings lod = new LodSettings();
 
     private transient boolean readOnly;
     private transient Path configPath;
@@ -103,6 +104,15 @@ public class FacetConfig {
         public float zoomFactor = 4.0f;
         public boolean smoothZoom = true;
         public boolean cinematicCamera = false;
+    }
+
+    public static class LodSettings {
+        /** Lane 4 native distant LOD terrain (DESIGN-LANE4 §6). Default OFF until K-L4 gates pass. */
+        public boolean lodEnabled = false;
+        /** Maximum Lane 4 LOD distance in chunks (32, 64, 128). */
+        public int lodDistanceChunks = 32;
+        /** CPU columnar cache hard limit in MiB (48..256). */
+        public int lodCacheLimitMiB = 96;
     }
 
     public static class AdvancedSettings {
@@ -363,6 +373,11 @@ public class FacetConfig {
             config.zoom = new ZoomSettings();
         }
         config.zoom.zoomFactor = org.soutalab.facet.forge.zoom.FacetZoomState.clampFactor(config.zoom.zoomFactor);
+        if (config.lod == null) {
+            config.lod = new LodSettings();
+        }
+        config.lod.lodDistanceChunks = clamp(config.lod.lodDistanceChunks, 32, 128);
+        config.lod.lodCacheLimitMiB = clamp(config.lod.lodCacheLimitMiB, 48, 256);
     }
 
     private static int clamp(int value, int min, int max) {

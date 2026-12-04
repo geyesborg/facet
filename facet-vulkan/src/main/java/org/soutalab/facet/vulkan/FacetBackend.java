@@ -91,6 +91,44 @@ public interface FacetBackend {
                                         double cameraX, double cameraY, double cameraZ) {
     }
 
+    // ---------------------------------------------------------------- Lane 4 distant LOD (v0.4.1)
+
+    /** Configures Lane 4 enabled flag, LOD distance in chunks, and near render distance in chunks. */
+    default void facet$lane4Configure(boolean enabled, int lodDistanceChunks, int nearRenderDistanceChunks) {
+    }
+
+    /** Updates whether the camera is underground/fully occluded (skips Lane 4 draw & depth clear). */
+    default void facet$lane4SetUndergroundOccluded(boolean occluded) {
+    }
+
+    /** Uploads one meshed Lane 4 LOD tile into the independent Lane 4 GPU slab. */
+    default boolean facet$lane4UploadTile(
+            org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw raw) {
+        return false;
+    }
+
+    /** Updates the 16-bit Lane 1 near-overlap mask for a resident Lane 4 tile without re-uploading. */
+    default void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+    }
+
+    /** Removes one Lane 4 tile from the GPU slab (timeline-deferred free). */
+    default void facet$lane4RemoveTile(int lodLevel, int tileX, int tileZ) {
+    }
+
+    /** Clears all resident Lane 4 GPU tiles (e.g. on world/dimension change). */
+    default void facet$lane4ClearWorld() {
+    }
+
+    /** Returns the Lane 4 {@link org.soutalab.facet.core.lod.PackLodDriver} for PackFrameExecutor, or null. */
+    default org.soutalab.facet.core.lod.PackLodDriver facet$lane4PackDriver() {
+        return null;
+    }
+
+    /** One-line Lane 4 diagnostics summary for the F3 overlay; empty when Lane 4 is inactive. */
+    default String facet$lane4DiagnosticsSummary() {
+        return "";
+    }
+
         
 
     // ---------------------------------------------------------------- immediate-mode drawing (Forge API swap)

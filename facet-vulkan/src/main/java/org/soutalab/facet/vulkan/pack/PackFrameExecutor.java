@@ -7,6 +7,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
@@ -130,6 +131,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final VulkanContext context;
     private final CompiledShaderPack pack;
     private final PackTerrainDriver terrainDriver;
+    private volatile org.soutalab.facet.core.lod.PackLodDriver lodDriver;
+
+    public void setLodDriver(org.soutalab.facet.core.lod.PackLodDriver driver) {
+        this.lodDriver = driver;
+    }
     private final int framesInFlight;
 
     private final PackUniformBuffer uniforms;
@@ -730,6 +736,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
+        org.soutalab.facet.core.lod.PackLodDriver activeLod = this.lodDriver;
+        if (activeLod != null && activeLod.isLodActive()) {
+            activeLod.prepareMainView(env.mainCamera(), env.mainFrustum(),
+                    Math.max(2, Math.round(pack.frameState().farPlane / 16.0f)), ctx.frameId());
+        }
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
@@ -780,11 +791,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean finalDrawn = false;
         boolean centerDepthSampleRecorded = false;
         boolean attachmentReadbackRecorded = false;
+        boolean seenDeferred = false;
+        boolean lodComposedThisFrame = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
                     && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
                     && !setupDue) {
                 continue;
+            }
+            // Lane 4 Tier 1 pack compose (DESIGN-LANE4 §3.2, D-L4-5):
+            // runs immediately after the deferred passes finish and before translucent gbuffers /
+            // composite0 / final, reading depthtex1 as occlusion mask and blending into colortex0.
+            // Never writes depthtex0/1/2 and never joins the P2 shadow pass.
+            if (!lodComposedThisFrame && activeLod != null && activeLod.isLodActive()
+                    && ((seenDeferred && !(pass instanceof PackExecutionPlan.OrderedPass.DeferredPass))
+                        || (!seenDeferred && (pass instanceof PackExecutionPlan.OrderedPass.CompositePass
+                            || pass instanceof PackExecutionPlan.OrderedPass.FinalPass)))) {
+                lodComposedThisFrame = true;
+                int lodStart = writeTimestamp(cmd, slot);
+                runLodTier1Compose(cmd, activeLod, seatFrameSlot, seatFrameId);
+                int lodEnd = writeTimestamp(cmd, slot);
+                recordStageSpan("lodCompose", lodStart, lodEnd);
             }
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
@@ -843,6 +870,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             PackAttachmentReadbackProbe.Point.AFTER_HAND, slot, ctx.frameId());
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
+                seenDeferred = true;
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
@@ -1636,6 +1664,62 @@ public final class PackFrameExecutor implements AutoCloseable {
      * resolves against the frame state's fog colour; every other target uses
      * its spec colour unchanged.
      */
+    private void runLodTier1Compose(VkCommandBuffer cmd,
+                                    org.soutalab.facet.core.lod.PackLodDriver driver,
+                                    int seatFrameSlot,
+                                    long seatFrameId) {
+        if (!attachments.has("colortex0") || !attachments.has("depthtex1")) {
+            return;
+        }
+        attachments.transitionToAttachment(cmd, "colortex0", false);
+        attachments.transitionReadToSampled(cmd, "depthtex1");
+        attachments.flushBarriers(cmd);
+
+        long colorView = attachments.readAttachmentView("colortex0");
+        int colorFmt = attachments.formatOf("colortex0");
+        long depth1View = attachments.readView("depthtex1");
+        int w = attachments.width("colortex0");
+        int h = attachments.height("colortex0");
+        if (colorView == 0L || depth1View == 0L || w <= 0 || h <= 0) {
+            return;
+        }
+
+        var fs = pack.frameState();
+        float[] mv = new float[16];
+        float[] proj = new float[16];
+        org.joml.Matrix4fc gmv = fs.gbufferModelView();
+        mv[0] = gmv.m00(); mv[1] = gmv.m01(); mv[2] = gmv.m02(); mv[3] = gmv.m03();
+        mv[4] = gmv.m10(); mv[5] = gmv.m11(); mv[6] = gmv.m12(); mv[7] = gmv.m13();
+        mv[8] = gmv.m20(); mv[9] = gmv.m21(); mv[10] = gmv.m22(); mv[11] = gmv.m23();
+        mv[12] = gmv.m30(); mv[13] = gmv.m31(); mv[14] = gmv.m32(); mv[15] = gmv.m33();
+        org.joml.Matrix4fc gp = fs.gbufferProjection();
+        proj[0] = gp.m00(); proj[1] = gp.m01(); proj[2] = gp.m02(); proj[3] = gp.m03();
+        proj[4] = gp.m10(); proj[5] = gp.m11(); proj[6] = gp.m12(); proj[7] = gp.m13();
+        proj[8] = gp.m20(); proj[9] = gp.m21(); proj[10] = gp.m22(); proj[11] = gp.m23();
+        proj[12] = gp.m30(); proj[13] = gp.m31(); proj[14] = gp.m32(); proj[15] = gp.m33();
+
+        var sun = fs.shadowLightPosition;
+        var fog = fs.fogColor();
+        float fogEnd = Math.max(128.0f, fs.farPlane);
+        float fogStart = fogEnd * 0.55f;
+
+        VulkanCommandStream stream = new VulkanCommandStream() {
+            @Override public long nativeCommandBuffer() { return cmd.address(); }
+            @Override public void beginRendering(ActiveRenderTargets targets) {}
+            @Override public void endRendering() {}
+            @Override public void bindTerrainProgram(org.soutalab.facet.core.shader.TerrainStageProgram p) {}
+            @Override public int frameSlot() { return seatFrameSlot; }
+            @Override public long frameId() { return seatFrameId; }
+        };
+
+        driver.recordPackComposePass(
+                stream, seatFrameSlot, null,
+                colorView, colorFmt, depth1View, 0L,
+                w, h, mv, proj,
+                sun.x(), sun.y(), sun.z(),
+                fog.x(), fog.y(), fog.z(), fogStart, fogEnd);
+    }
+
     private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
         var fog = pack.frameState().fogColor();
         return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
