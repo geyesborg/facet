@@ -84,6 +84,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean[] writtenBySlotSlice;
         long[] writtenResizeGenBySlotSlice;
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
+        /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
+        boolean fragmentHasDiscard;
+        /** Cached compute shader local workgroup size from load-time SPIR-V reflection (B-6a). */
+        int[] computeLocalSize;
         /**
          * Whether this program is a Lane 2 catalog (window) program: the
          * only family whose draws carry per-draw values, so the only one
@@ -249,6 +253,9 @@ public final class PackFrameExecutor implements AutoCloseable {
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
     private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
+    private final boolean hasPlannedShadowPass;
+    private final boolean needsShadowUniformSlice;
+    private final boolean usesCenterDepthSmooth;
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
                              PackTerrainDriver terrainDriver, PackSubmitter submitter,
@@ -259,6 +266,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.framesInFlight = Math.max(1, framesInFlight);
 
         PackExecutionPlan plan = pack.executionPlan();
+        this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
+        this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
+        this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
         // Construction rolls back on failure (BH6-2): a constructor that throws
         // leaves the caller with no executor to retire - ShaderPackRuntime's
         // retireExecutor() is a no-op while its executor field is unassigned -
@@ -279,14 +289,23 @@ public final class PackFrameExecutor implements AutoCloseable {
                     plan, this.framesInFlight);
 
             Set<String> storageTargets = new java.util.HashSet<>();
+            Set<String> boundTargetNames = new java.util.HashSet<>();
             for (List<NamedDescriptorBinding> bindings : pack.namedBindings().values()) {
                 for (NamedDescriptorBinding binding : bindings) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
                         storageTargets.add(binding.name());
                     }
+                    String canonical = org.soutalab.facet.core.shader.PackImageNames.canonical(
+                            binding.name());
+                    if (binding.kind() != DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        canonical = org.soutalab.facet.core.shader.PackImageNames
+                                .hardwareSamplerTarget(canonical);
+                    }
+                    boundTargetNames.add(canonical);
                 }
             }
-            builtAttachments = new PackAttachments(context, plan, shadowExtent, storageTargets);
+            builtAttachments = new PackAttachments(
+                    context, plan, shadowExtent, storageTargets, boundTargetNames);
             builtDescriptors = new PackDescriptorManager(context, this.framesInFlight);
             builtPipelines = new PackPipelineFactory(context);
             builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
@@ -294,6 +313,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtCustomImages = new PackCustomImages(context, plan.customImages());
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
+            builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
             // declarations collide across stages and left a stage's override of a
@@ -433,6 +453,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
+                    info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
                     for (SpirvReflection.ModuleInfo module : List.of(
                             SpirvReflection.reflect(bundle.vertexWords()),
                             SpirvReflection.reflect(bundle.fragmentWords()))) {
@@ -462,8 +483,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 int[] words = pack.computeModules().get(pass.name());
                 if (words != null) {
-                    for (SpirvReflection.DescriptorVariable variable
-                            : SpirvReflection.reflect(words).descriptors()) {
+                    SpirvReflection.ModuleInfo reflected = SpirvReflection.reflect(words);
+                    info.computeLocalSize = reflected.computeLocalSize();
+                    for (SpirvReflection.DescriptorVariable variable : reflected.descriptors()) {
                         info.add(variable.binding(), kindOf(variable.kind()),
                                 VK_SHADER_STAGE_COMPUTE_BIT, 1,
                                 names.getOrDefault(variable.binding(), variable.name()),
@@ -474,11 +496,19 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
-        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
-            if (pass.program().isPresent() && !pass.mipmappedInputs().isEmpty()) {
-                mipmappedInputsByProgram.put(passKey(pass.name()), pass.mipmappedInputs());
+        mipmappedInputsByProgram.putAll(buildMipmappedInputsMap(pack.executionPlan()));
+    }
+
+    static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
+        Map<String, List<String>> map = new HashMap<>();
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass.program().isPresent()) {
+                map.put(passKey(pass.name()), pass.mipmappedInputs());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
+                map.put(computeKey(pass.name()), pass.mipmappedInputs());
             }
         }
+        return map;
     }
 
     /**
@@ -682,7 +712,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // same slot discipline readBackTimings relies on - before the supply
         // below reads the state, so the freshest smoothed value reaches both
         // supply paths in this same frame.
-        centerDepthSampler.pollSample(slot, pack.frameState());
+        if (usesCenterDepthSmooth) {
+            centerDepthSampler.pollSample(slot, pack.frameState());
+        }
         if (attachmentReadback != null) {
             // The readback probe's poll (debug instrument): prints the
             // regions this slot captured on its previous use and advances
@@ -753,6 +785,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
         // before any pass records.
         for (PackStageSlice slice : PackStageSlice.values()) {
+            if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
+                continue;
+            }
             java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
             pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
             PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
@@ -778,7 +813,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // views outside any rendering scope so both stages execute via dual-buffer
         // vkCmdDrawIndexedIndirectCount.
         terrainDriver.recordMainCullDispatch(cmd.address(), slot);
-        boolean hasShadow = pack.terrainPrograms().hasShadowPass();
+        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
@@ -854,7 +889,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // The span closes where the pass' span opens, so no extra query
                 // is spent on the shared boundary.
                 int hizStartQuery = writeTimestamp(cmd, slot);
-                centerDepthSampler.recordSample(cmd, attachments, slot);
+                if (usesCenterDepthSmooth) {
+                    centerDepthSampler.recordSample(cmd, attachments, slot);
+                }
                 recordPackHiZFromDepth(cmd, slot);
                 centerDepthSampleRecorded = true;
                 int hizEndQuery = writeTimestamp(cmd, slot);
@@ -984,7 +1021,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (!centerDepthSampleRecorded) {
             // A plan with no composite or final stage still owes the series
             // its sample: depthtex0's content is final by now.
-            centerDepthSampler.recordSample(cmd, attachments, slot);
+            if (usesCenterDepthSmooth) {
+                centerDepthSampler.recordSample(cmd, attachments, slot);
+            }
             recordPackHiZFromDepth(cmd, slot);
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
@@ -1218,16 +1257,23 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
         entities.clear();
-        if (!translucentPhase && pass.renderBlockEntities()) {
-            // The gather walks the shadow frustum itself: a block entity
-            // outside it writes no fragment into the shadow map, so scanning
-            // for it would be wasted work under the unified culling pass.
+        if (shouldGatherShadowBlockEntities(translucentPhase, pass.renderBlockEntities(),
+                PackFrameCorrespondence.PRINT)) {
+            // The gather walks the shadow frustum itself for telemetry only (B-6b):
+            // PackLane2Windows.drawShadow only records blockEntities.size() and draws
+            // from the captured TESR inputs, so normal frames skip the synchronized
+            // world walk and per-BE object allocations.
             terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }
         env.lane2().drawShadow(cmd,
                 stageTarget("shadow", targets, slot), entities, translucentPhase);
+    }
+
+    static boolean shouldGatherShadowBlockEntities(
+            boolean translucentPhase, boolean renderBlockEntities, boolean telemetryEnabled) {
+        return telemetryEnabled && !translucentPhase && renderBlockEntities;
     }
 
     private void runGBufferStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.GBufferPass pass,
@@ -1589,7 +1635,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * viewport before calling). A {@code null} blend spec is the pipeline factory's
      * opaque default, which is exactly the same overwrite.
      */
-    private ActiveRenderTargets discardClearLoadsWhenOpaque(ActiveRenderTargets targets,
+    private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
+                                                            ActiveRenderTargets targets,
                                                             BlendStateSpec blendSpec) {
         int colors = targets.colorAttachments().size();
         if (colors == 0) {
@@ -1604,7 +1651,34 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
         }
-        return attachments.discardColorClearLoads(targets);
+        ProgramInfo info = programs.get(programKey);
+        boolean includeLoad = info != null && !info.fragmentHasDiscard;
+        return PackAttachments.discardColorLoads(targets, includeLoad);
+    }
+
+    /**
+     * Scans a SPIR-V module header+instructions for fragment discard opcodes
+     * ({@code OpKill}=252, {@code OpDemoteToHelperInvocation}=238,
+     * {@code OpTerminateInvocation}=4416). Returns {@code true} conservatively
+     * when the module is null or malformed.
+     */
+    static boolean fragmentHasDiscard(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return true;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0) {
+                return true;
+            }
+            if (opcode == 252 || opcode == 238 || opcode == 4416) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
     }
 
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
@@ -1644,7 +1718,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // C-3a: an opaque fullscreen pass overwrites every pixel of the
                 // attachments it declares, so a first-writer clear (or a load) is
                 // dead bandwidth. The clear arm was consumed above either way.
-                targets = discardClearLoadsWhenOpaque(targets, blendSpec);
+                targets = discardClearLoadsWhenOpaque(key, targets, blendSpec);
             }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
@@ -1891,7 +1965,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                     Math.max(1, absolute.groupsZ()));
             return;
         }
-        int[] localSize = SpirvReflection.reflect(words).computeLocalSize();
+        ProgramInfo info = programs.get(key);
+        int[] localSize = info != null && info.computeLocalSize != null
+                ? info.computeLocalSize
+                : SpirvReflection.reflect(words).computeLocalSize();
         int localX = localSize != null ? Math.max(localSize[0], 1) : 1;
         int localY = localSize != null ? Math.max(localSize[1], 1) : 1;
         int extentX = lastViewWidth;
@@ -1925,12 +2002,22 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     /**
      * Whether the pass program {@code programKey} asks for {@code name}'s mip chain
-     * (C-1a). An unknown program keeps the historical behaviour - a target that
-     * carries a chain gets it refreshed - because only plan passes are known here.
+     * (C-1a / B-2). Shadow targets follow pack-wide shadow mipmap directives and
+     * stay enabled; registered passes with an empty {@code mipmappedInputs} list
+     * return {@code false} for colour targets so mip generation is skipped.
      */
     private boolean mipRequested(String programKey, String name) {
+        return isMipRequested(mipmappedInputsByProgram, programKey, name);
+    }
+
+    static boolean isMipRequested(Map<String, List<String>> mipmappedInputsByProgram,
+                                  String programKey, String targetName) {
+        if (targetName != null
+                && (targetName.startsWith("shadowtex") || targetName.startsWith("shadowcolor"))) {
+            return true;
+        }
         List<String> needed = mipmappedInputsByProgram.get(programKey);
-        return needed == null || needed.contains(name);
+        return needed == null || needed.contains(targetName);
     }
 
     private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
@@ -3102,5 +3189,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             retired.ring().close();
         }
         retiredWindowDrawRings.clear();
+    }
+
+    static boolean hasPlannedShadowPass(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean needsShadowUniformSlice(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW) {
+                return true;
+            }
+        }
+        return false;
     }
 }
