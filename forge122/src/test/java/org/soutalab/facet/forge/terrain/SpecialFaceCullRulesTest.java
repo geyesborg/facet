@@ -74,16 +74,20 @@ class SpecialFaceCullRulesTest {
         return out;
     }
 
-    /** Pool meta layout: texture, normalPacked, tintIndex, shade|(alpha<<8). */
-    private static int[] meta(int... quads) {
-        int[] out = new int[quads.length * 4];
-        for (int q = 0; q < quads.length; q++) {
-            int packed = quads[q];
-            int texture = (packed >>> 16) & 0xFFFF;
-            int normal = (packed >>> 8) & 0xFF;
-            int tint = packed & 0xFF;
+    /**
+     * Pool meta layout: texture, normalPacked, tintIndex, shade|(alpha<<8). A row spec is
+     * {@code texture | (up ? 0 : 1) << 8 | tint << 16}, so the three identity fields the mask
+     * compares can be varied independently.
+     */
+    private static int[] meta(int... rows) {
+        int[] out = new int[rows.length * 4];
+        for (int q = 0; q < rows.length; q++) {
+            int row = rows[q];
+            int texture = row & 0xFF;
+            boolean up = ((row >>> 8) & 0x1) == 0;
+            int tint = (row >>> 16) & 0xFF;
             out[q * 4] = texture;
-            out[q * 4 + 1] = normal == 0 ? UP : DOWN;
+            out[q * 4 + 1] = up ? UP : DOWN;
             out[q * 4 + 2] = tint == 0 ? -1 : tint;
             out[q * 4 + 3] = 255;
         }
@@ -99,7 +103,7 @@ class SpecialFaceCullRulesTest {
     @Test
     void identicalQuadIsMarkedAndTheFirstOccurrenceIsKept() {
         float[] positions = positions(FACE, FACE);
-        byte[] duplicates = duplicates(positions, meta(0x140A00, 0x140A00), 2);
+        byte[] duplicates = duplicates(positions, meta(10, 10), 2);
         assertEquals(0, duplicates[0], "the first occurrence stays: it is the quad that draws");
         assertEquals(1, duplicates[1], "the second identical quad is the duplicate");
     }
@@ -109,7 +113,7 @@ class SpecialFaceCullRulesTest {
         // Providers emit the same plane with different winding starts; the corners are a
         // multiset, so the record is the same geometry and the duplicate must be caught.
         float[] positions = positions(FACE, FACE_ROTATED);
-        byte[] duplicates = duplicates(positions, meta(0x140A00, 0x140A00), 2);
+        byte[] duplicates = duplicates(positions, meta(10, 10), 2);
         assertEquals(1, duplicates[1], "a rotated corner order is the same quad");
     }
 
@@ -118,24 +122,24 @@ class SpecialFaceCullRulesTest {
         // Same footprint, opposite normal: the pair is a two-sided sheet, not a repeat, and
         // culling either side would open a hole from one viewpoint.
         float[] positions = positions(FACE, FACE);
-        byte[] duplicates = duplicates(positions, meta(0x140A00, 0x140B00), 2);
+        byte[] duplicates = duplicates(positions, meta(10, 10 | (1 << 8)), 2);
         assertEquals(0, duplicates[1], "a differently signed quad is not a duplicate");
     }
 
     @Test
     void differentSpriteOrTintIsNotADuplicate() {
         float[] sameSpriteDifferentTint = positions(FACE, FACE);
-        assertEquals(0, duplicates(sameSpriteDifferentTint, meta(0x140A00, 0x140A01), 2)[1],
+        assertEquals(0, duplicates(sameSpriteDifferentTint, meta(10, 10 | (1 << 16)), 2)[1],
                 "a tinted quad and an untinted one resolve different colours");
         float[] differentSprite = positions(FACE, FACE);
-        assertEquals(0, duplicates(differentSprite, meta(0x140A00, 0x150A00), 2)[1],
+        assertEquals(0, duplicates(differentSprite, meta(10, 11), 2)[1],
                 "different sprites are different geometry as far as the record is concerned");
     }
 
     @Test
     void differentFootprintIsNotADuplicate() {
         float[] positions = positions(FACE, OTHER_FACE);
-        byte[] duplicates = duplicates(positions, meta(0x140A00, 0x140A00), 2);
+        byte[] duplicates = duplicates(positions, meta(10, 10), 2);
         assertEquals(0, duplicates[1], "a different footprint is a different face");
     }
 
