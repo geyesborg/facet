@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **65 個**／文字列内マーカー **596 個**。
+システムプロパティの読み取りキー **65 個**／文字列内マーカー **597 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -457,6 +457,7 @@
 | `FACET_LANE1_ATLAS_SAMPLER` | [Lane1TerrainFrontend.java:3031](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java#L3031>) |
 | `FACET_LANE1_SETUP_STATS` | [FacetTerrainDriver.java:923](<../forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java#L923>) |
 | `FACET_LANE1_SINK` | [Lane1SinkTrace.java:290](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1SinkTrace.java#L290>) |
+| `FACET_LANE4_MASK_CENSUS` | [FacetLodDriver.java:441](<../forge122/src/main/java/org/soutalab/facet/forge/lod/FacetLodDriver.java#L441>) |
 | `FACET_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:3012](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L3012>) |
 | `FACET_LARGE_WINDOWS` | [BackendDiagnostics.java:1293](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/BackendDiagnostics.java#L1293>) |
 | `FACET_LAYOUT_TRACE` | [VulkanGlTexture.java:5076](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5076>), [VulkanGlTexture.java:5079](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5079>), [VulkanGlTexture.java:5081](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5081>) |

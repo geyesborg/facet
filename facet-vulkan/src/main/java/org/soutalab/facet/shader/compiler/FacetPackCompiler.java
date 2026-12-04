@@ -1885,7 +1885,7 @@ public final class FacetPackCompiler {
         }
         Map<PatchShaderType, String> transformed = TransformPatcher.patchFacetTerrain(
                 vsh, gsh, fsh, directives.getTextureMap(), stream,
-                directives.shouldUseSeparateAo());
+                directives.shouldUseSeparateAo(), kind.isShadow());
         if (transformed == null) {
             return Optional.empty();
         }
