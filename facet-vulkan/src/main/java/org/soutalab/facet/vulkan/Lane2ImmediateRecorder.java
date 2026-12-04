@@ -16288,6 +16288,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
         boolean hudCacheClear = false;
+        boolean hudBackFaceWindow = false;
         if (offTarget == null && this.hudCacheRedirectActive) {
             org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
             org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
@@ -16328,6 +16329,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     passDepthView = cacheDepthView;
                     this.passAttachedColorImage = backImage;
                     this.passAttachedDepthImage = cacheDepthImage;
+                    hudBackFaceWindow = true;
                     hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
                 }
             }
@@ -16748,8 +16750,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
+        // The layout this window declares is the attached image's own: the frame image rests in its
+        // attachment-optimal render layout, a pair image (chain pair slot 0 here, the default pair, or a
+        // multi-slot tuple's images) rests in GENERAL, and the HUD cache back face was transitioned to the
+        // attachment layout by its route above. Naming the frame layout for a pair window is the
+        // VUID-vkCmdBeginRendering-pRenderingInfo-09592 of the PR #551 acceptance leg.
+        int windowColorLayout = hudBackFaceWindow
+                ? VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT
+                : this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage()
+                        ? GllessFrameTarget.COLOR_RENDER_LAYOUT : VK_IMAGE_LAYOUT_GENERAL;
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear);
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
+                windowColorLayout);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -18592,13 +18604,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height, discardDepth,
+                clearTarget, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+    }
+
+    /**
+     * The window's rendering info, declaring {@code colorLayout} for its colour attachments.
+     * <p>
+     * The layout is the attached image's own, not a constant: the frame image rests in
+     * {@link GllessFrameTarget#COLOR_RENDER_LAYOUT} (the attachment-optimal layout), but the chain-pair and
+     * default-pair images a window can attach instead keep their {@code GENERAL} home - they are published and
+     * sampled as GL textures under that contract. Declaring the frame layout for a pair window is the
+     * VUID-vkCmdBeginRendering-pRenderingInfo-09592 the PR #551 acceptance leg measured (ten hits, both pair
+     * images of the menu route), so the begin site names the layout of the image it actually attaches.
+     */
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget,
+            int colorLayout) {
         int colorCount = colorViews.remaining();
         facet$requireWindowViews(colorViews, colorCount, depthView);
         VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
         for (int slot = 0; slot < colorCount; slot++) {
             VkRenderingAttachmentInfo color = colors.get(slot).sType$Default()
                     .imageView(colorViews.get(colorViews.position() + slot))
-                    .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
+                    .imageLayout(colorLayout)
                     .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
                     .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
             if (clearTarget) {
