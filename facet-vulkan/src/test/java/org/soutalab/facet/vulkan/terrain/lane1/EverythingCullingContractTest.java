@@ -86,7 +86,7 @@ class EverythingCullingContractTest {
     }
 
     @Test
-    void boxVelocityPaddingExemptionsStaggeringAndGuardReset() {
+    void boxVelocityPaddingExemptionsFastBandAndGuardReset() {
         OcclusionCullManager mgr = new OcclusionCullManager();
         mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
 
@@ -120,15 +120,17 @@ class EverythingCullingContractTest {
         mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
         mgr.drainBoxVisibility(bits, slotKeys, 1);
 
-        // Temporal staggering: frame 2 (2 ^ 42 is even -> enqueues), frame 3 (3 ^ 42 is odd -> skips enqueue).
+        // The subject keeps moving at speed 1.0 - the fast band - so even while occluded
+        // it retests every frame (issue #429 section 1: fast subjects are exempt from
+        // the cadence).
         mgr.onFrameBegin(2L, true, false, 0.0, 64.0, 0.0);
-        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 1.0, 0.0, 0.0));
         assertEquals(1, mgr.pendingBoxCount());
         mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
 
         mgr.onFrameBegin(3L, true, false, 0.0, 64.0, 0.0);
-        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
-        assertEquals(0, mgr.pendingBoxCount(), "occluded box staggers re-tests on odd parity frames");
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 1.0, 0.0, 0.0));
+        assertEquals(1, mgr.pendingBoxCount(), "a fast-band subject retests every frame, cadence or not");
 
         // Camera guard (hiZGuarded = true) immediately resets all occlusion state.
         mgr.onFrameBegin(4L, true, true, 0.0, 64.0, 0.0);
@@ -185,6 +187,234 @@ class EverythingCullingContractTest {
         mgr.onFrameBegin(11L, true, false, 0.0, 64.0, 0.0);
         assertTrue(mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0),
                 "one occluded frame must keep object visible under 2-frame hysteresis");
+    }
+
+    /** Stages whatever is pending and drains an all-occluded verdict for the staged keys. */
+    private static void stageAndDrainOccluded(OcclusionCullManager mgr) {
+        int pending = mgr.pendingBoxCount();
+        if (pending <= 0) {
+            return;
+        }
+        MemorySegment dstBoxes = directSegment(OcclusionCullManager.BOX_RECORD_BYTES * pending);
+        long[] slotKeys = new long[pending];
+        int staged = mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
+        MemorySegment zeroBits = directSegment((int) OcclusionCullManager.BOX_BITS_BYTES);
+        mgr.drainBoxVisibility(zeroBits, slotKeys, staged);
+    }
+
+    @Test
+    void boxRetestCadenceFollowsTheSection1TimeDispersion() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        // Two slow entities whose key hashes spread their phases inside the 4-frame
+        // interval: key 100 -> phase 0 (retests at +4), key 101 -> phase 1 (retests at +3).
+        long keyA = 100L;
+        long keyB = 101L;
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+        assertTrue(mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertTrue(mgr.queryBoxVisible(keyB, 24.0, 64.0, 0.0, 25.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertEquals(2, mgr.pendingBoxCount(), "first sight of a subject is always tested");
+        mgr.stageBoxQueries(directSegment(OcclusionCullManager.BOX_RECORD_BYTES * 2),
+                new long[2], 0.0, 64.0, 0.0);
+
+        for (long frame = 2L; frame <= 3L; frame++) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+            mgr.queryBoxVisible(keyB, 24.0, 64.0, 0.0, 25.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+            assertEquals(0, mgr.pendingBoxCount(),
+                    "no retest before either subject's phase-shifted due frame (frame " + frame + ")");
+        }
+        // Frame 4: only keyB (phase 1) falls due.
+        mgr.onFrameBegin(4L, true, false, 0.0, 64.0, 0.0);
+        mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        mgr.queryBoxVisible(keyB, 24.0, 64.0, 0.0, 25.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        assertEquals(1, mgr.pendingBoxCount(), "keyB's phase (1) makes it due one frame before keyA");
+        mgr.stageBoxQueries(directSegment(OcclusionCullManager.BOX_RECORD_BYTES),
+                new long[1], 0.0, 64.0, 0.0);
+        // Frame 5: keyA (phase 0) falls due; from here both run on the plain 4-frame interval.
+        mgr.onFrameBegin(5L, true, false, 0.0, 64.0, 0.0);
+        mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        assertEquals(1, mgr.pendingBoxCount(), "keyA retests 4 frames after its first test");
+        mgr.stageBoxQueries(directSegment(OcclusionCullManager.BOX_RECORD_BYTES),
+                new long[1], 0.0, 64.0, 0.0);
+        for (long frame = 6L; frame <= 8L; frame++) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+            assertEquals(0, mgr.pendingBoxCount(),
+                    "an established subject waits out its interval (frame " + frame + ")");
+        }
+        mgr.onFrameBegin(9L, true, false, 0.0, 64.0, 0.0);
+        mgr.queryBoxVisible(keyA, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        assertEquals(1, mgr.pendingBoxCount(), "the interval stays 4 once the phase is established");
+    }
+
+    @Test
+    void blockEntityCadenceIsSixteenFramesAndDoublesWhileOccluded() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        // The forge driver's block-entity key for BlockPos (320, 64, 320):
+        // (1L << 37) | (320 << 38 | 64 << 26 | 320).
+        long beKey = OcclusionCullManager.BLOCK_ENTITY_KEY_BIT
+                | (320L << 38) | (64L << 26) | 320L;
+        java.util.List<Long> testFrames = new java.util.ArrayList<>();
+        boolean culled = false;
+        for (long frame = 1L; frame <= 40L; frame++) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            boolean visible = mgr.queryBoxVisible(beKey,
+                    320.0, 64.0, 320.0, 321.0, 66.0, 321.0, 0.0, 0.0, 0.0);
+            if (culled) {
+                assertFalse(visible,
+                        "two occluded verdicts cull the block entity (frame " + frame + ")");
+            }
+            if (mgr.pendingBoxCount() > 0) {
+                testFrames.add(frame);
+                stageAndDrainOccluded(mgr);
+                if (testFrames.size() == 2) {
+                    culled = true;
+                }
+            }
+        }
+        // First test on sight; the second inside the first 16-frame interval (its exact
+        // frame is the key's hash phase); a third may follow 16 frames after the second -
+        // it was scheduled before the culling verdict arrived - but once the subject is
+        // occluded the interval doubles to 32, so no fourth test lands by frame 40
+        // (the earliest possible fourth is 18 + 32 = frame 50).
+        assertTrue(testFrames.size() == 2 || testFrames.size() == 3,
+                "expected 2-3 tests in 40 frames, got " + testFrames);
+        assertEquals(1L, testFrames.get(0).longValue(), "first sight is tested immediately");
+        assertTrue(testFrames.get(1) >= 2L && testFrames.get(1) <= 17L,
+                "the second test lands inside the first 16-frame interval, was " + testFrames.get(1));
+        if (testFrames.size() == 3) {
+            assertEquals(testFrames.get(1) + 16L, testFrames.get(2).longValue(),
+                    "the third test still runs on the plain interval (scheduled pre-verdict)");
+        }
+    }
+
+    @Test
+    void occludedEntityRetestsAtTwiceItsInterval() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        long key = 100L; // phase 0, as in the cadence test above
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+        mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+        stageAndDrainOccluded(mgr); // streak 1
+        // Second test at frame 5 (phase 0) culls it.
+        for (long frame = 2L; frame <= 5L; frame++) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0);
+            stageAndDrainOccluded(mgr);
+        }
+        // Occluded from here: retests at 9 (scheduled before the culling verdict, on the
+        // plain interval) and then every 8 frames - twice the entity interval.
+        for (long frame = 6L; frame <= 25L; frame++) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            assertFalse(mgr.queryBoxVisible(key, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0),
+                    "the culled entity stays culled between retests (frame " + frame + ")");
+            boolean expectTest = frame == 9L || frame == 17L || frame == 25L;
+            assertEquals(expectTest, mgr.pendingBoxCount() > 0,
+                    "occluded retests land on the doubled interval (frame " + frame + ")");
+            stageAndDrainOccluded(mgr);
+        }
+    }
+
+    @Test
+    void neighborhoodChangePullsAnOccludedBlockEntityDue() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        long beKey = OcclusionCullManager.BLOCK_ENTITY_KEY_BIT
+                | (320L << 38) | (64L << 26) | 320L;
+        // Cull the block entity with two occluded verdicts, however its phase falls.
+        int tests = 0;
+        long frame = 1L;
+        while (tests < 2 && frame <= 17L) {
+            mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+            mgr.queryBoxVisible(beKey, 320.0, 64.0, 320.0, 321.0, 66.0, 321.0, 0.0, 0.0, 0.0);
+            if (mgr.pendingBoxCount() > 0) {
+                tests++;
+                stageAndDrainOccluded(mgr);
+            }
+            frame++;
+        }
+        assertEquals(2, tests, "the block entity was tested twice inside its first interval");
+        // It is occluded now and not due for a long while. A change in another section
+        // does not pull it due; a change in its own section (20, 4, 20) does.
+        mgr.onFrameBegin(frame, true, false, 0.0, 64.0, 0.0);
+        mgr.noteNeighborhoodChanged(0, 0, 0);
+        assertFalse(mgr.queryBoxVisible(beKey, 320.0, 64.0, 320.0, 321.0, 66.0, 321.0, 0.0, 0.0, 0.0));
+        assertEquals(0, mgr.pendingBoxCount(), "an unrelated section's change does not retest");
+        mgr.noteNeighborhoodChanged(20, 4, 20);
+        assertFalse(mgr.queryBoxVisible(beKey, 320.0, 64.0, 320.0, 321.0, 66.0, 321.0, 0.0, 0.0, 0.0),
+                "the verdict itself only changes through a retest, never through the note");
+        assertEquals(1, mgr.pendingBoxCount(),
+                "a block change in the subject's section pulls its retest due immediately");
+    }
+
+    @Test
+    void shadowSupplyNeverConsultsTheMainCameraOcclusionVerdict() throws IOException {
+        String mixin = read(
+                "forge122/src/main/java/org/soutalab/facet/forge/mixin/core/terrain/RenderGlobalAnchorMixin.java");
+        int entitySweep = mixin.indexOf("private void facet$shadowSupplyEntitySweep");
+        assertTrue(entitySweep >= 0);
+        String entitySweepBody = mixin.substring(entitySweep,
+                Math.min(mixin.length(), entitySweep + 2600));
+        assertTrue(entitySweepBody.contains("shadowEntitySupplyCameraOrNull"),
+                "the entity shadow sweep is gated by the shadow camera");
+        assertFalse(entitySweepBody.contains("isEntityVisible"),
+                "the entity shadow sweep must not apply the main-camera occlusion verdict:"
+                        + " an entity culled for the main camera still casts a shadow");
+        int beSweep = mixin.indexOf("private void facet$shadowSupplySweep");
+        assertTrue(beSweep >= 0);
+        String beSweepBody = mixin.substring(beSweep, Math.min(mixin.length(), beSweep + 1600));
+        assertTrue(beSweepBody.contains("shadowSupplyCameraOrNull"),
+                "the block-entity shadow sweep is gated by the shadow camera");
+        assertFalse(beSweepBody.contains("isEntityVisible"),
+                "the block-entity shadow sweep must not apply the main-camera occlusion verdict");
+
+        String driver = read(
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int sweeps = driver.indexOf("static final class ShadowSweep");
+        assertTrue(sweeps >= 0);
+        String sweepBodies = driver.substring(sweeps);
+        assertFalse(sweepBodies.contains("facet$queryBoxOcclusionVisible"),
+                "neither shadow sweep may run the per-AABB occlusion query");
+        assertFalse(sweepBodies.contains("facet$isSectionOcclusionVisible"),
+                "neither shadow sweep may run the section occlusion query");
+    }
+
+    @Test
+    void neighborhoodChangeIsWiredFromSectionChangesToTheManager() throws IOException {
+        String backend = read("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FacetBackend.java");
+        assertTrue(backend.contains("facet$noteOcclusionNeighborhoodChanged"),
+                "the backend contract carries the neighborhood-change note");
+        String adapter = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java");
+        assertTrue(adapter.contains("facet$noteOcclusionNeighborhoodChanged")
+                        && adapter.contains("noteOcclusionNeighborhoodChanged"),
+                "the adapter delegates the note to the Lane 1 frontend");
+        String frontend = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        assertTrue(frontend.contains("occlusionManager.noteNeighborhoodChanged"),
+                "the frontend delegates the note to the occlusion manager");
+        String driver = read(
+                "forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
+        int markDirty = driver.indexOf("private boolean markDirty(long k)");
+        assertTrue(markDirty >= 0);
+        String markDirtyBody = driver.substring(markDirty,
+                Math.min(driver.length(), markDirty + 1200));
+        assertTrue(markDirtyBody.contains("facet$noteOcclusionNeighborhoodChanged"),
+                "markDirty - the funnel for section content changes - raises the note");
+    }
+
+    @Test
+    void nameplatesShareTheEntityVerdictByConstruction() throws IOException {
+        String mixin = read(
+                "forge122/src/main/java/org/soutalab/facet/forge/mixin/core/terrain/RenderGlobalAnchorMixin.java");
+        // There is no separate nameplate seat in the drive: in 1.12.2 the nameplate is
+        // drawn inside the entity's own render, so the single isEntityVisible gate in
+        // front of renderEntityStatic is the verdict the nameplate shares (issue #429
+        // section 1: attachments share the body's verdict, no separate test).
+        assertFalse(mixin.contains("renderName"),
+                "no nameplate-specific seat may appear in the entity drive");
+        int gate = mixin.indexOf("renderer.isEntityVisible(entity)");
+        int draw = mixin.indexOf("this.renderManager.renderEntityStatic");
+        assertTrue(gate >= 0 && draw > gate,
+                "the main drive's entity draw is gated by the shared occlusion verdict");
     }
 
     @Test
