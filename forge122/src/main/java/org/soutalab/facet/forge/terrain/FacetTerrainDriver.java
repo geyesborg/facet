@@ -86,8 +86,16 @@ public final class FacetTerrainDriver {
      */
     private static final long SNAPSHOT_BUDGET_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
-    /** Finished builds uploaded per frame at most. */
-    private static final int MAX_UPLOADS_PER_FRAME = 160;
+    /**
+     * Finished builds uploaded per frame at most. This must stay below
+     * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
+     * contents, so the old value of 160 could never bind and a cold-load backlog
+     * of up to 96 finished builds landed in a single frame's upload work
+     * (D-3 / q-facet-v040-0163). 24 drains a full backlog over four frames while
+     * staying well above steady flight demand (~4/frame); unprocessed builds
+     * simply stay pending for the next frame.
+     */
+    private static final int MAX_UPLOADS_PER_FRAME = 24;
 
     /** The live driver, for the F3 panel and the validation fixture's renderer evidence reads. */
     private static volatile FacetTerrainDriver instance;
@@ -182,7 +190,10 @@ public final class FacetTerrainDriver {
     /** The thread count a scheduler created now would use. */
     private static int resolvedMeshThreads() {
         int configured = configuredMeshThreads;
-        return configured > 0 ? Math.max(2, configured)
+        // An explicit count is honoured as configured, including 1 (D-4 /
+        // q-facet-v040-0161): the old Math.max(2, configured) silently turned a
+        // user's "1" into 2 while the settings UI kept showing and saving 1.
+        return configured > 0 ? Math.max(1, configured)
                 : Math.max(2, Runtime.getRuntime().availableProcessors() - 2);
     }
 
@@ -320,9 +331,11 @@ public final class FacetTerrainDriver {
     private long lastStatsWindow;
 
     /**
-     * FACET_TERRAIN_CENSUS instrument (permanent set; no switch): while a world is
-     * set, setupTerrain prints the driver census and the lane 1 diagnostics
-     * summary to stdout once a second, and setWorld prints one engagement line.
+     * FACET_TERRAIN_CENSUS instrument (gated since DS-9 / q-facet-v040-0172 by
+     * {@code -Dfacet.vulkan.terrainCensusLog=true}; see TERRAIN_CENSUS_ENABLED):
+     * while a world is set and the switch is on, setupTerrain prints the driver
+     * census and the lane 1 diagnostics summary to stdout once a second, and
+     * setWorld prints one engagement line.
      * The tag is exempt from the per-tag log limit (see FacetLogLimiter): the
      * line's own one-second throttle is its bound. It began as a one-run
      * diagnostic behind a dedicated -Dfacet.vulkan.terrainCensusLog switch, and
@@ -343,6 +356,23 @@ public final class FacetTerrainDriver {
      * presents nothing.
      */
     private long lastTerrainCensusPrintMillis;
+
+    /**
+     * Whether the terrain census prints (DS-9 / q-facet-v040-0172): the census line is
+     * built by string-concatenating full driver/lane-1 state on the render thread, so
+     * since DS-9 it is opt-in again through the census's original switch,
+     * {@code -Dfacet.vulkan.terrainCensusLog=true} - a leg that diagnoses the terrain
+     * setup path re-enables it with that one argument. Read once at class load; the
+     * switch is a launch argument, not a runtime toggle.
+     */
+    private static final boolean TERRAIN_CENSUS_ENABLED =
+            "true".equals(System.getProperty("facet.vulkan.terrainCensusLog"));
+
+    private static void printWorldSetCensus() {
+        if (TERRAIN_CENSUS_ENABLED) {
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        }
+    }
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -684,7 +714,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
-        System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        printWorldSetCensus();
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -725,11 +755,8 @@ public final class FacetTerrainDriver {
         this.world = world;
     }
 
-    /** Resource reload: the atlas changed, so every resident section is stale. */
-    public void reload() {
-        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
-            setupStats.noteTerrainUpdateAll();
-        }
+    /** Retires the build scheduler when the configured mesh thread count has moved. */
+    private void retireSchedulerIfThreadsChanged() {
         if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
             // The settings' thread count changed since this scheduler was built: retire
             // it (in-flight builds finish on the old pools) so the next build recreates
@@ -737,6 +764,24 @@ public final class FacetTerrainDriver {
             scheduler.close();
             scheduler = null;
         }
+    }
+
+    /**
+     * A mesh-thread-count-only settings change (D-4 / q-facet-v040-0161): the pool is
+     * resized, but already-built section meshes do not depend on how many threads built
+     * them, so the face-data discard and the all-resident dirtying of {@link #reload()}
+     * must not run for this change alone.
+     */
+    public void onMeshThreadsChanged() {
+        retireSchedulerIfThreadsChanged();
+    }
+
+    /** Resource reload: the atlas changed, so every resident section is stale. */
+    public void reload() {
+        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+            setupStats.noteTerrainUpdateAll();
+        }
+        retireSchedulerIfThreadsChanged();
         faceData = null;
         dirty.addAll(resident);
         for (long k : resident) {
@@ -891,7 +936,7 @@ public final class FacetTerrainDriver {
             return;
         }
         long censusNow = System.currentTimeMillis();
-        if (censusNow - lastTerrainCensusPrintMillis >= 1000L) {
+        if (TERRAIN_CENSUS_ENABLED && censusNow - lastTerrainCensusPrintMillis >= 1000L) {
             lastTerrainCensusPrintMillis = censusNow;
             FacetBackend backend = FacetBackends.current();
             System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()
@@ -999,7 +1044,7 @@ public final class FacetTerrainDriver {
         if (scheduler == null) {
             int configured = configuredMeshThreads;
             scheduler = configured > 0
-                    ? new TerrainBuildScheduler(Math.max(2, configured))
+                    ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
         }
@@ -2061,14 +2106,21 @@ public final class FacetTerrainDriver {
                     }
                     backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
                     if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
-                        resident.add(k);
+                        boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
                         // resident section's face-table generation is a reading, not a guess.
                         org.soutalab.facet.vulkan.SectionQuadCensus.noteBuildStamp(
                                 keyX(k), keyY(k), keyZ(k), faceDataGeneration,
                                 world == null ? -1L : world.getTotalWorldTime());
-                        sweepKeysDirty = true;
+                        // Only a residency change invalidates the sweep key array
+                        // (D-1 / q-facet-v040-0160): a re-upload of an already
+                        // resident section leaves the key set identical, so the
+                        // old unconditional mark rebuilt the whole array on the
+                        // next tick for nothing.
+                        if (newlyResident) {
+                            sweepKeysDirty = true;
+                        }
                         starvedUntil.remove(k);
                         uploads++;
                     } else {

@@ -33,6 +33,7 @@ public final class FacetVideoSettingsPages {
     private static final Set<OptionFlag> NONE = Collections.emptySet();
     private static final Set<OptionFlag> RENDERER_RELOAD = EnumSet.of(OptionFlag.REQUIRES_RENDERER_RELOAD);
     private static final Set<OptionFlag> RENDERER_UPDATE = EnumSet.of(OptionFlag.REQUIRES_RENDERER_UPDATE);
+    private static final Set<OptionFlag> MESH_THREADS_UPDATE = EnumSet.of(OptionFlag.REQUIRES_MESH_THREADS_UPDATE);
     private static final Set<OptionFlag> ASSET_RELOAD = EnumSet.of(OptionFlag.REQUIRES_ASSET_RELOAD);
     private static final Set<OptionFlag> RESTART = EnumSet.of(OptionFlag.REQUIRES_RESTART);
 
@@ -204,7 +205,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.chunk_update_threads.name",
                         "facet.options.chunk_update_threads.tooltip",
                         ConfigTarget.FACET,
-                        RENDERER_UPDATE,
+                        MESH_THREADS_UPDATE,
                         0, maxThreads, 1,
                         v -> v == 0 ? I18n.format("facet.options.quality.default")
                                 : I18n.format("facet.options.chunk_update_threads.value", v),

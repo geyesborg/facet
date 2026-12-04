@@ -9,6 +9,8 @@ package org.soutalab.facet.forge.ui;
 public enum OptionFlag {
     REQUIRES_RENDERER_RELOAD,
     REQUIRES_RENDERER_UPDATE,
+    /** Only the mesh build pool size changes; built meshes stay valid (D-4). */
+    REQUIRES_MESH_THREADS_UPDATE,
     REQUIRES_ASSET_RELOAD,
     REQUIRES_RESTART
 }
