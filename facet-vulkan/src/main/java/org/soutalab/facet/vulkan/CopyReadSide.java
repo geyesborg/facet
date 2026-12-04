@@ -224,7 +224,7 @@ final class CopyReadSide {
             destBarrier.subresourceRange().set(depthAspect, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    depthLayoutStage(sourceFrom) | depthLayoutStage(destFrom),
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barriers);
 
             org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
@@ -263,7 +263,7 @@ final class CopyReadSide {
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, back);
+                    DEPTH_COPY_HAND_BACK_STAGES, 0, null, null, back);
 
             int sourceFinalLayout = sourceFrom == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
                     ? GllessFrameTarget.DEPTH_RENDER_LAYOUT : sourceFrom;
@@ -321,6 +321,47 @@ final class CopyReadSide {
             default:
                 return "layout-" + layout;
         }
+    }
+
+    /**
+     * The destination stages of the depth copy's hand-back barrier: the accesses it publishes to
+     * are depth-stencil attachment reads/writes and shader reads, which happen in the
+     * fragment-tests and shader stages. {@code ALL_COMMANDS} there ordered every stage of the
+     * following work against the copy for no access the barrier declares (DS-12).
+     */
+    private static final int DEPTH_COPY_HAND_BACK_STAGES =
+            org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+    /**
+     * {@return the pipeline stages a depth image in {@code layout} may have pending accesses in}:
+     * the stage half of {@link #depthLayoutAccess(int)}, for the depth copy's first barrier. A
+     * layout pins the usage (an attachment-layout image is only ever touched by the fragment-tests
+     * stages, a transfer-layout one only by TRANSFER, a shader-read-only one only by shader
+     * stages), so the source scope names those stages instead of {@code ALL_COMMANDS}. Layouts
+     * that pin nothing (GENERAL above all) keep {@code ALL_COMMANDS} (DS-12).
+     */
+    static int depthLayoutStage(int layout) {
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                || layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        }
+        return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     }
 
     /** {@return the access mask a depth image in {@code layout} may have pending}, for the copy's barriers. */
