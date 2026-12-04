@@ -237,12 +237,14 @@ class DynamicModelMeshContractTest {
         // The pool's cull tagging: the unculled list at -1, the UP list at UP's index.
         assertArrayEquals(new byte[]{-1, (byte) EnumFacing.UP.getIndex()},
                 captured.cullFaces.toByteArray());
-        // The AO layer tagging (vanilla shape bit0): both quads are planar at
-        // y=1, but only the UP-declared one is flush with the boundary its
-        // facing points at - the DOWN-declared unculled quad sits on the far
-        // side of the cell from its facing, so its bit0 stays clear even
-        // though its geometry is identical.
-        assertArrayEquals(new byte[]{-1, (byte) EnumFacing.UP.getIndex()},
+        // The AO layer tagging (Forge lighter form, DIAG-AO-BELT-2026-12-04):
+        // both quads are planar, so each takes its own declared face's layer -
+        // the lighter shifts a vertex along its normal before sampling, so the
+        // DOWN-declared unculled quad reads the cell below and the UP-declared
+        // one the cell above, even though their geometry is identical and
+        // neither state shape flag enters the choice.
+        assertArrayEquals(new byte[]{(byte) EnumFacing.DOWN.getIndex(),
+                        (byte) EnumFacing.UP.getIndex()},
                 captured.layerFaces.toByteArray());
 
         // The reference: the same two quads through appendQuad directly, in the
@@ -252,11 +254,11 @@ class DynamicModelMeshContractTest {
         assertTrue(ForgeBlockFaceData.appendQuad(reference.positions, reference.meta,
                 reference.uvs, reference.atlasUvs, reference.needsCorrection,
                 reference.sprites, unculled, reference.cullFaces, -1,
-                reference.layerFaces, anyState.isFullCube()));
+                reference.layerFaces));
         assertTrue(ForgeBlockFaceData.appendQuad(reference.positions, reference.meta,
                 reference.uvs, reference.atlasUvs, reference.needsCorrection,
                 reference.sprites, up, reference.cullFaces, EnumFacing.UP.getIndex(),
-                reference.layerFaces, anyState.isFullCube()));
+                reference.layerFaces));
         assertArrayEquals(reference.positions.toFloatArray(), captured.positions.toFloatArray());
         assertArrayEquals(reference.meta.toIntArray(), captured.meta.toIntArray());
         assertArrayEquals(reference.uvs.toIntArray(), captured.uvs.toIntArray());
@@ -265,6 +267,27 @@ class DynamicModelMeshContractTest {
         // And the belt quad kept its own sprite: the whole point of the path.
         assertEquals(captured.sprites.indexFor(belt), captured.meta.getInt(4));
         assertEquals(captured.sprites.indexFor(casing), captured.meta.getInt(0));
+    }
+
+    @Test
+    void beltShapedQuadAtInteriorHeightTakesDeclaredFaceLayer() {
+        // The real IE conveyor belt top quad (DIAG-AO-BELT-2026-12-04):
+        // declared UP, planar at y=0.13 - not flush with the cell boundary,
+        // and the conveyor state is not a full cube (BlockConveyor marks
+        // every meta not-normal-block, so isFullCube() is false). The old
+        // vanilla-bit0 form returned -1 for exactly this shape and the belt
+        // kept its own cell's dark light in the acceptance leg; the Forge
+        // lighter form takes the declared face's layer for any planar quad.
+        TextureAtlasSprite belt = sprite("immersiveengineering:blocks/conveyor", 256, 512);
+        BakedQuad up = quad(belt, -1, EnumFacing.UP, 127 << 8);
+        FloatArrayList beltPositions = new FloatArrayList(new float[]{
+                0, 0.13f, 0, 0, 0.13f, 1, 1, 0.13f, 1, 1, 0.13f, 0});
+        assertEquals(EnumFacing.UP.getIndex(),
+                ForgeBlockFaceData.vanillaLayerFace(up, beltPositions, 0));
+        // A non-planar quad (a cross diagonal) keeps the flat own-cell form.
+        FloatArrayList diagonal = new FloatArrayList(new float[]{
+                0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0});
+        assertEquals(-1, ForgeBlockFaceData.vanillaLayerFace(up, diagonal, 0));
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -320,7 +343,8 @@ class DynamicModelMeshContractTest {
         assertEquals(records.meta.getInt(0), view.textureIndex);
         assertEquals(3, view.tintIndex);
         assertEquals(-1, view.cullFace);
-        assertEquals(-1, view.layerFace);
+        // The Forge lighter form gives the planar quad its declared DOWN layer.
+        assertEquals(EnumFacing.DOWN.getIndex(), view.layerFace);
         assertArrayEquals(
                 new int[]{records.uvs.getInt(0), records.uvs.getInt(1),
                         records.uvs.getInt(2), records.uvs.getInt(3)},

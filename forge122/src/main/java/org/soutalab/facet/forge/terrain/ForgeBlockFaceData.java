@@ -1111,7 +1111,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     t.faceGeneral[id * 6 + dir] = true;
                     for (BakedQuad quad : quads) {
                         if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                                cullFaces, dir, layerFaces, state.isFullCube())) {
+                                cullFaces, dir, layerFaces)) {
                             written++;
                         }
                     }
@@ -1161,7 +1161,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         for (int qi = 0; qi < all.size(); qi++) {
             BakedQuad quad = all.get(qi);
             if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                    cullFaces, allCull.get(qi), layerFaces, state.isFullCube())) {
+                    cullFaces, allCull.get(qi), layerFaces)) {
                 written++;
                 if (liquid && quad.getSprite() != null
                         && "missingno".equals(quad.getSprite().getIconName())) {
@@ -1672,7 +1672,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                                       FloatList atlasUvs, IntList needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
                                       ByteList cullFaces, int cullFace,
-                                      ByteList layerFaces, boolean fullCube) {
+                                      ByteList layerFaces) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
         int positionOffset = -1;
@@ -1774,30 +1774,39 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         recordPoolQuad(quad, needsCorrection.size() > correctionMark ? "flagged" : "plain",
                 hasUv, censusCentroidU, censusCentroidV);
         cullFaces.add((byte) cullFace);
-        layerFaces.add((byte) vanillaLayerFace(quad, positions, poolIndex, fullCube));
+        layerFaces.add((byte) vanillaLayerFace(quad, positions, poolIndex));
         return true;
     }
 
     /**
-     * Vanilla's AO layer choice for one quad, reproduced from
-     * {@code BlockModelRenderer.AmbientOcclusionFace} (shape bit0, the centre
-     * cell's offset flag): the centre cell offsets to the declared-face
-     * neighbour exactly when the quad is planar on its declared face's axis
-     * (the axis' min equals its max over the four corners) and either the
-     * quad lies flush with the cell boundary the facing points at (max above
-     * 0.9999 for a positive facing, min below 0.0001 for a negative one) or
-     * the quad's state is a full cube. Returns the declared face's
-     * {@link TerrainDirs} index when bit0 holds, -1 otherwise - including a
-     * quad with no declared face at all (the cross/plant form, whose flat
-     * own-cell layer is the 2026-11-29 synthesis ruling's section 4-1 shape).
-     * Only bit0 is reproduced: bit1 (the weighted branch) is a separate
-     * ledger row and the belt residual does not need it (the belt quad is
-     * tangent-full, bit1 = 0). {@code positions} is the record list the quad
+     * The AO layer choice for one quad, following the GL reference's actual
+     * lighter - Forge's {@code VertexLighterFlat}/{@code VertexLighterSmoothAo}
+     * (the light pipeline is enabled by default and is what renders modded
+     * models in the reference). The lighter shifts every vertex by half a cell
+     * along its normal before sampling - the {@code isFullCube} guard on that
+     * shift is commented out in the Forge source - and the smooth lighter
+     * interpolates the 3x3x3 light matrix at the shifted position, so a planar
+     * quad's light leans into the cell its declared face points at, whatever
+     * the quad's height inside its own cell and whatever the state's shape
+     * flags say. Facet's discrete form takes that face's cell outright, the
+     * same approximation the facing-quad rule (L-1a form (b)) already makes.
+     * Returns the declared face's {@link TerrainDirs} index for a planar quad
+     * (the axis' min equals its max over the four corners), -1 otherwise -
+     * including a quad with no declared face at all (the cross/plant form,
+     * whose flat own-cell layer is the 2026-11-29 synthesis ruling's
+     * section 4-1 shape).
+     * <p>
+     * The earlier form reproduced vanilla {@code AmbientOcclusionFace} shape
+     * bit0 instead (planar AND flush-or-full-cube) and never fired for the IE
+     * conveyor belt top quad: the belt is planar at y=0.13 (not flush) and
+     * {@code BlockConveyor} marks every meta not-normal-block, so its
+     * {@code isFullCube()} is false - while the GL reference lit the same quad
+     * from the cell above through the lighter shift above (diagnosis
+     * DIAG-AO-BELT-2026-12-04). {@code positions} is the record list the quad
      * was just appended to, at record index {@code poolIndex}.
      * Package-private for the contract test.
      */
-    static int vanillaLayerFace(BakedQuad quad, FloatList positions, int poolIndex,
-                                boolean fullCube) {
+    static int vanillaLayerFace(BakedQuad quad, FloatList positions, int poolIndex) {
         EnumFacing face = quad.getFace();
         if (face == null) {
             return -1;
@@ -1811,11 +1820,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             min = Math.min(min, v);
             max = Math.max(max, v);
         }
-        if (min != max) {
-            return -1;
-        }
-        boolean flush = TerrainDirs.NEGATIVE[dir] ? min < 1.0e-4f : max > 0.9999f;
-        return flush || fullCube ? dir : -1;
+        return min == max ? dir : -1;
     }
 
     /**
@@ -2127,17 +2132,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                                 FloatList atlasUvs, IntList needsCorrection,
                                 ByteList cullFaces, ByteList layerFaces) {
         int written = 0;
-        boolean fullCube = state.isFullCube();
         for (BakedQuad quad : safeQuads(model, state, null)) {
             if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                    cullFaces, -1, layerFaces, fullCube)) {
+                    cullFaces, -1, layerFaces)) {
                 written++;
             }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
             for (BakedQuad quad : safeQuads(model, state, facing)) {
                 if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                        cullFaces, facing.getIndex(), layerFaces, fullCube)) {
+                        cullFaces, facing.getIndex(), layerFaces)) {
                     written++;
                 }
             }

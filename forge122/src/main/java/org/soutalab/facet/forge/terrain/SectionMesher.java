@@ -989,15 +989,16 @@ public final class SectionMesher {
             // quad normal's dominant axis instead, so a cross quad on a
             // slope read the (sky=0, block=0) interior of the hill its
             // diagonal normal pointed into and rendered pitch black.
-            // Belt correction (FIX-AO-BELT-LAYER-STATIC-2026-12-03): an
-            // internal quad whose record carries a layer facing - a declared
-            // face whose vanilla shape bit0 held at bake time (planar quad,
-            // flush or full-cube state; the IE conveyor belt's top quad,
-            // declared UP at y=0.13) - takes that facing's cell exactly as a
-            // facing quad does, because vanilla's AmbientOcclusionFace
-            // offsets its centre cell by bit0 regardless of which list the
-            // quad came from. Internal quads without a declared face (cross
-            // plants) record -1 and keep the flat own-cell form above.
+            // Belt correction (FIX-AO-BELT-LAYER-STATIC-2026-12-03, premise
+            // corrected by DIAG-AO-BELT-2026-12-04): an internal quad whose
+            // record carries a layer facing - a planar quad with a declared
+            // face (the IE conveyor belt's top quad, declared UP at y=0.13) -
+            // takes that facing's cell exactly as a facing quad does, because
+            // the GL reference's Forge lighter shifts every vertex half a
+            // cell along its normal before sampling, regardless of which
+            // list the quad came from or the state's shape flags. Internal
+            // quads without a declared face (cross plants) record -1 and
+            // keep the flat own-cell form above.
             int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;
