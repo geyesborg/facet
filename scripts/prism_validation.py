@@ -1039,12 +1039,15 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
     # dropped groups, stalled submissions, present failures, native-pass refusals. The process
     # console carries the renderer's lines whole; latest.log is the fallback seat. A gate problem
     # is a real failure, so it takes the same precedence the validation messages take above.
-    gate_path = game / "validation-console.log"
-    if not gate_path.is_file():
-        gate_path = game / "logs/latest.log"
-    if gate_path.is_file():
-        loss_problems, loss_breakdown = loss_counter_gate.check(
-            gate_path.read_text(errors="ignore"))
+    # The console carries only the pre-bootstrap lines (FML folds System.out into the game log after
+    # bootstrap), so the gate reads both files of this run; latest.log alone was the fallback seat and
+    # a present-but-partial console silently starved the gate of the renderer lines it judges.
+    gate_text = ""
+    for gate_candidate in (game / "validation-console.log", game / "logs" / "latest.log"):
+        if gate_candidate.is_file():
+            gate_text += gate_candidate.read_text(errors="ignore") + "\n"
+    if gate_text:
+        loss_problems, loss_breakdown = loss_counter_gate.check(gate_text)
         outcome["lossCounters"] = loss_breakdown
         if loss_problems:
             outcome["lossCounterProblems"] = loss_problems
