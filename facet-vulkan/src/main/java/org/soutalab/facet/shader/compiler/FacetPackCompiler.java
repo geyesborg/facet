@@ -136,6 +136,32 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // B-5: Graphics-only boundaries without pending compute/storage writes do not
+    // need COMPUTE_SHADER_BIT or SHADER_WRITE_BIT in a global memory barrier.
+    private static final BarrierSpec BARRIER_COLOR_ONLY = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+    private static final BarrierSpec BARRIER_GRAPHICS_TO_FRAGMENT = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+
     private static final ProgramId[] NON_TERRAIN_PROGRAM_IDS = {
             ProgramId.Basic,
             ProgramId.Line,
@@ -1113,6 +1139,7 @@ public final class FacetPackCompiler {
             EnablementFilter enablement,
             Set<String> translucentCatalogNames) {
         List<OrderedPass> passes = new ArrayList<>();
+        BarrierTracker barriers = new BarrierTracker();
 
         // Setup compute passes head the plan: they initialise the state the
         // frame's passes consume. The executor dispatches them on its first
@@ -1121,7 +1148,7 @@ public final class FacetPackCompiler {
         addComputePasses(passes, new ComputeSource[][]{programSet.getSetup()},
                 PackExecutionPlan.OrderedPass.ComputeStage.SETUP, directives,
                 namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+                renderTargetNames, uniformLayout, enablement, barriers);
 
         // Begin passes at the head of the frame, each graphics program ahead of
         // its own compute companions (hunt H2-05: the begin graphics programs
@@ -1136,16 +1163,17 @@ public final class FacetPackCompiler {
                         enablement).ifPresent(compiled -> {
                     namedBindings.put(src.getName(), compiled.namedBindings());
                     List<String> outputs = drawBufferNames(src.getDirectives());
+                    BarrierSpec barrier = passes.isEmpty()
+                            ? BarrierSpec.NONE
+                            : barriers.consumeBeginOrShadowBarrier();
+                    barriers.noteGraphicsBindings(compiled.namedBindings());
                     passes.add(new OrderedPass.BeginPass(
                             src.getName(),
                             compiled.spirv(),
                             unionInputs(List.of("colortex0"), compiled.namedBindings(),
                                     renderTargetNames),
                             outputs,
-                            // Only begin compute can precede a begin graphics pass:
-                            // the frame head is empty for the first, compute-written
-                            // for the rest.
-                            passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                            barrier,
                             fullscreenFlips(src, outputs, renderTargetNames),
                             viewportOf(src)));
                 });
@@ -1154,7 +1182,7 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{beginCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
@@ -1163,7 +1191,7 @@ public final class FacetPackCompiler {
         if (directives.isPrepareBeforeShadow()) {
             addPreparePasses(passes, programSet, directives, caps, namedBindings,
                     computeModules, computeIndirectPointers, renderTargetNames,
-                    uniformLayout, enablement);
+                    uniformLayout, enablement, barriers);
         }
 
         // Shadow stage
@@ -1199,12 +1227,16 @@ public final class FacetPackCompiler {
                         renderTargetNames);
             }
             addSampledTargets(shadowInputs, namedBindings.get("shadow"), renderTargetNames);
+            BarrierSpec shadowBarrier = passes.isEmpty()
+                    ? BarrierSpec.NONE
+                    : barriers.consumeBeginOrShadowBarrier();
+            barriers.noteDepthWrite();
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
                     List.copyOf(shadowKinds),
                     List.copyOf(shadowInputs),
                     List.copyOf(shadowOutputs),
-                    passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                    shadowBarrier,
                     shadowDir.shouldRenderEntities(),
                     shadowDir.shouldRenderBlockEntities(),
                     shadowDir.getDistanceRenderMul(),
@@ -1222,7 +1254,7 @@ public final class FacetPackCompiler {
             addComputePasses(passes, new ComputeSource[][]{programSet.getShadowCompute()},
                     PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                     namedBindings, computeModules, computeIndirectPointers,
-                    renderTargetNames, uniformLayout, enablement);
+                    renderTargetNames, uniformLayout, enablement, barriers);
         }
 
         // The shadowcomp programs, graphics ahead of their compute companions,
@@ -1253,12 +1285,14 @@ public final class FacetPackCompiler {
                             floor.add(target);
                         }
                     }
+                    BarrierSpec shadowCompBarrier = barriers.consumeFullscreenBarrier();
+                    barriers.noteGraphicsBindings(compiled.namedBindings());
                     passes.add(new OrderedPass.ShadowCompositePass(
                             src.getName(),
                             compiled.spirv(),
                             unionInputs(floor, compiled.namedBindings(), renderTargetNames),
                             List.copyOf(outputs),
-                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                            shadowCompBarrier,
                             // The flip seat decides this pass's flips too
                             // (issue #429 section 8-1): the implicit draw-buffer
                             // flips plus the pack's explicit flip.shadowcomp.*
@@ -1273,14 +1307,14 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{shadowCompCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
         if (!directives.isPrepareBeforeShadow()) {
             addPreparePasses(passes, programSet, directives, caps, namedBindings,
                     computeModules, computeIndirectPointers, renderTargetNames,
-                    uniformLayout, enablement);
+                    uniformLayout, enablement, barriers);
         }
 
         // GBuffer stage
@@ -1349,12 +1383,14 @@ public final class FacetPackCompiler {
         // contract, split in time - while their input lists are split per half
         // (O-3, above). The depthtex semantics this order implements are
         // canonical in docs/shaderpack-semantics.md (Depth textures).
+        BarrierSpec gbufferEntryBarrier = barriers.consumeGBufferEntryBarrier(hasShadowPass);
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
                 List.copyOf(opaqueInputs),
                 List.copyOf(gbufferOutputs),
-                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE,
+                gbufferEntryBarrier,
                 false));
         passes.add(new OrderedPass.DepthCopyPass(
                 "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
@@ -1368,13 +1404,15 @@ public final class FacetPackCompiler {
                     .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec deferredBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.DeferredPass(
                         src.getName(),
                         compiled.spirv(),
                         unionInputs(List.of("colortex0", "depthtex0"), compiled.namedBindings(),
                                 renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        deferredBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src),
@@ -1384,16 +1422,18 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{deferredCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
+        BarrierSpec translucentBarrier = barriers.consumeGBufferSubpassBarrier();
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers_translucent",
                 translucentKinds,
                 List.copyOf(translucentInputs),
                 List.copyOf(gbufferOutputs),
-                BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                translucentBarrier,
                 true));
 
         // The hand pass (EXE-04), seated between the depthtex2 snapshot and the
@@ -1407,11 +1447,13 @@ public final class FacetPackCompiler {
                 hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
         addSampledTargets(handInputs, namedBindings.get("gbuffers_hand"), renderTargetNames);
         addSampledTargets(handInputs, namedBindings.get("gbuffers_hand_water"), renderTargetNames);
+        BarrierSpec handBarrier = barriers.consumeGBufferSubpassBarrier();
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.HandPass(
                 "gbuffers_hand",
                 List.copyOf(handInputs),
                 List.copyOf(gbufferOutputs),
-                BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
+                handBarrier));
 
         // Composite passes, each followed by its own compute companions.
         ProgramSource[] compositeSources = programSet.getComposite();
@@ -1422,13 +1464,15 @@ public final class FacetPackCompiler {
                     TextureStage.COMPOSITE_AND_FINAL, enablement).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec compositeBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.CompositePass(
                         src.getName(),
                         compiled.spirv(),
                         unionInputs(List.of("colortex0", "depthtex0", "depthtex1"),
                                 compiled.namedBindings(), renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        compositeBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src),
@@ -1438,7 +1482,7 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{compositeCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
@@ -1456,11 +1500,13 @@ public final class FacetPackCompiler {
                 // directive is seatless here too, so warn instead of
                 // dropping it silently (issue #429 section 8-1).
                 warnOnSeatlessFlips(src, new LinkedHashSet<>());
+                BarrierSpec finalBarrier = barriers.consumeFinalBarrier();
+                barriers.noteGraphicsBindings(compiled.get().namedBindings());
                 passes.add(new OrderedPass.FinalPass(
                         src.getName(),
                         compiled.get().spirv(),
                         unionInputs(List.of("colortex0"), compiled.get().namedBindings(), renderTargetNames),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        finalBarrier,
                         viewportOf(src),
                         fullscreenBlendSpec(src),
                         mipmappedInputNames(src, renderTargetNames)));
@@ -1491,7 +1537,7 @@ public final class FacetPackCompiler {
                         PRESENT_FINAL_NAME,
                         present.get().spirv(),
                         unionInputs(List.of("colortex0"), present.get().namedBindings(), renderTargetNames),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        barriers.consumeFinalBarrier(),
                         PackExecutionPlan.PassViewport.FULL));
             } else {
                 ShaderLogger.LOGGER.warn(
@@ -1502,7 +1548,7 @@ public final class FacetPackCompiler {
         addComputePasses(passes, new ComputeSource[][]{programSet.getFinalCompute()},
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives,
                 namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+                renderTargetNames, uniformLayout, enablement, barriers);
 
         return passes;
     }
@@ -1518,7 +1564,8 @@ public final class FacetPackCompiler {
             Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
             Set<String> renderTargetNames,
             PackUniformLayout uniformLayout,
-            EnablementFilter enablement) {
+            EnablementFilter enablement,
+            BarrierTracker barriers) {
         ProgramSource[] prepareSources = programSet.getPrepare();
         ComputeSource[][] prepareCompute = programSet.getPrepareCompute();
         for (int i = 0; i < prepareSources.length; i++) {
@@ -1527,12 +1574,14 @@ public final class FacetPackCompiler {
                     .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec prepareBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.PreparePass(
                         src.getName(),
                         compiled.spirv(),
                         unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        prepareBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src)));
@@ -1541,7 +1590,7 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{prepareCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
     }
@@ -1633,14 +1682,17 @@ public final class FacetPackCompiler {
             Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
             Set<String> renderTargetNames,
             PackUniformLayout uniformLayout,
-            EnablementFilter enablement) {
+            EnablementFilter enablement,
+            BarrierTracker barriers) {
         if (groups == null) {
             return;
         }
+        boolean concurrentCompute = directives.getConcurrentCompute();
         for (ComputeSource[] group : groups) {
             if (group == null) {
                 continue;
             }
+            boolean firstInGroup = true;
             for (ComputeSource cs : group) {
                 if (cs == null || !cs.isValid()) {
                     continue;
@@ -1758,16 +1810,113 @@ public final class FacetPackCompiler {
                 // BEGIN included (EXE-02): the executor records frame setup
                 // into the same command buffer ahead of the pass loop, and a
                 // NONE here recorded no barrier at all, leaving the frame's
-                // first dispatch unordered against that work.
+                // first dispatch unordered against that work. When the pack
+                // opts into allowConcurrentCompute=true (B-5), subsequent
+                // dispatches inside the same compute group skip the
+                // COMPUTE->COMPUTE serialization barrier.
+                BarrierSpec computeBarrier = (!firstInGroup && concurrentCompute)
+                        ? BarrierSpec.NONE
+                        : BARRIER_TO_COMPUTE;
+                firstInGroup = false;
+                barriers.noteComputeWrite();
                 passes.add(new OrderedPass.ComputePass(
                         cs.getName(),
                         null,
                         inputs,
                         outputs,
-                        BARRIER_TO_COMPUTE,
+                        computeBarrier,
                         stage,
                         dispatchShapeOf(cs)));
             }
+        }
+    }
+
+    /**
+     * Tracks pending compute/storage and depth writes along the planned pass
+     * sequence (B-5) so graphics-to-graphics boundaries without preceding
+     * compute or storage writes avoid global {@code COMPUTE_SHADER_BIT} and
+     * {@code SHADER_WRITE_BIT} memory barriers.
+     */
+    private static final class BarrierTracker {
+        private boolean pendingComputeWrite;
+        private boolean pendingDepthWrite;
+
+        void noteComputeWrite() {
+            pendingComputeWrite = true;
+        }
+
+        void noteDepthWrite() {
+            pendingDepthWrite = true;
+        }
+
+        void noteGraphicsBindings(List<NamedDescriptorBinding> bindings) {
+            if (bindings == null) {
+                return;
+            }
+            for (NamedDescriptorBinding binding : bindings) {
+                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE
+                        || binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_BUFFER) {
+                    pendingComputeWrite = true;
+                    return;
+                }
+            }
+        }
+
+        BarrierSpec consumeBeginOrShadowBarrier() {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COMPUTE_TO_GRAPHICS;
+            }
+            if (pendingDepthWrite) {
+                pendingDepthWrite = false;
+                return BARRIER_GRAPHICS_TO_FRAGMENT;
+            }
+            return BARRIER_COLOR_ONLY;
+        }
+
+        BarrierSpec consumeGBufferEntryBarrier(boolean hasShadowPass) {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER;
+            }
+            if (hasShadowPass || pendingDepthWrite) {
+                pendingDepthWrite = false;
+                return BARRIER_GRAPHICS_TO_FRAGMENT;
+            }
+            return BarrierSpec.NONE;
+        }
+
+        BarrierSpec consumeGBufferSubpassBarrier() {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            return BARRIER_GRAPHICS_TO_FRAGMENT;
+        }
+
+        BarrierSpec consumeFullscreenBarrier() {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            if (pendingDepthWrite) {
+                pendingDepthWrite = false;
+                return BARRIER_GRAPHICS_TO_FRAGMENT;
+            }
+            return BARRIER_COLOR_ONLY;
+        }
+
+        BarrierSpec consumeFinalBarrier() {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            pendingDepthWrite = false;
+            return BarrierSpec.NONE;
         }
     }
 

@@ -96,4 +96,58 @@ class PackExecPerfContractTest {
                     "executor must skip SHADOW UBO slice when no shadow pass or shadow compute is planned");
         }
     }
+
+    private static final String SIMPLE_COMPUTE = """
+            #version 430 core
+            layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+            uniform sampler2D colortex0;
+            layout(rgba8) uniform writeonly image2D colorimg1;
+            void main() {
+                ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+                imageStore(colorimg1, p, texelFetch(colortex0, p, 0));
+            }
+            """;
+
+    @Test
+    void b5GraphicsOnlyPassesOmitComputeBarrierAndConcurrentComputeSkipsIntraGroupBarrier(
+            @TempDir Path tempDir) throws IOException {
+        Path shaders = writeMinimalPack(tempDir);
+        Files.writeString(shaders.resolve("composite.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), FINAL_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.fsh"), FINAL_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.csh"), SIMPLE_COMPUTE, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1_a.csh"), SIMPLE_COMPUTE, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shaders.properties"),
+                "allowConcurrentCompute = true\n", StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var passes = compiled.executionPlan().passes();
+            PackExecutionPlan.OrderedPass composite1 = passes.stream()
+                    .filter(p -> p instanceof PackExecutionPlan.OrderedPass.CompositePass
+                            && p.name().equals("composite1"))
+                    .findFirst().orElseThrow();
+            long computeBit = org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            long depthBit = org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            long shaderWriteBit = org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT;
+            assertTrue((composite1.barrier().srcStageMask() & computeBit) == 0,
+                    "composite1 after graphics-only composite must not carry COMPUTE_SHADER_BIT");
+            assertTrue((composite1.barrier().srcStageMask() & depthBit) == 0,
+                    "composite1 after fullscreen composite must not carry LATE_FRAGMENT_TESTS_BIT");
+            assertTrue((composite1.barrier().srcAccessMask() & shaderWriteBit) == 0,
+                    "composite1 after graphics-only composite must not carry SHADER_WRITE_BIT");
+
+            var computePasses = passes.stream()
+                    .filter(PackExecutionPlan.OrderedPass.ComputePass.class::isInstance)
+                    .toList();
+            assertTrue(computePasses.size() == 2,
+                    "expected 2 compute passes in composite1 group, got " + computePasses.size());
+            assertTrue(!computePasses.get(0).barrier().equals(PackExecutionPlan.BarrierSpec.NONE),
+                    "first compute pass in group must keep entry barrier");
+            assertTrue(computePasses.get(1).barrier().equals(PackExecutionPlan.BarrierSpec.NONE),
+                    "second compute pass in group with allowConcurrentCompute=true must skip COMPUTE->COMPUTE barrier");
+        }
+    }
 }
