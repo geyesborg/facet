@@ -2076,14 +2076,21 @@ public final class FacetTerrainDriver {
                     }
                     backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
                     if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
-                        resident.add(k);
+                        boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
                         // resident section's face-table generation is a reading, not a guess.
                         org.soutalab.facet.vulkan.SectionQuadCensus.noteBuildStamp(
                                 keyX(k), keyY(k), keyZ(k), faceDataGeneration,
                                 world == null ? -1L : world.getTotalWorldTime());
-                        sweepKeysDirty = true;
+                        // Only a residency change invalidates the sweep key array
+                        // (D-1 / q-facet-v040-0160): a re-upload of an already
+                        // resident section leaves the key set identical, so the
+                        // old unconditional mark rebuilt the whole array on the
+                        // next tick for nothing.
+                        if (newlyResident) {
+                            sweepKeysDirty = true;
+                        }
                         starvedUntil.remove(k);
                         uploads++;
                     } else {
