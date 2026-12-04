@@ -2188,12 +2188,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (pyramid.levels > 4) {
                 // C-2b: each continuation step samples the single-level view of the
                 // level below its write range and stores the next up-to-four levels.
-                // Clamp both the source level and destination levels to pyramid.levels - 1:
-                // at 1280x720 / 1920x1080 pyramid.levels is 11, so step 2 (firstLevel=12)
-                // is never dispatched but still populates a valid descriptor binding.
+                // Only the steps the dispatch loop can reach (firstLevel < levels)
+                // get descriptor writes: a step past the last level would index
+                // levelViews[levels] for its source (levels=11, step 2 -> index 11).
+                // The indices of the steps that are written are clamped to
+                // pyramid.levels - 1 by the helpers below, so no write can name a
+                // level the pyramid does not have.
+                int continueSteps = Math.min(HIZ_SPD_CONTINUE_STEPS,
+                        (pyramid.levels - 4 + 3) / 4);
                 VkWriteDescriptorSet.Buffer continueWrites =
-                        VkWriteDescriptorSet.calloc(HIZ_SPD_CONTINUE_STEPS * 5, stack);
-                for (int step = 0; step < HIZ_SPD_CONTINUE_STEPS; step++) {
+                        VkWriteDescriptorSet.calloc(continueSteps * 5, stack);
+                for (int step = 0; step < continueSteps; step++) {
                     int firstLevel = 4 + step * 4;
                     long set = hiZSpdContinueProgram.sets[
                             (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + step];
