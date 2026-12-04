@@ -299,6 +299,11 @@ public final class FacetTerrainDriver {
      */
     private final Set<net.minecraft.entity.Entity> mainDrivenEntities =
             Collections.newSetFromMap(new IdentityHashMap<>());
+    /** #429 section 2 static block-entity bake seam (null until a geometry producer is attached). */
+    private org.soutalab.facet.core.frame.StaticBlockEntityBake.GeometrySource staticBeGeometrySource;
+    /** #429 section 2 per-pass static block-entity route census. */
+    private final org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBeBakeCensus =
+            new org.soutalab.facet.core.frame.StaticBlockEntityBake.Census();
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -2289,6 +2294,9 @@ public final class FacetTerrainDriver {
         // noteMainPassBlockEntityDriven - fills it before the sweep reads it
         // at the end of the same renderEntities call.
         mainDrivenBlockEntities.clear();
+        if (pass == 0) {
+            staticBeBakeCensus.reset();
+        }
         TileEntityRendererDispatcher.instance.preDrawBatch();
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
@@ -2297,7 +2305,9 @@ public final class FacetTerrainDriver {
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
                 }
             });
         } else {
@@ -2336,18 +2346,41 @@ public final class FacetTerrainDriver {
                         continue;
                     }
                     mainDrivenBlockEntities.add(te);
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
                 }
             }
             for (TileEntity te : unsectionedTileEntities) {
                 if (te.shouldRenderInPass(pass)
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
                 }
             }
         }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
+    }
+
+    /** Attaches or clears the #429 section 2 baked-geometry producer for static block entities. */
+    public void setStaticBlockEntityGeometrySource(
+            org.soutalab.facet.core.frame.StaticBlockEntityBake.GeometrySource source) {
+        this.staticBeGeometrySource = source;
+    }
+
+    /** Returns the per-frame #429 section 2 route census recorded during {@link #renderBlockEntities}. */
+    public org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBlockEntityBakeCensus() {
+        return staticBeBakeCensus;
+    }
+
+    private boolean shouldInvokeStaticBeTesr(TileEntity te) {
+        return StaticBlockEntityRouter.shouldInvokeTesr(
+                te,
+                TileEntityRendererDispatcher.instance.getRenderer(te),
+                staticBeGeometrySource,
+                staticBeBakeCensus);
     }
 
     /**

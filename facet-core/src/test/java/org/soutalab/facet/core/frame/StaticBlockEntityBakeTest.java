@@ -126,4 +126,24 @@ class StaticBlockEntityBakeTest {
         census.reset();
         assertEquals(0L, census.count(StaticBlockEntityBake.Route.BAKE));
     }
+
+    @Test
+    void invalidationRuleSeparatesRemeshFromAnimationRouteSwitch() {
+        // #429 section 2: lid/shulker opening switches route without remeshing; structural
+        // changes (chest single<->double, banner pattern, skull skin, bed/sign edit) remesh.
+        assertEquals(StaticBlockEntityBake.InvalidationAction.SWITCH_TO_TESR,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.TWO_LAYER, true));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.REMESH_SECTION,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.TWO_LAYER, false));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.REMESH_SECTION,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.FULL, false));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.REMESH_SECTION,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.CONDITIONAL, false));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.NONE,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.NOT_BAKED, true));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.NONE,
+                StaticBlockEntityBake.invalidationAction(StaticBlockEntityBake.Mode.NOT_ELIGIBLE, false));
+        assertEquals(StaticBlockEntityBake.InvalidationAction.NONE,
+                StaticBlockEntityBake.invalidationAction(null, false));
+    }
 }
