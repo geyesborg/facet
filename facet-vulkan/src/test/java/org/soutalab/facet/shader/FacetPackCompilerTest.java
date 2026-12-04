@@ -2183,6 +2183,107 @@ class FacetPackCompilerTest {
     }
 
     /**
+     * The shadowcomp flip contract (issue #429 section 8-1, the last bypass
+     * of the flip seat): the shadow composite pass's flip set is decided by
+     * {@code FacetPackCompiler.fullscreenFlips} like every other fullscreen
+     * pass - the implicit draw-buffer flips by default, and the pack's
+     * explicit {@code flip.shadowcomp.*} directives apply as absolutes
+     * against the shadow colour namespace. Before this, the call site
+     * passed the outputs as the flip set directly, so an explicit
+     * {@code flip.shadowcomp.shadowcolor0 = false} was silently dropped.
+     */
+    @Test
+    void shadowcompFlipsAreDecidedByTheFlipSeat(@TempDir Path tempDir) throws IOException {
+        for (String mode : new String[]{"default", "explicit_off", "explicit_on"}) {
+            Path shaders = tempDir.resolve(mode).resolve("shaders");
+            Files.createDirectories(shaders);
+            if ("explicit_off".equals(mode)) {
+                Files.writeString(shaders.resolve("shaders.properties"), """
+                        flip.shadowcomp.shadowcolor0 = false
+                        """, StandardCharsets.UTF_8);
+            } else if ("explicit_on".equals(mode)) {
+                Files.writeString(shaders.resolve("shaders.properties"), """
+                        flip.shadowcomp.shadowcolor1 = true
+                        """, StandardCharsets.UTF_8);
+            }
+            Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("shadow.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("shadowcomp.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("shadowcomp.fsh"), POST_FSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+            Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+            FacetPackCompiler compiler = new FacetPackCompiler();
+            try (CompiledShaderPack compiled = compiler.compile(
+                    shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+                List<OrderedPass> passes = compiled.executionPlan().passes();
+                OrderedPass.ShadowCompositePass shadowcomp = passes.stream()
+                        .filter(OrderedPass.ShadowCompositePass.class::isInstance)
+                        .map(OrderedPass.ShadowCompositePass.class::cast)
+                        .findFirst().orElseThrow();
+                assertEquals(List.of("shadowcolor0"), shadowcomp.outputTargets());
+                List<String> expectedFlips = switch (mode) {
+                    case "explicit_off" -> List.of();
+                    case "explicit_on" -> List.of("shadowcolor0", "shadowcolor1");
+                    default -> List.of("shadowcolor0");
+                };
+                assertEquals(expectedFlips, shadowcomp.flipTargets(),
+                        "shadowcomp flipTargets must come from fullscreenFlips (" + mode + ")");
+                PackExecutionPlan.RenderTargetSpec shadowcolor0 = compiled.executionPlan().renderTargets().stream()
+                        .filter(rt -> "shadowcolor0".equals(rt.name()))
+                        .findFirst().orElseThrow();
+                assertEquals(!"explicit_off".equals(mode), shadowcolor0.pingPong(),
+                        "shadowcolor0 pingPong must track whether shadowcomp flips it (" + mode + ")");
+                PackExecutionPlan.RenderTargetSpec shadowcolor1 = compiled.executionPlan().renderTargets().stream()
+                        .filter(rt -> "shadowcolor1".equals(rt.name()))
+                        .findFirst().orElseThrow();
+                assertEquals("explicit_on".equals(mode), shadowcolor1.pingPong(),
+                        "shadowcolor1 pingPong must track whether shadowcomp flips it (" + mode + ")");
+            }
+        }
+    }
+
+    /**
+     * Semantics F6 (issue #429 section 8-1): {@code flip.*} directives
+     * addressed to passes with no flip seat (terrain, catalog, final) are
+     * logged as unsupported and ignored without rejecting the pack or adding
+     * flip fields to those pass records.
+     */
+    @Test
+    void seatlessFlipDirectivesAreIgnoredWithoutRejectingThePack(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                flip.gbuffers_terrain.colortex0 = false
+                flip.final.colortex0 = false
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(compiled.executionPlan().passes().stream()
+                            .anyMatch(OrderedPass.FinalPass.class::isInstance),
+                    "final pass is still planned when flip.final.* is present");
+            assertTrue(java.util.Arrays.stream(OrderedPass.FinalPass.class.getRecordComponents())
+                            .noneMatch(c -> c.getName().toLowerCase().contains("flip")),
+                    "FinalPass carries no flip field (semantics F4/F6)");
+        }
+    }
+
+    /**
      * The compute-to-graphics barrier contract (hunt C4-06): the barrier every
      * fullscreen-family pass carries must name compute shader writes on its
      * source side - a stage's compute companions write render targets through
