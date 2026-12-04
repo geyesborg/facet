@@ -1583,6 +1583,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int shaderWrite = VK10.VK_ACCESS_SHADER_WRITE_BIT;
         int depthWrite = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         int depthExitAccess = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | depthWrite | shaderRead;
+        int allCommands = VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        int shaderReadWrite = shaderRead | shaderWrite;
+        int memoryReadWrite = VK10.VK_ACCESS_MEMORY_READ_BIT | VK10.VK_ACCESS_MEMORY_WRITE_BIT;
         int general = VK10.VK_IMAGE_LAYOUT_GENERAL;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // Narrowed barriers (R-19): synchronize depth-test writes -> compute reads,
