@@ -2234,12 +2234,12 @@ class FacetPackCompilerTest {
                 };
                 assertEquals(expectedFlips, shadowcomp.flipTargets(),
                         "shadowcomp flipTargets must come from fullscreenFlips (" + mode + ")");
-                RenderTargetSpec shadowcolor0 = compiled.executionPlan().renderTargets().stream()
+                PackExecutionPlan.RenderTargetSpec shadowcolor0 = compiled.executionPlan().renderTargets().stream()
                         .filter(rt -> "shadowcolor0".equals(rt.name()))
                         .findFirst().orElseThrow();
                 assertEquals(!"explicit_off".equals(mode), shadowcolor0.pingPong(),
                         "shadowcolor0 pingPong must track whether shadowcomp flips it (" + mode + ")");
-                RenderTargetSpec shadowcolor1 = compiled.executionPlan().renderTargets().stream()
+                PackExecutionPlan.RenderTargetSpec shadowcolor1 = compiled.executionPlan().renderTargets().stream()
                         .filter(rt -> "shadowcolor1".equals(rt.name()))
                         .findFirst().orElseThrow();
                 assertEquals("explicit_on".equals(mode), shadowcolor1.pingPong(),
