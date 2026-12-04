@@ -1,0 +1,151 @@
+package org.soutalab.facet.impl.render;
+
+import org.soutalab.facet.FacetMod;
+import org.soutalab.facet.forge.ui.FacetConfig;
+import org.soutalab.facet.impl.render.entity.FacetRenderDistanceTable;
+import org.soutalab.facet.impl.render.particle.FacetParticleLightCache;
+import org.soutalab.facet.impl.render.particle.FacetParticleSpawnBudget;
+import org.soutalab.facet.impl.render.particle.FacetParticleTickPolicy;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * The bridge between the settings file and the two render-side controls of issue #429 sections 12 and 13
+ * (per-type particle spawn rates, per-type entity draw distances and the element toggles).
+ * <p>
+ * Both controls are read on hot paths - once per particle spawn, once per entity visibility test - so they
+ * keep their own pre-configured instances and never touch the config file from those paths. The instances are
+ * re-derived from {@link FacetConfig.ElementsSettings} at most once a second: a settings screen edit is
+ * visible to the next second of play without a restart, and the per-call cost stays a few field reads.
+ * <p>
+ * The defaults are the vanilla behaviour in both directions (every particle admitted, no entity rule), so a
+ * player who never opens the settings screen plays exactly the game they played before this class existed.
+ */
+public final class FacetRenderSettings {
+
+    /** How long a configured instance is trusted before the settings file is re-read. */
+    static final long REFRESH_INTERVAL_NANOS = 1_000_000_000L;
+
+    private static final FacetRenderDistanceTable DISTANCE = new FacetRenderDistanceTable();
+    private static final FacetParticleSpawnBudget PARTICLES = new FacetParticleSpawnBudget();
+    private static final FacetParticleTickPolicy PARTICLE_TICK_POLICY = new FacetParticleTickPolicy();
+    private static final FacetParticleLightCache PARTICLE_LIGHT_CACHE = new FacetParticleLightCache();
+
+    private static long lastRefreshNanos;
+    private static boolean configured;
+    private static boolean drawParticles = true;
+    private static boolean drawBlockEntities = true;
+
+    private FacetRenderSettings() {
+    }
+
+    /** {@return the entity distance table, refreshed from the settings file if a second has passed}. */
+    public static FacetRenderDistanceTable distanceTable() {
+        refreshIfDue();
+        return DISTANCE;
+    }
+
+    /** {@return the particle spawn budget, refreshed from the settings file if a second has passed}. */
+    public static FacetParticleSpawnBudget particleBudget() {
+        refreshIfDue();
+        return PARTICLES;
+    }
+
+    /** {@return the async particle tick policy, refreshed from the settings file if a second has passed}. */
+    public static FacetParticleTickPolicy particleTickPolicy() {
+        refreshIfDue();
+        return PARTICLE_TICK_POLICY;
+    }
+
+    /** {@return the per-tick particle light cache, refreshed from the settings file if a second has passed}. */
+    public static FacetParticleLightCache particleLightCache() {
+        refreshIfDue();
+        return PARTICLE_LIGHT_CACHE;
+    }
+
+    /** {@return whether the particle passes should draw (the settings screen's "particles" toggle)}. */
+    public static boolean particlesEnabled() {
+        refreshIfDue();
+        return drawParticles;
+    }
+
+    /** {@return whether block entities (TESRs) should draw}. */
+    public static boolean blockEntitiesEnabled() {
+        refreshIfDue();
+        return drawBlockEntities;
+    }
+
+    /** Forces the next access to re-read the settings; a settings screen calls this after a save. */
+    public static void invalidate() {
+        lastRefreshNanos = 0L;
+    }
+
+    private static void refreshIfDue() {
+        long now = System.nanoTime();
+        if (configured && now - lastRefreshNanos < REFRESH_INTERVAL_NANOS) {
+            return;
+        }
+        lastRefreshNanos = now;
+        configured = true;
+        apply(FacetMod.optionsOrNull());
+    }
+
+    /**
+     * Applies one config snapshot. Package-visible so a test can drive it without a settings file and without
+     * waiting for a refresh interval.
+     */
+    static void apply(FacetConfig config) {
+        // An applied snapshot counts as fresh, so an access right after it reads the values just configured
+        // rather than triggering a second refresh (a test drives apply() directly).
+        configured = true;
+        lastRefreshNanos = System.nanoTime();
+        if (config == null || config.elements == null) {
+            DISTANCE.configure(true, -1.0, -1.0, Map.of());
+            PARTICLES.configure(1.0, Map.of());
+            PARTICLE_TICK_POLICY.setAsyncTickEnabled(false);
+            PARTICLE_LIGHT_CACHE.setEnabled(true);
+            drawParticles = true;
+            drawBlockEntities = true;
+            return;
+        }
+        FacetConfig.ElementsSettings elements = config.elements;
+        drawParticles = elements.drawParticles;
+        drawBlockEntities = elements.drawBlockEntities;
+        Map<String, FacetRenderDistanceTable.Rule> rules = new LinkedHashMap<>();
+        if (elements.entityMaxDistanceByType != null) {
+            for (Map.Entry<String, Double> entry : elements.entityMaxDistanceByType.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) {
+                    continue;
+                }
+                rules.put(entry.getKey(),
+                        new FacetRenderDistanceTable.Rule(entry.getValue().doubleValue(),
+                                elements.entityMaxYDifferenceBlocks));
+            }
+        }
+        DISTANCE.configure(elements.drawEntities, elements.entityMaxDistanceBlocks,
+                elements.entityMaxYDifferenceBlocks, rules);
+
+        Map<Integer, Double> rates = new LinkedHashMap<>();
+        if (elements.particleSpawnRateByType != null) {
+            for (Map.Entry<String, Double> entry : elements.particleSpawnRateByType.entrySet()) {
+                if (entry.getKey() == null || entry.getValue() == null) {
+                    continue;
+                }
+                try {
+                    rates.put(Integer.parseInt(entry.getKey().trim()), entry.getValue());
+                } catch (NumberFormatException ignored) {
+                    // A key that is not a particle id is a config typo; the default rate still applies to it.
+                }
+            }
+        }
+        PARTICLES.configure(elements.particleSpawnRate, rates);
+        PARTICLE_TICK_POLICY.setAsyncTickEnabled(elements.asyncParticleTick);
+        PARTICLE_LIGHT_CACHE.setEnabled(elements.particleLightCache);
+    }
+
+    /** {@return one line for the F3 overlay and the diagnostics dump}. */
+    public static String summary() {
+        return DISTANCE.summary() + " " + PARTICLES.summary();
+    }
+}
