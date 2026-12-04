@@ -46,8 +46,8 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     }
 
     public TerrainBuildScheduler(int meshThreads) {
-        if (meshThreads < 2) {
-            throw new IllegalArgumentException("the mesher pool keeps at least 2 threads: " + meshThreads);
+        if (meshThreads < 1) {
+            throw new IllegalArgumentException("the mesher pool keeps at least 1 thread: " + meshThreads);
         }
         this.meshThreads = meshThreads;
 

@@ -12,13 +12,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The final-stage layout contract (diagnosis T1-4a, Wave 0): the pack's final
  * stage and the final poison render into the shared frame target, whose colour
- * image sits in {@code VK_IMAGE_LAYOUT_GENERAL} for the whole pack window -
- * {@code GllessFrameTarget.COLOR_RENDER_LAYOUT}, the layout its acquire/release
- * barriers move the image to at {@code beginPackRecording}. Dynamic rendering
- * performs no implicit layout transition, so declaring
- * {@code VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL} for that image is
+ * image sits in {@code VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL} for the whole
+ * pack window - {@code GllessFrameTarget.COLOR_RENDER_LAYOUT}, the layout its
+ * acquire/release barriers move the image to at {@code beginPackRecording} and
+ * keep it in. (It sat in GENERAL until the colour-layout conversion; declaring
+ * the attachment-optimal layout for a GENERAL image was
  * VUID-VkRenderingAttachmentInfo-imageLayout-09592, measured in G3 on every
- * pack frame. The contract is two-sided:
+ * pack frame - the same VUID the declaration now has to match from the other
+ * side.) Dynamic rendering performs no implicit layout transition. The
+ * contract is two-sided:
  *
  * <ul>
  *   <li>the two seats that render into the shared frame target (the final stage
@@ -61,14 +63,15 @@ class PackFinalLayoutContractTest {
     }
 
     @Test
-    void frameTargetColourLayoutIsGeneralOnBothSides() throws IOException {
+    void frameTargetColourLayoutIsAttachmentOptimalOnBothSides() throws IOException {
         String frameTarget = source("org/soutalab/facet/vulkan/GllessFrameTarget.java");
         assertEquals(1, occurrences(frameTarget,
-                        "static final int COLOR_RENDER_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;"),
-                "the shared frame target's colour image sits in GENERAL while it renders");
+                        "static final int COLOR_RENDER_LAYOUT ="
+                                + " org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;"),
+                "the shared frame target's colour image sits in COLOR_ATTACHMENT_OPTIMAL while it renders");
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertEquals(1, occurrences(executor,
-                        "FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;"),
+                        "FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;"),
                 "the executor's declaration constant names the same layout the image is in");
     }
 

@@ -78,7 +78,9 @@ import org.lwjgl.vulkan.VkSubmitInfo;
  * {@code endFrame} now only keep this class's own frame-open bookkeeping.
  * <p>
  * The images never leave our queue family: the acquire/release barriers still perform the layout transitions a
- * frame needs (GENERAL to the render layout and back) but carry no external-family transfer.
+ * frame needs but carry no external-family transfer. The colour image rests in its render layout across the
+ * whole bracket - the depth image has always done this, and the colour image joins it so the render layout's
+ * tile compression (DCC/CCS) stays live on discrete GPUs.
  * <p>
  * Two independent pairs of images live beside the frame's own, one per stream of draws that is not addressed to
  * the main framebuffer - the split, and the measurement that forced it, are in the section comment on {@link Pair}.
@@ -89,7 +91,17 @@ import org.lwjgl.vulkan.VkSubmitInfo;
  */
 public final class GllessFrameTarget implements FrameImageTarget {
 
-    static final int COLOR_RENDER_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;
+    /**
+     * The layout the frame's colour image renders in and rests in, across the whole frame bracket: the
+     * attachment-optimal layout, not GENERAL. GENERAL disables tile compression (AMD DCC, Intel/NVIDIA CCS)
+     * for every vendor, so at 4K the terrain passes and the immediate windows paid uncompressed bandwidth on
+     * an image they load and store six-plus times a frame (the residual breakdown on PR #548). The depth
+     * image below made this move already; the colour image's clears, copies and readbacks move it to their
+     * transfer layouts and back, exactly as the depth side does. Chain-pair colour images keep their own
+     * GENERAL home - they are published and sampled as GL textures, which is a different contract (see
+     * {@link Pair}).
+     */
+    static final int COLOR_RENDER_LAYOUT = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     /**
      * Depth rests in the attachment layout, not GENERAL: on Intel gfx9 a writable GENERAL depth image has no HiZ
      * (no hierarchical depth culling, no fast depth clears), and nothing outside this renderer reads it - the GL-less
@@ -1152,8 +1164,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * acquire, one frame late, which is how the entity-outline framebuffer's transparent black came to clear the
      * delivered image (the black region). Both counts are reported, so a run says which path its frames took.
      * <p>
-     * The image is in {@link #COLOR_RENDER_LAYOUT} here, which is {@code VK_IMAGE_LAYOUT_GENERAL}, one of the two
-     * layouts {@code vkCmdClear*Image} accepts, so no extra transition is needed.
+     * The image is in {@link #COLOR_RENDER_LAYOUT} here; {@code vkCmdClear*Image} does not accept the
+     * attachment layout, so the clear path moves the image to its transfer layout and back.
      */
     /**
      * R-287 F3': the depth value a frame-head main clear uses. While the
@@ -1363,7 +1375,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
                 recordMaskedColorPreBarrier(command);
                 facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
-                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.colorFormat, COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
                 float[] rgba = this.clearColourScratch;
@@ -1420,31 +1432,35 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * path gets from the colour image's transfer move, without the move. {@code GENERAL} to
      * {@code GENERAL} - the dependency is the content: every prior attachment, transfer and
      * shader access (the transfer move's own source set) completes and is made available
-     * before the draw's colour-attachment writes.
+     * before the draw's colour-attachment writes. The destination scope is the one stage
+     * that access happens in ({@link #maskedColorPreBarrierDstStage()}), not the whole
+     * consumer set: the source side keeps the full set because its accesses span it.
      */
     private void recordMaskedColorPreBarrier(VkCommandBuffer command) {
         int queueFamily = this.context.queueFamilyIndex();
         try (MemoryStack stack = stackPush()) {
             VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
             barriers.get(0).sType$Default().image(colorImage())
-                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .oldLayout(COLOR_RENDER_LAYOUT).newLayout(COLOR_RENDER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(colorToTransferSrcAccessMask())
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, CONSUMER_STAGES,
-                    CONSUMER_STAGES, 0, null, null, barriers);
+                    maskedColorPreBarrierDstStage(), 0, null, null, barriers);
         }
     }
 
     /**
      * The masked form's hand-back for the frame image, mirroring
-     * {@link #recordClearToAttachment}: the colour image never left {@code GENERAL}, so its
+     * {@link #recordClearToAttachment}: the colour image never left {@link #COLOR_RENDER_LAYOUT}, so its
      * barrier is the visibility half alone - the draw's colour-attachment writes published
      * to the same consumers the native hand-back names (attachment, transfer read, shader
      * read) - and the depth half is the native one's, from the transfer layout the depth
-     * clear used to the attachment layout.
+     * clear used to the attachment layout. The source scope is the stages the accesses it
+     * publishes happen in ({@link #maskedClearToAttachmentSrcStage(boolean)}); the
+     * destination side keeps the full consumer set because its accesses span it.
      */
     private void recordMaskedFrameClearToAttachment(VkCommandBuffer command, boolean depth) {
         int queueFamily = this.context.queueFamilyIndex();
@@ -1453,7 +1469,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     VkImageMemoryBarrier.calloc(depth ? 2 : 1, stack);
             VkImageMemoryBarrier colorBarrier = barriers.get(0);
             colorBarrier.sType$Default().image(colorImage())
-                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(COLOR_RENDER_LAYOUT)
+                    .oldLayout(COLOR_RENDER_LAYOUT).newLayout(COLOR_RENDER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
@@ -1467,10 +1483,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                         .dstAccessMask(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                                 | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+                depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+            vkCmdPipelineBarrier(command, maskedClearToAttachmentSrcStage(depth),
                     CONSUMER_STAGES, 0, null, null, barriers);
         }
     }
@@ -1495,7 +1511,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
                 recordMaskedColorPreBarrier(command);
                 facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
-                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.colorFormat, COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
                 org.lwjgl.vulkan.VkClearColorValue value =
@@ -1574,7 +1590,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             if (color) {
                 VkImageMemoryBarrier barrier = barriers.get(index++);
                 barrier.sType$Default().image(colorImage())
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(DEPTH_TRANSFER_LAYOUT)
+                        .oldLayout(COLOR_RENDER_LAYOUT).newLayout(DEPTH_TRANSFER_LAYOUT)
                         .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                         .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                         .srcAccessMask(colorToTransferSrcAccessMask())
@@ -1631,6 +1647,31 @@ public final class GllessFrameTarget implements FrameImageTarget {
     static int colorToTransferSrcAccessMask() {
         return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                 | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    }
+
+    /**
+     * {@return the destination stage of {@link #recordMaskedColorPreBarrier}}: the barrier's only
+     * destination access is the masked draw's colour-attachment write, an access that happens in
+     * exactly one pipeline stage - the same one-sided narrowing {@link #recordGameClearsToTransfer}
+     * applies with {@code TRANSFER} on its destination side. Naming the whole consumer set there
+     * ordered every later stage against the draw for no access the barrier declares (DS-11).
+     */
+    static int maskedColorPreBarrierDstStage() {
+        return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    }
+
+    /**
+     * {@return the source stage of {@link #recordMaskedFrameClearToAttachment}}: the accesses that
+     * barrier makes available are the masked draw's colour-attachment write (the colour half) and,
+     * when the depth half rides along, the depth clear's transfer write - the stages those two
+     * accesses happen in, and no others (DS-11).
+     */
+    static int maskedClearToAttachmentSrcStage(boolean depth) {
+        int stage = org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        if (depth) {
+            stage |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+        return stage;
     }
 
     /**
@@ -1706,19 +1747,19 @@ public final class GllessFrameTarget implements FrameImageTarget {
     /**
      * The release that matches {@link #recordAcquireBarriers(VkCommandBuffer, boolean)}.
      * <p>
-     * With {@code frameImageAttached} false the acquire recorded no layout barrier, so the image is still in GENERAL
-     * and there is nothing to hand back: recording the release anyway would declare COLOR_RENDER_LAYOUT as its source
-     * layout, which is the VUID-vkCmdPipelineBarrier-oldLayout-01197 the pair exists to avoid. The depth image's
-     * layout is unchanged either way - both of its barriers name the attachment layout - so only the bookkeeping
-     * line stays.
+     * With {@code frameImageAttached} false the acquire recorded no layout barrier, so the image is still in
+     * {@link #COLOR_RENDER_LAYOUT} and there is nothing to hand back. The colour image's layout is unchanged
+     * either way - both of its barriers now name the render layout, the release being the visibility half
+     * alone - so only the bookkeeping line stays.
      */
     public void recordReleaseBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, true);
-            this.colorImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            this.colorImageLayout = COLOR_RENDER_LAYOUT;
         }
-        // Depth stays in its attachment layout across windows: moving it to GENERAL and back at every window would
-        // resolve HiZ each time on the hardware this layout exists for.
+        // Colour and depth both stay in their render layouts across windows: moving either to GENERAL and
+        // back at every window would resolve its tile compression (DCC/CCS, HiZ) each time on the hardware
+        // these layouts exist for.
         this.depthImageLayout = DEPTH_RENDER_LAYOUT;
     }
 
@@ -1740,7 +1781,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
     private void recordLayoutBarriers(VkCommandBuffer command, boolean release) {
         boolean first = this.firstAcquire && !release;
         int colorOldLayout = release ? COLOR_RENDER_LAYOUT : this.colorImageLayout;
-        int colorNewLayout = release ? VK_IMAGE_LAYOUT_GENERAL : COLOR_RENDER_LAYOUT;
+        int colorNewLayout = COLOR_RENDER_LAYOUT;
         int depthOldLayout = release ? DEPTH_RENDER_LAYOUT : this.depthImageLayout;
         int srcStage = first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : (release ? RENDER_STAGES : CONSUMER_STAGES);
         int dstStage = release ? CONSUMER_STAGES : RENDER_STAGES;
@@ -2480,7 +2521,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /**
      * Initializes extra colour slot {@code slot} (1-based) of an <em>existing</em> pair to {@code (0, 0, 0, 1)} in
-     * the colour render layout when it is still {@code UNDEFINED}, without allocating or resizing anything. Extras
+     * the pair's {@code GENERAL} home layout when it is still {@code UNDEFINED}, without allocating or resizing
+     * anything. The clear itself runs in the transfer layout, which {@code vkCmdClearColorImage} accepts. Extras
      * are allocated at framebuffer registration (outside any command buffer), so a slot that no pass has written yet
      * (e.g. {@code shadowcolor1}) is still {@code UNDEFINED} when a later pass samples it as {@code GENERAL}.
      * Must be called outside a render pass.
@@ -2509,7 +2551,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 toClear.get(0).sType$Default()
                         .image(extraImage)
                         .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
-                        .newLayout(COLOR_RENDER_LAYOUT)
+                        .newLayout(DEPTH_TRANSFER_LAYOUT)
                         .srcQueueFamilyIndex(queueFamily)
                         .dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(0)
@@ -2523,13 +2565,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 clear.float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 1.0f);
                 VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                         .set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-                vkCmdClearColorImage(command, extraImage, COLOR_RENDER_LAYOUT, clear, range);
+                vkCmdClearColorImage(command, extraImage, DEPTH_TRANSFER_LAYOUT, clear, range);
 
                 VkImageMemoryBarrier.Buffer toRead = VkImageMemoryBarrier.calloc(1, stack);
                 toRead.get(0).sType$Default()
                         .image(extraImage)
-                        .oldLayout(COLOR_RENDER_LAYOUT)
-                        .newLayout(COLOR_RENDER_LAYOUT)
+                        .oldLayout(DEPTH_TRANSFER_LAYOUT)
+                        .newLayout(VK_IMAGE_LAYOUT_GENERAL)
                         .srcQueueFamilyIndex(queueFamily)
                         .dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
@@ -2540,7 +2582,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                         0, null, null, toRead);
             }
-            pair.extraColorLayouts[idx] = COLOR_RENDER_LAYOUT;
+            pair.extraColorLayouts[idx] = VK_IMAGE_LAYOUT_GENERAL;
         }
         return true;
     }
@@ -2602,7 +2644,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         checkAlive();
         Pair pair = existingChainPair(identity);
         if (pair != null && pair.exists()) {
-            pair.noteColorLayout(COLOR_RENDER_LAYOUT);
+            pair.noteColorLayout(VK_IMAGE_LAYOUT_GENERAL);
         }
         if (depthKey != 0L) {
             noteSharedDepthLayout(depthKey, DEPTH_RENDER_LAYOUT);
@@ -2620,7 +2662,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /**
      * Copies one colour slot from {@code srcIdentity}'s chain pair into {@code dstIdentity}'s chain pair outside
-     * a render pass, keeping both images in {@link #COLOR_RENDER_LAYOUT} ({@code GENERAL}).
+     * a render pass, through the transfer layouts: the copy runs with the source in
+     * {@code TRANSFER_SRC_OPTIMAL} and the destination in {@code TRANSFER_DST_OPTIMAL}, and both images are
+     * returned to the pair colour home ({@code GENERAL}) afterwards. (The frame image's render layout is the
+     * attachment-optimal one, which neither a copy nor a blit accepts, so the pair copy cannot ride in it.)
      * <p>
      * Used when a depth-attached framebuffer (such as Iris {@code gbuffers_water} / {@code gbuffers_hand} attaching
      * {@code colortex0} ALT + {@code depthtex0}) draws on top of a colour texture whose most recent writer was a
@@ -2663,14 +2708,14 @@ public final class GllessFrameTarget implements FrameImageTarget {
             VkImageMemoryBarrier.Buffer pre = VkImageMemoryBarrier.calloc(2, stack);
             pre.get(0).sType$Default()
                     .image(srcImage)
-                    .oldLayout(srcLayout).newLayout(COLOR_RENDER_LAYOUT)
+                    .oldLayout(srcLayout).newLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(facet$layoutSourceAccess(srcLayout))
                     .dstAccessMask(VK_ACCESS_TRANSFER_READ_BIT);
             pre.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             pre.get(1).sType$Default()
                     .image(dstImage)
-                    .oldLayout(dstLayout).newLayout(COLOR_RENDER_LAYOUT)
+                    .oldLayout(dstLayout).newLayout(DEPTH_TRANSFER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(dstLayout == VK_IMAGE_LAYOUT_UNDEFINED ? 0 : facet$layoutSourceAccess(dstLayout))
                     .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -2686,7 +2731,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 region.get(0).dstSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
                 region.get(0).dstOffset().set(0, 0, 0);
                 region.get(0).extent().set(dst.width, dst.height, 1);
-                vkCmdCopyImage(command, srcImage, COLOR_RENDER_LAYOUT, dstImage, COLOR_RENDER_LAYOUT, region);
+                vkCmdCopyImage(command, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstImage,
+                        DEPTH_TRANSFER_LAYOUT, region);
             } else {
                 org.lwjgl.vulkan.VkImageBlit.Buffer region = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
                 region.get(0).srcSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
@@ -2695,36 +2741,45 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 region.get(0).dstSubresource().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1);
                 region.get(0).dstOffsets(0).set(0, 0, 0);
                 region.get(0).dstOffsets(1).set(dst.width, dst.height, 1);
-                vkCmdBlitImage(command, srcImage, COLOR_RENDER_LAYOUT, dstImage, COLOR_RENDER_LAYOUT,
-                        region, VK_FILTER_NEAREST);
+                vkCmdBlitImage(command, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstImage,
+                        DEPTH_TRANSFER_LAYOUT, region, VK_FILTER_NEAREST);
             }
 
-            VkImageMemoryBarrier.Buffer post = VkImageMemoryBarrier.calloc(1, stack);
+            VkImageMemoryBarrier.Buffer post = VkImageMemoryBarrier.calloc(2, stack);
             post.get(0).sType$Default()
                     .image(dstImage)
-                    .oldLayout(COLOR_RENDER_LAYOUT).newLayout(COLOR_RENDER_LAYOUT)
+                    .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(VK_IMAGE_LAYOUT_GENERAL)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
                             | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                             | VK_ACCESS_SHADER_READ_BIT);
             post.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            post.get(1).sType$Default()
+                    .image(srcImage)
+                    .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_READ_BIT)
+                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                            | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_SHADER_READ_BIT);
+            post.get(1).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, CONSUMER_STAGES,
                     0, null, null, post);
         }
         if (srcSlot == 0) {
-            src.noteColorLayout(COLOR_RENDER_LAYOUT);
+            src.noteColorLayout(VK_IMAGE_LAYOUT_GENERAL);
         } else {
-            src.noteExtraColorLayout(srcSlot, COLOR_RENDER_LAYOUT);
+            src.noteExtraColorLayout(srcSlot, VK_IMAGE_LAYOUT_GENERAL);
         }
         if (dstSlot == 0) {
-            dst.noteColorLayout(COLOR_RENDER_LAYOUT);
+            dst.noteColorLayout(VK_IMAGE_LAYOUT_GENERAL);
         } else {
-            dst.noteExtraColorLayout(dstSlot, COLOR_RENDER_LAYOUT);
+            dst.noteExtraColorLayout(dstSlot, VK_IMAGE_LAYOUT_GENERAL);
         }
-        VulkanGlTexture.noteExternalForeignLayout(command, srcImage, COLOR_RENDER_LAYOUT);
-        VulkanGlTexture.noteExternalForeignLayout(command, dstImage, COLOR_RENDER_LAYOUT);
+        VulkanGlTexture.noteExternalForeignLayout(command, srcImage, VK_IMAGE_LAYOUT_GENERAL);
+        VulkanGlTexture.noteExternalForeignLayout(command, dstImage, VK_IMAGE_LAYOUT_GENERAL);
         return true;
     }
 
@@ -2969,6 +3024,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * borrow-lifetime discipline the landed guard pins: no barrier or clear in this class names
      * the owned image field behind a borrow. The game's own first clear still applies at the
      * first attach; this writes no game state, it only makes the image legal to sample.
+     * <p>
+     * The bootstrap lands the image in {@link #COLOR_RENDER_LAYOUT} - through the transfer layout the
+     * clear needs, since {@code vkCmdClearColorImage} does not accept the attachment layout - which is
+     * where the frame's own acquire would have put it, so a sampler that transitions from the tracked
+     * layout finds the image where the record says it is.
      */
     public void initializeFrameImageForSampling() {
         checkAlive();
@@ -2981,7 +3041,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
             barrier.get(0).sType$Default()
                     .image(colorImage())
-                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(DEPTH_TRANSFER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(0).dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
             barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
@@ -2990,11 +3050,25 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
             // The barrier above is the move, so this is where the tracked record of it belongs -
             // the same placement Pair.recordAcquire keeps for its own record.
-            this.colorImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            this.colorImageLayout = DEPTH_TRANSFER_LAYOUT;
             VkClearColorValue color = VkClearColorValue.calloc(stack);
             VkImageSubresourceRange range = VkImageSubresourceRange.calloc(stack)
                     .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).levelCount(1).layerCount(1);
-            vkCmdClearColorImage(command, colorImage(), VK_IMAGE_LAYOUT_GENERAL, color, range);
+            vkCmdClearColorImage(command, colorImage(), DEPTH_TRANSFER_LAYOUT, color, range);
+            VkImageMemoryBarrier.Buffer toRender = VkImageMemoryBarrier.calloc(1, stack);
+            toRender.get(0).sType$Default()
+                    .image(colorImage())
+                    .oldLayout(DEPTH_TRANSFER_LAYOUT).newLayout(COLOR_RENDER_LAYOUT)
+                    .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                            | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                            | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
+            toRender.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+            BackendCallCounters.noteBarrier();
+            vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    CONSUMER_STAGES, 0, null, null, toRender);
+            this.colorImageLayout = COLOR_RENDER_LAYOUT;
         }
         this.context.endCommands(command, "initialize frame image before first sample");
     }
@@ -4273,7 +4347,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         .oldLayout(depthLayout()).newLayout(DEPTH_RENDER_LAYOUT)
                         .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT).dstAccessMask(depthAccess);
-                depthBarrier.subresourceRange().set(VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+                depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
                 BackendCallCounters.noteBarrier();
                 vkCmdPipelineBarrier(command, CONSUMER_STAGES,
                         CONSUMER_STAGES, 0, null, null, barriers);
@@ -4615,7 +4689,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 VkImageMemoryBarrier colorBarrier = barriers.get(0);
                 colorBarrier.sType$Default()
                         .image(this.colorImage)
-                        .oldLayout(colorFrom).newLayout(COLOR_RENDER_LAYOUT)
+                        // The pair's colour home is GENERAL, not the frame's COLOR_RENDER_LAYOUT: pair images
+                        // are published and sampled as GL textures, whose contract is the GENERAL home.
+                        .oldLayout(colorFrom).newLayout(VK_IMAGE_LAYOUT_GENERAL)
                         .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(GllessFrameTarget.facet$layoutSourceAccess(colorFrom))
                         .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
@@ -4637,7 +4713,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 vkCmdPipelineBarrier(command, CONSUMER_STAGES,
                         CONSUMER_STAGES, 0, null, null, barriers);
             }
-            this.colorImageLayout = COLOR_RENDER_LAYOUT;
+            this.colorImageLayout = VK_IMAGE_LAYOUT_GENERAL;
             depthLayout(command, DEPTH_RENDER_LAYOUT);
             this.acquired = true;
         }

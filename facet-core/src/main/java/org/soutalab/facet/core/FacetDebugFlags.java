@@ -14,13 +14,12 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-04: 66 registered keys include 54 found by
-     * the literal scan, 11 brought under the gate by the constant-mediated scan, and the
-     * probes switch. The previous ceiling of 55 covered literal reads plus the probes switch.
-     * The newly registered keys are part of the external {@code -D} surface used by leg and
-     * script tooling and retain their existing read behavior.
+     * Pinned at the measured tree state of 2026-12-04: 67 prior keys plus the S-4 shadow map
+     * reuse A/B switch ({@code -Dfacet.vulkan.shadowCache=off}) and the DS-9
+     * (q-facet-v040-0172) re-registration of {@code facet.vulkan.terrainCensusLog} as the
+     * terrain census gate: 69 keys, and the ceiling moves with the count.
      */
-    public static final int MAX_DIRECT_PROPERTIES = 67;
+    public static final int MAX_DIRECT_PROPERTIES = 69;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -41,6 +40,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
+            "facet.vulkan.shadowCache",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
             "facet.terrain.greedy",
@@ -89,6 +89,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.presentMarker",
             "facet.vulkan.recordsDedicatedPool",
             "facet.vulkan.terrainToBoundTarget",
+            "facet.vulkan.terrainCensusLog",
             // External leg / script switches read through named constants
             "facet.debug.atlasPoisonCells",
             "facet.debug.atlasPoisonRepeat",

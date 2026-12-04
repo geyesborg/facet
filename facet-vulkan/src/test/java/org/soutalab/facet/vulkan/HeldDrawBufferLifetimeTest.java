@@ -77,16 +77,16 @@ class HeldDrawBufferLifetimeTest {
     @Test
     void theSinkWiringPinsConsultsAndReleases() throws IOException {
         String sink = read(SINK);
-        assertTrue(sink.contains("heldVertexBuffer.hold.pin()"),
+        assertTrue(sink.contains("vertexBuffer.hold.pin()"),
                 "the hold takes a pin on the vertex buffer");
-        assertTrue(sink.contains("heldIndexBuffer.hold.pin()"),
+        assertTrue(sink.contains("indexBuffer.hold.pin()"),
                 "the hold takes a pin on the index buffer");
         assertTrue(sink.contains("rec.hold.destroyRequested()"),
                 "the destroy seat consults the pin before deleting");
-        assertTrue(sink.contains("releaseHeldBuffer(heldVertexBuffer)"),
-                "the settle callbacks release the vertex pin");
-        assertTrue(sink.contains("releaseHeldBuffer(heldIndexBuffer)"),
-                "the settle callbacks release the index pin");
+        assertTrue(sink.contains("releaseHeldBuffer(this.vertexBuffer)"),
+                "the settle callback releases the vertex pin");
+        assertTrue(sink.contains("releaseHeldBuffer(this.indexBuffer)"),
+                "the settle callback releases the index pin");
     }
 
     @Test
@@ -100,12 +100,12 @@ class HeldDrawBufferLifetimeTest {
         String sink = read(SINK);
         assertTrue(sink.contains("List<BufferRec> blockBuffers"),
                 "the program set draw carries the guest records its descriptors name");
-        assertTrue(sink.contains("referenced.add(guest)"),
+        assertTrue(sink.contains("g.referencedByProgramSets = true;"),
                 "program set allocation collects each guest record a descriptor actually names");
         assertTrue(sink.contains("blockBuffer.hold.pin()"),
                 "the hold pins every named block buffer, one per descriptor reference");
-        assertEquals(2, sink.split("releaseHeldBlockBuffers\\(heldProgramSet\\)", -1).length - 1,
-                "both settle callbacks release the block buffer pins");
+        assertTrue(sink.contains("releaseHeldBlockBuffers(this.programSet)"),
+                "the shared settle callback releases the block buffer pins for both outcomes");
     }
 
     @Test

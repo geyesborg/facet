@@ -8933,7 +8933,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.frameTarget != null && this.frameTarget.colorImage() != 0L) {
             this.skyFrameProbeLines++;
             int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                    this.targetWidth, this.targetHeight);
+                    this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
             System.out.println("[Facet] FACET_SKY_FRAME_PROBE frame=" + this.frame.frameId
                     + " skyDraws=" + this.skyDrawsThisFrame
                     + " windows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14510,7 +14510,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && this.frameTarget.colorImage() != 0L) {
                         this.frameBoundaryProbes++;
                         int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (framePixels != null) {
                             String frameLine = "FACET_FRAME_AT_WINDOW frame=" + this.frame.frameId
                                     + " afterWindows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14600,7 +14600,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && MIRROR_DUMP_ON) {
                         this.splashProbeCount++;
                         int[] whole = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (whole != null) {
                             java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(
                                     this.targetWidth * this.targetHeight * 4);
@@ -14731,7 +14731,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // other half, the box the copy reads is never repainted by it - which is what the 0.9%
                         // measurement says - and the two dumps are what tells those two apart.
                         for (int band : new int[] {0, this.targetHeight - 256}) {
-                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256);
+                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256,
+                                this.frameTarget.colorImageLayout());
                         if (box != null) {
                             java.nio.ByteBuffer rgba =
                                     org.lwjgl.system.MemoryUtil.memAlloc(256 * 256 * 4);
@@ -16287,6 +16288,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
         boolean hudCacheClear = false;
+        boolean hudBackFaceWindow = false;
         if (offTarget == null && this.hudCacheRedirectActive) {
             org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
             org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
@@ -16327,6 +16329,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     passDepthView = cacheDepthView;
                     this.passAttachedColorImage = backImage;
                     this.passAttachedDepthImage = cacheDepthImage;
+                    hudBackFaceWindow = true;
                     hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
                 }
             }
@@ -16747,8 +16750,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
+        // The layout this window declares is the attached image's own: the frame image rests in its
+        // attachment-optimal render layout, a pair image (chain pair slot 0 here, the default pair, or a
+        // multi-slot tuple's images) rests in GENERAL, and the HUD cache back face was transitioned to the
+        // attachment layout by its route above. Naming the frame layout for a pair window is the
+        // VUID-vkCmdBeginRendering-pRenderingInfo-09592 of the PR #551 acceptance leg.
+        int windowColorLayout = hudBackFaceWindow
+                ? VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT
+                : this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage()
+                        ? GllessFrameTarget.COLOR_RENDER_LAYOUT : VK_IMAGE_LAYOUT_GENERAL;
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear);
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
+                windowColorLayout);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -18591,13 +18604,30 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height, discardDepth,
+                clearTarget, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+    }
+
+    /**
+     * The window's rendering info, declaring {@code colorLayout} for its colour attachments.
+     * <p>
+     * The layout is the attached image's own, not a constant: the frame image rests in
+     * {@link GllessFrameTarget#COLOR_RENDER_LAYOUT} (the attachment-optimal layout), but the chain-pair and
+     * default-pair images a window can attach instead keep their {@code GENERAL} home - they are published and
+     * sampled as GL textures under that contract. Declaring the frame layout for a pair window is the
+     * VUID-vkCmdBeginRendering-pRenderingInfo-09592 the PR #551 acceptance leg measured (ten hits, both pair
+     * images of the menu route), so the begin site names the layout of the image it actually attaches.
+     */
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget,
+            int colorLayout) {
         int colorCount = colorViews.remaining();
         facet$requireWindowViews(colorViews, colorCount, depthView);
         VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
         for (int slot = 0; slot < colorCount; slot++) {
             VkRenderingAttachmentInfo color = colors.get(slot).sType$Default()
                     .imageView(colorViews.get(colorViews.position() + slot))
-                    .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
+                    .imageLayout(colorLayout)
                     .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
                     .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
             if (clearTarget) {
@@ -20696,7 +20726,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * must not be copied into the ring under its pipeline.
      */
     boolean facet$batchEligible(ImmediateGroup group, VulkanDynamicMesh mesh, PreparedImmediate prepared) {
-        if (prepared == null || mesh == null || this.drawRecords == null) {
+        if (group == null || prepared == null || mesh == null || this.drawRecords == null) {
+            return false;
+        }
+        // Retained geometry (RetainedGeometryCache: "No per-frame vertex copy") already owns a
+        // GPU-resident vertex buffer. Pulling it through batch capture reads mesh.vertexAddress()
+        // back over the CPU every frame (distance-key scan + staging-ring memCopy), causing
+        // ~8 ms/frame on-CPU Write-Combined read stalls on dGPU ReBAR (RX 6400 vanilla clouds).
+        // Returning false routes it through facet$drawGroupDirect after flushing any open batch
+        // segment, preserving exact draw order with zero per-frame vertex copies.
+        if (group.geometryLease != null) {
             return false;
         }
         if (!mesh.usesSharedQuadIndex() || mesh.vertexCount() <= 0 || (mesh.vertexCount() & 3) != 0

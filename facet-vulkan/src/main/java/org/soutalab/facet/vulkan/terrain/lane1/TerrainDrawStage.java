@@ -76,6 +76,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private CameraPose cachedPose;
     private boolean cachedShadow;
     private long cachedGeneration = -1L;
+    private float cachedShadowDistance;
     private float cachedShadowGate = -1.0f;
 
     // The shadow distance gate (issue #442): the pack's shadowDistanceRenderMul
@@ -301,6 +302,18 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
     }
 
+    @Override
+    public long terrainResidencyGeneration() {
+        return world.store().generation();
+    }
+
+    @Override
+    public boolean hasTerrainChangeWithin(long sinceGeneration,
+                                          double camX, double camY, double camZ,
+                                          double radiusBlocks) {
+        return world.store().hasChangeWithin(sinceGeneration, camX, camY, camZ, radiusBlocks);
+    }
+
     float shadowGateDistance() {
         return shadowGateDistance;
     }
@@ -429,11 +442,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 kind.isShadow() ? world.shadowCulling() : null;
         FrustumPlanes mainFrustum = kind.isShadow() ? world.mainFrustum() : null;
         CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
-        if (cachedFrustum != frustum || cachedShadow != kind.isShadow()
+        float shadowDistance = kind.isShadow() ? world.shadowDistance() : 0.0f;
+        if (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
                 || cachedGeneration != generation || cachedShadowGate != gate
                 || !java.util.Objects.equals(pose, cachedPose)
                 || !java.util.Objects.equals(culling, cachedCulling)
-                || cachedMainFrustum != mainFrustum
+                || cachedShadowDistance != shadowDistance
+                || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
             // W2: one snapshot call replaces the per-section synchronized lookups
             // (a binary search and a hash lookup per visible section per rebuild).
@@ -468,7 +483,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 shadowLightDirY = -Math.sin(pitch);
                 shadowLightDirZ = Math.cos(yaw) * cosPitch;
             }
-            float shadowDistance = shadowPass ? world.shadowDistance() : 0.0f;
             for (int slot = 0; slot < descriptors.length; slot++) {
                 SectionDesc desc = descriptors[slot];
                 if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
@@ -509,6 +523,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedShadow = kind.isShadow();
             cachedGeneration = generation;
             cachedShadowGate = gate;
+            cachedShadowDistance = shadowDistance;
             cachedCulling = culling;
             cachedMainFrustum = mainFrustum;
             cachedMainPose = mainPose;

@@ -306,6 +306,28 @@ class TerrainDrawStageTest {
     }
 
     @Test
+    void cpuVisibleCacheReusesEqualFrustumCoefficients() throws ReflectiveOperationException {
+        TerrainWorld world = worldWithTwoSections();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
+                (cmd, kind, packed, offset, count) -> { });
+        var cachedFrustum = TerrainDrawStage.class.getDeclaredField("cachedFrustum");
+        cachedFrustum.setAccessible(true);
+        CameraPose pose = new CameraPose(0, 64, 0, 0, 0);
+        FrustumPlanes first = allInside();
+        stage.prepareMainView(pose, first, 1L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+
+        stage.prepareMainView(pose, allInside(), 2L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertSame(first, cachedFrustum.get(stage));
+
+        FrustumPlanes changed = xPositive();
+        stage.prepareMainView(pose, changed, 3L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertSame(changed, cachedFrustum.get(stage));
+    }
+
+    @Test
     void shadowGatherFeedsTheSinkFromTheRegistry() {
         TerrainWorld world = worldWithTwoSections();
         world.putBlockEntity(4, 64, 4, 99);

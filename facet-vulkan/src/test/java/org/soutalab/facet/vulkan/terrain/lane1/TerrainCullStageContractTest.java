@@ -35,7 +35,7 @@ import static org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConv
 class TerrainCullStageContractTest {
 
     @Test
-    void computeCullEmitsPackedDrawsInSixLayerStreamRegions() {
+    void computeCullEmitsPackedDrawsForOpaqueLayers() {
         String shader = Lane1Shaders.CULL_COMPUTE;
         assertTrue(shader.contains("layout(local_size_x = 64) in;"));
         assertTrue(shader.contains("vec4 planes[6];"));
@@ -51,10 +51,18 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("uint index = atomicAdd(counts[region], 1u);"));
         assertTrue(shader.contains("if (!frustumVisible(mn, mx)) return;"));
         assertTrue(shader.contains("atomicAdd(counts[6], 1u);"));
-        assertTrue(shader.contains("layer < 3u"));
+        assertTrue(shader.contains("layer < 2u"));
+        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains("layer < 2u"));
         assertTrue(shader.contains("slot * 12u + layer * 4u"));
-        assertTrue(shader.contains("emitCommand(layer * 2u, ranges[range + 1u],"));
-        assertTrue(shader.contains("uint(d.axisOffset / 16u) + ranges[range], slot);"));
+        // A-9 (q-facet-v040-0153): the SOLID axis layer no longer goes out as one
+        // whole-range command; it emits per-face runs through emitSolidAxisRuns
+        // under the camera-side keep mask, fed by the FaceCounts buffer. The other
+        // axis layer keeps the single whole-range command.
+        assertTrue(shader.contains("binding = 7) readonly buffer FaceCounts"));
+        assertTrue(shader.contains("uint quads = faceCounts[slot * 12u + face];"));
+        assertTrue(shader.contains(
+                "if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase, faceKeepMask(mn));"));
+        assertTrue(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
         assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
         assertTrue(shader.contains("uint(d.generalOffset / 84u) + ranges[range + 2u], slot);"));
     }
@@ -67,12 +75,15 @@ class TerrainCullStageContractTest {
         assertEquals(8, VkDrawIndexedIndirectCommand.FIRSTINDEX);
         assertEquals(12, VkDrawIndexedIndirectCommand.VERTEXOFFSET);
         assertEquals(16, VkDrawIndexedIndirectCommand.FIRSTINSTANCE);
-        assertTrue(Lane1Shaders.CULL_COMPUTE.contains("(region * pc.regionStride + index) * 5u"));
-        // The shadow cull's SOLID axis region carries up to three runs per section, so its
-        // command base goes through the regionBase offset instead of the plain region slot.
-        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains(
-                "uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;"));
-        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains("(regionBase + index) * 5u"));
+        // Both culls' SOLID axis regions carry up to three runs per section (the
+        // shadow cull's always did; the main cull's since A-9, q-facet-v040-0153),
+        // so both command bases go through the regionBase offset instead of the
+        // plain region slot.
+        for (String cullShader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
+            assertTrue(cullShader.contains(
+                    "uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;"));
+            assertTrue(cullShader.contains("(regionBase + index) * 5u"));
+        }
         for (String shader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
             assertTrue(shader.contains("commands[base + 0u] = quadCount * 6u;"));
             assertTrue(shader.contains("commands[base + 1u] = 1u;"));

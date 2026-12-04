@@ -88,7 +88,13 @@ public final class Lane2CaptureLedger {
          * is real and enabled, but too far from the viewpoint to enter the
          * shadow map (issue #442).
          */
-        DISTANCE_CULLED
+        DISTANCE_CULLED,
+        /**
+         * The shadow stage was skipped because the S-4 shadow map cache reused
+         * the previous shadow map for this frame; the caster is accounted for
+         * as skipped rather than lost.
+         */
+        SHADOW_CACHE_REUSED
     }
 
     /**

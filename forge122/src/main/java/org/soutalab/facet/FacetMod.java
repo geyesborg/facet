@@ -55,6 +55,10 @@ public class FacetMod {
         VERSION = Loader.instance().getIndexedModList().get(MODID).getVersion();
         MinecraftForge.EVENT_BUS.register(new FacetF3Overlay());
         MinecraftForge.EVENT_BUS.register(org.soutalab.facet.forge.hud.HudCacheController.INSTANCE);
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the baked block-entity shapes
+        // sample entity textures, so those sprites join the block atlas stitch.
+        MinecraftForge.EVENT_BUS.register(
+                new org.soutalab.facet.forge.terrain.StaticBeBaker.StitchEvents());
     }
 
     @EventHandler
