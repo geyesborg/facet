@@ -154,10 +154,12 @@ public final class SpecialFaceCullRules {
     public static void markDuplicateQuads(float[] positions, int[] meta, int basePoolIndex,
                                           int quadCount, byte[] duplicate) {
         // Build-time only, per state. A pathological model with hundreds of quads would make the
-        // pairwise walk quadratic; past this bound the pass is skipped (the rule is an
-        // optimisation, never a correctness requirement).
-        int bound = Math.min(quadCount, MAX_PAIRWISE_QUADS);
-        for (int q = 1; q < bound; q++) {
+        // pairwise walk quadratic; past this bound the whole pass is skipped for that state (the
+        // rule is an optimisation, never a correctness requirement).
+        if (quadCount > MAX_PAIRWISE_QUADS) {
+            return;
+        }
+        for (int q = 1; q < quadCount; q++) {
             int qi = basePoolIndex + q;
             for (int p = 0; p < q; p++) {
                 int pi = basePoolIndex + p;
