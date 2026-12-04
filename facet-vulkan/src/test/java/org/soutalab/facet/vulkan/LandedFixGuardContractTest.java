@@ -233,6 +233,11 @@ class LandedFixGuardContractTest {
      * barrier that orders the masked colour draw and the masked hand-back barrier, both in
      * {@code GllessFrameTarget}'s frame region. They are counted, not exempted, for the same
      * reason: both name the borrow-aware image, which is the discipline.
+     * <p>
+     * The colour-layout conversion added one more, taking the count to seven: the bootstrap's
+     * return barrier, which moves the image from the transfer layout the clear needs back to
+     * the render layout it rests in ({@code vkCmdClearColorImage} does not accept the
+     * attachment layout). It names the borrow-aware image like the rest.
      */
     @Test
     void theFrameLayoutBarriersAndClearActOnTheBorrowAwareImage() throws IOException {
@@ -240,11 +245,11 @@ class LandedFixGuardContractTest {
         int pair = target.indexOf("private final class Pair {");
         assertTrue(pair >= 0, "the Pair class bounds the frame target's own region");
         String frameRegion = target.substring(0, pair);
-        assertEquals(6, count(frameRegion, ".image(colorImage())"),
+        assertEquals(7, count(frameRegion, ".image(colorImage())"),
                 "the acquire/release, clear-to-transfer and transfer-to-attachment barriers,"
-                        + " the sampling bootstrap's initial transition and the masked clear's"
-                        + " pre-draw and hand-back barriers all name the borrow-aware colour"
-                        + " image");
+                        + " the sampling bootstrap's initial transition and return barriers and"
+                        + " the masked clear's pre-draw and hand-back barriers all name the"
+                        + " borrow-aware colour image");
         assertEquals(0, count(frameRegion, ".image(this.colorImage)"),
                 "no frame-image barrier names the owned image field directly");
         assertTrue(frameRegion.contains("vkCmdClearColorImage(command, colorImage(),"),
