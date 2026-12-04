@@ -478,11 +478,19 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
-        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
-            if (pass.program().isPresent() && !pass.mipmappedInputs().isEmpty()) {
-                mipmappedInputsByProgram.put(passKey(pass.name()), pass.mipmappedInputs());
+        mipmappedInputsByProgram.putAll(buildMipmappedInputsMap(pack.executionPlan()));
+    }
+
+    static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
+        Map<String, List<String>> map = new HashMap<>();
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass.program().isPresent()) {
+                map.put(passKey(pass.name()), pass.mipmappedInputs());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
+                map.put(computeKey(pass.name()), pass.mipmappedInputs());
             }
         }
+        return map;
     }
 
     /**
@@ -1932,10 +1940,19 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     /**
      * Whether the pass program {@code programKey} asks for {@code name}'s mip chain
-     * (C-1a). An unknown program keeps the historical behaviour - a target that
-     * carries a chain gets it refreshed - because only plan passes are known here.
+     * (C-1a / B-2). Shadow targets follow pack-wide shadow mipmap directives and
+     * stay enabled; registered passes with an empty {@code mipmappedInputs} list
+     * return {@code false} for colour targets so mip generation is skipped.
      */
     private boolean mipRequested(String programKey, String name) {
+        return isMipRequested(mipmappedInputsByProgram, programKey, name);
+    }
+
+    static boolean isMipRequested(Map<String, List<String>> mipmappedInputsByProgram,
+                                  String programKey, String name) {
+        if (name != null && name.startsWith("shadow")) {
+            return true;
+        }
         List<String> needed = mipmappedInputsByProgram.get(programKey);
         return needed == null || needed.contains(name);
     }

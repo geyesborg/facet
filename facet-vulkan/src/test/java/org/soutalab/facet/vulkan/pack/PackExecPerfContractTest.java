@@ -150,4 +150,46 @@ class PackExecPerfContractTest {
                     "second compute pass in group with allowConcurrentCompute=true must skip COMPUTE->COMPUTE barrier");
         }
     }
+
+    @Test
+    void b2MipRequestedSkipsNonRequestingPassesAndKeepsShadowTargets(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = writeMinimalPack(tempDir);
+        String mipCompositeFsh = """
+                #version 120
+                /*
+                const bool colortex0MipmapEnabled = true;
+                */
+                uniform sampler2D colortex0;
+                varying vec2 texcoord;
+                void main() {
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                }
+                """;
+        Files.writeString(shaders.resolve("composite.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), mipCompositeFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.fsh"), FINAL_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.csh"), SIMPLE_COMPUTE, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var map = PackFrameExecutor.buildMipmappedInputsMap(compiled.executionPlan());
+            assertTrue(PackFrameExecutor.isMipRequested(map, "pass:composite", "colortex0"),
+                    "pass declaring colortex0MipmapEnabled must request colortex0 mip");
+            assertFalse(PackFrameExecutor.isMipRequested(map, "pass:composite", "colortex1"),
+                    "pass declaring only colortex0MipmapEnabled must not request colortex1 mip");
+            assertFalse(PackFrameExecutor.isMipRequested(map, "pass:composite1", "colortex0"),
+                    "B-2: pass with empty mipmappedInputs must be registered and return false");
+            assertFalse(PackFrameExecutor.isMipRequested(map, "pass:final", "colortex0"),
+                    "B-2: final pass with empty mipmappedInputs must return false");
+            assertFalse(PackFrameExecutor.isMipRequested(map, "compute:composite1", "colortex0"),
+                    "B-2: compute pass must be registered under compute: key and return false");
+            assertTrue(PackFrameExecutor.isMipRequested(map, "pass:composite1", "shadowtex0"),
+                    "shadow targets must continue following pack-wide shadow mip directives");
+            assertTrue(PackFrameExecutor.isMipRequested(map, "pass:composite1", "shadowcolor0"),
+                    "shadowcolor targets must continue following pack-wide shadow mip directives");
+        }
+    }
 }
