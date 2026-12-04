@@ -170,4 +170,28 @@ class HudCacheTargetTest {
         assertNotEquals(0, HudCacheTarget.depthUsage()
                 & org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
     }
+
+    @Test
+    void layoutsStartUndefinedAndResetOnResizeOrRelease() {
+        RecordingSlabBacking slabBacking = new RecordingSlabBacking();
+        try (TransientAttachmentSlab slab = new TransientAttachmentSlab(slabBacking)) {
+            HudCacheTarget target = target(new RecordingImages(), slab);
+            assertTrue(target.allocate(320, 180, 44, 130));
+            assertEquals(0, target.faceLayout(HudCacheTarget.FRONT));
+            assertEquals(0, target.faceLayout(HudCacheTarget.BACK));
+            assertEquals(0, target.depthLayout());
+
+            target.noteFaceLayout(HudCacheTarget.FRONT, 5);
+            target.noteFaceLayout(HudCacheTarget.BACK, 1);
+            target.noteDepthLayout(3);
+            assertEquals(5, target.faceLayout(HudCacheTarget.FRONT));
+            assertEquals(1, target.faceLayout(HudCacheTarget.BACK));
+            assertEquals(3, target.depthLayout());
+
+            assertTrue(target.allocate(640, 360, 44, 130));
+            assertEquals(0, target.faceLayout(HudCacheTarget.FRONT));
+            assertEquals(0, target.faceLayout(HudCacheTarget.BACK));
+            assertEquals(0, target.depthLayout());
+        }
+    }
 }
