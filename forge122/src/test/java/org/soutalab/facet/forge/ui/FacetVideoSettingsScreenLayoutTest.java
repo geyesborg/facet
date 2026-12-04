@@ -263,17 +263,16 @@ class FacetVideoSettingsScreenLayoutTest {
 
     @Test
     void packContentHeightGrowsWithThePackCount() {
-        assertEquals(82, FacetVideoSettingsScreen.packContentHeight(0));
-        assertEquals(82 + 5 * 24, FacetVideoSettingsScreen.packContentHeight(5));
+        assertEquals(116, FacetVideoSettingsScreen.packContentHeight(0));
+        assertEquals(116 + 5 * 24, FacetVideoSettingsScreen.packContentHeight(5));
     }
 
     @Test
-    void packContentHeightReservesRoomForWrappedStatusLines() {
-        // The one-line form is the historical height; each extra wrapped
-        // status line reserves one more 10px text line in the status block.
-        assertEquals(82, FacetVideoSettingsScreen.packContentHeight(0, 1));
-        assertEquals(82 + 10, FacetVideoSettingsScreen.packContentHeight(0, 2));
-        assertEquals(82 + 5 * 24 + 20, FacetVideoSettingsScreen.packContentHeight(5, 3));
+    void packContentHeightReservesRoomForWrappedStatusAndFileHelp() {
+        // One line each for pack status and file help, plus 10px per wrapped line.
+        assertEquals(116, FacetVideoSettingsScreen.packContentHeight(0, 2));
+        assertEquals(116 + 10, FacetVideoSettingsScreen.packContentHeight(0, 3));
+        assertEquals(116 + 5 * 24 + 20, FacetVideoSettingsScreen.packContentHeight(5, 4));
     }
 
     @Test
