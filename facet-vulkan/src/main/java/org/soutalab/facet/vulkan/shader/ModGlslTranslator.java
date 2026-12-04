@@ -265,12 +265,12 @@ public final class ModGlslTranslator {
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
                     + "(?:[iu]?image\\w+)\\s+(\\w+)");
     private static final Pattern RESERVED_WORDS_PATTERN = Pattern.compile(
-            "\\b(?:texture|sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
+            "\\b(?:texture|sample|sampler|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
     /** The same list for a source of the modern dialect ({@code #version} 300+): there {@code texture} is the
      * built-in function the source is calling, not a name it chose, so it is not renamed. */
     private static final Pattern RESERVED_WORDS_MODERN_PATTERN = Pattern.compile(
-            "\\b(?:sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
+            "\\b(?:sample|sampler|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
     private static final Pattern VERSION_NUMBER = Pattern.compile("^\\s*#\\s*version\\s+(\\d+)", Pattern.MULTILINE);
     private static final Pattern FRAG_COLOR_PATTERN = Pattern.compile("\\bgl_FragColor\\b");
@@ -604,7 +604,7 @@ public final class ModGlslTranslator {
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
         String body = renameReserved(strip(computeSource), modernDialect(computeSource));
-        body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        body = renameBuiltinCollidingFunctions(body);
         // The compute entry is a direct route, so struct definitions are extracted and
         // hoisted exactly as on the direct pair route (see extractStructDefinitions).
         Map<String, StructDef> structDefs = new LinkedHashMap<>();
@@ -822,10 +822,10 @@ public final class ModGlslTranslator {
         String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
         String geometry = geometrySource == null ? null
                 : renameReserved(strip(geometrySource), modernDialect(geometrySource));
-        vertex = renameBuiltinCollidingFunctions(vertex, dialectVersion(vertexSource));
-        fragment = renameBuiltinCollidingFunctions(fragment, dialectVersion(fragmentSource));
+        vertex = renameBuiltinCollidingFunctions(vertex);
+        fragment = renameBuiltinCollidingFunctions(fragment);
         if (geometry != null) {
-            geometry = renameBuiltinCollidingFunctions(geometry, dialectVersion(geometrySource));
+            geometry = renameBuiltinCollidingFunctions(geometry);
         }
         // Struct-typed loose uniforms (Albedo's `uniform Light lights[100]`) lower only on
         // the direct route: their definitions are extracted from every stage body here and
@@ -2368,11 +2368,16 @@ public final class ModGlslTranslator {
 
     /**
      * Words a {@code #version 110/120} source may use as names that GLSL 450 reserves (measured: GTCEu's
-     * {@code blackhole.frag} names its sampler {@code texture}). They are renamed in both stages; the reported
+     * {@code blackhole.frag} names its sampler {@code texture}; Albedo's fastlight/entitylight name theirs
+     * {@code sampler}, which 450 tokenises as the SAMPLER keyword, so the re-emitted declaration died in
+     * shaderc with "syntax error, unexpected SAMPLER"). They are renamed in both stages; the reported
      * interface keeps the GL name, because that is what {@code glGetUniformLocation} is asked for.
+     * In a modern-dialect source {@code sampler} is also the sampler-object type keyword; that one
+     * keyword position ({@code uniform sampler name;}) is guarded in {@link #renameReserved} and
+     * survives, while every name-position occurrence is renamed on both dialect patterns.
      */
-    private static final java.util.Set<String> RESERVED_IN_450 = java.util.Set.of("texture", "sample", "buffer",
-            "shared", "input", "output", "filter", "image", "active", "common", "partition", "patch", "resource",
+    private static final java.util.Set<String> RESERVED_IN_450 = java.util.Set.of("texture", "sample", "sampler",
+            "buffer", "shared", "input", "output", "filter", "image", "active", "common", "partition", "patch", "resource",
             "subroutine", "precise", "coherent", "restrict", "readonly", "writeonly", "smooth", "noperspective",
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
@@ -2412,10 +2417,35 @@ public final class ModGlslTranslator {
                     break;
                 }
             }
-            m.appendReplacement(sb, inHead ? m.group() : RENAMED + m.group());
+            // The one keyword position the word sampler legitimately occupies in a modern
+            // source: the sampler-object type, spelled `uniform sampler name;` (with any
+            // layout ahead of the uniform). That occurrence is grammar, not a chosen name,
+            // and renaming it would unmake the declaration; every other occurrence is a
+            // name the source chose (Albedo's `uniform sampler2D sampler;`), which 450
+            // tokenises as the SAMPLER keyword and refuses.
+            boolean samplerType = "sampler".equals(m.group())
+                    && "uniform".equals(precedingWord(source, m.start()));
+            m.appendReplacement(sb, inHead || samplerType ? m.group() : RENAMED + m.group());
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /** The word (letters/digits/underscore run) immediately before {@code at}, skipping whitespace. */
+    private static String precedingWord(String source, int at) {
+        int end = at;
+        while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) {
+            end--;
+        }
+        int start = end;
+        while (start > 0) {
+            char c = source.charAt(start - 1);
+            if (!Character.isLetterOrDigit(c) && c != '_') {
+                break;
+            }
+            start--;
+        }
+        return source.substring(start, end);
     }
 
     /**
@@ -2427,40 +2457,106 @@ public final class ModGlslTranslator {
      * refuses the pair ("overloaded functions must have the same parameter precision qualifiers", item 726).
      */
     private static final Pattern BUILTIN_COLLIDING_DEFINITION = Pattern.compile(
-            "(?<![\\w.])(?:\\w+)\\s+(round|roundEven|trunc)\\s*\\([^;{}]*\\)\\s*[{;]");
-
-    /** The {@code #version} a source declares, or 110 - the dialect an unversioned legacy source is written in. */
-    private static int dialectVersion(String source) {
-        if (source == null) {
-            return 110;
-        }
-        Matcher m = VERSION_NUMBER.matcher(source);
-        return m.find() ? Integer.parseInt(m.group(1)) : 110;
-    }
+            "(?<![\\w.])(\\w+)\\s+(round|roundEven|trunc)\\s*\\(([^;{}]*)\\)\\s*[{;]");
+    /** Words the definition pattern's return-type slot must not hold: {@code return round(x);} is a call. */
+    private static final java.util.Set<String> NOT_A_RETURN_TYPE = java.util.Set.of(
+            "return", "if", "while", "for", "else", "do", "switch", "case", "sizeof");
+    /** A call-shaped occurrence of a {@link #BUILTIN_COLLIDING_DEFINITION} name. */
+    private static final Pattern BUILTIN_COLLIDING_CALL = Pattern.compile(
+            "(?<![\\w.])(round|roundEven|trunc)\\s*\\(");
 
     /**
-     * Renames a stage's own definitions of {@link #BUILTIN_COLLIDING_DEFINITION} names - and every call to
-     * them in the same stage - to {@code facet_r_<name>}, the {@link #renameReserved} prefix. Only a
-     * pre-1.30 dialect is touched: there the name cannot be the built-in (it did not exist yet), so a
-     * definition under it is unambiguously the source's own function. At 1.30 and above a definition and a
-     * built-in call cannot be told apart mechanically, and renaming could change what a call means, so
-     * those sources keep the compiler's own verdict. A function name is not part of the uniform interface,
-     * so nothing in the reported {@code Result} changes.
+     * Renames a stage's own definitions of {@link #BUILTIN_COLLIDING_DEFINITION} names to
+     * {@code facet_r_<name>}, the {@link #renameReserved} prefix, together with the calls that can
+     * only mean those definitions: a call spelled after a definition of the same name whose
+     * top-level argument count equals that definition's parameter count. Every other call keeps
+     * the built-in's name - before the definition the name is not yet the source's function, and
+     * at a different arity it cannot resolve to it - so a call that means the built-in keeps
+     * meaning the built-in.
+     * <p>
+     * The rename used to stop at {@code #version} 130, on the ground that a 1.30+ definition and
+     * a built-in call cannot be told apart. Measured since (Albedo, q-facet-v041-0067): the
+     * direct route's modern-dialect inputs are legacy programs the GLSM transformer upgraded to
+     * {@code #version 330 core}, definitions included, and the definition alone - no call needed -
+     * already fails glslang at 450 with the precision-qualifier error above. A colliding
+     * definition therefore never survives lowering today at any version, so renaming it (and
+     * only the calls that can mean it) cannot change a program that compiles: it can only turn
+     * a refused program into the one its author wrote. A function name is not part of the
+     * uniform interface, so nothing in the reported {@code Result} changes.
      */
-    private static String renameBuiltinCollidingFunctions(String source, int version) {
-        if (version >= 130) {
+    private static String renameBuiltinCollidingFunctions(String source) {
+        // name -> (parameter count -> end offset of the earliest definition with that count;
+        // the definition pattern ends at the body's opening brace or the prototype's
+        // semicolon, so a call inside the body already counts as "after the definition").
+        Map<String, Map<Integer, Integer>> definitions = new LinkedHashMap<>();
+        List<int[]> definitionNameSpans = new ArrayList<>();
+        Matcher defs = BUILTIN_COLLIDING_DEFINITION.matcher(source);
+        while (defs.find()) {
+            if (NOT_A_RETURN_TYPE.contains(defs.group(1))) {
+                continue;
+            }
+            definitions.computeIfAbsent(defs.group(2), name -> new LinkedHashMap<>())
+                    .merge(parameterCount(defs.group(3)), defs.end(), Math::min);
+            definitionNameSpans.add(new int[]{defs.start(2), defs.end(2)});
+        }
+        if (definitions.isEmpty()) {
             return source;
         }
-        java.util.Set<String> defined = new java.util.LinkedHashSet<>();
-        Matcher m = BUILTIN_COLLIDING_DEFINITION.matcher(source);
-        while (m.find()) {
-            defined.add(m.group(1));
+        StringBuilder out = new StringBuilder(source.length() + 32);
+        int copied = 0;
+        Matcher calls = BUILTIN_COLLIDING_CALL.matcher(source);
+        while (calls.find()) {
+            Map<Integer, Integer> byArity = definitions.get(calls.group(1));
+            if (byArity == null) {
+                continue;
+            }
+            boolean rename;
+            boolean isDefinitionName = false;
+            for (int[] span : definitionNameSpans) {
+                if (span[0] == calls.start(1) && span[1] == calls.end(1)) {
+                    isDefinitionName = true;
+                    break;
+                }
+            }
+            if (isDefinitionName) {
+                rename = true;
+            } else {
+                int openParen = calls.end() - 1;
+                int closeParen = matchingParen(source, openParen);
+                if (closeParen < 0) {
+                    continue;
+                }
+                Integer definitionEnd = byArity.get(parameterCount(source.substring(openParen + 1, closeParen)));
+                rename = definitionEnd != null && calls.start() >= definitionEnd;
+            }
+            if (rename) {
+                out.append(source, copied, calls.start(1)).append(RENAMED).append(calls.group(1));
+                copied = calls.end(1);
+            }
         }
-        for (String name : defined) {
-            source = Pattern.compile("\\b" + name + "\\s*\\(").matcher(source)
-                    .replaceAll(RENAMED + name + "(");
+        out.append(source, copied, source.length());
+        return out.toString();
+    }
+
+    /** The parameter count of a definition's parameter list text (empty or {@code void} is zero). */
+    private static int parameterCount(String list) {
+        String trimmed = list.strip();
+        if (trimmed.isEmpty() || trimmed.equals("void")) {
+            return 0;
         }
-        return source;
+        int depth = 0;
+        int count = 1;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
