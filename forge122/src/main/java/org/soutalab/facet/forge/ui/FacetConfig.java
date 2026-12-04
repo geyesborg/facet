@@ -86,11 +86,13 @@ public class FacetConfig {
 
         /**
          * HUD cache (ruling §2.2, v0.4.1): caches the static HUD layer and re-runs the cached
-         * overlay elements only on invalidation or the bounded refresh. Default OFF strictly -
-         * OFF costs 0 VRAM and 0 executed cache code. Consumed by HudCacheController through
+         * overlay elements only on invalidation or the bounded refresh. Default ON since the
+         * G5 main integration (C-2 / q-facet-v040-0147): the composite seat is registered and
+         * the K-HUD acceptance leg passed (PR #516), so the staged OFF default only kept the
+         * cache from ever running for real users. Consumed by HudCacheController through
          * EngineSettingsBridge.
          */
-        public boolean useHudCache = false;
+        public boolean useHudCache = true;
 
         /** Bounded HUD cache refresh rate in Hz [10..60]; default 20 = one Minecraft tick. */
         public int hudCacheRefreshHz = 20;
