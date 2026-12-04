@@ -36,6 +36,8 @@ import org.lwjgl.opengl.GL31;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAddress0;
 import static org.soutalab.facet.glcompat.gtnh.bytebuf.MemoryUtilities.memAlloc;
@@ -79,8 +81,10 @@ public final class FfpExtendedAttribs {
     private static final HashMap<Key, ExtBuffer> cache = new HashMap<>();
     private static final Key lookup = new Key();
 
-    private static final HashMap<EboKey, Boolean> eboPatternCache = new HashMap<>();
+    private static final LinkedHashMap<EboKey, Boolean> eboPatternCache = new LinkedHashMap<>(64, 0.75f, true);
     private static final EboKey eboLookup = new EboKey();
+    private static final ByteBuffer EBO_PROBE_FIRST_QUAD = ByteBuffer.allocateDirect(6 * Integer.BYTES)
+            .order(ByteOrder.nativeOrder());
 
     private static final Int2ObjectMap<ObjectSet<Key>> keysBySource = new Int2ObjectOpenHashMap<>();
     private static final Int2ObjectMap<ObjectSet<EboKey>> eboKeysBySource = new Int2ObjectOpenHashMap<>();
@@ -307,33 +311,82 @@ public final class FfpExtendedAttribs {
         eboLookup.set(ebo, offset, indexCount, indexType);
         final Boolean cached = eboPatternCache.get(eboLookup);
         if (cached != null) return cached;
-        if (eboPatternCache.size() >= MAX_CACHE) invalidateAll();
 
-        final ByteBuffer buf = memCalloc(indexCount, indexSize);
-        EXECUTOR.getBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, offset, buf);
-        final long addr = memAddress0(buf);
+        // Fast-reject non-quad EBOs by probing only the first quad (at most 24 bytes) before
+        // allocating and reading back the full index range (DS-5 / q-0170).
         boolean match = true;
-        for (int quad = 0, quads = indexCount / 6; quad < quads; quad++) {
-            final int base = firstVertex + quad * 4;
-            final long p = addr + (long) quad * 6 * indexSize;
-            if (readIndex(p, 0, indexSize) != base
-                || readIndex(p, 1, indexSize) != base + 1
-                || readIndex(p, 2, indexSize) != base + 2
-                || readIndex(p, 3, indexSize) != base + 2
-                || readIndex(p, 4, indexSize) != base + 3
-                || readIndex(p, 5, indexSize) != base) {
-                match = false;
-                break;
-            }
+        final int firstQuadBytes = 6 * indexSize;
+        for (int i = 0; i < firstQuadBytes; i++) {
+            EBO_PROBE_FIRST_QUAD.put(i, (byte) 0);
         }
-        memFree(buf);
+        EBO_PROBE_FIRST_QUAD.position(0).limit(firstQuadBytes);
+        EXECUTOR.getBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, offset, EBO_PROBE_FIRST_QUAD);
+        final long probeAddr = memAddress0(EBO_PROBE_FIRST_QUAD);
+        if (!matchesQuadAt(probeAddr, firstVertex, indexSize)) {
+            match = false;
+        } else if (indexCount > 6) {
+            final int restIndices = indexCount - 6;
+            final ByteBuffer buf = memCalloc(restIndices, indexSize);
+            EXECUTOR.getBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, offset + firstQuadBytes, buf);
+            final long addr = memAddress0(buf);
+            for (int quad = 1, quads = indexCount / 6; quad < quads; quad++) {
+                final int base = firstVertex + quad * 4;
+                final long p = addr + (long) (quad - 1) * 6 * indexSize;
+                if (!matchesQuadAt(p, base, indexSize)) {
+                    match = false;
+                    break;
+                }
+            }
+            memFree(buf);
+        }
 
-        final EboKey stored = eboLookup.copy();
+        cacheEboPattern(eboLookup.copy(), match);
+        return match;
+    }
+
+    private static boolean matchesQuadAt(long p, int base, int indexSize) {
+        return readIndex(p, 0, indexSize) == base
+                && readIndex(p, 1, indexSize) == base + 1
+                && readIndex(p, 2, indexSize) == base + 2
+                && readIndex(p, 3, indexSize) == base + 2
+                && readIndex(p, 4, indexSize) == base + 3
+                && readIndex(p, 5, indexSize) == base;
+    }
+
+    static void cacheEboPattern(EboKey stored, boolean match) {
+        if (eboPatternCache.size() >= MAX_CACHE && !eboPatternCache.containsKey(stored)) {
+            evictEldestEboPattern();
+        }
         eboPatternCache.put(stored, match);
         ObjectSet<EboKey> ebos = eboKeysBySource.get(stored.ebo);
         if (ebos == null) eboKeysBySource.put(stored.ebo, ebos = new ObjectOpenHashSet<>());
         ebos.add(stored);
-        return match;
+    }
+
+    private static void evictEldestEboPattern() {
+        var it = eboPatternCache.entrySet().iterator();
+        if (!it.hasNext()) return;
+        EboKey eldest = it.next().getKey();
+        it.remove();
+        ObjectSet<EboKey> ebos = eboKeysBySource.get(eldest.ebo);
+        if (ebos != null && ebos.remove(eldest) && ebos.isEmpty()) {
+            eboKeysBySource.remove(eldest.ebo);
+        }
+    }
+
+    static int eboPatternCacheSizeForTest() {
+        return eboPatternCache.size();
+    }
+
+    static Boolean getCachedEboPatternForTest(int ebo, long offset, int count, int type) {
+        eboLookup.set(ebo, offset, count, type);
+        return eboPatternCache.get(eboLookup);
+    }
+
+    static void putEboPatternForTest(int ebo, long offset, int count, int type, boolean match) {
+        EboKey key = new EboKey();
+        key.set(ebo, offset, count, type);
+        cacheEboPattern(key, match);
     }
 
     private static long readIndex(long base, int index, int indexSize) {
@@ -552,7 +605,7 @@ public final class FfpExtendedAttribs {
         final LongOpenHashSet builtRanges = new LongOpenHashSet();
     }
 
-    private static final class EboKey {
+    static final class EboKey {
         int ebo;
         int count;
         int type;
