@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
+import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkBufferMemoryBarrier;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
@@ -13,6 +14,7 @@ import org.lwjgl.vulkan.VkDescriptorPoolSize;
 import org.lwjgl.vulkan.VkDescriptorSetAllocateInfo;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutBinding;
 import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
+import org.lwjgl.vulkan.VkDrawIndexedIndirectCommand;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
@@ -25,6 +27,7 @@ import org.lwjgl.vulkan.VkPipelineInputAssemblyStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineLayoutCreateInfo;
 import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
+import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
@@ -38,6 +41,7 @@ import org.lwjgl.vulkan.VkWriteDescriptorSet;
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.vulkan.SelectionMatrixDump;
+import org.soutalab.facet.vulkan.VulkanDepthFormat;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.frame.VulkanCommandStream;
@@ -134,9 +138,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final long TEXTURE_CELL_BYTES = (long) MAX_TEXTURE_CELLS * 8L;
     /** Sprite-rectangle table capacity: one vec4 (uvMin, uvSize) per sprite texture index. */
     private static final long TEXTURE_RECT_BYTES = (long) MAX_TEXTURE_CELLS * 16L;
-    /** Per-slot indirect-draw staging capacity: 16 B VkDrawIndirectCommand records. */
+    /** Indirect draw commands for both the host staging and the GPU cull buffers. */
+    private static final int COMMAND_STRIDE = VkDrawIndexedIndirectCommand.SIZEOF;
     private static final int MAX_INDIRECT_COMMANDS = 16384;
-    private static final long INDIRECT_BYTES = (long) MAX_INDIRECT_COMMANDS * 16L;
+    private static final long INDIRECT_BYTES = (long) MAX_INDIRECT_COMMANDS * COMMAND_STRIDE;
     private static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
     /**
      * K3 retreat (governing plan section 5.4, Gate G2-31): the trigger fired at the
@@ -165,7 +170,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * level no producer wrote, so an atlas bound before its depth is known is still safe.
      */
     static final int ATLAS_SAMPLER_INITIAL_MAX_LOD = 0;
-    private static final int COMMAND_STRIDE = 16;
     private static final long CULL_COMMAND_BYTES = 6L * MAX_SECTIONS * COMMAND_STRIDE;
     private static final int MAX_SOLID_AXIS_RUNS = 3;
     private static final long SHADOW_CULL_COMMAND_BYTES =
@@ -181,6 +185,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final SlabSpace axisSpace;
     private final SlabSpace generalSpace;
     private final SlabSpace auxSpace;
+    private final Lane1QuadIndices axisIndices;
+    private final Lane1QuadIndices generalIndices;
     private TerrainSectionStore store;
     private TerrainWorld world;
     private TerrainDrawStage drawStage;
@@ -304,6 +310,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private ComputeProgram shadowCullProgram;
     private ComputeProgram hiZProgram;
     private ComputeProgram hiZSpdProgram;
+    /**
+     * C-2b: the continuation SPD program. One set per (bank, slot, step): a step
+     * reduces four pyramid levels out of the single-level view of the step's source
+     * level, so the deep tail of the chain costs 1-3 dispatches instead of one
+     * barriered dispatch per level.
+     */
+    private ComputeProgram hiZSpdContinueProgram;
+    /** Continuation steps per pyramid (mip 4..7, 8..11, 12..15 at the largest extents). */
+    private static final int HIZ_SPD_CONTINUE_STEPS = 3;
     private final VulkanHostBuffer[] cullCommands = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullCounters = new VulkanHostBuffer[FRAME_SLOTS];
     /** Everything Culling (R-19 / R-173): shared Hi-Z UBO, section visibility bitset, and Lane 2 box cull buffers. */
@@ -373,7 +388,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** Refusals at the resident-section cap, split out of {@link #refusedUploads} (D11-a). */
     private int refusedCap;
 
-    private record PipelineKey(long renderPass, int kindOrdinal, boolean general, boolean reversedDepth) {
+    private record PipelineKey(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
+                               boolean reversedDepth) {
     }
 
     public Lane1TerrainFrontend(VulkanContext context) {
@@ -394,6 +410,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.auxSpace = stagedDeviceLocal
                 ? new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES)
                 : new VulkanSlabSpace(context, AUX_SLAB_BYTES);
+        this.axisIndices = new Lane1QuadIndices(context, false);
+        this.generalIndices = new Lane1QuadIndices(context, true);
         this.store = new TerrainSectionStore(axisSpace, generalSpace, auxSpace);
         this.world = new TerrainWorld(store);
         this.descStaging = MemorySegment.ofBuffer(
@@ -855,14 +873,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
-     * Records one main-view terrain layer into the frame's already-open render pass. The pass
-     * bracket belongs to the backend's shell, so the command stream handed to the draw stage has
-     * no-op begin/end rendering.
+     * Records one main-view terrain layer into the frame's already-open dynamic rendering pass.
+     * The pass bracket belongs to the backend's shell, so the command stream handed to the draw
+     * stage has no-op begin/end rendering.
      */
     public synchronized void recordPass(TerrainPassKind kind, VkCommandBuffer commandBuffer,
-                                        long renderPass, int frameSlot, long atlasView, long lightmapView,
-                                        int atlasWidth, int atlasHeight, int atlasMaxLod, long atlasKey,
-                                        float atlasAnisotropy) {
+                                        int colorFormat, int depthFormat, int frameSlot, long atlasView,
+                                        long lightmapView, int atlasWidth, int atlasHeight, int atlasMaxLod,
+                                        long atlasKey, float atlasAnisotropy) {
         this.atlasCellsU = atlasWidth / 16.0f;
         this.atlasCellsV = atlasHeight / 16.0f;
         // R-125 discriminator instrument 3: the (view, key) pair this pass was handed,
@@ -901,7 +919,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
             }
         }
-        ShellStream stream = new ShellStream(commandBuffer, renderPass, slot, kindOrdinal);
+        ShellStream stream = new ShellStream(commandBuffer, colorFormat, depthFormat, slot, kindOrdinal);
         if (kind.isMain() && drawStage.indirectArmed(frameId)
                 && indirectSlot == slot && indirectCommandBuffer == commandBuffer.address()) {
             drawStage.recordTerrainPassIndirect(stream, kind, axisPrograms[kindOrdinal], null);
@@ -912,10 +930,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     /**
      * The draw stage's sink: one indirect draw per same-stream run. The per-section
-     * {@code vkCmdDraw} issuance this replaces cost more CPU than the rest of the pass combined at
+     * draw call per section cost more CPU than the rest of the pass combined at
      * Gate G1 (~3.5k draws per frame through the LWJGL/JNI seam); the commands are pure data, so
      * they are staged into the frame slot's host-visible indirect buffer and issued with a single
-     * {@code vkCmdDrawIndirect} per run (the design's production sink shape; the GPU-side count
+     * {@code vkCmdDrawIndexedIndirect} per run (the design's production sink shape; the GPU-side count
      * form stays S3-b's). Falls back to direct draws when the device lacks multiDrawIndirect or
      * the frame's command budget is exhausted.
      * <p>
@@ -973,14 +991,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int limit = offset + commandCount;
         while (index < limit) {
             boolean general = packed[index * 4 + 3] != 0;
+            int largestIndexCount = packed[index * 4];
             int end = index + 1;
             while (end < limit && (packed[end * 4 + 3] != 0) == general) {
+                largestIndexCount = Math.max(largestIndexCount, packed[end * 4]);
                 end++;
             }
             if (shell != null) {
                 shell.bindTerrainProgram(general
                         ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
             }
+            Lane1QuadIndices indices = general ? generalIndices : axisIndices;
+            indices.ensureCapacity(largestIndexCount / 6);
+            indices.bind(cmd);
             int count = end - index;
             if (useIndirect && indirectCursor[slot] + count <= MAX_INDIRECT_COMMANDS
                     && Integer.compareUnsigned(count, context.maxDrawIndirectCount()) <= 0) {
@@ -989,11 +1012,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         .reinterpret(INDIRECT_BYTES);
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
-                    long byteOffset = (long) (base + i) * 16L;
-                    segment.set(ValueLayout.JAVA_INT, byteOffset, packed[command]);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 4L, 1);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 8L, packed[command + 1] * 6);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + 12L, packed[command + 2]);
+                    long byteOffset = (long) (base + i) * COMMAND_STRIDE;
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.INDEXCOUNT, packed[command]);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.INSTANCECOUNT, 1);
+                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.FIRSTINDEX, 0);
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.VERTEXOFFSET, packed[command + 1] * 4);
+                    segment.set(ValueLayout.JAVA_INT,
+                            byteOffset + VkDrawIndexedIndirectCommand.FIRSTINSTANCE, packed[command + 2]);
                 }
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
@@ -1001,7 +1028,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
                             general, kind, watchedBySlot);
                 }
-                VK10.vkCmdDrawIndirect(cmd, indirectBuffers[slot].buffer(), (long) base * 16L, count, 16);
+                VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
+                        (long) base * COMMAND_STRIDE, count, COMMAND_STRIDE);
                 indirectCursor[slot] = base + count;
                 if (sinkTrace) {
                     traceStagedRuns++;
@@ -1015,7 +1043,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 for (int i = index; i < end; i++) {
                     int command = i * 4;
-                    VK10.vkCmdDraw(cmd, packed[command], 1, packed[command + 1] * 6,
+                    VK10.vkCmdDrawIndexed(cmd, packed[command], 1, 0, packed[command + 1] * 4,
                             packed[command + 2]);
                 }
                 if (sinkTrace) {
@@ -1050,17 +1078,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int readBackStagedRun(MemorySegment segment, int base, int count, int[] packed,
                                   int index, boolean general, TerrainPassKind kind,
                                   Map<Integer, int[]> watchedBySlot) {
-        int[] staged = new int[count * 4];
+        int words = COMMAND_STRIDE / Integer.BYTES;
+        int[] staged = new int[count * words];
         for (int i = 0; i < count; i++) {
-            long offset = (long) (base + i) * 16L;
-            for (int w = 0; w < 4; w++) {
-                staged[i * 4 + w] = segment.get(ValueLayout.JAVA_INT, offset + (long) w * 4L);
+            long offset = (long) (base + i) * COMMAND_STRIDE;
+            for (int w = 0; w < words; w++) {
+                staged[i * words + w] = segment.get(ValueLayout.JAVA_INT, offset + (long) w * 4L);
             }
         }
         int mismatches = 0;
         for (int i = 0; i < count; i++) {
             int command = (index + i) * 4;
-            boolean match = SampledTexelCapture.stagedMatches(staged, i * 4,
+            boolean match = SampledTexelCapture.stagedMatches(staged, i * words,
                     packed[command], packed[command + 1], packed[command + 2]);
             if (!match) {
                 mismatches++;
@@ -1069,14 +1098,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (coords != null) {
                 int[] expected = SampledTexelCapture.expectedStaged(
                         packed[command], packed[command + 1], packed[command + 2]);
+                int word = i * words;
                 System.out.println("[Facet] FACET_INDIRECT_READBACK section=("
                         + coords[0] + ',' + coords[1] + ',' + coords[2] + ')'
                         + " stream=" + (general ? "general" : "axis")
                         + " kind=" + kind
-                        + " staged=(" + staged[i * 4] + ',' + staged[i * 4 + 1] + ','
-                        + staged[i * 4 + 2] + ',' + staged[i * 4 + 3] + ')'
-                        + " expected=(" + expected[0] + ',' + expected[1] + ','
-                        + expected[2] + ',' + expected[3] + ')'
+                        + " staged=(" + staged[word] + ',' + staged[word + 1] + ',' + staged[word + 2]
+                        + ',' + staged[word + 3] + ',' + staged[word + 4] + ')'
+                        + " expected=(" + expected[0] + ',' + expected[1] + ',' + expected[2]
+                        + ',' + expected[3] + ',' + expected[4] + ')'
                         + " match=" + match);
             }
         }
@@ -1114,7 +1144,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             synchronized (store) {
                 descCount = store.writeDescriptors(descStaging, 0L);
                 if (rangesStaging != null) {
-                    store.writeLayerRanges(rangesStaging);
+                    TerrainSectionStore.LayerRangeCapacity capacity = store.writeLayerRanges(rangesStaging);
+                    axisIndices.ensureCapacity(capacity.axisQuads());
+                    generalIndices.ensureCapacity(capacity.generalQuads());
                     // Snapshot rows are in the same key order and owned by their residents.
                     stagedFaceCounts = store.snapshot().axisFaceCounts();
                 }
@@ -1559,16 +1591,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             long regionBase = (long) region * MAX_SECTIONS * COMMAND_STRIDE;
             for (int i = 0; i < count; i++) {
                 long base = regionBase + (long) i * COMMAND_STRIDE;
-                int firstInstance = commands.get(ValueLayout.JAVA_INT, base + 12L);
+                int firstInstance = commands.get(ValueLayout.JAVA_INT, base + VkDrawIndexedIndirectCommand.FIRSTINSTANCE);
                 org.soutalab.facet.core.geometry.SectionDesc desc = watchedSlots.get(firstInstance);
                 if (desc == null) {
                     continue;
                 }
-                int vertexCount = commands.get(ValueLayout.JAVA_INT, base);
-                int firstVertex = commands.get(ValueLayout.JAVA_INT, base + 8L);
+                int indexCount = commands.get(ValueLayout.JAVA_INT, base + VkDrawIndexedIndirectCommand.INDEXCOUNT);
+                int vertexOffset = commands.get(ValueLayout.JAVA_INT, base + VkDrawIndexedIndirectCommand.VERTEXOFFSET);
                 org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
                         desc.sectionX(), desc.sectionY(), desc.sectionZ(),
-                        region / 2, region % 2, firstVertex / 6, vertexCount / 6,
+                        region / 2, region % 2, vertexOffset / 4, indexCount / 6,
                         firstInstance, true);
             }
         }
@@ -1625,7 +1657,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     regionBase += MAX_SOLID_AXIS_RUNS - 1;
                 }
             }
-            VK12.vkCmdDrawIndirectCount(cmd, cmds.buffer(),
+            (streamIndex == 0 ? axisIndices : generalIndices).bind(cmd);
+            VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                     (long) regionBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                     (long) region * Integer.BYTES, maxDraws, COMMAND_STRIDE);
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
@@ -1659,16 +1692,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 false);
     }
 
-    /** Pack-path Hi-Z build from finalized {@code depthtex0} (Everything Culling in shader packs). */
-    public synchronized void recordPackHiZBuild(long cmdHandle, long depthImage,
+    /**
+     * Pack-path Hi-Z build from finalized {@code depthtex0} (Everything Culling in shader
+     * packs). {@return whether the build was recorded} - the caller publishes the
+     * depth image's post-build layout (SHADER_READ_ONLY_OPTIMAL, C-2a) to its tracker
+     * only when this returns true.
+     */
+    public synchronized boolean recordPackHiZBuild(long cmdHandle, long depthImage,
                                                 int width, int height, int depthFormat,
                                                 int depthLayout, int frameSlot) {
         if (!this.hiZ || !computeQueue || cmdHandle == VK10.VK_NULL_HANDLE
                 || depthImage == VK10.VK_NULL_HANDLE || width <= 0 || height <= 0) {
-            return;
+            return false;
         }
         recordHiZBuildCore(new VkCommandBuffer(cmdHandle, context.device()), null, depthImage,
                 width, height, depthFormat, depthLayout, frameSlot, true);
+        return true;
     }
 
     private void recordHiZBuildCore(VkCommandBuffer commandBuffer, FrameImageTarget target,
@@ -1676,7 +1715,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                     int depthLayout, int frameSlot, boolean packSource) {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         int setBank = packSource ? 1 : 0;
-        ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat);
+        // C-2a: the pack path only ever SAMPLES depthtex0 (the SPD/seed shaders read it
+        // with texelFetch), so it never needs the storage layout. GENERAL forced
+        // Gen9.5 to expand and resynchronise the depth image's Hi-Z/CCS state, and the
+        // composite programs sample the same image in SHADER_READ_ONLY_OPTIMAL right
+        // after - one round trip and one restore transition per frame for nothing.
+        int depthReadLayout = packSource
+                ? VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                : VK10.VK_IMAGE_LAYOUT_GENERAL;
+        ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat, depthReadLayout);
         int depthAspect = depthAspectMask(depthFormat);
         int compute = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         int depthStages = VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
@@ -1696,7 +1743,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // pack depthtex0) -> compute reads, per-mip compute write -> compute read (including
             // final mip for next frame's cull), and compute read -> subsequent depth/fragment/transfer reads.
             imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
-                    depthLayout, general, entryStages, compute, depthWrite, shaderRead);
+                    depthLayout, depthReadLayout, entryStages, compute, depthWrite, shaderRead);
             if (pyramid.inGeneral) {
                 imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, 0, pyramid.levels,
                         general, general, compute, compute, shaderRead | shaderWrite, shaderWrite);
@@ -1715,8 +1762,31 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         general, general, compute, compute, shaderWrite, shaderRead);
                 startLevel = 4;
             }
+            // C-2b: the levels past the first SPD pass ride continuation SPD dispatches,
+            // four levels per dispatch and one barrier per dispatch, instead of one
+            // barriered dispatch per level (7 serial dispatches + 7 barriers -> 2).
+            int level = startLevel;
+            int continueStep = 0;
+            while (hiZSpdContinueProgram != null && level >= 4 && level < pyramid.levels
+                    && continueStep < HIZ_SPD_CONTINUE_STEPS) {
+                int sourceLevel = level - 1;
+                int stepLevels = Math.min(4, pyramid.levels - level);
+                int baseW = Math.max(1, width >> sourceLevel);
+                int baseH = Math.max(1, height >> sourceLevel);
+                hiZSpdContinueProgram.bind(commandBuffer,
+                        (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + continueStep, stack);
+                ByteBuffer continuePush = stack.malloc(3 * Integer.BYTES);
+                continuePush.putInt(0, baseW).putInt(4, baseH).putInt(8, stepLevels);
+                VK10.vkCmdPushConstants(commandBuffer, hiZSpdContinueProgram.layout,
+                        VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, continuePush);
+                VK10.vkCmdDispatch(commandBuffer, (baseW + 15) / 16, (baseH + 15) / 16, 1);
+                imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
+                        level, stepLevels, general, general, compute, compute, shaderWrite, shaderRead);
+                level += stepLevels;
+                continueStep++;
+            }
             ByteBuffer push = stack.malloc(Integer.BYTES);
-            for (int level = startLevel; level < pyramid.levels; level++) {
+            for (; level < pyramid.levels; level++) {
                 hiZProgram.bind(commandBuffer,
                         (setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level, stack);
                 push.putInt(0, level);
@@ -1727,8 +1797,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, level, 1,
                         general, general, compute, compute, shaderWrite, shaderRead);
             }
-            imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
-                    general, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
+            if (depthReadLayout != depthLayout) {
+                // Non-pack path: the depth image is restored so the caller's tracked
+                // layout still holds. The pack path stays in SHADER_READ_ONLY_OPTIMAL
+                // and tells its attachment tracker (C-2a).
+                imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
+                        depthReadLayout, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
+            }
         }
         pyramid.built = true;
         hiZValid = !hiZGuarded;
@@ -1862,7 +1937,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void ensureHiZResources(int slot, int setBank, FrameImageTarget target, long depthImage,
-                                    int width, int height, int depthFormat) {
+                                    int width, int height, int depthFormat, int depthSamplerLayout) {
         ensureHiZSampler();
         if (hiZProgram == null) {
             hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, Integer.BYTES,
@@ -1873,6 +1948,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 2 * Integer.BYTES,
                     2 * FRAME_SLOTS,
+                    VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
+        }
+        if (hiZSpdContinueProgram == null) {
+            int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            hiZSpdContinueProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_CONTINUE, 3 * Integer.BYTES,
+                    2 * FRAME_SLOTS * HIZ_SPD_CONTINUE_STEPS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
         }
         if (pyramid == null || width != pyramid.width || height != pyramid.height) {
@@ -1914,7 +1995,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             for (int level = 0; level < pyramid.levels; level++) {
                 long set = hiZProgram.sets[(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level];
                 imageWrite(stack, writes.get(level * 2), set, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        level == 0 ? bound.depthView : pyramid.fullView, hiZSampler);
+                        level == 0 ? bound.depthView : pyramid.fullView, hiZSampler,
+                        level == 0 ? depthSamplerLayout : VK10.VK_IMAGE_LAYOUT_GENERAL);
                 imageWrite(stack, writes.get(level * 2 + 1), set, 1, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                         pyramid.levelViews[level], VK10.VK_NULL_HANDLE);
             }
@@ -1923,12 +2005,34 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 long spdSet = hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot];
                 VkWriteDescriptorSet.Buffer spdWrites = VkWriteDescriptorSet.calloc(5, stack);
                 imageWrite(stack, spdWrites.get(0), spdSet, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        bound.depthView, hiZSampler);
+                        bound.depthView, hiZSampler, depthSamplerLayout);
                 for (int m = 0; m < 4; m++) {
                     imageWrite(stack, spdWrites.get(1 + m), spdSet, 1 + m,
                             VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyramid.levelViews[m], VK10.VK_NULL_HANDLE);
                 }
                 VK10.vkUpdateDescriptorSets(context.device(), spdWrites, null);
+            }
+            if (pyramid.levels > 4) {
+                // C-2b: each continuation step samples the single-level view of the
+                // level below its write range and stores the next up-to-four levels.
+                VkWriteDescriptorSet.Buffer continueWrites =
+                        VkWriteDescriptorSet.calloc(HIZ_SPD_CONTINUE_STEPS * 5, stack);
+                for (int step = 0; step < HIZ_SPD_CONTINUE_STEPS; step++) {
+                    int firstLevel = 4 + step * 4;
+                    long set = hiZSpdContinueProgram.sets[
+                            (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + step];
+                    int base = step * 5;
+                    imageWrite(stack, continueWrites.get(base), set, 0,
+                            VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            pyramid.levelViews[Math.max(0, firstLevel - 1)], hiZSampler);
+                    for (int m = 0; m < 4; m++) {
+                        int level = Math.min(firstLevel + m, pyramid.levels - 1);
+                        imageWrite(stack, continueWrites.get(base + 1 + m), set, 1 + m,
+                                VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyramid.levelViews[level],
+                                VK10.VK_NULL_HANDLE);
+                    }
+                }
+                VK10.vkUpdateDescriptorSets(context.device(), continueWrites, null);
             }
         }
         pyramid.retain();
@@ -1947,8 +2051,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private static void imageWrite(MemoryStack stack, VkWriteDescriptorSet write, long set, int binding,
                                    int type, long view, long sampler) {
+        imageWrite(stack, write, set, binding, type, view, sampler, VK10.VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    /** The layout-explicit form: a sampled image's descriptor must name the layout it is in. */
+    private static void imageWrite(MemoryStack stack, VkWriteDescriptorSet write, long set, int binding,
+                                   int type, long view, long sampler, int layout) {
         VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
-        info.get(0).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).imageView(view).sampler(sampler);
+        info.get(0).imageLayout(layout).imageView(view).sampler(sampler);
         write.sType$Default().dstSet(set).dstBinding(binding).descriptorType(type)
                 .descriptorCount(1).pImageInfo(info);
     }
@@ -2124,13 +2234,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** A command stream whose rendering bracket is a no-op: the backend's shell owns the pass. */
     private final class ShellStream implements VulkanCommandStream {
         private final VkCommandBuffer commandBuffer;
-        private final long renderPass;
+        private final int colorFormat;
+        private final int depthFormat;
         private final int slot;
         private final int kindOrdinal;
 
-        ShellStream(VkCommandBuffer commandBuffer, long renderPass, int slot, int kindOrdinal) {
+        ShellStream(VkCommandBuffer commandBuffer, int colorFormat, int depthFormat, int slot, int kindOrdinal) {
             this.commandBuffer = commandBuffer;
-            this.renderPass = renderPass;
+            this.colorFormat = colorFormat;
+            this.depthFormat = depthFormat;
             this.slot = slot;
             this.kindOrdinal = kindOrdinal;
         }
@@ -2173,7 +2285,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         @Override
         public void bindTerrainProgram(TerrainStageProgram program) {
             boolean general = program == generalPrograms[kindOrdinal];
-            long pipeline = pipelineFor(renderPass, kindOrdinal, general, program);
+            long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             // P21: the terrain pipelines declare VK_DYNAMIC_STATE_FRONT_FACE. A main-view pass
             // over the borrowed present image runs under the inverted face (the viewport/scissor
@@ -2359,7 +2471,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 : VK10.VK_CULL_MODE_NONE;
     }
 
-    private long pipelineFor(long renderPass, int kindOrdinal, boolean general,
+    private long pipelineFor(int colorFormat, int depthFormat, int kindOrdinal, boolean general,
                              TerrainStageProgram program) {
         // R-287 residual seat 1: under a live GL_ZERO_TO_ONE clip control (FP2
         // ReversedZ, enabled per frame inside renderWorldPass) the frame's depth
@@ -2376,7 +2488,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (reversedDepth) {
             org.soutalab.facet.vulkan.R287DepthCensus.noteLane1ReversedBind();
         }
-        PipelineKey key = new PipelineKey(renderPass, kindOrdinal, general, reversedDepth);
+        PipelineKey key = new PipelineKey(colorFormat, depthFormat, kindOrdinal, general, reversedDepth);
         Long cached = pipelines.get(key);
         if (cached != null) {
             return cached;
@@ -2469,9 +2581,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     org.lwjgl.vulkan.VkPipelineDynamicStateCreateInfo.calloc(stack)
                             .sType(VK10.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO)
                             .pDynamicStates(dynamicStates);
+            VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
+                    .sType(VK13.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO)
+                    .colorAttachmentCount(1)
+                    .pColorAttachmentFormats(stack.ints(colorFormat))
+                    .depthAttachmentFormat(depthFormat)
+                    .stencilAttachmentFormat(VulkanDepthFormat.hasStencil(depthFormat)
+                            ? depthFormat : VK10.VK_FORMAT_UNDEFINED);
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0)
                     .sType(VK10.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO)
+                    .pNext(rendering.address())
                     .pStages(stages)
                     .pVertexInputState(vertexInput)
                     .pInputAssemblyState(assembly)
@@ -2481,9 +2601,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     .pDepthStencilState(depth)
                     .pColorBlendState(blend)
                     .pDynamicState(dynamic)
-                    .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout)
-                    .renderPass(renderPass)
-                    .subpass(0);
+                    .layout(sampleCaptureArmed ? capturePipelineLayout : pipelineLayout);
             java.nio.LongBuffer out = stack.mallocLong(1);
             check(VK10.vkCreateGraphicsPipelines(context.device(), VK10.VK_NULL_HANDLE,
                     createInfo, null, out), "create lane1 terrain pipeline");
@@ -2887,6 +3005,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (hiZProgram != null) {
             hiZProgram.delete();
         }
+        if (hiZSpdContinueProgram != null) {
+            hiZSpdContinueProgram.delete();
+            hiZSpdContinueProgram = null;
+        }
         if (hiZSpdProgram != null) {
             hiZSpdProgram.delete();
         }
@@ -2980,6 +3102,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         for (VulkanHostBuffer indirect : indirectBuffers) {
             indirect.delete();
         }
+        axisIndices.delete();
+        generalIndices.delete();
         lightBuffer.delete();
         maskBuffer.delete();
         closeSlabSpace(axisSpace);

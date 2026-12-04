@@ -428,7 +428,7 @@ class EverythingCullingContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
         int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
         assertTrue(hiZStart >= 0);
-        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2800));
+        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 4200));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
                 "recordHiZBuild must not stall ALL_COMMANDS");
         assertFalse(hiZBody.contains("VK_ACCESS_MEMORY_WRITE_BIT"),
@@ -473,7 +473,7 @@ class EverythingCullingContractTest {
         assertTrue(frontend.contains("(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level")
                         && frontend.contains("hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot]"),
                 "descriptor writes and binds must index the caller's bank");
-        int packStart = frontend.indexOf("public synchronized void recordPackHiZBuild");
+        int packStart = frontend.indexOf("public synchronized boolean recordPackHiZBuild");
         assertTrue(packStart >= 0);
         String packBody = frontend.substring(packStart,
                 Math.min(frontend.length(), packStart + 900));

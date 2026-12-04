@@ -73,13 +73,13 @@ class Stage6MigrationWiringTest {
     void prepareResolvesTwinsDirectly() throws IOException {
         String backend = read(BACKEND);
         assertTrue(backend.contains("(VulkanImmediateTextureRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the textured branches resolve the texture twin");
         assertTrue(backend.contains("(VulkanImmediateItemRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the item branch resolves the item twin, lit and unlit in one class");
         assertTrue(backend.contains("(VulkanImmediateBlockRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the block branch resolves the block twin, the family's first records form");
     }
 
@@ -88,7 +88,7 @@ class Stage6MigrationWiringTest {
     void creationAndReleaseRunThroughTheHost() throws IOException {
         String backend = read(BACKEND);
         assertTrue(backend.contains(
-                        "this.recordsPipelines.facet$createPipeline(format, key, state, pass, targetColors);"),
+                        "this.recordsPipelines.facet$createPipeline(format, key, state, targetKey);"),
                 "the single creation path delegates to the host's dispatch");
         assertTrue(backend.contains("this.recordsPipelines.facet$cachedPipeline(format, branchKey);"),
                 "the branch cache read delegates to the host");
@@ -102,17 +102,17 @@ class Stage6MigrationWiringTest {
     @DisplayName("the host dispatches every format to its family's twin factory")
     void hostDispatchesEveryFamily() throws IOException {
         String host = read(HOST);
-        assertTrue(host.contains("VulkanImmediateItemRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "item twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateBlockRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateBlockRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "block twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateColourRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateColourRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "colour twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, colorFormat, depthFormat,"),
                 "texgen twins are built by the host");
         assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForCombine4("),
                 "combine4 twins are built by the host");
-        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long pass,"),
+        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long targetKey,"),
                 "the particle accessor the stage-5 landing handed off lives on the host");
     }
 

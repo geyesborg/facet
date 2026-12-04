@@ -12,6 +12,7 @@ import static org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT;
 import static org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_WRITE_BIT;
 import static org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST;
 import static org.lwjgl.vulkan.VK10.VK_FILTER_NEAREST;
+import static org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT;
@@ -81,8 +82,7 @@ import org.lwjgl.vulkan.VkSubmitInfo;
  * <p>
  * Two independent pairs of images live beside the frame's own, one per stream of draws that is not addressed to
  * the main framebuffer - the split, and the measurement that forced it, are in the section comment on {@link Pair}.
- * Each uses the frame's formats and the same {@code VK_IMAGE_LAYOUT_GENERAL} attachments, so the frame-compatible
- * render pass built by {@code VulkanTerrainPipeline.createFrameRenderPass} accepts it without a second pass;
+ * Dynamic rendering attaches each pair's current color and depth views in the declared attachment layouts;
  * {@link #clearOffTarget} and {@link #clearChainPair} record the clears the game's own framebuffer would have
  * received, and {@link #offTargetSelfTest} and {@link #chainPairSelfTest} record a clear-and-barrier sequence the
  * validation layer can check end to end.
@@ -177,12 +177,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
     /**
      * {@return the next value of the chain-pair generation counter}.
      * <p>
-     * One function for the two events that change which images a pair holds: its creation and its retirement. The
-     * consumer's rule is only "the number moved" - {@link FramebufferCache#chainPair} keeps its stamp per identity
-     * and retires the cached handles when it disagrees - so a retirement that left the number alone was invisible to
-     * it, and only the callers' ordering (ensure before asking the cache) kept a framebuffer built over retired views
-     * from being handed out (item 372, hole 3). Advancing on retirement makes the guarantee the pair's own rather than
-     * its callers'.
+     * Both construction and retirement advance the generation so observers can detect when the pair's views changed.
      */
     static long facet$nextPairGeneration(long counter) {
         return counter + 1;
@@ -1753,7 +1748,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             // Steady state (every terrain pass after the first, and every release): both images already sit
             // in the layout this barrier would move them to, so the two image barriers perform no layout
             // transition at all - they are purely the execution and memory dependency the frame render pass
-            // relies on (it declares no subpass dependencies; see VulkanTerrainPipeline.buildFrameRenderPass).
+            // relies on.
             // One memory barrier with the union of the two images' access masks carries a dependency that is
             // at least as strong, at the same stages, and skips the per-image transition bookkeeping the
             // driver records for each image barrier. The queue families are this queue on both sides of the
@@ -1857,12 +1852,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
     // and {@link #chainPairs} takes every other non-main identity, which is what makes each pair have exactly one
     // writer and the chain's input the silhouette.
     //
-    // Both repeat the frame images' usages, and the default pair repeats its format too - so the frame-compatible
-    // render pass built by VulkanTerrainPipeline.createFrameRenderPass accepts it unchanged, GENERAL attachments
-    // included. A chain pair's colour format is the class its identity resolved (QUEUE 404): the default class is
-    // the frame's format, and a non-default class gets its own variant pass instead. Both pairs are created on
-    // demand at the size the game's framebuffer asks for rather than up front, because most sessions never bind
-    // a second framebuffer at all.
+    // Both repeat the frame images' usages. The default pair uses the frame format and a chain pair uses
+    // its identity's resolved format class. Pairs are allocated on demand at the game's framebuffer extent.
     // ----------------------------------------------------------------------------------------------------------
 
     /**
@@ -1901,11 +1892,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
     public long offTargetDepthView() {
         checkAlive();
         return this.defaultPair.depthStencilView;
-    }
-
-    /** Whether the default pair exists and is exactly the requested size. */
-    public boolean offTargetMatches(int width, int height) {
-        return this.defaultPair.matches(width, height);
     }
 
     /** Makes the default pair exist at the requested size. See {@link Pair#ensure(int, int)}. */
@@ -2585,15 +2571,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
-     * {@return which tuple images the identity's chain pair holds now}, 0 before any are built. Changes whenever
-     * the extras are built or dropped, at any count: a framebuffer over the previous views names dead images.
-     */
-    public long chainPairColorTupleGeneration(long identity) {
-        Pair pair = existingChainPair(identity);
-        return pair == null ? 0L : pair.extraGeneration;
-    }
-
-    /**
      * Records the acquire the identity's chain pair needs before a render pass attaches it for draws, outside any
      * clear: the colour moves from wherever it is to {@code GENERAL} and the depth - borrowed from the shared store or
      * the pair's own - moves to the attachment layout the frame pass declares.
@@ -3119,17 +3096,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
-     * The deferred clear with the pass it will be recorded in and the masked clear form: a
-     * deferred clear snapshotted under a partial channel mask takes the masked form against
-     * {@code renderPass} instead of erasing every channel natively.
+     * Records a deferred clear using the open window's attachment signature for masked draws.
      *
      * @return whether a clear was waiting
      */
     public boolean recordChainPairDeferredClear(long identity, VkCommandBuffer command, int width, int height,
-            int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+            int colorAttachments, int colorFormat, int openColorCount, int depthFormat, MaskedClearDraw maskedDraw) {
         Pair pair = existingChainPair(identity);
         return pair != null && pair.recordDeferredClearAttachments(command, width, height, colorAttachments,
-                renderPass, maskedDraw);
+                colorFormat, openColorCount, depthFormat, maskedDraw);
     }
 
     /**
@@ -3172,7 +3147,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /**
      * {@return which images the identity's chain pair holds now}, 0 before it exists. Changes whenever the pair is
-     * created or replaced, at any size: a framebuffer over the previous images names dead views.
+     * created or replaced, at any size.
      */
     public long chainPairGeneration(long identity) {
         Pair pair = existingChainPair(identity);
@@ -3375,8 +3350,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
         private long[] extraColorViews;
         private int[] extraColorLayouts;
         private int extraColorCount;
-        /** Bumps whenever the extras are built or dropped, so a framebuffer cache over their views can key on it. */
-        private long extraGeneration;
         /** False until the first clear has moved the pair out of the layout it was created in (UNDEFINED). */
         private boolean acquired;
         /**
@@ -3402,7 +3375,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
          */
         private TargetFormatClass formatClass;
         private int creations;
-        /** Unique across pairs and evictions: which images a framebuffer built over this pair's views names. */
+        /** Unique across pairs and evictions: the generation of the pair's current images. */
         private long generation;
         private int clears;
         private int selfTests;
@@ -3571,7 +3544,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 this.extraColorViews = views;
                 this.extraColorLayouts = layouts;
                 this.extraColorCount = extras;
-                this.extraGeneration++;
             } catch (RuntimeException | LinkageError error) {
                 // No half tuple is left behind, as in ensure(): the images built so far live only in the
                 // local arrays above (the fields adopt them after the loop, and releaseExtras() reads the
@@ -3610,7 +3582,6 @@ public final class GllessFrameTarget implements FrameImageTarget {
             this.extraColorViews = null;
             this.extraColorLayouts = null;
             this.extraColorCount = 0;
-            this.extraGeneration++;
             for (int i = 0; i < count; i++) {
                 final long view = views[i];
                 final long image = images[i];
@@ -3778,9 +3749,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
         /**
          * {@link #ensure(int, int, long, long[])} in a wanted format class: the pair is rebuilt when the class
-         * differs from the live one, through the same retire path a resize takes (rule R3) - the framebuffers
-         * and render passes built over the old views name the old format, and the generation bump in the
-         * rebuild is what retires them.
+         * differs from the live one, through the same retire path a resize takes (rule R3).
          */
         private void ensure(int requestedWidth, int requestedHeight, long sharedKey, AllocatedImage sharedDepth,
                 TargetFormatClass wantedClass) {
@@ -3961,7 +3930,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * <p>
          * The acquire is the same one {@link #clear} records. The depth's layout is the one thing that can still need
          * a barrier: a pair that was just created is in {@code TRANSFER_DST_OPTIMAL} after its acquire, and the pass
-         * declares the attachment layout, so the move has to happen before {@code vkCmdBeginRenderPass}. In the steady
+         * declares the attachment layout, so the move has to happen before rendering begins. In the steady
          * state the depth is already in the attachment layout (the pass's own finalLayout leaves it there), so this
          * records nothing at all.
          */
@@ -4061,7 +4030,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
                 int colorAttachments) {
-            return recordDeferredClearAttachments(command, width, height, colorAttachments, 0L, null);
+            return recordDeferredClearAttachments(command, width, height, colorAttachments,
+                    VK_FORMAT_UNDEFINED, 0, VK_FORMAT_UNDEFINED, null);
         }
 
         /**
@@ -4072,7 +4042,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * mask, the recording is the native one, unchanged.
          */
         boolean recordDeferredClearAttachments(VkCommandBuffer command, int width, int height,
-                int colorAttachments, long renderPass, MaskedClearDraw maskedDraw) {
+                int colorAttachments, int colorFormat, int openColorCount, int depthFormat, MaskedClearDraw maskedDraw) {
             if (!this.deferredClearPending) {
                 return false;
             }
@@ -4086,7 +4056,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 return false;
             }
             int colours = Math.max(1, Math.min(colorAttachments, 1 + this.extraColorCount));
-            boolean masked = maskedDraw != null && renderPass != 0L
+            boolean masked = maskedDraw != null && openColorCount > 0
                     && MaskedClearDraw.requiresMaskedForm(this.deferredChannelMask);
             try (MemoryStack stack = stackPush()) {
                 org.lwjgl.vulkan.VkClearRect.Buffer rect = org.lwjgl.vulkan.VkClearRect.calloc(1, stack);
@@ -4097,7 +4067,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                         ClipControlState.current().depthMode() == ClipControlState.ZERO_TO_ONE,
                         this.deferredClearDepth, FramebufferClearState.current().depth());
                 if (masked) {
-                    maskedDraw.recordInPass(command, stack, renderPass, colours, -1,
+                    maskedDraw.recordInPassDynamic(command, stack, colorFormat, openColorCount, depthFormat, -1,
                             this.deferredChannelMask, this.deferredClearColour, 0, 0, clearWidth, clearHeight);
                     org.lwjgl.vulkan.VkClearAttachment.Buffer depthOnly =
                             org.lwjgl.vulkan.VkClearAttachment.calloc(1, stack);
@@ -4757,8 +4727,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             releaseAllocation(depthAllocation);
             retireExtras();
-            // The generation moves with the images: a framebuffer built over the views just handed to the retire
-            // queue must read as stale even though this pair is asked for them again only when it is re-ensured.
+            // Retiring the images advances the pair generation tracked by diagnostics.
             this.generation = GllessFrameTarget.this.nextChainPairGeneration();
             // The handles are gone from this pair; release() now only forgets the size and layouts.
             release();

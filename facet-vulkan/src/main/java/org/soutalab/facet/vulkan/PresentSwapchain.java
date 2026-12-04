@@ -593,84 +593,6 @@ final class PresentSwapchain {
         }
     }
 
-    /** The window begin struct reused across frames: its contents change only when the pass, framebuffer or extent do. */
-    private org.lwjgl.vulkan.VkRenderPassBeginInfo cachedWindowBegin;
-    private org.lwjgl.vulkan.VkRect2D cachedWindowBeginArea;
-    private long cachedWindowBeginPass;
-    private long cachedWindowBeginFramebuffer;
-    private int cachedWindowBeginWidth = -1;
-    private int cachedWindowBeginHeight = -1;
-    private boolean cachedWindowBeginValid;
-
-    /** Frees the cached window-begin struct and its render area; called by the backend's {@code delete()}. */
-    void freeCachedWindowBegin() {
-        if (this.cachedWindowBegin != null) {
-            this.cachedWindowBegin.free();
-            this.cachedWindowBegin = null;
-        }
-        if (this.cachedWindowBeginArea != null) {
-            this.cachedWindowBeginArea.free();
-            this.cachedWindowBeginArea = null;
-        }
-    }
-
-    /**
-     * {@return the window's render-pass begin info}, reusing the struct and its render area while the pass, the
-     * framebuffer and the extent stay the same. Every window used to calloc a begin struct and a rectangle and fill
-     * them: thirty windows a frame, each about 3 us of the measured winBeginPass span including the caller's vkCmd.
-     */
-    org.lwjgl.vulkan.VkRenderPassBeginInfo facet$windowBeginInfo(long renderPass, long framebuffer,
-                                                                          int width, int height) {
-        if (this.cachedWindowBegin == null) {
-            // calloc, not malloc: the rebuild below writes every field of the begin info except pNext, and malloc
-            // memory is not zeroed, so a malloc'd struct handed the driver whatever the reused heap block last held
-            // as its pNext chain. A non-zero garbage pNext makes the driver walk a bogus extension chain inside
-            // vkCmdBeginRenderPass - the biyu_bu v0.3.2 crash (GTX 1650 Ti / 581.29, first splash flush at frame=0,
-            // nvoglv64.dll reading address -1) is that shape. The area rect is calloc'd for the same reason, even
-            // though both of its fields are rewritten: the cost is once per process, the failure mode is not worth
-            // re-deriving if a field is ever added.
-            this.cachedWindowBegin = org.lwjgl.vulkan.VkRenderPassBeginInfo.calloc();
-            this.cachedWindowBeginArea = org.lwjgl.vulkan.VkRect2D.calloc();
-            this.cachedWindowBeginValid = false;
-        }
-        // Compared field by field, not by a hash: two different framebuffers whose hash collided would have recorded a
-        // pass against the wrong one, and a device loss on a loaded world is exactly what that costs.
-        if (!this.cachedWindowBeginValid || renderPass != this.cachedWindowBeginPass
-                || framebuffer != this.cachedWindowBeginFramebuffer
-                || width != this.cachedWindowBeginWidth || height != this.cachedWindowBeginHeight) {
-            org.lwjgl.vulkan.VkRect2D area = this.cachedWindowBeginArea;
-            area.offset().set(0, 0);
-            area.extent().set(width, height);
-            this.cachedWindowBegin.sType$Default().pNext(0L).renderPass(renderPass).framebuffer(framebuffer)
-                    .renderArea(area);
-            // The chain-pair pass clears its depth attachment, so it needs a clear value for it: the count must cover
-            // the highest attachment index with a CLEAR load op (VUID-VkRenderPassBeginInfo-clearValueCount-00902,
-            // which the first leg of this change reported 20 times before this line existed). The frame pass loads
-            // both attachments, so it needs none - and passing none is what it has always done.
-            int chainColors = funnel.chainPairRenderPassColorCount(renderPass);
-            if (chainColors > 0) {
-                if (this.cachedWindowClearValues == null) {
-                    this.cachedWindowClearValues = org.lwjgl.vulkan.VkClearValue.calloc(9);
-                }
-                // The colour attachments load, so their values are ignored; the depth - at the index the colour
-                // count puts it - is cleared to the far plane.
-                this.cachedWindowClearValues.get(chainColors).depthStencil().depth(1.0f).stencil(0);
-                this.cachedWindowBegin.clearValueCount(chainColors + 1).pClearValues(this.cachedWindowClearValues);
-            } else {
-                this.cachedWindowBegin.clearValueCount(0).pClearValues(null);
-            }
-            this.cachedWindowBeginPass = renderPass;
-            this.cachedWindowBeginFramebuffer = framebuffer;
-            this.cachedWindowBeginWidth = width;
-            this.cachedWindowBeginHeight = height;
-            this.cachedWindowBeginValid = true;
-        }
-        return this.cachedWindowBegin;
-    }
-
-    /** The clear values the chain-pair pass' begin needs (depth only); allocated on first use. */
-    private org.lwjgl.vulkan.VkClearValue.Buffer cachedWindowClearValues;
-
     /**
      * Presents this frame's content from Vulkan, and says whether it reached the queue.
      * <p>
@@ -1464,8 +1386,7 @@ final class PresentSwapchain {
      * <p>
      * The sampling side always does: it is the direction that has to cover every name a draw in the pass might sample,
      * and that set is not known at the walk. The attach side only has to visit the names whose image the pass is about
-     * to attach - the hand-back exists to satisfy {@code VUID-vkCmdBeginRenderPass-initialLayout-00900} for that one
-     * image - so a name over another image is skipped. {@code attachImage == 0} means the caller did not name an
+     * to attach, so the hand-back skips names over other images. {@code attachImage == 0} means the caller did not name an
      * image, and the walk keeps its old, unconditional behaviour.
      * <p>
      * Static and package-private so the rule is testable without a device: the walk itself needs a GPU, but "which
@@ -1607,8 +1528,7 @@ final class PresentSwapchain {
      * The same walk, narrowed on the attach side to the names that stand for the image the pass is about to attach.
      * <p>
      * The hand-back exists for one reason: the pass declares {@code GENERAL} for attachment 0, so every published name
-     * whose image that pass attaches has to be moved back before {@code vkCmdBeginRenderPass}
-     * ({@code VUID-vkCmdBeginRenderPass-initialLayout-00900}). A name published over a <em>different</em> image is not
+     * whose image that pass attaches has to be moved back before dynamic rendering begins. A name published over a <em>different</em> image is not
      * attached by this pass and is not moved by it, so handing it back is a transition nothing asked for - and the walk
      * that records it runs once per off-target window, over every published name (38 at the end of the measured run).
      * <p>
@@ -1677,8 +1597,7 @@ final class PresentSwapchain {
             }
             // The sampling side must not move an image (color OR depth) that this pass is about to attach: the pass
             // declares GENERAL for color attachments and DEPTH_STENCIL_ATTACHMENT_OPTIMAL for depth attachments, so
-            // transitioning it to SHADER_READ_ONLY_OPTIMAL right before vkCmdBeginRenderPass causes
-            // VUID-vkCmdBeginRenderPass-initialLayout-00900.
+            // it must stay in the declared attachment layout until the window closes.
             if (!general && (funnel.passAttachedColorImage != 0L || funnel.passAttachedDepthImage != 0L)) {
                 if (publishedImageHandleValue != 0L
                         && funnel.facet$passAttachesImage(publishedImageHandleValue)) {

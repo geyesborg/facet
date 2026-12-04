@@ -1102,26 +1102,16 @@ final class CopyReadSide {
             }
             return false;
         }
-        // The GPU must be finished with the old target before any of it is released: a resize recreates the game's
-        // framebuffer, and the validation layer caught the first attempt doing exactly this -
-        // "vkDestroyFramebuffer(): can't be called on VkFramebuffer ... that is currently in use by VkCommandBuffer".
-        // The same rule as delete() and region eviction, applied to the path a resize takes.
+        // Image views used by a submitted rendering instance must stay live until the GPU finishes.
         if (!funnel.facet$settleGpuForReadSide("frame target recreation")) {
             // Fail closed: without a settled GPU the old target cannot be released, so no new one is built either.
-            return false;
-        }
-        if (!Lane2ImmediateRecorder.facet$frameTargetReplaceable(funnel.destroyFramebuffer())) {
-            // The framebuffers could not be freed, so they still name the old target's views: deleting them here is
-            // what left a later window's begin pointing at a dead view (issue #423, item 372 hole 1). Same direction
-            // as the failed settle above - the old target keeps drawing, the recreation is retried on a later frame.
-            frame.reports.record("frame target " + width + "x" + height + " recreation refused: its framebuffers could not be freed");
             return false;
         }
         if (funnel.frameTarget != null) {
             funnel.frameTarget.delete();
             funnel.frameTarget = null;
             // Groups recorded against the old target may still be queued; the generation is what lets the draw refuse them
-            // instead of binding a render pass that no longer exists. Both the recreate path and the teardown path bump it.
+            // instead of drawing against a replacement target. Both the recreate path and the teardown path bump it.
             funnel.targetRegistry.noteFrameTargetReplaced();
         }
         // Stage 1 BGRA ignition: the new target's colour format follows the swapchain's, so the present

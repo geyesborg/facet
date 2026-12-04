@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
@@ -72,7 +73,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
     public static final int VERTEX_BYTES = 28;
 
     private final VulkanContext context;
-    private final long renderPass;
+    private final int colorFormat;
+    private final int depthFormat;
     /**
      * How many colour attachments the pass this pipeline is built against attaches. The blend state is
      * replicated once per attachment when the pipeline is created - the mod-program multi-target form,
@@ -130,12 +132,13 @@ public final class VulkanImmediateParticleRecordsPipeline {
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
 
-    private VulkanImmediateParticleRecordsPipeline(VulkanContext context, long renderPass,
+    private VulkanImmediateParticleRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat,
                                                    VulkanColorBlendState colorBlend,
                                                    boolean depthTest, boolean depthWrite, int cull,
                                                    int depthCompareOp) {
         this.context = context;
-        this.renderPass = renderPass;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
         this.colorBlend = colorBlend;
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
@@ -144,9 +147,9 @@ public final class VulkanImmediateParticleRecordsPipeline {
     }
 
     /** Creates a pipeline for straight-alpha blending, which is what most of vanilla's immediate content uses. */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                                                                 long recordsSetLayout) {
-        return create(context, renderPass, VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
+        return create(context, colorFormat, depthFormat, VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
                 VK_COMPARE_OP_LESS_OR_EQUAL, recordsSetLayout);
     }
 
@@ -158,10 +161,10 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * set 1 beside this family's own pair layout at set 0; it must be a live handle, because a pipeline
      * built without it could never be bound with the records set the vertex stage reads.
      */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout) {
-        return create(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+        return create(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
                 recordsSetLayout, 1);
     }
 
@@ -169,11 +172,11 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * The multi-target form: built against a pass attaching {@code colorAttachments} colour targets,
      * with the blend state replicated for each.
      */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        if (context == null || renderPass == VK_NULL_HANDLE) {
-            throw new IllegalArgumentException("context and renderPass must be set");
+        if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException("context and color format must be set");
         }
         if (colorBlend == null) {
             throw new IllegalArgumentException("colorBlend must be set");
@@ -182,7 +185,7 @@ public final class VulkanImmediateParticleRecordsPipeline {
             throw new IllegalArgumentException("recordsSetLayout must be set");
         }
         VulkanImmediateParticleRecordsPipeline result = new VulkanImmediateParticleRecordsPipeline(context,
-                renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp);
+                colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: roll back partial layout/pool handles if pipeline creation fails.
         try {
@@ -690,8 +693,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
                         .pColorBlendState(blend)
                         .pDynamicState(dynamic)
                         .layout(this.pipelineLayout)
-                        .renderPass(this.renderPass)
-                        .subpass(0);
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                this.colorFormat, blendCount, this.depthFormat).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "immediate-particle-records"),
                         "vkCreateGraphicsPipelines(immediate)");

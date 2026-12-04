@@ -85,14 +85,14 @@ class ChainPairFormatClassTest {
     // T2 / S4: the render-pass variant key separates (count, format) and nothing else.
     @Test
     void thePassVariantKeySeparatesCountAndFormat() {
-        long oneRgba8 = Lane2ImmediateRecorder.facet$chainPassKey(1, 37);
-        assertEquals(oneRgba8, Lane2ImmediateRecorder.facet$chainPassKey(1, 37), "the key is stable");
-        assertNotEquals(oneRgba8, Lane2ImmediateRecorder.facet$chainPassKey(2, 37),
+        long oneRgba8 = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+        assertEquals(oneRgba8, Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130), "the key is stable");
+        assertNotEquals(oneRgba8, Lane2ImmediateRecorder.facet$immediateTargetKey(37, 2, 130),
                 "the count is part of the key");
-        assertNotEquals(oneRgba8, Lane2ImmediateRecorder.facet$chainPassKey(1, 97),
+        assertNotEquals(oneRgba8, Lane2ImmediateRecorder.facet$immediateTargetKey(97, 1, 130),
                 "the format is part of the key");
-        assertNotEquals(Lane2ImmediateRecorder.facet$chainPassKey(2, 97),
-                Lane2ImmediateRecorder.facet$chainPassKey(1, 109),
+        assertNotEquals(Lane2ImmediateRecorder.facet$immediateTargetKey(97, 2, 130),
+                Lane2ImmediateRecorder.facet$immediateTargetKey(109, 1, 130),
                 "count and format do not trade places");
     }
 

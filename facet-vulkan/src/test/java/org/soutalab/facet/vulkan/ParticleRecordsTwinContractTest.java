@@ -212,7 +212,7 @@ class ParticleRecordsTwinContractTest {
         String backend = read(BACKEND);
         assertTrue(backend.contains("VulkanImmediateParticleRecordsPipeline descriptorProbe;"),
                 "the probe field holds a twin");
-        assertTrue(backend.contains("VulkanImmediateParticleRecordsPipeline.create(this.context, renderPass,"),
+        assertTrue(backend.contains("VulkanImmediateParticleRecordsPipeline.create(this.context, colorFormat,"),
                 "the probe is built through the twin's factory, against the batch's own pass as before");
         assertTrue(backend.contains("this.drawRecords.descriptorSetLayout());"),
                 "the probe's twin is built against the record store's layout");
@@ -254,9 +254,9 @@ class ParticleRecordsTwinContractTest {
     @DisplayName("the accessor builds with the family's depth and cull constants and the record store's layout")
     void accessorBuildsWithTheFamilyConstants() throws IOException {
         String host = read(HOST);
-        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long pass,"),
+        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long targetKey,"),
                 "the dedicated accessor exists on the records host (the stage-6 relocation, performed)");
-        assertTrue(host.contains("facet$immediateBranchKey(format, key, pass)"),
+        assertTrue(host.contains("facet$immediateBranchKey(format, key, targetKey)"),
                 "the accessor derives its cache key through the pass-keyed branch fold (R-06)");
         assertTrue(host.contains("true, false, VulkanCullState.NONE, depthCompareOp,"),
                 "depth test on, depth writes off, no culling: the family's asserted constants");

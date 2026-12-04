@@ -70,11 +70,11 @@ class Bh29NormalLitContractTest {
     @Test
     void normalFormatsBuildTheirLitFormOnTheLightingBit() throws IOException {
         String dispatch = read(DISPATCH);
-        assertTrue(dispatch.contains("createForPositionTexColorNormal(b.context, pass,"),
+        assertTrue(dispatch.contains("createForPositionTexColorNormal(b.context, colorFormat, depthFormat,"),
                 "POSITION_TEX_COLOR_NORMAL still dispatches to its factory");
-        assertTrue(dispatch.contains("createForPositionTexNormal(b.context, pass,"),
+        assertTrue(dispatch.contains("createForPositionTexNormal(b.context, colorFormat, depthFormat,"),
                 "POSITION_TEX_NORMAL still dispatches to its factory");
-        assertTrue(dispatch.contains("createForPositionNormal(b.context, pass,"),
+        assertTrue(dispatch.contains("createForPositionNormal(b.context, colorFormat, depthFormat,"),
                 "POSITION_NORMAL still dispatches to its factory");
         assertTrue(dispatch.contains("createForPositionTexNormalFloat(b.context,"),
                 "POSITION_TEX_NORMAL_FLOAT still dispatches to its factory");
