@@ -232,6 +232,7 @@ public final class FacetAtlasLoader {
                 IOUtils.closeQuietly((Closeable) resource);
             }
         }
+        ensureMipmapFrameCapacity(sprite, mipmapLevels);
         try {
             sprite.generateMipmaps(mipmapLevels);
             return true;
@@ -258,6 +259,40 @@ public final class FacetAtlasLoader {
             });
             category.addCrashSection("Mipmap levels", Integer.valueOf(mipmapLevels));
             throw new ReportedException(crashReport);
+        }
+    }
+
+    /**
+     * Vanilla's frame contract, which {@code TextureUtil.generateMipmapData} assumes without checking: every
+     * frame's {@code int[][]} has one slot per mipmap level plus level 0. {@code loadSpriteFrames} allocates
+     * exactly that ({@code new int[mipmapLevels + 1][]}, nulls beyond level 0 meaning "downsample me"), but a
+     * sprite that supplies its own pixels - a custom loader, or a synthetic sprite composed in memory - may
+     * hand over a level-0-only array, and {@code generateMipmapData} then dies reading slot 1 with
+     * {@code ArrayIndexOutOfBoundsException} (the ctm_compact composed sprites did exactly this). Pad any
+     * short frame array with nulls up to the full length before the mip pass, for every sprite: null slots
+     * are the vanilla spelling of "generate this level", so the pyramid that comes out is the one vanilla
+     * would have built from the same level-0 pixels. Frames already at (or beyond) the full length, and null
+     * frames, are left untouched.
+     */
+    static void ensureMipmapFrameCapacity(TextureAtlasSprite sprite, int mipmapLevels) {
+        int required = mipmapLevels + 1;
+        java.util.List<int[][]> padded = null;
+        for (int i = 0; i < sprite.getFrameCount(); i++) {
+            int[][] frame = sprite.getFrameTextureData(i);
+            if (frame != null && frame.length < required) {
+                if (padded == null) {
+                    padded = new java.util.ArrayList<>(sprite.getFrameCount());
+                    for (int j = 0; j < i; j++) {
+                        padded.add(sprite.getFrameTextureData(j));
+                    }
+                }
+                padded.add(java.util.Arrays.copyOf(frame, required));
+            } else if (padded != null) {
+                padded.add(frame);
+            }
+        }
+        if (padded != null) {
+            sprite.setFramesTextureData(padded);
         }
     }
 
