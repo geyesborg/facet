@@ -24,6 +24,23 @@ verified here.
 | Nomifactory CEu | 1.7.7 | 149 | 0.7.14 (relauncher, Java 25) | **verified** (validation 0, full log review and same-pose Celeritas picture on AMD and Intel) — world, **validation 0 on both GPUs**; **AMD picture vs Celeritas 2.5.0-dev: 3.28 mean abs diff / 0.06 % of pixels over 24 levels, Intel 3.30 / 0.07 %** (`w-nomi-amd`, `w-nomi-intel` vs `w-nomi-ref`), down from 5.25 / 4.0 %; the upper-sky band of defect 10 is **gone on this pack** (the display-list recording fix `r125`/`r126` restored the sky geometry, so the sky gradient matches Celeritas). Log review: the only Facet-origin lines are the GTCEu bloom program refusals (defect 12, `FACET_REFUSALS_BY_FORMAT {6 no shader program could be prepared for this batch}=21,885`), a known open defect; pack errors 864 / 2,360 exceptions against Celeritas 867 / 2,363. **r14 makes the mod-program path the default**, so those refusals are 0 and the bloom chain draws: the picture numbers above are pre-change and this pack's picture must be re-shot with the r14 stage ([evidence](evidence/mod-program-default-2026-11-07.md)) | r126 `1471b300` | `w-nomi-amd`, `w-nomi-intel`, `w-nomi-ref` |
 | Enigmatica 2: Expert | 1.93a | 270 | 0.7.11 | world on both GPUs (2026-11-05; superseded by E2E-E, instance removed 2026-11-06) | 2026-11-05 build | see evidence |
 
+## Smoke slots
+
+The v0.4.0 model-path smoke matrix (#429 section 6a). Each slot is a declared leg shape, not a new run mode: the
+same pack leg runs, and `latest.log` must carry one `FACET_SMOKE_SLOT` line per slot (`FacetMod.onInit` emits them).
+
+| Slot id | Shape | What the leg must show |
+| --- | --- | --- |
+| `base` | the pack as documented | `FACET_SMOKE_SLOT id=base present=true`; validation 0; the `FACET_MODEL_PHASE` lines with `phase=bake ... bakeShare=`; `FACET_BAKE_CENSUS` with `duplicateRate=` |
+| `vintagefix-companion` | the same pack plus VintageFix 0.7.x (already present in Nomifactory CEu and Supersymmetry) | `FACET_SMOKE_SLOT id=vintagefix-companion present=true companion=<version>` — **`present=false` does not count as the slot having run** — plus the same model-phase/census lines, and no Facet refusal naming the model path |
+
+Why a companion slot instead of adopting the mechanism: VintageFix's dynamic-resource handling is the position Facet
+does **not** take (a lazy/on-demand bake is what ModernFix itself ships disabled for compatibility, and the
+first-bake stall is against the min-FPS goal), so the product action is the smoke that proves coexistence, not an
+import. The instrumentation the slot reads (`bakeShare=`, `FACET_BAKE_CENSUS`) is also the entry measurement the
+conditional `#429` items 6b (parallel bake) and 6c (quad dedup) are gated on: both stay off until a slot leg shows a
+bake share at or above 25 % or a duplicate rate at or above 5 % respectively.
+
 ## Substitutions per pack
 
 - **Enigmatica 2: Expert - Extended 1.87.3**: Fugue 0.24.4 -> 0.25.5, CodeChickenLib 3.3.8 -> 3.3.10, Trinity without
