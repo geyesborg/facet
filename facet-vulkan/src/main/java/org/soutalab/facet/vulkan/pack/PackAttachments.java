@@ -151,6 +151,11 @@ final class PackAttachments implements AutoCloseable {
 
     PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
                     Set<String> storageTargets) {
+        this(context, plan, shadowExtent, storageTargets, Set.of());
+    }
+
+    PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
+                    Set<String> storageTargets, Set<String> boundTargetNames) {
         this.context = context;
         this.shadowExtent = shadowExtent;
         this.storageTargets = storageTargets;
@@ -162,8 +167,12 @@ final class PackAttachments implements AutoCloseable {
                 "shader pack attachments");
         this.slab = new TransientAttachmentSlab(context.device(), memoryType);
         this.mipSpd = new PackMipSpd(context);
+        Set<String> referencedTargets = referencedTargetsForAllocation(
+                plan, storageTargets, boundTargetNames);
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
-            targets.put(spec.name(), new Target(spec));
+            if (shouldAllocateTarget(spec, referencedTargets)) {
+                targets.put(spec.name(), new Target(spec));
+            }
         }
         // depthtex2 is depthtex1 under its second name (P0-2) whenever the pack
         // does not require both depthtex1 (with hand) and depthtex2 (no hand).
@@ -183,6 +192,51 @@ final class PackAttachments implements AutoCloseable {
 
     int aliasedTargetCount() {
         return aliasedTargetCount;
+    }
+
+    /**
+     * B-4: collects every render target name referenced by any pass input/output,
+     * storage binding, or shader descriptor binding so unreferenced
+     * {@code shadowcolor*} / {@code colortex*} targets skip VRAM allocation.
+     */
+    static Set<String> referencedTargetsForAllocation(
+            PackExecutionPlan plan, Set<String> storageTargets, Set<String> boundTargetNames) {
+        Set<String> referenced = new java.util.HashSet<>();
+        if (storageTargets != null) {
+            for (String s : storageTargets) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        if (boundTargetNames != null) {
+            for (String s : boundTargetNames) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            for (String name : pass.inputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+            for (String name : pass.outputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+        }
+        return referenced;
+    }
+
+    static boolean shouldAllocateTarget(
+            PackExecutionPlan.RenderTargetSpec spec, Set<String> referencedTargets) {
+        String name = spec.name();
+        if ("colortex0".equals(name)
+                || "depthtex0".equals(name)
+                || "shadowtex0".equals(name)
+                || "shadowcolor0".equals(name)) {
+            return true;
+        }
+        if (spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_COLOR
+                || spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE) {
+            return referencedTargets.contains(name);
+        }
+        return true;
     }
 
     /**
@@ -860,11 +914,21 @@ final class PackAttachments implements AutoCloseable {
      * depth-test against it.
      */
     ActiveRenderTargets discardColorClearLoads(ActiveRenderTargets targets) {
+        return discardColorLoads(targets, false);
+    }
+
+    /**
+     * C-3a / B-9: rewrites colour attachment {@code CLEAR} load ops (and {@code LOAD}
+     * load ops when {@code includeLoad} is true, i.e. the fragment shader has no
+     * {@code discard}/kill instruction) to {@code DONT_CARE}. Depth is never touched.
+     */
+    static ActiveRenderTargets discardColorLoads(ActiveRenderTargets targets, boolean includeLoad) {
         List<ActiveRenderTargets.RenderTargetView> colors =
                 new ArrayList<>(targets.colorAttachments().size());
         boolean changed = false;
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
+                    || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD)) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                         view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
                 changed = true;
