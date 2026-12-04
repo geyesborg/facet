@@ -1,11 +1,20 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.CompositePass;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputeDispatch;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputePass;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputeStage;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -74,4 +83,28 @@ class PackStageTimingHarvestContractTest {
         assertTrue(body.contains("results.get(end * 2 + 1)"),
                 "the end endpoint's availability word gates the span");
     }
+    @Test
+    void compositeDrawAndComputeSpansContributeToTheirOwnKeysAndStageTotal() {
+        CompositePass composite = new CompositePass("composite", null,
+                List.of(), List.of(), BarrierSpec.NONE, List.of());
+        CompositePass composite1 = new CompositePass("composite1", null,
+                List.of(), List.of(), BarrierSpec.NONE, List.of());
+        ComputePass compositeCompute = new ComputePass("composite1_a", null,
+                List.of(), List.of(), BarrierSpec.NONE, ComputeStage.COMPOSITE,
+                new ComputeDispatch.Absolute(1, 1, 1));
+        ComputePass deferredCompute = new ComputePass("deferred_a", null,
+                List.of(), List.of(), BarrierSpec.NONE, ComputeStage.DEFERRED,
+                new ComputeDispatch.Absolute(1, 1, 1));
+
+        Map<String, Long> sums = new LinkedHashMap<>();
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(composite), 10L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(composite1), 30L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(compositeCompute), 7L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(deferredCompute), 5L);
+        PackFrameExecutor.mergeStageTiming(sums, "deferred", 12L);
+
+        assertEquals(Map.of("composite", 47L, "composite:composite", 10L,
+                "composite:composite1", 30L, "composite:composite1_a", 7L, "deferred", 17L), sums);
+    }
+
 }

@@ -7,6 +7,9 @@ import org.soutalab.facet.core.shader.ShadowCulling;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * Host-side packer for {@link Lane1Shaders#SHADOW_CULL_COMPUTE}'s 256-byte {@code std140}
@@ -37,6 +40,15 @@ final class ShadowCullGpuParams {
     static final int FLAG_SAFE_ZONE = 1 << 1;
     static final int FLAG_ADVANCED_SWEEP = 1 << 2;
     static final int FLAG_DISTANCE_GATE = 1 << 3;
+    static final int FLAG_FACE_BUCKETS = 1 << 4;
+
+    record Packed(int flags, int faceKeepMask) {
+        ByteBuffer writePushConstants(ByteBuffer push, int sectionCount, int regionStride) {
+            return push.putInt(sectionCount).putInt(regionStride).putInt(flags).putInt(faceKeepMask).flip();
+        }
+    }
+
+    record AxisRun(int firstQuad, int quadCount) {}
 
     private static final long OFFSET_SHADOW_PLANES = 0L;
     private static final long OFFSET_SWEPT_MAIN_PLANES = 96L;
@@ -50,25 +62,24 @@ final class ShadowCullGpuParams {
 
     /**
      * Packs the frame's shadow-cull uniform block into {@code ubo} (at least {@link #UBO_BYTES}
-     * bytes) and returns the bitmask for the compute shader's {@code pc.flags} push constant.
+     * bytes) and returns the flags and SOLID face keep mask for the compute shader's push constants.
      */
-    static int pack(MemorySegment ubo,
-                    ShadowCulling culling,
-                    FrustumPlanes shadowFrustum,
-                    CameraPose shadowPose,
-                    FrustumPlanes mainFrustum,
-                    CameraPose mainPose,
-                    float shadowDistance,
-                    float gateDistance) {
+    static Packed pack(MemorySegment ubo,
+                       ShadowCulling culling,
+                       FrustumPlanes shadowFrustum,
+                       CameraPose shadowPose,
+                       FrustumPlanes mainFrustum,
+                       CameraPose mainPose,
+                       float shadowDistance,
+                       float gateDistance) {
         ShadowCulling effective = culling != null ? culling : ShadowCulling.DEFAULTS;
-        int flags = 0;
         // The shadow-plane test is the render volume's trivial reject, not one of
         // the pack's culling layers: a section missing the shadow camera's frustum
         // writes no fragment into the shadow map, so the test runs in every mode
         // (mirroring TerrainCullStage.shadowSectionVisible). The SAFE_ZONE keep is
         // armed whenever the mode carries it; only the ADVANCED view sweep stays
         // gated on the pack's culling being active.
-        flags |= FLAG_FRUSTUM_ACTIVE;
+        int flags = FLAG_FRUSTUM_ACTIVE | FLAG_FACE_BUCKETS;
         if (effective.mode() == ShadowCulling.Mode.SAFE_ZONE
                 && mainPose != null && effective.voxelDistance() > 0.0f) {
             flags |= FLAG_SAFE_ZONE;
@@ -146,7 +157,49 @@ final class ShadowCullGpuParams {
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L, mainOrigin.fracZ());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L, voxelDistSq);
 
-        return flags;
+        return new Packed(flags, faceKeepMask(shadowPose));
+    }
+
+    /** Keeps faces whose outward normal opposes the shadow pose's forward direction. */
+    static int faceKeepMask(CameraPose shadowPose) {
+        double yaw = Math.IEEEremainder(shadowPose.yawDegrees(), 360.0);
+        double pitch = Math.IEEEremainder(shadowPose.pitchDegrees(), 360.0);
+        // Preserve exact zeros at cardinal angles, where these faces have zero projected area.
+        double cosPitch = Math.abs(pitch) == 90.0 ? 0.0 : Math.cos(Math.toRadians(pitch));
+        double dirX = Math.abs(yaw) == 180.0 ? 0.0 : -Math.sin(Math.toRadians(yaw)) * cosPitch;
+        double dirY = Math.abs(pitch) == 180.0 ? 0.0 : -Math.sin(Math.toRadians(pitch));
+        double dirZ = Math.abs(yaw) == 90.0 ? 0.0 : Math.cos(Math.toRadians(yaw)) * cosPitch;
+        return (dirX < 0.0 ? 1 : 0) | (dirX > 0.0 ? 2 : 0)
+                | (dirY < 0.0 ? 4 : 0) | (dirY > 0.0 ? 8 : 0)
+                | (dirZ < 0.0 ? 16 : 0) | (dirZ > 0.0 ? 32 : 0);
+    }
+
+    /** Mirrors the compute shader's SOLID axis emission, in slab order. */
+    static List<AxisRun> evaluateFaceRuns(int keepMask, int[] faceCounts, int axisBase) {
+        List<AxisRun> runs = new ArrayList<>(3);
+        int cursor = axisBase;
+        int runStart = axisBase;
+        int runQuads = 0;
+        for (int face = 0; face < 6; face++) {
+            int quads = faceCounts[face];
+            if (quads == 0) {
+                continue;
+            }
+            if ((keepMask & (1 << face)) != 0) {
+                if (runQuads == 0) {
+                    runStart = cursor;
+                }
+                runQuads += quads;
+            } else if (runQuads > 0) {
+                runs.add(new AxisRun(runStart, runQuads));
+                runQuads = 0;
+            }
+            cursor += quads;
+        }
+        if (runQuads > 0) {
+            runs.add(new AxisRun(runStart, runQuads));
+        }
+        return runs;
     }
 
     /**

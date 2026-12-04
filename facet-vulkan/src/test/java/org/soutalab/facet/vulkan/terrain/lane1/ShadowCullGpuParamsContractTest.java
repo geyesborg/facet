@@ -2,13 +2,10 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
-import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
-import org.soutalab.facet.core.frame.VulkanCommandStream;
 import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.ShadowCulling;
-import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.lang.foreign.MemorySegment;
@@ -77,6 +74,58 @@ class ShadowCullGpuParamsContractTest {
     }
 
     @Test
+    void faceKeepMaskUsesLightTravelDirectionAndExcludesEdgeOnFaces() {
+        assertEquals(0b000100, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 37, 90)));
+        assertEquals(0b100101, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 45, 30)));
+        assertEquals(0b010010, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, -135, 0)));
+        assertEquals(0b000001, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 90, 0)));
+        assertEquals(0b010000, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 180, 0)));
+    }
+
+    @Test
+    void faceRunsKeepSlabOffsetsAndCoalesceAdjacentGeometry() {
+        int[] counts = {2, 3, 5, 7, 11, 13};
+        assertEquals(List.of(new ShadowCullGpuParams.AxisRun(100, 41)),
+                ShadowCullGpuParams.evaluateFaceRuns(0b111111, counts, 100));
+        assertEquals(List.of(new ShadowCullGpuParams.AxisRun(100, 2),
+                        new ShadowCullGpuParams.AxisRun(105, 5),
+                        new ShadowCullGpuParams.AxisRun(117, 11)),
+                ShadowCullGpuParams.evaluateFaceRuns(0b010101, counts, 100));
+        assertEquals(List.of(), ShadowCullGpuParams.evaluateFaceRuns(0, counts, 100));
+        assertEquals(List.of(new ShadowCullGpuParams.AxisRun(100, 7)),
+                ShadowCullGpuParams.evaluateFaceRuns(0b010101, new int[]{2, 0, 5, 0, 0, 0}, 100));
+    }
+
+    @Test
+    void packedPushConstantsCarryFaceFlagAndSharedMask() {
+        CameraPose pose = new CameraPose(0, 0, 0, 45, 30);
+        ShadowCullGpuParams.Packed packed =
+                ShadowCullGpuParams.pack(newUbo(), null, box(64), pose, null, null, 160, -1);
+        assertEquals(16, ShadowCullGpuParams.FLAG_FACE_BUCKETS);
+        assertEquals(16, packed.flags() & ShadowCullGpuParams.FLAG_FACE_BUCKETS);
+        assertEquals(ShadowCullGpuParams.faceKeepMask(pose), packed.faceKeepMask());
+
+        ByteBuffer push = packed.writePushConstants(ByteBuffer.allocate(ShadowCullGpuParams.PUSH_BYTES),
+                29, 32768);
+        assertEquals(ShadowCullGpuParams.PUSH_BYTES, push.remaining());
+        assertEquals(29, push.getInt());
+        assertEquals(32768, push.getInt());
+        assertEquals(packed.flags(), push.getInt());
+        assertEquals(0b100101, push.getInt());
+    }
+
+    @Test
+    void computeUsesThePackedMaskOnlyForSolidAxisRuns() {
+        String shader = Lane1Shaders.SHADOW_CULL_COMPUTE;
+        assertTrue(shader.contains("binding = 5) readonly buffer FaceCounts"));
+        assertTrue(shader.contains("FLAG_FACE_BUCKETS = 16u"));
+        assertTrue(shader.contains("layer == 0u && (pc.flags & FLAG_FACE_BUCKETS) != 0u"));
+        assertTrue(shader.contains("if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase)"));
+        assertTrue(shader.contains("faceCounts[slot * 12u + face]"));
+        assertTrue(shader.contains("(pc.faceKeepMask & (1u << face)) != 0u"));
+    }
+
+    @Test
     void allModesAndGatesMatchCpuReferenceAcrossGridAndExtremeWorldCoords() {
         CameraPose[] posePairs = {
                 new CameraPose(0.0, 64.0, 0.0, -90.0f, 0.0f),
@@ -126,7 +175,7 @@ class ShadowCullGpuParamsContractTest {
                 for (float gate : gates) {
                     for (float shadowDist : shadowDistances) {
                         int flags = ShadowCullGpuParams.pack(ubo, culling, shadowFrustum, shadowPose,
-                                mainFrustum, mainPose, shadowDist, gate);
+                                mainFrustum, mainPose, shadowDist, gate).flags();
                         for (SectionDesc desc : sections) {
                             boolean cpu = cpuReference(culling, shadowFrustum, shadowPose,
                                     mainFrustum, mainPose, shadowDist, gate, desc);
@@ -151,7 +200,7 @@ class ShadowCullGpuParamsContractTest {
 
         ShadowCulling advanced = new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f);
         int advFlags = ShadowCullGpuParams.pack(ubo, advanced, shadowFrustum, shadowPose,
-                null, null, 160.0f, -1.0f);
+                null, null, 160.0f, -1.0f).flags();
         assertEquals(0, advFlags & ShadowCullGpuParams.FLAG_ADVANCED_SWEEP,
                 "ADVANCED without main view skips sweep conservatively");
         assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, advFlags, inside));
@@ -159,7 +208,7 @@ class ShadowCullGpuParamsContractTest {
 
         ShadowCulling safeZone = new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 200.0f);
         int szFlags = ShadowCullGpuParams.pack(ubo, safeZone, shadowFrustum, shadowPose,
-                null, null, 160.0f, -1.0f);
+                null, null, 160.0f, -1.0f).flags();
         assertEquals(0, szFlags & ShadowCullGpuParams.FLAG_SAFE_ZONE,
                 "SAFE_ZONE without main pose does not invent a safe zone");
         assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, szFlags, inside));
@@ -181,7 +230,7 @@ class ShadowCullGpuParamsContractTest {
         ShadowCulling advanced = new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f);
 
         int flags = ShadowCullGpuParams.pack(ubo, advanced, shadowFrustum, shadowPose,
-                mainFrustum, mainPose, 192.0f, 140.0f);
+                mainFrustum, mainPose, 192.0f, 140.0f).flags();
         int kept = 0;
         int culled = 0;
         for (int i = 0; i < 400; i++) {

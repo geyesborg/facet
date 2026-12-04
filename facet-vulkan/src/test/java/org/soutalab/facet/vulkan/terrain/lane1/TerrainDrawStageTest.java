@@ -133,6 +133,35 @@ class TerrainDrawStageTest {
     }
 
     @Test
+    void cpuShadowSplitsSolidAxisByLightDirectionAndKeepsCutoutWhole() {
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        List<PackedAxisQuad> faces = new ArrayList<>();
+        // Feed the store reversed face order so the test also exercises its bucketing.
+        for (int face = 5; face >= 0; face--) {
+            faces.add(PackedAxisQuad.of(0, 0, 0, face / 2, (face & 1) != 0,
+                    1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0));
+        }
+        store.upload(0, 0, 0, new SectionGeometry(faces, faces, List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.setFaceBucketCulling(true);
+        stage.prepareShadowView(new CameraPose(8, 8, 8, 45, 30), allInside(), 160, 1L);
+
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program());
+        assertArrayEquals(new int[]{6, 0, 0, 0, 6, 2, 0, 0, 6, 5, 0, 0}, drawn.copy);
+
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_CUTOUT, program());
+        assertArrayEquals(new int[]{36, 6, 0, 0}, drawn.copy);
+
+        stage.prepareMainView(new CameraPose(8, 8, 8, 45, 30), allInside(), 1L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertArrayEquals(new int[]{36, 0, 0, 0}, drawn.copy);
+    }
+
+    @Test
     void recordEmitsOneDrawPerVisibleSectionLayer() {
         TerrainWorld world = worldWithTwoSections();
         TerrainCullStage cull = new TerrainCullStage(world);
@@ -249,15 +278,17 @@ class TerrainDrawStageTest {
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         CameraPose origin = new CameraPose(0, 0, 0, 0, 0);
+        // Keep the +Y faces lit so this fixture isolates the section distance gate.
+        CameraPose shadowPose = new CameraPose(0, 0, 0, 0, 90);
 
         // Ungated (the undeclared state): both sections reach the shadow pass.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 1L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 1L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(2, drawn.count);
 
         // Gated at 100: the section centred ~168 blocks out is culled, the
         // near one (centre ~14 blocks out) stays.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 2L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 2L);
         stage.prepareShadowDistanceGate(100.0f);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(1, drawn.count);
@@ -269,7 +300,7 @@ class TerrainDrawStageTest {
 
         // A fresh shadow view without an install drops the gate again, so the
         // built-in path can never inherit a stale pack gate.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 4L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 4L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(2, drawn.count);
     }

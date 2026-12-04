@@ -304,7 +304,11 @@ class PackDualCullContractTest {
         assertEquals(0, drawn.get(0).intValue(), "the main pass draws the main frustum's section");
 
         drawn.clear();
-        stage.prepareShadowView(new CameraPose(168, 230, 8, 180, -90),
+        // The shadow pose sits above the sections looking down (pitch 90), so the
+        // fixture's +Y quads face the light: shadow SOLID face-bucket culling keeps
+        // only faces opposing the light direction, and this test judges frustum
+        // separation, not face culling.
+        stage.prepareShadowView(new CameraPose(168, 230, 8, 180, 90),
                 boxFrustum(-16, -174, -16, 16, -142, 16), 160.0f, 1L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID,
                 program(TerrainPassKind.SHADOW_SOLID), targets());
