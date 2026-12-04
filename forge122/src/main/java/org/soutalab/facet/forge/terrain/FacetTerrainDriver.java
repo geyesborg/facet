@@ -440,6 +440,14 @@ public final class FacetTerrainDriver {
         boolean added = dirty.add(k);
         if (added) {
             dirtySinceFrame.put(k, frameCounter);
+            // A section content change may have removed the occluder of a block entity
+            // currently culled inside it: pull those subjects due for an occlusion
+            // retest (issue #429 section 1). markDirty is the single funnel every
+            // section-content change passes through.
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) {
+                backend.facet$noteOcclusionNeighborhoodChanged(keyX(k), keyY(k), keyZ(k));
+            }
         }
         return added;
     }

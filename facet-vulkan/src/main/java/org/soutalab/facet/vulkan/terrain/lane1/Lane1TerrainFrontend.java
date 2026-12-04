@@ -1674,6 +1674,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return occlusionManager.queryBoxVisible(objectKey, minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz);
     }
 
+    /** Issue #429 section 1: a section content change pulls occluded block entities there due for retest. */
+    public synchronized void noteOcclusionNeighborhoodChanged(int sx, int sy, int sz) {
+        occlusionManager.noteNeighborhoodChanged(sx, sy, sz);
+    }
+
     private static int depthAspectMask(int format) {
         return switch (format) {
             case VK10.VK_FORMAT_D16_UNORM_S8_UINT, VK10.VK_FORMAT_D24_UNORM_S8_UINT, VK10.VK_FORMAT_D32_SFLOAT_S8_UINT ->
