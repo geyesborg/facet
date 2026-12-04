@@ -3,6 +3,7 @@ package org.soutalab.facet.forge.lod;
 import org.soutalab.facet.core.lod.LodBudgetLimits;
 import org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw;
 
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,11 +36,13 @@ public final class LodBuildScheduler implements AutoCloseable {
             ThreadLocal.withInitial(ColumnarSpan.DownsampleScratch::new);
 
     private final ConcurrentLinkedQueue<CompletedTile> completedQueue = new ConcurrentLinkedQueue<>();
+    private final ConcurrentHashMap<Long, Long> latestSubmitSeq = new ConcurrentHashMap<>();
+    private final AtomicLong submitSeq = new AtomicLong(0L);
     private final AtomicLong worldEpoch = new AtomicLong(1L);
     private final AtomicLong completedCount = new AtomicLong();
     private final AtomicLong totalMeshNanos = new AtomicLong();
 
-    public record CompletedTile(long epoch, LodTileGeometryRaw raw) {}
+    public record CompletedTile(long epoch, long tileKey, long seq, LodTileGeometryRaw raw) {}
 
     private static final class PrioritizedMeshTask implements Runnable, Comparable<PrioritizedMeshTask> {
         final int score;
@@ -110,14 +113,17 @@ public final class LodBuildScheduler implements AutoCloseable {
             return;
         }
         long epoch = worldEpoch.get();
+        long tileKey = LodTileGeometryRaw.tileKey(lodLevel, tileX, tileZ);
+        long seq = submitSeq.incrementAndGet();
+        latestSubmitSeq.put(tileKey, seq);
         int score = priorityScore(lodLevel, inFrustum, distTiles);
         meshExecutor.execute(new PrioritizedMeshTask(score, () -> {
-            if (worldEpoch.get() != epoch) {
+            if (worldEpoch.get() != epoch || !isLatest(tileKey, seq)) {
                 return;
             }
             long t0 = System.nanoTime();
             ColumnarSpan.ColumnGrid grid = gridSupplier.get();
-            if (grid == null || worldEpoch.get() != epoch) {
+            if (grid == null || worldEpoch.get() != epoch || !isLatest(tileKey, seq)) {
                 return;
             }
             LodTileMesher.MeshedTile meshed = LodTileMesher.mesh(grid, palette, mesherScratch.get());
@@ -125,7 +131,7 @@ public final class LodBuildScheduler implements AutoCloseable {
             totalMeshNanos.addAndGet(elapsed);
             completedCount.incrementAndGet();
 
-            if (worldEpoch.get() != epoch) {
+            if (worldEpoch.get() != epoch || !isLatest(tileKey, seq)) {
                 return;
             }
             LodTileGeometryRaw raw = new LodTileGeometryRaw(
@@ -135,8 +141,13 @@ public final class LodBuildScheduler implements AutoCloseable {
                     meshed.opaqueWords(), meshed.opaqueQuadCount(),
                     meshed.translucentWords(), meshed.translucentQuadCount(),
                     meshed.minY(), meshed.maxY());
-            completedQueue.add(new CompletedTile(epoch, raw));
+            completedQueue.add(new CompletedTile(epoch, tileKey, seq, raw));
         }));
+    }
+
+    private boolean isLatest(long tileKey, long seq) {
+        Long latest = latestSubmitSeq.get(tileKey);
+        return latest != null && latest == seq;
     }
 
     public ColumnarSpan.DownsampleScratch workerDownsampleScratch() {
@@ -145,7 +156,8 @@ public final class LodBuildScheduler implements AutoCloseable {
 
     /**
      * Drains completed tile meshes on the render thread subject to {@link LodBudgetLimits}
-     * per-frame tile and byte caps (§2.4 / §4.2).
+     * per-frame tile and byte caps (§2.4 / §4.2). Stale superseded builds for the same tile
+     * key are discarded without consuming upload budget.
      */
     public int drainCompleted(LodBudgetLimits budget, java.util.function.Predicate<LodTileGeometryRaw> uploader) {
         long epoch = worldEpoch.get();
@@ -159,7 +171,7 @@ public final class LodBuildScheduler implements AutoCloseable {
             if (ct == null) {
                 break;
             }
-            if (ct.epoch() != epoch) {
+            if (ct.epoch() != epoch || !isLatest(ct.tileKey(), ct.seq())) {
                 completedQueue.poll();
                 continue;
             }
@@ -181,6 +193,7 @@ public final class LodBuildScheduler implements AutoCloseable {
         worldEpoch.incrementAndGet();
         meshExecutor.getQueue().clear();
         completedQueue.clear();
+        latestSubmitSeq.clear();
     }
 
     public long completedTileCount() {

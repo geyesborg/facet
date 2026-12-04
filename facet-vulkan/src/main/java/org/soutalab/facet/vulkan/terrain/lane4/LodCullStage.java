@@ -71,6 +71,7 @@ public final class LodCullStage {
     /**
      * Frustum-culls {@code descs[0..tileCount)} against {@code frustum} (in camera-relative space)
      * and sorts translucent tiles coarse back-to-front by center distance squared (L4-3).
+     * Skips L1 tiles with {@code nearOverlapMask16 == 0xFFFF} (Option A default).
      */
     public static void cull(
             LodTileDesc[] descs,
@@ -78,6 +79,22 @@ public final class LodCullStage {
             CameraPose camera,
             FrustumPlanes frustum,
             VisibleSet out) {
+        cull(descs, tileCount, camera, frustum, out, true);
+    }
+
+    /**
+     * Frustum-culls {@code descs[0..tileCount)} against {@code frustum} (in camera-relative space).
+     * When {@code skipFullNearOverlap} is {@code false} (Pack ON Tier 1 compose), L1 tiles whose
+     * chunks are resident in Lane 1 are kept so per-pixel {@code depthtex1} masking decides
+     * visibility without leaving holes where Lane 1 has partial-section or Hi-Z gaps.
+     */
+    public static void cull(
+            LodTileDesc[] descs,
+            int tileCount,
+            CameraPose camera,
+            FrustumPlanes frustum,
+            VisibleSet out,
+            boolean skipFullNearOverlap) {
         out.reset();
         out.testedTiles = tileCount;
         if (tileCount <= 0 || descs == null) {
@@ -93,8 +110,8 @@ public final class LodCullStage {
             if (d == null || !d.active()) {
                 continue;
             }
-            // Skip L1 tiles whose all 16 sub-chunks are already covered by Lane 1
-            if (d.lodLevel() == 1 && d.nearOverlapMask16() == 0xFFFF) {
+            // Skip L1 tiles whose all 16 sub-chunks are already covered by Lane 1 (Option A only)
+            if (skipFullNearOverlap && d.lodLevel() == 1 && d.nearOverlapMask16() == 0xFFFF) {
                 continue;
             }
 

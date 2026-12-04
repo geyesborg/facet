@@ -1286,7 +1286,7 @@ public final class FacetTerrainDriver {
                 }
                 long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
                 loadedChunkColumns.add(colKey);
-                if (lodActive && lodIngestedThisTick < 8 && ingestedLodChunks.add(colKey)) {
+                if (lodActive && lodIngestedThisTick < 32 && ingestedLodChunks.add(colKey)) {
                     lodDriver.onChunkLoaded(world, chunk);
                     lodIngestedThisTick++;
                 }
