@@ -9,6 +9,7 @@ import org.soutalab.facet.core.shader.ShadowCulling;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -16,21 +17,25 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifies GPU compute absorption of custom {@code shadow.culling} modes
- * ({@code DEFAULT}, {@code DISTANCE}, {@code SAFE_ZONE}, {@code ADVANCED}),
- * {@code frustum.culling=false}, and {@code shadowDistanceRenderMul} distance gating:
+ * Verifies the GPU compute absorption of the one unified shadow-culling
+ * predicate (design ruling q-facet-v040-0119):
  * <ol>
- *   <li>{@link Lane1Shaders#SHADOW_CULL_COMPUTE} compiles cleanly to SPIR-V via shaderc.</li>
+ *   <li>{@link Lane1Shaders#SHADOW_CULL_COMPUTE} carries no mode/flag bits
+ *       (I-1) and compiles cleanly to SPIR-V via shaderc.</li>
  *   <li>{@link ShadowCullGpuParams#pack} + {@link ShadowCullGpuParams#evaluatePacked}
  *       matches {@link TerrainCullStage#shadowSectionVisible} +
- *       {@link TerrainCullStage#sectionWithinDistance} across all modes, gates, and edge cases.</li>
- *   <li>{@link TerrainDrawStage#recordShadowCullDispatch} dispatches GPU culling for every
- *       mode without falling back to CPU section iteration.</li>
+ *       {@link TerrainCullStage#sectionWithinDistance} across the full
+ *       safe-zone / gate / shadow-distance grid and extreme world coords (I-2),
+ *       including the safe-zone OR override behind the camera (I-3) and the
+ *       no-main-view degradation (I-6).</li>
+ *   <li>{@link TerrainDrawStage#recordShadowCullDispatch} dispatches GPU culling
+ *       for every culling shape without falling back to CPU section iteration.</li>
  * </ol>
  */
 class ShadowCullGpuParamsContractTest {
@@ -74,6 +79,20 @@ class ShadowCullGpuParamsContractTest {
     }
 
     @Test
+    void shadowCullComputeCarriesNoModeFlags() {
+        // I-1: the unified shader has no mode/feature flag bits left.
+        String shader = Lane1Shaders.SHADOW_CULL_COMPUTE;
+        for (String flag : List.of("FLAG_FRUSTUM_ACTIVE", "FLAG_SAFE_ZONE", "FLAG_ADVANCED_SWEEP",
+                "FLAG_DISTANCE_GATE", "FLAG_FACE_BUCKETS", "pc.flags")) {
+            assertFalse(shader.contains(flag), "unified shader must not contain " + flag);
+        }
+        assertTrue(shader.contains("u.shadowCamFrac.w >= 0.0"), "distance gate is unconditional");
+        assertTrue(shader.contains("u.mainCamFrac.w > 0.0"), "safe-zone bypass is unconditional");
+        assertTrue(shader.contains("planesVisible(mn, mx, u.shadowPlanes)"));
+        assertTrue(shader.contains("u.sweptMainPlanes"));
+    }
+
+    @Test
     void faceKeepMaskUsesLightTravelDirectionAndExcludesEdgeOnFaces() {
         assertEquals(0b000100, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 37, 90)));
         assertEquals(0b100101, ShadowCullGpuParams.faceKeepMask(new CameraPose(0, 0, 0, 45, 30)));
@@ -97,12 +116,10 @@ class ShadowCullGpuParamsContractTest {
     }
 
     @Test
-    void packedPushConstantsCarryFaceFlagAndSharedMask() {
+    void packedPushConstantsCarryTheSharedMaskAndNoFlags() {
         CameraPose pose = new CameraPose(0, 0, 0, 45, 30);
         ShadowCullGpuParams.Packed packed =
                 ShadowCullGpuParams.pack(newUbo(), null, box(64), pose, null, null, 160, -1);
-        assertEquals(16, ShadowCullGpuParams.FLAG_FACE_BUCKETS);
-        assertEquals(16, packed.flags() & ShadowCullGpuParams.FLAG_FACE_BUCKETS);
         assertEquals(ShadowCullGpuParams.faceKeepMask(pose), packed.faceKeepMask());
 
         ByteBuffer push = packed.writePushConstants(ByteBuffer.allocate(ShadowCullGpuParams.PUSH_BYTES),
@@ -110,23 +127,21 @@ class ShadowCullGpuParamsContractTest {
         assertEquals(ShadowCullGpuParams.PUSH_BYTES, push.remaining());
         assertEquals(29, push.getInt());
         assertEquals(32768, push.getInt());
-        assertEquals(packed.flags(), push.getInt());
-        assertEquals(0b100101, push.getInt());
+        assertEquals(packed.faceKeepMask(), push.getInt());
+        assertEquals(0, push.getInt(), "the fourth push word is reserved, not flags");
     }
 
     @Test
     void computeUsesThePackedMaskOnlyForSolidAxisRuns() {
         String shader = Lane1Shaders.SHADOW_CULL_COMPUTE;
         assertTrue(shader.contains("binding = 5) readonly buffer FaceCounts"));
-        assertTrue(shader.contains("FLAG_FACE_BUCKETS = 16u"));
-        assertTrue(shader.contains("layer == 0u && (pc.flags & FLAG_FACE_BUCKETS) != 0u"));
         assertTrue(shader.contains("if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase)"));
         assertTrue(shader.contains("faceCounts[slot * 12u + face]"));
         assertTrue(shader.contains("(pc.faceKeepMask & (1u << face)) != 0u"));
     }
 
     @Test
-    void allModesAndGatesMatchCpuReferenceAcrossGridAndExtremeWorldCoords() {
+    void allShapesAndGatesMatchCpuReferenceAcrossGridAndExtremeWorldCoords() {
         CameraPose[] posePairs = {
                 new CameraPose(0.0, 64.0, 0.0, -90.0f, 0.0f),
                 new CameraPose(12.375, 70.25, -45.625, 35.0f, -22.5f),
@@ -136,16 +151,13 @@ class ShadowCullGpuParamsContractTest {
                 new CameraPose(-128.1, 64.0, 256.9, 180.0f, -1.0f),
                 new CameraPose(0.0, 128.0, 0.0, 0.0f, -89.5f)
         };
-        ShadowCulling[] modes = {
+        ShadowCulling[] cullings = {
                 null,
                 ShadowCulling.DEFAULTS,
-                new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.DEFAULT, false, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.ADVANCED, false, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 50.0f),
-                new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 120.0f),
-                new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f)
+                new ShadowCulling(0.0f),
+                new ShadowCulling(32.0f),
+                new ShadowCulling(64.0f),
+                new ShadowCulling(120.0f)
         };
         float[] gates = {-1.0f, 0.0f, 40.0f, 110.0f};
         float[] shadowDistances = {0.0f, 160.0f};
@@ -171,15 +183,15 @@ class ShadowCullGpuParamsContractTest {
                 }
             }
 
-            for (ShadowCulling culling : modes) {
+            for (ShadowCulling culling : cullings) {
                 for (float gate : gates) {
                     for (float shadowDist : shadowDistances) {
-                        int flags = ShadowCullGpuParams.pack(ubo, culling, shadowFrustum, shadowPose,
-                                mainFrustum, mainPose, shadowDist, gate).flags();
+                        ShadowCullGpuParams.pack(ubo, culling, shadowFrustum, shadowPose,
+                                mainFrustum, mainPose, shadowDist, gate);
                         for (SectionDesc desc : sections) {
                             boolean cpu = cpuReference(culling, shadowFrustum, shadowPose,
                                     mainFrustum, mainPose, shadowDist, gate, desc);
-                            boolean gpu = ShadowCullGpuParams.evaluatePacked(ubo, flags, desc);
+                            boolean gpu = ShadowCullGpuParams.evaluatePacked(ubo, desc);
                             assertEquals(cpu, gpu, () -> "mismatch for culling=" + culling
                                     + " gate=" + gate + " shadowDist=" + shadowDist
                                     + " pose=" + shadowPose + " desc=" + desc);
@@ -191,32 +203,63 @@ class ShadowCullGpuParamsContractTest {
     }
 
     @Test
-    void advancedAndSafeZoneHandleNullMainViewCleanly() {
+    void safeZoneOverridesTheSweepBehindTheCameraOnGpuAndCpu() {
+        // I-3 regression: the section is inside the shadow frustum but
+        // down-light of the main view (the sweep culls it); a safe zone
+        // covering it keeps it on both seats, a smaller radius does not.
+        MemorySegment ubo = newUbo();
+        CameraPose shadowPose = new CameraPose(0, 0, 0, -90.0f, 0.0f);
+        CameraPose mainPose = new CameraPose(0, 0, 0, 0.0f, 0.0f);
+        SectionDesc behind = section(5, 0, 0);
+
+        ShadowCullGpuParams.pack(ubo, new ShadowCulling(100.0f), box(1000), shadowPose,
+                box(10), mainPose, 200.0f, -1.0f);
+        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, behind),
+                "GPU: inside the safe zone the section is kept behind the camera");
+        assertTrue(cpuReference(new ShadowCulling(100.0f), box(1000), shadowPose,
+                box(10), mainPose, 200.0f, -1.0f, behind));
+
+        ShadowCullGpuParams.pack(ubo, new ShadowCulling(10.0f), box(1000), shadowPose,
+                box(10), mainPose, 200.0f, -1.0f);
+        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, behind),
+                "GPU: outside the safe zone radius the sweep culls it");
+        assertFalse(cpuReference(new ShadowCulling(10.0f), box(1000), shadowPose,
+                box(10), mainPose, 200.0f, -1.0f, behind));
+    }
+
+    @Test
+    void nullMainViewDegradesToShadowFrustumAlone() {
+        // I-6: no main view -> permissive swept planes are packed, the safe
+        // zone stays disarmed without a main pose, and nothing throws.
         MemorySegment ubo = newUbo();
         CameraPose shadowPose = new CameraPose(0, 64, 0, -90.0f, 0.0f);
         FrustumPlanes shadowFrustum = box(20.0f);
         SectionDesc inside = section(0, 4, 0);
         SectionDesc outside = section(10, 4, 0);
 
-        ShadowCulling advanced = new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f);
-        int advFlags = ShadowCullGpuParams.pack(ubo, advanced, shadowFrustum, shadowPose,
-                null, null, 160.0f, -1.0f).flags();
-        assertEquals(0, advFlags & ShadowCullGpuParams.FLAG_ADVANCED_SWEEP,
-                "ADVANCED without main view skips sweep conservatively");
-        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, advFlags, inside));
-        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, advFlags, outside));
+        assertDoesNotThrow(() -> ShadowCullGpuParams.pack(ubo, ShadowCulling.DEFAULTS,
+                shadowFrustum, shadowPose, null, null, 160.0f, -1.0f));
+        for (int p = 0; p < FrustumPlanes.PLANE_COUNT; p++) {
+            long base = 96L + p * 16L;
+            assertEquals(0.0f, ubo.get(ValueLayout.JAVA_FLOAT, base));
+            assertEquals(0.0f, ubo.get(ValueLayout.JAVA_FLOAT, base + 4L));
+            assertEquals(0.0f, ubo.get(ValueLayout.JAVA_FLOAT, base + 8L));
+            assertEquals(1.0f, ubo.get(ValueLayout.JAVA_FLOAT, base + 12L),
+                    "swept plane " + p + " must be permissive without a main view");
+        }
+        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, inside));
+        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, outside));
 
-        ShadowCulling safeZone = new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 200.0f);
-        int szFlags = ShadowCullGpuParams.pack(ubo, safeZone, shadowFrustum, shadowPose,
-                null, null, 160.0f, -1.0f).flags();
-        assertEquals(0, szFlags & ShadowCullGpuParams.FLAG_SAFE_ZONE,
-                "SAFE_ZONE without main pose does not invent a safe zone");
-        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, szFlags, inside));
-        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, szFlags, outside));
+        ShadowCullGpuParams.pack(ubo, new ShadowCulling(200.0f), shadowFrustum, shadowPose,
+                null, null, 160.0f, -1.0f);
+        assertEquals(0.0f, ubo.get(ValueLayout.JAVA_FLOAT, 240L + 12L),
+                "without a main pose no safe zone is invented");
+        assertTrue(ShadowCullGpuParams.evaluatePacked(ubo, inside));
+        assertFalse(ShadowCullGpuParams.evaluatePacked(ubo, outside));
     }
 
     @Test
-    void randomizedPerspectiveFrustumAdvancedSweepMatchesCpu() {
+    void randomizedPerspectiveFrustumSweepMatchesCpu() {
         Random rng = new Random(42L);
         MemorySegment ubo = newUbo();
         Matrix4f proj = new Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 256.0f);
@@ -227,10 +270,9 @@ class ShadowCullGpuParamsContractTest {
                 FrustumExtractor.DepthConvention.OPENGL_NEG_ONE_TO_ONE).planes();
         FrustumPlanes shadowFrustum = box(256.0f);
         CameraPose shadowPose = new CameraPose(1024.3, 72.6, -512.8, -65.0f, -38.0f);
-        ShadowCulling advanced = new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f);
 
-        int flags = ShadowCullGpuParams.pack(ubo, advanced, shadowFrustum, shadowPose,
-                mainFrustum, mainPose, 192.0f, 140.0f).flags();
+        ShadowCullGpuParams.pack(ubo, ShadowCulling.DEFAULTS, shadowFrustum, shadowPose,
+                mainFrustum, mainPose, 192.0f, 140.0f);
         int kept = 0;
         int culled = 0;
         for (int i = 0; i < 400; i++) {
@@ -238,9 +280,9 @@ class ShadowCullGpuParamsContractTest {
             int sy = 4 + rng.nextInt(13) - 6;
             int sz = -32 + rng.nextInt(33) - 16;
             SectionDesc desc = section(sx, sy, sz);
-            boolean cpu = cpuReference(advanced, shadowFrustum, shadowPose,
+            boolean cpu = cpuReference(ShadowCulling.DEFAULTS, shadowFrustum, shadowPose,
                     mainFrustum, mainPose, 192.0f, 140.0f, desc);
-            boolean gpu = ShadowCullGpuParams.evaluatePacked(ubo, flags, desc);
+            boolean gpu = ShadowCullGpuParams.evaluatePacked(ubo, desc);
             assertEquals(cpu, gpu, "mismatch at section (" + sx + "," + sy + "," + sz + ")");
             if (gpu) kept++; else culled++;
         }
@@ -248,7 +290,7 @@ class ShadowCullGpuParamsContractTest {
     }
 
     @Test
-    void terrainDrawStageDispatchesGpuShadowCullForAllModesAndGates() {
+    void terrainDrawStageDispatchesGpuShadowCullForAllShapesAndGates() {
         TerrainSectionStore store = new TerrainSectionStore(
                 new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20),
@@ -264,26 +306,25 @@ class ShadowCullGpuParamsContractTest {
 
         CameraPose pose = new CameraPose(0, 64, 0, -90, 0);
         FrustumPlanes frustum = box(64.0f);
-        ShadowCulling[] modes = {
+        ShadowCulling[] cullings = {
                 ShadowCulling.DEFAULTS,
-                new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, true, 96.0f),
-                new ShadowCulling(ShadowCulling.Mode.ADVANCED, true, 0.0f),
-                new ShadowCulling(ShadowCulling.Mode.DEFAULT, false, 0.0f)
+                new ShadowCulling(0.0f),
+                new ShadowCulling(96.0f),
+                new ShadowCulling(32.0f)
         };
         long frameId = 1L;
-        for (ShadowCulling mode : modes) {
+        for (ShadowCulling culling : cullings) {
             for (float gate : new float[]{-1.0f, 80.0f}) {
                 stage.prepareMainView(pose, frustum, frameId);
                 stage.prepareShadowView(pose, frustum, 160.0f, frameId);
                 stage.prepareShadowDistanceGate(gate);
-                stage.prepareShadowCulling(mode);
+                stage.prepareShadowCulling(culling);
                 int before = dispatches.get();
                 stage.recordShadowCullDispatch(1234L, 0);
                 assertEquals(before + 1, dispatches.get(),
-                        "GPU shadow cull must dispatch for mode=" + mode + " gate=" + gate);
+                        "GPU shadow cull must dispatch for culling=" + culling + " gate=" + gate);
                 assertTrue(stage.shadowIndirectArmed(frameId),
-                        "shadow indirect must stay armed for mode=" + mode + " gate=" + gate);
+                        "shadow indirect must stay armed for culling=" + culling + " gate=" + gate);
                 assertEquals(gate, stage.shadowGateDistance());
                 frameId++;
             }

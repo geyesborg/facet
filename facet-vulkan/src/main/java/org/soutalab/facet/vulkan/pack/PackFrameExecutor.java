@@ -1161,15 +1161,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
         entities.clear();
         if (!translucentPhase && pass.renderBlockEntities()) {
-            // The gather walks the same culling the terrain seat applies: with
-            // the pack's culling off (the frustum.culling switch or the
-            // shadow.culling DISTANCE mode) nothing inside the shadow distance
-            // is culled, so the walk takes the permissive frustum.
-            org.soutalab.facet.core.frame.FrustumPlanes gatherFrustum =
-                    pass.culling().cullingActive()
-                            ? env.shadowFrustum()
-                            : org.soutalab.facet.core.frame.FrustumPlanes.permissive();
-            terrainDriver.gatherShadowBlockEntities(gatherFrustum,
+            // The gather walks the shadow frustum itself: a block entity
+            // outside it writes no fragment into the shadow map, so scanning
+            // for it would be wasted work under the unified culling pass.
+            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }

@@ -66,6 +66,12 @@ tasks.named('jar') {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // The property contract scans source text across all three modules.
+    ['facet-core', 'facet-vulkan', 'forge122'].each { module ->
+        inputs.files(fileTree("../${module}/src/main") { include '**/*.java' })
+                .withPropertyName("${module}MainJavaSources")
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
 }
 
 // The harness classes alone, at release 25 like the rest of the tree: :forge122 reads
