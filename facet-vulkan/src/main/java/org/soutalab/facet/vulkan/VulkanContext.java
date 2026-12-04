@@ -6146,36 +6146,71 @@ public final class VulkanContext {
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, preCopyBarrier, null, null);
                 int maxBatchRegions = Math.min(64, this.pendingUploads.size());
                 VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(maxBatchRegions, stack);
-                long batchDestination = VK_NULL_HANDLE;
-                int batchCount = 0;
-                for (int i = 0, n = this.pendingUploads.size(); i < n; i++) {
-                    PendingUpload pending = this.pendingUploads.get(i);
+                // D-2 (q-facet-v040-0162): regroup the pending copies by destination before recording.
+                // Producers interleave destinations - a terrain section upload enqueues general, then
+                // axis, then aux, section after section - so the old consecutive-only batching split
+                // every section into one vkCmdCopyBuffer per column (48 calls for 16 sections where 3
+                // suffice). Copies into different buffers are independent: each reads a distinct ring
+                // range and writes a disjoint destination buffer, so reordering across destinations
+                // changes nothing observable. Within one destination the original record order is
+                // preserved, so overlapping writes to the same buffer still land in order. The
+                // destinations are visited in first-appearance order.
+                int pendingCount = this.pendingUploads.size();
+                long[] destinations = new long[pendingCount];
+                for (int i = 0; i < pendingCount; i++) {
                     // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
                     // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
                     // resolves to VK_NULL_HANDLE - the arena or the world it belonged to was released, nothing reads
                     // it any more - and the copy is skipped rather than submitted against a dead handle.
-                    long destination = pending.target.buffer();
-                    if (destination == VK_NULL_HANDLE) {
+                    destinations[i] = this.pendingUploads.get(i).target.buffer();
+                    if (destinations[i] == VK_NULL_HANDLE) {
                         this.uploadSkippedDeletedDestinations++;
+                    }
+                }
+                long[] distinctDestinations = new long[pendingCount];
+                int distinctCount = 0;
+                for (int i = 0; i < pendingCount; i++) {
+                    long destination = destinations[i];
+                    if (destination == VK_NULL_HANDLE) {
                         continue;
                     }
-                    if (batchCount > 0 && (destination != batchDestination || batchCount == maxBatchRegions)) {
+                    boolean seen = false;
+                    for (int j = 0; j < distinctCount; j++) {
+                        if (distinctDestinations[j] == destination) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) {
+                        distinctDestinations[distinctCount++] = destination;
+                    }
+                }
+                for (int d = 0; d < distinctCount; d++) {
+                    long batchDestination = distinctDestinations[d];
+                    int batchCount = 0;
+                    for (int i = 0; i < pendingCount; i++) {
+                        if (destinations[i] != batchDestination) {
+                            continue;
+                        }
+                        PendingUpload pending = this.pendingUploads.get(i);
+                        if (batchCount == maxBatchRegions) {
+                            copyRegions.position(0).limit(batchCount);
+                            vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
+                            batchCount = 0;
+                        }
+                        copyRegions.limit(maxBatchRegions);
+                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
+                                .dstOffset(pending.destinationOffset)
+                                .size(pending.size);
+                        batchCount++;
+                        copies++;
+                        recordedBytes += pending.size;
+                        uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                    }
+                    if (batchCount > 0) {
                         copyRegions.position(0).limit(batchCount);
                         vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                        batchCount = 0;
                     }
-                    batchDestination = destination;
-                    copyRegions.limit(maxBatchRegions);
-                    copyRegions.get(batchCount).srcOffset(pending.stagingOffset).dstOffset(pending.destinationOffset)
-                            .size(pending.size);
-                    batchCount++;
-                    copies++;
-                    recordedBytes += pending.size;
-                    uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
-                }
-                if (batchCount > 0) {
-                    copyRegions.position(0).limit(batchCount);
-                    vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
                 }
                 // The copies are transfer writes; making them available to every later stage here means the caller's
                 // submission needs no barrier of its own. One barrier per batch, not per copy.
