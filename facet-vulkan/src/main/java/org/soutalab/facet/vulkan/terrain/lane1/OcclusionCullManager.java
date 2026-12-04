@@ -1,0 +1,412 @@
+package org.soutalab.facet.vulkan.terrain.lane1;
+
+import it.unimi.dsi.fastutil.longs.Long2ByteMap;
+import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongMap;
+import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectIterator;
+
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.ValueLayout;
+
+/**
+ * Everything Culling CPU-side coordinator for shared Hi-Z occlusion results across Lane 1 sections
+ * and Lane 2 entities / block entities (ledger R-19 / R-173).
+ *
+ * <p>Zero-stall design: GPU compute writes 1-bit-per-item visibility masks into per-frame-slot
+ * host-visible buffers during {@code recordCullDispatch}. Results are drained only when the same
+ * frame slot returns after {@code FrameSubmissionScheduler} has already waited on its fence, so
+ * CPU readback never stalls the GPU.
+ *
+ * <p>Conservatism guarantees:
+ * <ul>
+ *   <li>Hysteresis: an item is reported occluded only after {@link #OCCLUDE_HYSTERESIS} consecutive
+ *       occluded GPU verdicts; any single visible verdict or camera guard ({@code hiZGuarded})
+ *       immediately resets occlusion state to visible.
+ *   <li>Velocity padding: queued AABBs are expanded by {@code 0.5 + max(|v|) * 3.0} blocks so fast
+ *       entities emerging from behind walls over the 2-frame async pipeline are not popped.
+ *   <li>Hard exemptions: boxes within {@link #NEAR_CAMERA_EXEMPT_BLOCKS} blocks of the camera,
+ *       sections within 1 section of the camera, infinite/non-finite boxes, and boxes larger than
+ *       {@link #MAX_BOX_EXTENT} blocks on any axis are always visible.
+ * </ul>
+ *
+ * <p>Retest cadence (issue #429 section 1, time dispersion): subjects are not re-tested every
+ * frame. A static block entity retests every {@link #BLOCK_ENTITY_RETEST_FRAMES} frames, a
+ * normal entity every {@link #ENTITY_RETEST_FRAMES} frames, and an occluded subject at twice
+ * its class interval; the first test of a subject spreads its phase by the subject key's hash
+ * so bulk appearances do not synchronize. Subjects in the fast band
+ * ({@link #FAST_SPEED_BLOCKS_PER_FRAME}) retest every frame. Between tests the previous
+ * verdict stands, and when the per-frame budget ({@link #MAX_OCCLUSION_BOXES}) is exhausted a
+ * due subject simply keeps its previous verdict and retries on the next frame - the cadence
+ * never turns an untested subject invisible. A block change in a section pulls the occluded
+ * block entities inside it due immediately ({@link #noteNeighborhoodChanged}), because the
+ * change may have removed their occluder.
+ */
+public final class OcclusionCullManager {
+
+    /** Maximum number of individual Lane 2 AABBs tested per frame in one GPU compute dispatch. */
+    public static final int MAX_OCCLUSION_BOXES = 4096;
+    /** Byte size of one box query (vec4 minPos + vec4 maxPos). */
+    public static final int BOX_RECORD_BYTES = 32;
+    /** Total byte size of the per-slot box query SSBO. */
+    public static final long BOX_BUFFER_BYTES = (long) MAX_OCCLUSION_BOXES * BOX_RECORD_BYTES;
+    /** Total byte size of the per-slot box visibility bitset SSBO (1 bit per box, 4B aligned). */
+    public static final long BOX_BITS_BYTES = ((long) MAX_OCCLUSION_BOXES / 32L) * Integer.BYTES;
+    /** Consecutive occluded GPU verdicts required before CPU skips rendering an item. */
+    public static final int OCCLUDE_HYSTERESIS = 2;
+    /** Retest interval in frames for normal entities (issue #429 section 1). */
+    public static final int ENTITY_RETEST_FRAMES = 4;
+    /** Retest interval in frames for static block entities (issue #429 section 1). */
+    public static final int BLOCK_ENTITY_RETEST_FRAMES = 16;
+    /**
+     * Speed (max per-axis velocity, in the units the callers pass) at or above which a subject
+     * is in the fast band and retests every frame instead of on its class cadence.
+     */
+    public static final double FAST_SPEED_BLOCKS_PER_FRAME = 0.5;
+    /**
+     * The key bit that marks a block-entity subject: the forge driver keys block entities as
+     * {@code (1L << 37) | BlockPos.toLong()} (bit 37 sits in the unused upper bits of the
+     * 12-bit Y field), while entity keys are unsigned entity IDs with the high bits clear.
+     */
+    public static final long BLOCK_ENTITY_KEY_BIT = 1L << 37;
+    /** Camera-proximity exemption radius in blocks for individual boxes. */
+    public static final double NEAR_CAMERA_EXEMPT_BLOCKS = 6.0;
+    private static final double NEAR_CAMERA_EXEMPT_SQ =
+            NEAR_CAMERA_EXEMPT_BLOCKS * NEAR_CAMERA_EXEMPT_BLOCKS;
+    /** Any box larger than this on any axis is exempt (bosses, beacons, large multiblocks). */
+    public static final double MAX_BOX_EXTENT = 32.0;
+    private static final double BASE_AABB_MARGIN = 0.5;
+    private static final double VELOCITY_LEAD_FRAMES = 3.0;
+    private static final byte MAX_STREAK = 8;
+    private static final long BOX_TTL_FRAMES = 128L;
+    private static final long PRUNE_INTERVAL_FRAMES = 64L;
+
+    private final Long2ByteOpenHashMap sectionOccludedStreak = new Long2ByteOpenHashMap();
+    private final Long2ByteOpenHashMap boxOccludedStreak = new Long2ByteOpenHashMap();
+    private final Long2LongOpenHashMap boxLastSeenFrame = new Long2LongOpenHashMap();
+    /** Frame at which a subject's next GPU retest falls due (the cadence schedule). */
+    private final Long2LongOpenHashMap boxNextTestFrame = new Long2LongOpenHashMap();
+    /** Frame of a subject's most recent actual GPU test; absent while never tested. */
+    private final Long2LongOpenHashMap boxLastTestFrame = new Long2LongOpenHashMap();
+
+    // Pending individual AABB queries gathered on the render thread for the next cull dispatch.
+    private final long[] pendingKeys = new long[MAX_OCCLUSION_BOXES];
+    private final double[] pendingBounds = new double[MAX_OCCLUSION_BOXES * 6];
+    private int pendingCount;
+
+    private long currentFrameId;
+    private double camX;
+    private double camY;
+    private double camZ;
+    private int camSectionX;
+    private int camSectionY;
+    private int camSectionZ;
+    private boolean occlusionActive;
+
+    public OcclusionCullManager() {
+        sectionOccludedStreak.defaultReturnValue((byte) 0);
+        boxOccludedStreak.defaultReturnValue((byte) 0);
+        boxLastSeenFrame.defaultReturnValue(Long.MIN_VALUE);
+        boxNextTestFrame.defaultReturnValue(Long.MIN_VALUE);
+        boxLastTestFrame.defaultReturnValue(Long.MIN_VALUE);
+    }
+
+    /** Packs section coordinates into a 64-bit key (21 bits each signed). */
+    public static long sectionKey(int sx, int sy, int sz) {
+        return ((long) (sx & 0x1FFFFF) << 42)
+                | ((long) (sy & 0x1FFFFF) << 21)
+                | (sz & 0x1FFFFFL);
+    }
+
+    /**
+     * Advances frame state. When {@code hiZActive} is false or {@code hiZGuarded} fired (teleport,
+     * FOV jump, resize), all occlusion streaks are cleared so nothing can stay spuriously culled.
+     */
+    public void onFrameBegin(long frameId, boolean hiZActive, boolean hiZGuarded,
+                             double camX, double camY, double camZ) {
+        this.currentFrameId = frameId;
+        this.camX = camX;
+        this.camY = camY;
+        this.camZ = camZ;
+        this.camSectionX = Math.floorDiv((int) Math.floor(camX), 16);
+        this.camSectionY = Math.floorDiv((int) Math.floor(camY), 16);
+        this.camSectionZ = Math.floorDiv((int) Math.floor(camZ), 16);
+        this.occlusionActive = hiZActive && !hiZGuarded;
+        if (!this.occlusionActive) {
+            sectionOccludedStreak.clear();
+            boxOccludedStreak.clear();
+            boxLastSeenFrame.clear();
+            boxNextTestFrame.clear();
+            boxLastTestFrame.clear();
+            pendingCount = 0;
+        } else if ((frameId % PRUNE_INTERVAL_FRAMES) == 0L && !boxLastSeenFrame.isEmpty()) {
+            ObjectIterator<Long2LongMap.Entry> it = boxLastSeenFrame.long2LongEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2LongMap.Entry entry = it.next();
+                if (frameId - entry.getLongValue() > BOX_TTL_FRAMES) {
+                    boxOccludedStreak.remove(entry.getLongKey());
+                    boxNextTestFrame.remove(entry.getLongKey());
+                    boxLastTestFrame.remove(entry.getLongKey());
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    /** Removes occlusion streak for an unloaded/removed section. */
+    public void removeSection(int sx, int sy, int sz) {
+        sectionOccludedStreak.remove(sectionKey(sx, sy, sz));
+    }
+
+    /** Clears all cached occlusion state on world change. */
+    public void clearWorld() {
+        sectionOccludedStreak.clear();
+        boxOccludedStreak.clear();
+        boxLastSeenFrame.clear();
+        boxNextTestFrame.clear();
+        boxLastTestFrame.clear();
+        pendingCount = 0;
+        occlusionActive = false;
+    }
+
+    /**
+     * A block change inside section {@code (sx, sy, sz)} may have removed the occluder of a
+     * block entity currently reported occluded there, so those subjects are pulled due for a
+     * retest on the current frame instead of waiting out the doubled occluded cadence
+     * (issue #429 section 1: block entities retest on nearby block changes as well as on their
+     * interval). Only occluded block-entity records are scanned - a visible subject's verdict
+     * cannot be revealed stale by a removed occluder - and no verdict itself is changed here;
+     * the retest decides.
+     */
+    public void noteNeighborhoodChanged(int sx, int sy, int sz) {
+        if (!occlusionActive || boxOccludedStreak.isEmpty()) {
+            return;
+        }
+        ObjectIterator<Long2ByteMap.Entry> it =
+                boxOccludedStreak.long2ByteEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Long2ByteMap.Entry entry = it.next();
+            long key = entry.getLongKey();
+            if ((key & BLOCK_ENTITY_KEY_BIT) == 0L
+                    || entry.getByteValue() < OCCLUDE_HYSTERESIS) {
+                continue;
+            }
+            long pos = key & ~BLOCK_ENTITY_KEY_BIT;
+            int bx = signExtend26(pos >> 38);
+            int by = (int) ((pos >> 26) & 0xFFFL);
+            int bz = signExtend26(pos);
+            if ((bx >> 4) == sx && (by >> 4) == sy && (bz >> 4) == sz) {
+                boxNextTestFrame.put(key, currentFrameId);
+            }
+        }
+    }
+
+    /** Sign-extends the low 26 bits of {@code bits} (a BlockPos coordinate field). */
+    private static int signExtend26(long bits) {
+        int value = (int) (bits & 0x3FFFFFFL);
+        return value >= (1 << 25) ? value - (1 << 26) : value;
+    }
+
+    /**
+     * Drains section visibility bits written by a previously completed {@code CULL_COMPUTE}
+     * dispatch on the now-reused frame slot.
+     */
+    public void drainSectionVisibility(MemorySegment visibleBits, long[] slotSectionKeys, int count) {
+        if (!occlusionActive || visibleBits == null || slotSectionKeys == null || count <= 0) {
+            return;
+        }
+        int limit = Math.min(count, slotSectionKeys.length);
+        for (int i = 0; i < limit; i++) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
+            boolean visible = (word & (1 << (i & 31))) != 0;
+            long key = slotSectionKeys[i];
+            if (visible) {
+                sectionOccludedStreak.remove(key);
+            } else {
+                byte prev = sectionOccludedStreak.get(key);
+                if (prev < MAX_STREAK) {
+                    sectionOccludedStreak.put(key, (byte) (prev + 1));
+                }
+            }
+        }
+    }
+
+    /**
+     * Drains individual box visibility bits written by a previously completed
+     * {@code OCCLUSION_BOX_COMPUTE} dispatch on the now-reused frame slot.
+     */
+    public void drainBoxVisibility(MemorySegment boxVisibleBits, long[] slotBoxKeys, int count) {
+        if (!occlusionActive || boxVisibleBits == null || slotBoxKeys == null || count <= 0) {
+            return;
+        }
+        int limit = Math.min(count, slotBoxKeys.length);
+        for (int i = 0; i < limit; i++) {
+            int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
+            boolean visible = (word & (1 << (i & 31))) != 0;
+            long key = slotBoxKeys[i];
+            if (visible) {
+                boxOccludedStreak.remove(key);
+            } else {
+                byte prev = boxOccludedStreak.get(key);
+                if (prev < MAX_STREAK) {
+                    boxOccludedStreak.put(key, (byte) (prev + 1));
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether a section should be considered visible for coarse Lane 2 block-entity / entity
+     * skipping. Sections adjacent to the camera are unconditionally exempt.
+     */
+    public boolean isSectionVisible(int sx, int sy, int sz) {
+        if (!occlusionActive) {
+            return true;
+        }
+        if (Math.abs(sx - camSectionX) <= 1
+                && Math.abs(sy - camSectionY) <= 1
+                && Math.abs(sz - camSectionZ) <= 1) {
+            return true;
+        }
+        return sectionOccludedStreak.get(sectionKey(sx, sy, sz)) < OCCLUDE_HYSTERESIS;
+    }
+
+    /**
+     * Queries whether an individual Lane 2 entity or block entity should be rendered this frame
+     * and, when the subject's retest falls due on the cadence (see the class documentation),
+     * enqueues its velocity-padded AABB for the next GPU Hi-Z batch test.
+     */
+    public boolean queryBoxVisible(long objectKey,
+                                   double minX, double minY, double minZ,
+                                   double maxX, double maxY, double maxZ,
+                                   double vx, double vy, double vz) {
+        if (!occlusionActive) {
+            return true;
+        }
+        if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
+                || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            return true;
+        }
+        double sizeX = maxX - minX;
+        double sizeY = maxY - minY;
+        double sizeZ = maxZ - minZ;
+        if (sizeX <= 0.0 || sizeY <= 0.0 || sizeZ <= 0.0
+                || sizeX > MAX_BOX_EXTENT || sizeY > MAX_BOX_EXTENT || sizeZ > MAX_BOX_EXTENT) {
+            return true;
+        }
+        // Camera proximity exemption (distance from camera to AABB).
+        double dx = Math.max(0.0, Math.max(minX - camX, camX - maxX));
+        double dy = Math.max(0.0, Math.max(minY - camY, camY - maxY));
+        double dz = Math.max(0.0, Math.max(minZ - camZ, camZ - maxZ));
+        if (dx * dx + dy * dy + dz * dz <= NEAR_CAMERA_EXEMPT_SQ) {
+            boxOccludedStreak.remove(objectKey);
+            boxLastSeenFrame.remove(objectKey);
+            boxNextTestFrame.remove(objectKey);
+            boxLastTestFrame.remove(objectKey);
+            return true;
+        }
+        boxLastSeenFrame.put(objectKey, currentFrameId);
+        byte streak = boxOccludedStreak.get(objectKey);
+        boolean occluded = streak >= OCCLUDE_HYSTERESIS;
+        if (boxLastTestFrame.get(objectKey) == currentFrameId
+                && currentFrameId != Long.MIN_VALUE) {
+            // Already enqueued for a GPU test this frame (e.g. render pass 0 -> pass 1);
+            // avoid duplicate tests that would double-increment boxOccludedStreak and
+            // break hysteresis. A subject that was merely queried while not due is NOT a
+            // duplicate: a neighborhood change later in the same frame can still pull it
+            // due and have it tested (see noteNeighborhoodChanged).
+            return !occluded;
+        }
+        double speed = Math.max(Math.abs(vx), Math.max(Math.abs(vy), Math.abs(vz)));
+        if (!Double.isFinite(speed)) {
+            speed = 0.0;
+        }
+        // Time-dispersed retest cadence (issue #429 section 1): between due frames the
+        // previous verdict stands and no GPU test is spent on the subject.
+        if (currentFrameId < boxNextTestFrame.get(objectKey)) {
+            return !occluded;
+        }
+        if (pendingCount >= MAX_OCCLUSION_BOXES) {
+            // The frame's test budget is exhausted: keep the previous verdict (the safe
+            // side) and retry on the next frame instead of dropping the subject's schedule.
+            boxNextTestFrame.put(objectKey, currentFrameId + 1L);
+            return !occluded;
+        }
+        double pad = BASE_AABB_MARGIN + Math.min(speed * VELOCITY_LEAD_FRAMES, 8.0);
+        int idx = pendingCount++;
+        pendingKeys[idx] = objectKey;
+        int base = idx * 6;
+        pendingBounds[base] = minX - pad;
+        pendingBounds[base + 1] = minY - pad;
+        pendingBounds[base + 2] = minZ - pad;
+        pendingBounds[base + 3] = maxX + pad;
+        pendingBounds[base + 4] = maxY + pad;
+        pendingBounds[base + 5] = maxZ + pad;
+        int interval = retestInterval(objectKey, occluded, speed);
+        if (boxLastTestFrame.get(objectKey) == Long.MIN_VALUE) {
+            // First test of this subject: spread the phase by the key's hash so subjects
+            // that appeared in bulk do not all fall due on the same frame forever.
+            boxNextTestFrame.put(objectKey,
+                    currentFrameId + Math.max(1, interval - phaseOf(objectKey, interval)));
+        } else {
+            boxNextTestFrame.put(objectKey, currentFrameId + interval);
+        }
+        boxLastTestFrame.put(objectKey, currentFrameId);
+        return !occluded;
+    }
+
+    /** The retest interval for a subject: fast band every frame, else the class interval, doubled while occluded. */
+    private static int retestInterval(long objectKey, boolean occluded, double speed) {
+        if (speed >= FAST_SPEED_BLOCKS_PER_FRAME) {
+            return 1;
+        }
+        int base = (objectKey & BLOCK_ENTITY_KEY_BIT) != 0L
+                ? BLOCK_ENTITY_RETEST_FRAMES
+                : ENTITY_RETEST_FRAMES;
+        return occluded ? base * 2 : base;
+    }
+
+    /** The phase offset of a subject's first retest inside its interval, from the key's hash. */
+    private static int phaseOf(long objectKey, int interval) {
+        if (interval <= 1) {
+            return 0;
+        }
+        long hash = objectKey ^ (objectKey >>> 32);
+        return (int) Math.floorMod(hash, (long) interval);
+    }
+
+    /**
+     * Stages all pending box queries into the slot's host-visible SSBO as previous-camera-relative
+     * float4 pairs and clears the pending queue. Returns the number of staged boxes.
+     */
+    public int stageBoxQueries(MemorySegment dstBoxes, long[] outSlotKeys,
+                               double prevCamX, double prevCamY, double prevCamZ) {
+        int count = pendingCount;
+        pendingCount = 0;
+        if (count <= 0 || !occlusionActive) {
+            return 0;
+        }
+        for (int i = 0; i < count; i++) {
+            outSlotKeys[i] = pendingKeys[i];
+            int b = i * 6;
+            long off = (long) i * BOX_RECORD_BYTES;
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off, (float) (pendingBounds[b] - prevCamX));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 4L, (float) (pendingBounds[b + 1] - prevCamY));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 8L, (float) (pendingBounds[b + 2] - prevCamZ));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 12L, 0.0f);
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 16L, (float) (pendingBounds[b + 3] - prevCamX));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 20L, (float) (pendingBounds[b + 4] - prevCamY));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 24L, (float) (pendingBounds[b + 5] - prevCamZ));
+            dstBoxes.set(ValueLayout.JAVA_FLOAT, off + 28L, 0.0f);
+        }
+        return count;
+    }
+
+    public boolean isOcclusionActive() {
+        return occlusionActive;
+    }
+
+    public int pendingBoxCount() {
+        return pendingCount;
+    }
+}
