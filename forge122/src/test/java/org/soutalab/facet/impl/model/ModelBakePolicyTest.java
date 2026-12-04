@@ -122,4 +122,16 @@ class ModelBakePolicyTest {
         assertTrue(ModelSmokeSlots.marker(ModelSmokeSlots.Slot.BASE, true, null).contains("present=true"),
                 "the base slot always ran with the pack");
     }
+
+    @Test
+    void resetModelPhaseTraceProducesUnmeasuredZeroShare() {
+        ModelPhaseTrace.reset();
+        assertEquals(0L, ModelPhaseTrace.lastBakeNanos());
+        assertEquals(0L, ModelPhaseTrace.lastModelTotalNanos());
+        set("modelParallelBake", true);
+        set("modelBakeDominanceConfirmed", true);
+        assertFalse(ModelBakePolicy.parallelBakePermitted(
+                        ModelPhaseTrace.lastBakeNanos(), ModelPhaseTrace.lastModelTotalNanos()),
+                "after reset, unmeasured ModelPhaseTrace must refuse parallel bake even when opted in");
+    }
 }
