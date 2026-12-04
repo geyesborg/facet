@@ -628,18 +628,6 @@ public final class VulkanTextureRegistry {
      *         be built - the immediate path then refuses the batch exactly as it did before
      */
     public VulkanGlTexture publishExternalImage(int glTextureId, long image, long view, int width, int height) {
-        return publishExternalImage(glTextureId, image, view, width, height, VK_IMAGE_LAYOUT_GENERAL);
-    }
-
-    /**
-     * The same publication with the layout the wrapper's record is seeded with: the layout the image's owner
-     * actually rests it in. The {@code GENERAL} default is the pair images' truth; the frame image rests in
-     * its attachment-optimal render layout since PR #551, and a wrapper seeded {@code GENERAL} for it makes
-     * every later layout comparison run against a layout the image is not in (the acceptance leg's
-     * VUID-vkCmdDraw-None-09600 pair, in both directions).
-     */
-    public VulkanGlTexture publishExternalImage(int glTextureId, long image, long view, int width, int height,
-            int declaredLayout) {
         if (glTextureId == 0 || image == 0L || view == 0L || width <= 0 || height <= 0) {
             this.failureCount++;
             this.lastFailure = "an external image for GL texture " + glTextureId + " (image=0x"
@@ -680,7 +668,7 @@ public final class VulkanTextureRegistry {
         }
         VulkanGlTexture shared;
         try {
-            shared = VulkanGlTexture.shareExternal(this.context, image, view, width, height, declaredLayout);
+            shared = VulkanGlTexture.shareExternal(this.context, image, view, width, height, VK_IMAGE_LAYOUT_GENERAL);
         } catch (RuntimeException | LinkageError error) {
             this.failureCount++;
             this.lastFailure = "external image for GL texture " + glTextureId + ": " + error;
@@ -698,7 +686,7 @@ public final class VulkanTextureRegistry {
         if (this.externalLogged.size() < 8 && this.externalLogged.add(glTextureId)) {
             System.out.println("[Facet] FACET_EXTERNAL_IMAGE published glTexture=" + glTextureId
                     + " image=0x" + Long.toHexString(image) + " view=0x" + Long.toHexString(view)
-                    + " size=" + width + "x" + height + " layout=" + declaredLayout + " owner=renderer"
+                    + " size=" + width + "x" + height + " layout=GENERAL owner=renderer"
                     + " (the immediate path resolves this name through the wrapper; nothing here creates,"
                     + " resizes or frees the image)");
         }

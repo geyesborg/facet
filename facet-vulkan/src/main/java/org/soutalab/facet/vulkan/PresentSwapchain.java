@@ -1243,14 +1243,7 @@ final class PresentSwapchain {
         if (current != null) {
             seatOwner.facet$registry().unpublishExternalImage(glTextureName);
         }
-        boolean frameImageName = funnel.frameTarget instanceof GllessFrameTarget
-                && image == funnel.frameTarget.colorImage();
-        int frameSeedLayout = funnel.frameTarget.colorImageLayout();
-        VulkanGlTexture published = frameImageName
-                ? seatOwner.facet$registry().publishExternalImage(glTextureName, image, view, width, height,
-                        frameSeedLayout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
-                                ? GllessFrameTarget.COLOR_RENDER_LAYOUT : frameSeedLayout)
-                : seatOwner.facet$registry().publishExternalImage(glTextureName, image, view, width, height);
+        VulkanGlTexture published = seatOwner.facet$registry().publishExternalImage(glTextureName, image, view, width, height);
         if (published == null) {
             funnel.facet$notePublishRegistryRefusal(glTextureName, image, width, height, false);
             return;
@@ -1261,15 +1254,17 @@ final class PresentSwapchain {
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.
         GllessFrameTarget offTarget = funnel.offTargetTarget();
-        // The frame image gets the same attach-resting treatment, in its owner's own layout: since PR #551 it
-        // rests in COLOR_ATTACHMENT_OPTIMAL, not GENERAL, so the wrapper above is seeded with the owner's
-        // current layout and the walk hands it back to that layout (see the walk's frame-image arm). Treating
-        // only auxiliary pairs this way let its published sampler move the main image to SHADER_READ_ONLY
-        // behind the native target owner's back; the next world/menu acquisition then disagreed with the
-        // wrapper's remembered layout.
-        published.notePairImage(frameImageName
-                || (offTarget != null && (offTarget.isChainPairColorImage(image)
-                || image == offTarget.offTargetColorImage())));
+        // The frame image is NOT pair-marked: the pair mark is the standing GENERAL declaration, and it is
+        // only true for images that rest in GENERAL. Since the frame colour image came to rest in
+        // COLOR_ATTACHMENT_OPTIMAL, a GENERAL declaration for its published name is a falsehood the first
+        // window that samples the name exposes (VUID-vkCmdDraw-None-09600: descriptor GENERAL, image in the
+        // render layout, and the walk's pair arm serving no transition). Unmarked, the name is a normal
+        // sampled name: its descriptor declares SHADER_READ_ONLY_OPTIMAL and the walk's sampling side
+        // serves that transition, like every other published texture. The owner's own acquire names the
+        // tracked layout it restores from, so a sampling move in between is the same lag every published
+        // name's owner already lives with.
+        published.notePairImage(offTarget != null && (offTarget.isChainPairColorImage(image)
+                || image == offTarget.offTargetColorImage()));
         if (offTarget != null) {
             long owner = offTarget.chainPairIdentityForImage(image);
             if (owner != Long.MIN_VALUE) {
@@ -1598,7 +1593,6 @@ final class PresentSwapchain {
             long publishedImageHandleValue = this.cachedImages[cachedIndex];
             long publishedImageIdentity = this.cachedPairIdentities[cachedIndex];
             boolean pairImageName = publishedImageIdentity != Long.MIN_VALUE;
-            boolean frameImageName = frameColorImage != 0L && publishedImageHandleValue == frameColorImage;
             if (!facet$attachHandBackNeeded(general, attachColor, attachDepth, attachImages,
                     publishedImageHandleValue)) {
                 // The hand-back is the attach's own precondition: only the names that stand for the image this pass
@@ -1646,15 +1640,10 @@ final class PresentSwapchain {
                 if (depthKey != 0L) {
                     entryValue.ensureHandBackLayout(frame.commandBuffer, facet$publishedHandBackLayout(true, true,
                             GllessFrameTarget.DEPTH_RENDER_LAYOUT));
-                } else if (frameImageName) {
-                    // The frame image's owner attaches it in its render layout, not GENERAL: handing it back
-                    // to GENERAL (the colour default below) would leave the owner's own record - which the
-                    // next acquire barrier names as its source - describing a layout the image is not in.
-                    entryValue.ensureHandBackLayout(frame.commandBuffer, GllessFrameTarget.COLOR_RENDER_LAYOUT);
                 } else {
                     entryValue.ensureGeneralLayout(frame.commandBuffer);
                 }
-            } else if (pairImageName || frameImageName) {
+            } else if (pairImageName) {
                 // The pair is never moved out of the layout its pass declares, so its sampling transition is not
                 // served. Counted, so "the transition was skipped" is a measurement; and the pair's own record follows,
                 // because the image is still in GENERAL and a record left at SHADER_READ_ONLY would be stale.

@@ -715,8 +715,9 @@ public final class TextureCopyService {
         // texture and stays in GL order whichever route served the copy.
         boolean flippedSource = facet$borrowedFrameImage(image);
         int[] pixels = flippedSource
-                ? readImageRectangle(image, x, PresentFlip.flipY(sourceImageHeight, y, height), width, height)
-                : readImageRectangle(image, x, y, width, height);
+                ? readImageRectangle(image, x, PresentFlip.flipY(sourceImageHeight, y, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
         if (pixels != null && flippedSource) {
             PresentFlip.reverseRows(pixels, width, height);
         }
@@ -1263,8 +1264,9 @@ public final class TextureCopyService {
         // caller is owed. An owned image is in GL order already and reads straight through.
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height)
-                : readImageRectangle(image, x, y, width, height);
+                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
             return false;
         }
@@ -1371,8 +1373,9 @@ public final class TextureCopyService {
         if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) return false;
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height)
-                : readImageRectangle(image, 0, 0, width, height);
+                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, 0, 0, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
             return false;
         }
@@ -1710,6 +1713,22 @@ public final class TextureCopyService {
         } finally {
             releaseOrQuarantine(buffer, memory, confirmed, "readback");
         }
+    }
+
+    /**
+     * {@return the resting layout a read of {@code image} must name in its barrier pair}: the frame
+     * target's current colour image rests in its owner's tracked layout (the render layout since the
+     * frame colour image left GENERAL), every other image this service reads rests in GENERAL. A read
+     * that names GENERAL for the frame image does not merely mislabel the barrier: the restore barrier
+     * lands the image in GENERAL while the owner's record still names the render layout, and the next
+     * descriptor written from that record samples an image that is not in it
+     * (VUID-vkCmdDraw-None-09600, measured on the validation leg's screenshot capture, whose
+     * glReadPixels / glGetTexImage reads resolve to the frame image through this service).
+     */
+    private int facet$readRestingLayout(long image) {
+        return this.host.frameTarget() != null && image == this.host.frameTarget().colorImage()
+                ? this.host.frameTarget().colorImageLayout()
+                : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
     /** Reads a colour image that rests in {@code VK_IMAGE_LAYOUT_GENERAL} (textures, chain pairs). */
