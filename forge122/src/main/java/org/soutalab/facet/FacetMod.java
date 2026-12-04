@@ -66,6 +66,17 @@ public class FacetMod {
                 org.soutalab.facet.forge.TerrainBackendStatus.describe());
         if ((Boolean) Launch.blackboard.get("fml.deobfuscatedEnvironment")) {
         }
+        // The v0.4.0 model-path smoke slots (#429 section 6a): the marker line is what makes "the
+        // pack ran with VintageFix" a fact in the leg log instead of a claim in a report. Only
+        // reporting - the model path itself is untouched.
+        try {
+            net.minecraftforge.fml.common.ModContainer vintageFix =
+                    Loader.instance().getIndexedModList().get("vintagefix");
+            org.soutalab.facet.impl.model.ModelSmokeSlots.report(vintageFix != null,
+                    vintageFix == null ? "" : vintageFix.getVersion());
+        } catch (RuntimeException | LinkageError ignored) {
+            // A smoke marker must never break startup.
+        }
         if (Loader.isModLoaded("alfheim")) {
             // Unsupported with Facet (2026-10-26): Alfheim's client light pass re-marks the same sections for rebuild
             // every tick (Enigmatica 2 Expert: ~80,000 marks a second over ~440 sections, with LittleTiles' light

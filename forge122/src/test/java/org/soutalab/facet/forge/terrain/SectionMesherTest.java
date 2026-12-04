@@ -69,6 +69,8 @@ class SectionMesherTest {
             int emission = 0;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
             int[] quadNormals = null;
+            /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
+            boolean[] quadDuplicates = null;
         }
 
         final Row[] rows = new Row[16];
@@ -243,6 +245,12 @@ class SectionMesherTest {
         @Override
         public int generalQuadCount(int state) {
             return rows[state].quads.length;
+        }
+
+        @Override
+        public boolean generalQuadDuplicate(int state, int quadIndex) {
+            boolean[] duplicates = rows[state].quadDuplicates;
+            return duplicates != null && quadIndex < duplicates.length && duplicates[quadIndex];
         }
 
         @Override

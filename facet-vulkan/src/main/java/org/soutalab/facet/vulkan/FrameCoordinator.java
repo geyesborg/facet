@@ -1294,6 +1294,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // MAX-reduction pyramid build into this bracket (D8-a).
         markStage(Stage.HIZ_BUILD);
         this.facet$recordHiZBuild();
+        var hiZReduction = this.hiZReduction;
+        this.hiZReduction = null;
         // The batched path ends the buffer here rather than in submit(), so the frame's GPU-time pair closes here too.
         this.recordFrameEndTimestamp();
         // Direct present path: when the frame renders into a borrowed swapchain image, the first
@@ -1338,6 +1340,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 this.funnel.frameTarget.facet$restorePresentAcquireWait();
             }
             throw failure;
+        }
+        if (hiZReduction != null) {
+            this.context.facet$afterHiZSeedSubmit(hiZReduction);
         }
         facet$noteSubmissionBookkeeping();
     }
@@ -2413,6 +2418,8 @@ public void setLastFrameReachedQueue(boolean reached) {
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.vertexDiagnostics");
 
 
+    private java.util.function.LongConsumer hiZReduction;
+
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
      * HIZ_BUILD mark, buffer still recording, no pass open): brackets the frontend's Hi-Z
@@ -2420,6 +2427,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * stage unrecorded, the same as a frame the finish path abandons.
      */
     void facet$recordHiZBuild() {
+        this.hiZReduction = null;
         if (this.commandBuffer == null || this.funnel.frameTarget == null || this.gpuStalled
                 || this.owner.lane1 == null) {
             return;
@@ -2441,7 +2449,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
         int slot = this.funnel.facet$beginNamedPassTimestamp();
         try {
-            this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
+            this.hiZReduction = this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
             this.funnel.facet$closeNamedPassTimestamp(slot, "S3_hiz");
         }
