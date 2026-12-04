@@ -1,0 +1,257 @@
+package org.soutalab.facet.vulkan.shader;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import org.junit.jupiter.api.Test;
+import org.lwjgl.util.shaderc.Shaderc;
+import org.soutalab.facet.vulkan.shader.ModGlslTranslator.Result;
+import org.soutalab.facet.vulkan.shader.ModGlslTranslator.UniformMember;
+
+/**
+ * Struct-typed loose uniforms on the direct route (q-facet-v041-0050): Albedo's
+ * fastlight/entitylight programs declare {@code uniform Light lights[100]} and the guest
+ * supplies the value leaf by leaf ({@code lights[i].color} and friends), so the lowering
+ * hoists the struct definition into the common header, lays the type out by the std140
+ * struct rules, keeps ONE struct member in the emitted block, and reports the interface
+ * as the leaf expansion. The pack route keeps refusing the shape: its plan carries no
+ * leaf-expanded supply.
+ */
+final class ModGlslTranslatorStructUniformTest {
+
+    private static final String VERTEX = """
+            #version 120
+            void main() {
+                gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
+            }
+            """;
+
+    private static final String ALBEDO_FRAGMENT = """
+            #version 120
+            struct Light {
+                vec4 color;
+                vec3 position;
+                vec3 heading;
+                float angle;
+            };
+            uniform Light lights[100];
+            uniform int lightCount;
+            void main() {
+                vec4 c = vec4(0.0);
+                for (int i = 0; i < lightCount; i++) {
+                    c += lights[i].color * lights[i].angle;
+                    c.xyz += lights[i].position + lights[i].heading;
+                }
+                gl_FragColor = c;
+            }
+            """;
+
+    @Test
+    void lowersAnAlbedoStructArrayWithLeafOffsets() {
+        Result result = ModGlslTranslator.translateDirect(VERTEX, ALBEDO_FRAGMENT);
+        assertTrue(result.ok(), () -> "struct lowering refused: " + result.failure());
+
+        // The vertex stage's gl_ModelViewProjectionMatrix use makes the translator inject
+        // its standard mat4 first (offset 0, 64 bytes), so the struct array starts at 64.
+        // Light by the std140 struct rules: color@0, position@16, heading@32, angle@44,
+        // size 48 - so element i starts at 64 + 48*i and the block is 100 elements plus
+        // the trailing int, which lands in the padding after the last element's angle.
+        Map<String, UniformMember> byName = result.uniforms().stream()
+                .collect(Collectors.toMap(UniformMember::name, Function.identity()));
+        assertEquals(402, result.uniforms().size());
+        assertLeaf(byName, "facet_ModelViewProjectionMatrix", "mat4", 0);
+        assertLeaf(byName, "lights[0].color", "vec4", 64);
+        assertLeaf(byName, "lights[0].position", "vec3", 64 + 16);
+        assertLeaf(byName, "lights[0].heading", "vec3", 64 + 32);
+        assertLeaf(byName, "lights[0].angle", "float", 64 + 44);
+        assertLeaf(byName, "lights[1].color", "vec4", 64 + 48);
+        assertLeaf(byName, "lights[99].angle", "float", 64 + 99 * 48 + 44);
+        assertLeaf(byName, "lightCount", "int", 64 + 100 * 48);
+        assertEquals(64 + 100 * 48 + 16, result.uniformBlockSize());
+
+        // The emitted block keeps the single struct member, and the definition is hoisted
+        // ahead of it (the block is emitted before the body the definition came from).
+        String fragment = result.fragment();
+        int defAt = fragment.indexOf("struct Light {");
+        int blockAt = fragment.indexOf("uniform FacetModUniforms {");
+        assertTrue(defAt >= 0 && blockAt > defAt,
+                () -> "struct definition not hoisted ahead of the block:\n" + fragment);
+        assertTrue(fragment.contains("Light lights[100];"),
+                () -> "block does not keep the single struct member:\n" + fragment);
+        assertEquals(defAt, fragment.lastIndexOf("struct Light {"),
+                () -> "struct definition emitted twice:\n" + fragment);
+
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void lowersANonArrayStructUniform() {
+        Result result = ModGlslTranslator.translateDirect(VERTEX, """
+                #version 120
+                struct Fog {
+                    vec3 color;
+                    float density;
+                };
+                uniform Fog fog;
+                void main() {
+                    gl_FragColor = vec4(fog.color, fog.density);
+                }
+                """);
+        assertTrue(result.ok(), () -> "struct lowering refused: " + result.failure());
+        Map<String, UniformMember> byName = result.uniforms().stream()
+                .collect(Collectors.toMap(UniformMember::name, Function.identity()));
+        // The injected standard mat4 leads the block (see the Albedo test), so fog's
+        // leaves sit at 64 and 64+12 and the block is 64 + the struct's padded 16.
+        assertEquals(3, result.uniforms().size());
+        assertLeaf(byName, "fog.color", "vec3", 64);
+        assertLeaf(byName, "fog.density", "float", 64 + 12);
+        assertEquals(80, result.uniformBlockSize());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void lowersANestedStructUniform() {
+        Result result = ModGlslTranslator.translateDirect(VERTEX, """
+                #version 120
+                struct Inner {
+                    vec2 a;
+                    float b;
+                };
+                struct Outer {
+                    Inner inner;
+                    vec4 tail;
+                };
+                uniform Outer outer;
+                void main() {
+                    gl_FragColor = vec4(outer.inner.a, outer.inner.b, 1.0) + outer.tail;
+                }
+                """);
+        assertTrue(result.ok(), () -> "nested struct lowering refused: " + result.failure());
+        // Inner: a@0 (8 bytes), b@8, size rounded to its alignment 16. Outer: inner@0
+        // (16 bytes), tail@16, size 32. The whole struct sits after the injected
+        // standard mat4 at offset 64, so the block is 64 + 32.
+        Map<String, UniformMember> byName = result.uniforms().stream()
+                .collect(Collectors.toMap(UniformMember::name, Function.identity()));
+        assertEquals(4, result.uniforms().size());
+        assertLeaf(byName, "outer.inner.a", "vec2", 64);
+        assertLeaf(byName, "outer.inner.b", "float", 64 + 8);
+        assertLeaf(byName, "outer.tail", "vec4", 64 + 16);
+        assertEquals(96, result.uniformBlockSize());
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    @Test
+    void refusesTheSameStructNameWithDifferentMembersAcrossStages() {
+        Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                struct Light {
+                    vec4 color;
+                };
+                uniform Light light;
+                void main() {
+                    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex + light.color;
+                }
+                """, """
+                #version 120
+                struct Light {
+                    vec4 color;
+                    float angle;
+                };
+                uniform Light light;
+                void main() {
+                    gl_FragColor = light.color * light.angle;
+                }
+                """);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("different members"),
+                () -> "unexpected failure: " + result.failure());
+    }
+
+    @Test
+    void refusesAStructUniformInitializer() {
+        Result result = ModGlslTranslator.translateDirect(VERTEX, """
+                #version 120
+                struct Fog {
+                    vec3 color;
+                    float density;
+                };
+                uniform Fog fog = Fog(vec3(1.0), 0.5);
+                void main() {
+                    gl_FragColor = vec4(fog.color, fog.density);
+                }
+                """);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("initializer"),
+                () -> "unexpected failure: " + result.failure());
+    }
+
+    @Test
+    void thePackRouteStillRefusesAStructUniform() {
+        Result result = ModGlslTranslator.translatePack(VERTEX, ALBEDO_FRAGMENT);
+        assertFalse(result.ok());
+        assertTrue(result.failure().contains("is not lowered"),
+                () -> "unexpected failure: " + result.failure());
+    }
+
+    @Test
+    void lowersAStructUniformOnTheComputeRoute() {
+        Result result = ModGlslTranslator.translateComputeDirect("""
+                #version 450
+                layout(local_size_x = 1) in;
+                struct Light {
+                    vec4 color;
+                    vec3 position;
+                    vec3 heading;
+                    float angle;
+                };
+                uniform Light lights[2];
+                layout(std430, binding = 4) buffer Values {
+                    float data[];
+                } values;
+                void main() {
+                    values.data[0] = lights[1].angle + lights[0].color.x;
+                }
+                """);
+        assertTrue(result.ok(), () -> "compute struct lowering refused: " + result.failure());
+        Map<String, UniformMember> byName = result.uniforms().stream()
+                .collect(Collectors.toMap(UniformMember::name, Function.identity()));
+        assertEquals(8, result.uniforms().size());
+        assertLeaf(byName, "lights[1].angle", "float", 48 + 44);
+        assertCompiles(result.vertex(), Shaderc.shaderc_compute_shader);
+    }
+
+    private static void assertLeaf(Map<String, UniformMember> byName, String name, String type, int offset) {
+        UniformMember leaf = byName.get(name);
+        assertTrue(leaf != null, () -> "leaf " + name + " missing from " + byName.keySet());
+        assertEquals(type, leaf.type(), () -> "leaf " + name + " type");
+        assertEquals(offset, leaf.offset(), () -> "leaf " + name + " offset");
+    }
+
+    private static void assertCompiles(String source, int kind) {
+        long compiler = Shaderc.shaderc_compiler_initialize();
+        long options = Shaderc.shaderc_compile_options_initialize();
+        long result = 0L;
+        try {
+            Shaderc.shaderc_compile_options_set_target_env(options, Shaderc.shaderc_target_env_vulkan,
+                    Shaderc.shaderc_env_version_vulkan_1_2);
+            result = Shaderc.shaderc_compile_into_spv(compiler, source, kind, "mod-program", "main", options);
+            int status = Shaderc.shaderc_result_get_compilation_status(result);
+            String log = Shaderc.shaderc_result_get_error_message(result);
+            assertEquals(Shaderc.shaderc_compilation_status_success, status,
+                    () -> "shaderc rejected the lowered stage: " + log + "\n" + source);
+            assertTrue(Shaderc.shaderc_result_get_length(result) > 20);
+        } finally {
+            if (result != 0L) {
+                Shaderc.shaderc_result_release(result);
+            }
+            Shaderc.shaderc_compile_options_release(options);
+            Shaderc.shaderc_compiler_release(compiler);
+        }
+    }
+}

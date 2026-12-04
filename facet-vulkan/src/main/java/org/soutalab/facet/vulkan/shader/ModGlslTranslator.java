@@ -89,6 +89,35 @@ public final class ModGlslTranslator {
     /** A non-sampler uniform's place in the std140 block. */
     public record UniformMember(String name, String type, int arrayLength, int offset, int size) { }
 
+    /** One member of a lowered struct type: its GLSL type, name and array length (0 = not an array). */
+    private record StructMember(String type, String name, int arrayLength) { }
+
+    /**
+     * A global-scope struct definition extracted from a stage body on the direct route and
+     * hoisted into the common header, so the packed loose-uniform block - which is emitted
+     * BEFORE the body - can name the type. {@code text} is the definition's normalised
+     * spelling, re-emitted verbatim in the header.
+     */
+    private record StructDef(String name, List<StructMember> members, String text) { }
+
+    /** A struct type's std140 geometry: alignment, padded size, and each member's offset within it. */
+    private record StructLayout(int align, int size, int[] memberOffsets) { }
+
+    /**
+     * A global struct definition: {@code struct Name { ... }}, an optional declarator run
+     * (group 3 - a definition carrying one is outside the lowered shape and refuses), and
+     * the closing semicolon. The member body excludes braces: GLSL does not nest a struct
+     * definition inside another, so a body with a brace in it is not this shape at all.
+     */
+    private static final Pattern STRUCT_DEFINITION = Pattern.compile(
+            "(?<![\\w.])struct\\s+(\\w+)\\s*\\{([^{}]*)\\}\\s*([^;]*);");
+    /** One struct member declaration: optional precision, type, name, optional sized array. */
+    private static final Pattern STRUCT_MEMBER = Pattern.compile(
+            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*$");
+
+    /** The most leaf uniforms one struct-typed uniform may expand into in the reported interface. */
+    private static final int MAX_STRUCT_LEAF_UNIFORMS = 4096;
+
     /** A sampler uniform, its Vulkan descriptor binding, and its initial GLSL 430 texture unit. */
     public record SamplerBinding(String name, String type, int binding, int initialUnit) {
         public SamplerBinding(String name, String type, int binding) {
@@ -576,6 +605,10 @@ public final class ModGlslTranslator {
         computeSource = withoutNulTerminator(computeSource, "compute");
         String body = renameReserved(strip(computeSource), modernDialect(computeSource));
         body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        // The compute entry is a direct route, so struct definitions are extracted and
+        // hoisted exactly as on the direct pair route (see extractStructDefinitions).
+        Map<String, StructDef> structDefs = new LinkedHashMap<>();
+        body = extractStructDefinitions(body, structDefs, "compute");
         // A laid-out image's format qualifier rides the ImageBinding to the
         // re-declared header below (C4-01): the declaration is re-emitted
         // from the binding, so the format survives the trip instead of
@@ -620,6 +653,7 @@ public final class ModGlslTranslator {
             body = renameUniformReferences(body, decls, uniformBlockRenames);
         }
         List<UniformMember> members = new ArrayList<>();
+        List<UniformMember> reportedUniforms = new ArrayList<>();
         Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
         List<SamplerBinding> samplers = new ArrayList<>();
         int offset = 0;
@@ -641,9 +675,19 @@ public final class ModGlslTranslator {
                 }
                 continue;
             }
-            int[] layout = std140(d.type, d.arrayLength);
+            if (structDefs.containsKey(d.type) && d.initializer != null) {
+                throw new IllegalArgumentException("struct uniform " + d.name
+                        + " carries an initializer, which is not lowered");
+            }
+            int[] layout = std140(d.type, d.arrayLength, structDefs);
             offset = align(offset, layout[0]);
-            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
+            members.add(member);
+            if (structDefs.containsKey(d.type)) {
+                expandStructLeaves(reportedUniforms, member, structDefs);
+            } else {
+                reportedUniforms.add(member);
+            }
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -673,6 +717,9 @@ public final class ModGlslTranslator {
                 lowerShadowCalls(guardFractionalPow(body)), shadowSamplers));
 
         StringBuilder common = new StringBuilder();
+        for (StructDef def : structDefs.values()) {
+            common.append(def.text()).append('\n');
+        }
         if (!members.isEmpty()) {
             common.append("layout(set = 0, binding = 0, std140) uniform FacetModUniforms {\n");
             for (UniformMember m : members) {
@@ -698,7 +745,7 @@ public final class ModGlslTranslator {
             common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
         String lowered = "#version 450\n" + common + body;
-        return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
+        return new Result(lowered, null, List.of(), Collections.unmodifiableList(reportedUniforms), blockSize,
                 Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
                 List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
                 List.of(), List.of(), Collections.unmodifiableList(blocks), null);
@@ -784,6 +831,20 @@ public final class ModGlslTranslator {
         if (geometry != null) {
             geometry = renameBuiltinCollidingFunctions(geometry, dialectVersion(geometrySource));
         }
+        // Struct-typed loose uniforms (Albedo's `uniform Light lights[100]`) lower only on
+        // the direct route: their definitions are extracted from every stage body here and
+        // hoisted into the common header the block is emitted from, and the layout walk
+        // below resolves the type through them. On the pack route and the extraction route
+        // the definitions stay in the body and a struct type keeps refusing in std140,
+        // exactly as before - the pack plan has no leaf-expanded supply shape for them.
+        Map<String, StructDef> structDefs = new LinkedHashMap<>();
+        if (direct) {
+            vertex = extractStructDefinitions(vertex, structDefs, "vertex");
+            fragment = extractStructDefinitions(fragment, structDefs, "fragment");
+            if (geometry != null) {
+                geometry = extractStructDefinitions(geometry, structDefs, "geometry");
+            }
+        }
         // A laid-out image's format qualifier rides the ImageBinding to the
         // re-declared header below (C4-01), exactly as on the compute entry:
         // the declaration is re-emitted from the binding, so the format
@@ -862,6 +923,14 @@ public final class ModGlslTranslator {
             }
         }
         List<UniformMember> members = new ArrayList<>();
+        // The interface the supply side resolves against: identical to members except that a
+        // struct-typed member is reported as its leaf expansion (lights[0].color and friends),
+        // because a guest supplies a struct uniform leaf by leaf - Albedo resolves a location
+        // per leaf name - and no single location names the whole struct. The block itself
+        // keeps the one struct member; only the report expands. Struct types exist only on
+        // the direct route (structDefs is empty elsewhere), where none of the passes below
+        // re-seat members, so the expansion's offsets stay the block's offsets.
+        List<UniformMember> reportedUniforms = new ArrayList<>();
         Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
         List<SamplerBinding> samplers = new ArrayList<>();
         int offset = 0;
@@ -888,9 +957,19 @@ public final class ModGlslTranslator {
                 }
                 continue;
             }
-            int[] layout = std140(d.type, d.arrayLength);
+            if (structDefs.containsKey(d.type) && d.initializer != null) {
+                throw new IllegalArgumentException("struct uniform " + d.name
+                        + " carries an initializer, which is not lowered");
+            }
+            int[] layout = std140(d.type, d.arrayLength, structDefs);
             offset = align(offset, layout[0]);
-            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
+            members.add(member);
+            if (structDefs.containsKey(d.type)) {
+                expandStructLeaves(reportedUniforms, member, structDefs);
+            } else {
+                reportedUniforms.add(member);
+            }
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -952,7 +1031,7 @@ public final class ModGlslTranslator {
                     if (!carried.add(name)) {
                         continue;
                     }
-                    int[] layout = std140(member.type, member.arrayLength);
+                    int[] layout = std140(member.type, member.arrayLength, structDefs);
                     repackedOffset = align(repackedOffset, layout[0]);
                     resolved.add(new UniformMember(name, member.type, member.arrayLength,
                             repackedOffset, layout[1]));
@@ -1019,7 +1098,7 @@ public final class ModGlslTranslator {
                     name = canonical;
                     declared.add(canonical);
                 }
-                int[] layout = std140(standard.getValue(), 0);
+                int[] layout = std140(standard.getValue(), 0, structDefs);
                 offset = align(offset, layout[0]);
                 members.add(new UniformMember(name, standard.getValue(), 0, offset, layout[1]));
                 offset += layout[1];
@@ -1044,7 +1123,7 @@ public final class ModGlslTranslator {
                 PackUniformLayout.UniformField field = packLayout.fieldNamed(member.name)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "uniform " + member.name + " is not a field of the pack plan layout"));
-                int[] memberStd140 = std140(member.type, member.arrayLength);
+                int[] memberStd140 = std140(member.type, member.arrayLength, structDefs);
                 if (field.sizeBytes() != memberStd140[1]) {
                     throw new IllegalArgumentException("uniform " + member.name + " is declared as "
                             + member.type + " (" + memberStd140[1] + " bytes) but the pack plan layout carries it as "
@@ -1175,7 +1254,7 @@ public final class ModGlslTranslator {
                         glsmExtracted.add(m);
                         continue;
                     }
-                    int[] layout = std140(m.type(), m.arrayLength());
+                    int[] layout = std140(m.type(), m.arrayLength(), structDefs);
                     keptOffset = align(keptOffset, layout[0]);
                     kept.add(new UniformMember(m.name(), m.type(), m.arrayLength(), keptOffset, layout[1]));
                     keptOffset += layout[1];
@@ -1325,6 +1404,9 @@ public final class ModGlslTranslator {
         fragment = blockStages[1];
 
         StringBuilder common = new StringBuilder();
+        for (StructDef def : structDefs.values()) {
+            common.append(def.text()).append('\n');
+        }
         if (!images.isEmpty()) {
             // An image the source spelled a format for keeps it in the header
             // below (C4-01); one it declared bare is re-declared formatless,
@@ -1707,7 +1789,8 @@ public final class ModGlslTranslator {
         }
         fs.append(fragment).append("\nvoid main() {\n    facet_user_main();\n}\n");
         return new Result(vs.toString(), fs.toString(), Collections.unmodifiableList(attributes),
-                Collections.unmodifiableList(members), blockSize, Collections.unmodifiableList(samplers),
+                Collections.unmodifiableList(structDefs.isEmpty() ? members : reportedUniforms), blockSize,
+                Collections.unmodifiableList(samplers),
                 Collections.unmodifiableList(images),
                 Collections.unmodifiableList(varyings), fragOutputCount, uniformsViaBuffer,
                 Collections.unmodifiableMap(uniformDefaults), null, glsmRegionMember,
@@ -3212,6 +3295,195 @@ public final class ModGlslTranslator {
     private static final int STAGE_FRAGMENT = 1;
     private static final int STAGE_GEOMETRY = 2;
 
+    /**
+     * Extracts the global-scope struct definitions of one stage body into {@code into}
+     * (keyed by name, first definition wins) and returns the body without them; the caller
+     * re-emits them in the common header, ahead of the packed uniform block that names
+     * their types. A definition is this lowering's only when it stands at global scope in
+     * unconditionally compiled text: one inside a function body is a local type and stays
+     * where it is, one inside a preprocessor conditional refuses (which branch compiles is
+     * the preprocessor's business, and hoisting either spelling would invent the other
+     * branch's type), and one carrying a declarator ({@code struct S { ... } x;}) refuses
+     * as a shape of its own. Two stages defining the same name with different members
+     * refuse: the header is shared, so there is only one type the name can mean.
+     */
+    private static String extractStructDefinitions(String source, Map<String, StructDef> into, String stage) {
+        byte[] activity = conditionalActivity(source);
+        Matcher m = STRUCT_DEFINITION.matcher(source);
+        StringBuilder rest = new StringBuilder();
+        while (m.find()) {
+            if (onPreprocessorLine(source, m.start()) || braceDepth(source, m.start()) != 0) {
+                m.appendReplacement(rest, Matcher.quoteReplacement(m.group()));
+                continue;
+            }
+            if (activity[m.start()] != REGION_ACTIVE) {
+                throw new IllegalArgumentException("struct " + m.group(1)
+                        + " is defined inside a conditional region of the " + stage
+                        + " stage, which is not lowered");
+            }
+            if (!m.group(3).isBlank()) {
+                throw new IllegalArgumentException("struct " + m.group(1) + " is defined with a declarator ("
+                        + m.group(3).strip() + "), which is not lowered");
+            }
+            StructDef def = parseStructDef(m.group(1), m.group(2));
+            StructDef seen = into.putIfAbsent(def.name(), def);
+            if (seen != null && !seen.members().equals(def.members())) {
+                throw new IllegalArgumentException("struct " + def.name()
+                        + " is defined with different members across the program's stages");
+            }
+            m.appendReplacement(rest, "");
+        }
+        m.appendTail(rest);
+        return rest.toString();
+    }
+
+    /** Parses one struct definition's member body and rebuilds the definition in normalised spelling. */
+    private static StructDef parseStructDef(String name, String body) {
+        List<StructMember> members = new ArrayList<>();
+        for (String part : body.split(";")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            Matcher mm = STRUCT_MEMBER.matcher(part);
+            if (!mm.matches()) {
+                throw new IllegalArgumentException("struct " + name
+                        + " has a member declaration that is not lowered: " + part.strip());
+            }
+            int length = mm.group(3) == null ? 0 : Integer.parseInt(mm.group(3));
+            if (mm.group(3) != null && length <= 0) {
+                throw new IllegalArgumentException("struct " + name + " member " + mm.group(2)
+                        + " declares an array of size " + length + ", which is not lowered");
+            }
+            members.add(new StructMember(mm.group(1), mm.group(2), length));
+        }
+        if (members.isEmpty()) {
+            throw new IllegalArgumentException("struct " + name + " declares no members, which is not lowered");
+        }
+        StringBuilder text = new StringBuilder("struct ").append(name).append(" {\n");
+        for (StructMember member : members) {
+            text.append("    ").append(member.type()).append(' ').append(member.name());
+            if (member.arrayLength() > 0) {
+                text.append('[').append(member.arrayLength()).append(']');
+            }
+            text.append(";\n");
+        }
+        text.append("};");
+        return new StructDef(name, List.copyOf(members), text.toString());
+    }
+
+    /** The brace depth of {@code offset} in {@code text}: 0 is global scope. */
+    private static int braceDepth(String text, int offset) {
+        int depth = 0;
+        for (int i = 0; i < offset; i++) {
+            char c = text.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+        }
+        return depth;
+    }
+
+    /**
+     * The std140 geometry of the struct type {@code name}: each member sits at the first
+     * offset at or after the previous member's end that its own alignment allows, the
+     * struct's alignment is the largest member alignment rounded up to a multiple of 16,
+     * and its size is the end of the last member rounded up to that alignment - so
+     * {@code Light} (vec4, vec3, vec3, float) is 48 bytes with its members at 0, 16, 32
+     * and 44. A member whose type is itself a struct recurses; a cycle refuses.
+     */
+    private static StructLayout structLayout(String name, Map<String, StructDef> structs,
+                                             java.util.Set<String> visiting) {
+        StructDef def = structs.get(name);
+        if (def == null) {
+            throw new IllegalArgumentException("uniform type " + name + " is not lowered");
+        }
+        if (!visiting.add(name)) {
+            throw new IllegalArgumentException("struct " + name + " is recursive, which is not lowered");
+        }
+        try {
+            int[] offsets = new int[def.members().size()];
+            int offset = 0;
+            int maxAlign = 0;
+            for (int i = 0; i < def.members().size(); i++) {
+                StructMember member = def.members().get(i);
+                int[] layout = std140(member.type(), member.arrayLength(), structs, visiting);
+                offset = align(offset, layout[0]);
+                offsets[i] = offset;
+                offset += layout[1];
+                maxAlign = Math.max(maxAlign, layout[0]);
+            }
+            int structAlign = align(Math.max(maxAlign, 4), 16);
+            return new StructLayout(structAlign, align(offset, structAlign), offsets);
+        } finally {
+            visiting.remove(name);
+        }
+    }
+
+    /** The leaf count one struct-typed uniform expands into (arrays multiply, nested structs recurse). */
+    private static int structLeafCount(String type, int arrayLength, Map<String, StructDef> structs,
+                                       java.util.Set<String> visiting) {
+        StructDef def = structs.get(type);
+        if (def == null) {
+            throw new IllegalArgumentException("uniform type " + type + " is not lowered");
+        }
+        if (!visiting.add(type)) {
+            throw new IllegalArgumentException("struct " + type + " is recursive, which is not lowered");
+        }
+        try {
+            int perElement = 0;
+            for (StructMember member : def.members()) {
+                perElement += structs.containsKey(member.type())
+                        ? structLeafCount(member.type(), member.arrayLength(), structs, visiting)
+                        : 1;
+            }
+            return perElement * Math.max(1, arrayLength);
+        } finally {
+            visiting.remove(type);
+        }
+    }
+
+    /**
+     * Appends the leaf expansion of one struct-typed block member to {@code out}: one
+     * reported member per scalar/vector/matrix leaf, named the way the guest names it
+     * ({@code lights[3].heading}), at the block offset the std140 geometry assigns it.
+     * A member array of a plain type stays one reported member with its array length,
+     * exactly as a plain uniform array reports; a member of struct type recurses.
+     */
+    private static void expandStructLeaves(List<UniformMember> out, UniformMember member,
+                                           Map<String, StructDef> structs) {
+        int leaves = structLeafCount(member.type(), member.arrayLength(), structs, new java.util.HashSet<>());
+        if (leaves > MAX_STRUCT_LEAF_UNIFORMS) {
+            throw new IllegalArgumentException("struct uniform " + member.name() + " expands to " + leaves
+                    + " leaf uniforms, over the limit of " + MAX_STRUCT_LEAF_UNIFORMS);
+        }
+        expandStructLeaves(out, member.name(), member.type(), member.arrayLength(), member.offset(), structs);
+    }
+
+    private static void expandStructLeaves(List<UniformMember> out, String name, String type, int arrayLength,
+                                           int baseOffset, Map<String, StructDef> structs) {
+        StructLayout layout = structLayout(type, structs, new java.util.HashSet<>());
+        StructDef def = structs.get(type);
+        int stride = arrayLength > 0 ? align(Math.max(layout.size(), 16), 16) : layout.size();
+        for (int i = 0, elements = Math.max(1, arrayLength); i < elements; i++) {
+            String prefix = arrayLength > 0 ? name + "[" + i + "]" : name;
+            int elementBase = baseOffset + i * stride;
+            for (int j = 0; j < def.members().size(); j++) {
+                StructMember member = def.members().get(j);
+                String leafName = prefix + "." + member.name();
+                int leafOffset = elementBase + layout.memberOffsets()[j];
+                if (structs.containsKey(member.type())) {
+                    expandStructLeaves(out, leafName, member.type(), member.arrayLength(), leafOffset, structs);
+                } else {
+                    int[] layoutOfLeaf = std140(member.type(), member.arrayLength(), structs);
+                    out.add(new UniformMember(leafName, member.type(), member.arrayLength(),
+                            leafOffset, layoutOfLeaf[1]));
+                }
+            }
+        }
+    }
+
     private static String removeDeclarations(String source, List<Declaration> out, boolean vertexStage) {
         return removeDeclarations(source, out, vertexStage ? STAGE_VERTEX : STAGE_FRAGMENT);
     }
@@ -4372,6 +4644,29 @@ public final class ModGlslTranslator {
 
     /** {@return {alignment, size}} of a std140 member. Arrays round every element up to 16 bytes. Public for the pack-state layout walk. */
     public static int[] std140(String type, int arrayLength) {
+        return std140(type, arrayLength, Map.of());
+    }
+
+    /**
+     * As {@link #std140(String, int)}, with the struct types the direct route extracted:
+     * a type naming one of them takes the struct's own geometry (see {@link #structLayout}),
+     * and an array of it strides by the struct size. With no structs - every route but the
+     * direct one - a struct type refuses in the switch below, as it always has.
+     */
+    private static int[] std140(String type, int arrayLength, Map<String, StructDef> structs) {
+        return std140(type, arrayLength, structs, new java.util.HashSet<>());
+    }
+
+    private static int[] std140(String type, int arrayLength, Map<String, StructDef> structs,
+                                java.util.Set<String> visiting) {
+        if (structs.containsKey(type)) {
+            StructLayout layout = structLayout(type, structs, visiting);
+            if (arrayLength > 0) {
+                int stride = align(Math.max(layout.size(), 16), 16);
+                return new int[] {16, stride * arrayLength};
+            }
+            return new int[] {layout.align(), layout.size()};
+        }
         int align;
         int size;
         switch (type) {
