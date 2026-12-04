@@ -151,6 +151,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int SAMPLER_SETS = 512;
     /** Per-draw program sets (set 0 of a block program's own layout) one pool hands out. */
     private static final int PROGRAM_SETS = 512;
+    /** Max cached program sets per (program, frame slot) before LRU eviction + retire. */
+    static final int MAX_CACHED_PROGRAM_SETS_PER_SLOT = 16;
     /** Size of the zero stand-in buffer an unbound guest block reads through. */
     private static final int DUMMY_BYTES = 65536;
 
@@ -191,6 +193,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     /** The pools per-draw program sets are allocated from; appended on growth, like {@link #samplerPools}. */
     private final List<Long> programSetPools = new ArrayList<>();
     private final List<Integer> programSetPoolUsed = new ArrayList<>();
+    /** Reusable per-draw block resolution scratch (render-thread only, avoids per-draw arrays). */
+    private final BufferRec[] scratchBlockGuests = new BufferRec[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockBuffers = new long[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockOffsets = new long[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockRanges = new long[DirectGlBlockPlan.MAX_BLOCKS];
     /** The zero stand-in an unbound guest block reads through; created on first need. */
     private VulkanHostBuffer dummyBuffer;
     /**
@@ -1887,6 +1894,44 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private ProgramSetDraw allocateProgramSet(MemoryStack stack, ProgramRec program, int slot) {
+        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
+        long uniformBuffer = snapshot != null ? snapshot.ringBuffer() : ensureDummyBuffer();
+        int uniformRange = snapshot != null ? snapshot.bytes() : DUMMY_BYTES;
+        List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
+        int blockCount = planBindings.size();
+        for (int i = 0; i < blockCount; i++) {
+            DirectGlBlockPlan.Binding binding = planBindings.get(i);
+            BlockBufferDesc resolved = resolvedBlockBuffer(program, binding.binding());
+            BufferRec guest = resolved == null || resolved.bufferHandle() == 0L
+                    ? null : this.buffers.get(resolved.bufferHandle());
+            if (guest == null || resolved.offsetBytes() < 0 || resolved.offsetBytes() >= guest.size) {
+                this.scratchBlockGuests[i] = null;
+                this.scratchBlockBuffers[i] = ensureDummyBuffer();
+                this.scratchBlockOffsets[i] = 0L;
+                this.scratchBlockRanges[i] = DUMMY_BYTES;
+            } else {
+                long offset = resolved.offsetBytes();
+                long available = guest.size - offset;
+                this.scratchBlockGuests[i] = guest;
+                this.scratchBlockBuffers[i] = guest.buffer.buffer();
+                this.scratchBlockOffsets[i] = offset;
+                this.scratchBlockRanges[i] = resolved.sizeBytes() > 0
+                        ? Math.min(resolved.sizeBytes(), available) : available;
+            }
+        }
+        ProgramSetSlotCache cache = program.programSetCaches[slot];
+        if (cache == null) {
+            cache = new ProgramSetSlotCache(MAX_CACHED_PROGRAM_SETS_PER_SLOT);
+            program.programSetCaches[slot] = cache;
+        } else {
+            CachedProgramSet hit = cache.find(uniformBuffer, uniformRange, blockCount,
+                    this.scratchBlockGuests, this.scratchBlockBuffers,
+                    this.scratchBlockOffsets, this.scratchBlockRanges);
+            if (hit != null) {
+                clearBlockScratchGuests(blockCount);
+                return new ProgramSetDraw(hit.set, snapshot == null ? 0 : snapshot.offset(), hit.referenced);
+            }
+        }
         LongBuffer handle = stack.mallocLong(1);
         ensureProgramSetPool(stack, handle);
         int poolIndex = this.programSetPools.size() - 1;
@@ -1898,6 +1943,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         check(VK10.vkAllocateDescriptorSets(this.device, allocate, handle), "allocate converter program set");
         long set = handle.get(0);
         this.programSetPoolUsed.set(poolIndex, this.programSetPoolUsed.get(poolIndex) + 1);
+
+        var infos = VkDescriptorBufferInfo.calloc(1 + blockCount, stack);
+        var writes = VkWriteDescriptorSet.calloc(1 + blockCount, stack);
+        infos.get(0).buffer(uniformBuffer).offset(0).range(uniformRange);
+        writes.get(0).sType$Default().dstSet(set).dstBinding(UNIFORM_BINDING).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(0).address(), 1));
+        for (int i = 0; i < blockCount; i++) {
+            DirectGlBlockPlan.Binding binding = planBindings.get(i);
+            infos.get(i + 1).buffer(this.scratchBlockBuffers[i])
+                    .offset(this.scratchBlockOffsets[i]).range(this.scratchBlockRanges[i]);
+            writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
+                    .descriptorType(binding.storage()
+                            ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                    .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
+        }
+        VK10.vkUpdateDescriptorSets(this.device, writes, null);
+        CachedProgramSet entry = CachedProgramSet.create(set, pool, uniformBuffer, uniformRange, blockCount,
+                this.scratchBlockGuests, this.scratchBlockBuffers,
+                this.scratchBlockOffsets, this.scratchBlockRanges);
+        clearBlockScratchGuests(blockCount);
+        CachedProgramSet evicted = cache.put(entry);
+        if (evicted != null) {
+            retireProgramSet(evicted);
+        }
+        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), entry.referenced);
+    }
+
+    private void retireProgramSet(CachedProgramSet entry) {
+        long pool = entry.pool;
+        long set = entry.set;
         this.context.facet$retireCleanup("Lane 3 program set", () -> {
             int idx = programSetPools.indexOf(pool);
             if (idx >= 0) {
@@ -1905,47 +1981,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 programSetPoolUsed.set(idx, programSetPoolUsed.get(idx) - 1);
             }
         });
+    }
 
-        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
-        List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
-        List<BufferRec> referenced = new ArrayList<>(planBindings.size());
-        var infos = VkDescriptorBufferInfo.calloc(1 + planBindings.size(), stack);
-        var writes = VkWriteDescriptorSet.calloc(1 + planBindings.size(), stack);
-        if (snapshot != null) {
-            infos.get(0).buffer(snapshot.ringBuffer()).offset(0).range(snapshot.bytes());
-        } else {
-            infos.get(0).buffer(ensureDummyBuffer()).offset(0).range(DUMMY_BYTES);
+    private void clearBlockScratchGuests(int count) {
+        for (int i = 0; i < count; i++) {
+            this.scratchBlockGuests[i] = null;
         }
-        writes.get(0).sType$Default().dstSet(set).dstBinding(UNIFORM_BINDING).descriptorCount(1)
-                .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
-                .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(0).address(), 1));
-        for (int i = 0; i < planBindings.size(); i++) {
-            DirectGlBlockPlan.Binding binding = planBindings.get(i);
-            BlockBufferDesc resolved = resolvedBlockBuffer(program, binding.binding());
-            BufferRec guest = resolved == null || resolved.bufferHandle() == 0L
-                    ? null : this.buffers.get(resolved.bufferHandle());
-            long buffer;
-            long offset;
-            long range;
-            if (guest == null || resolved.offsetBytes() < 0 || resolved.offsetBytes() >= guest.size) {
-                buffer = ensureDummyBuffer();
-                offset = 0;
-                range = DUMMY_BYTES;
-            } else {
-                buffer = guest.buffer.buffer();
-                offset = resolved.offsetBytes();
-                long available = guest.size - offset;
-                range = resolved.sizeBytes() > 0 ? Math.min(resolved.sizeBytes(), available) : available;
-                referenced.add(guest);
+    }
+
+    private void evictProgramSetsReferencing(BufferRec dead) {
+        for (ProgramRec program : this.programs.values()) {
+            for (ProgramSetSlotCache cache : program.programSetCaches) {
+                if (cache != null) {
+                    cache.evictReferencing(dead, this::retireProgramSet);
+                }
             }
-            infos.get(i + 1).buffer(buffer).offset(offset).range(range);
-            writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
-                    .descriptorType(binding.storage()
-                            ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                    .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
         }
-        VK10.vkUpdateDescriptorSets(this.device, writes, null);
-        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), List.copyOf(referenced));
     }
 
     /** The executor's resolved buffer for the block at one set-0 binding, or null when unbound. */
@@ -2137,11 +2188,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         public void destroyBuffer(long bufferId) {
             BackendCallCounters.noteLane3SinkCall();
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
-            if (rec != null && rec.hold.destroyRequested()) {
-                // VulkanHostBuffer.delete() never frees memory immediately: with a recording
-                // open the handle joins the context's retired list, and the slab range itself
-                // is released against the timeline completion value (audit #16 F-1).
-                rec.buffer.delete();
+            if (rec != null) {
+                if (rec.referencedByProgramSets) {
+                    VulkanDirectGlSink.this.evictProgramSetsReferencing(rec);
+                }
+                if (rec.hold.destroyRequested()) {
+                    // VulkanHostBuffer.delete() never frees memory immediately: with a recording
+                    // open the handle joins the context's retired list, and the slab range itself
+                    // is released against the timeline completion value (audit #16 F-1).
+                    rec.buffer.delete();
+                }
             }
             // A capture-held rec (hold pins outstanding) keeps its buffer instead: the
             // pin recorded the destroy, and the settle's emit release runs it - a held
@@ -2924,6 +2980,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     VulkanDirectGlSink.this.retireUniformSet(set);
                 }
             }
+            for (ProgramSetSlotCache cache : rec.programSetCaches) {
+                if (cache != null) {
+                    cache.drainAll(VulkanDirectGlSink.this::retireProgramSet);
+                }
+            }
             // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
             // this frame can still name the modules and pipelines (VUID-vkDestroyPipeline-
             // pipeline-00765), so the destroys run in the retire cleanup, once the submission
@@ -3024,14 +3085,196 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     // -- records ------------------------------------------------------------------------
 
-    private static final class BufferRec {
+    static final class BufferRec {
         /** Slab-backed, persistently mapped; owns no device memory of its own. */
         VulkanHostBuffer buffer;
         long size;
         /** True for converter stream buffers, false for guest buffers (provenance only). */
         boolean stream;
+        /** True once any cached program descriptor set references this buffer. */
+        boolean referencedByProgramSets;
         /** Capture-hold pins: a destroy while pinned is deferred to the last release. */
         final HoldPin hold = new HoldPin();
+    }
+
+    /**
+     * One cached set-0 descriptor for a block-bearing program in a single frame slot.
+     * Reused across draws whose uniform ring buffer/range and resolved block buffers
+     * match exactly, so steady-state draws avoid per-draw vkAllocateDescriptorSets,
+     * vkUpdateDescriptorSets, List.copyOf, and retire lambda allocations (DS-1 / q-0168).
+     */
+    static final class CachedProgramSet {
+        final long set;
+        final long pool;
+        final long uniformBuffer;
+        final int uniformRange;
+        final BufferRec[] guests;
+        final long[] vkBuffers;
+        final long[] offsets;
+        final long[] ranges;
+        final List<BufferRec> referenced;
+
+        private CachedProgramSet(long set, long pool, long uniformBuffer, int uniformRange,
+                                 BufferRec[] guests, long[] vkBuffers, long[] offsets, long[] ranges,
+                                 List<BufferRec> referenced) {
+            this.set = set;
+            this.pool = pool;
+            this.uniformBuffer = uniformBuffer;
+            this.uniformRange = uniformRange;
+            this.guests = guests;
+            this.vkBuffers = vkBuffers;
+            this.offsets = offsets;
+            this.ranges = ranges;
+            this.referenced = referenced;
+        }
+
+        static CachedProgramSet create(long set, long pool, long uniformBuffer, int uniformRange,
+                                       int blockCount, BufferRec[] scratchGuests, long[] scratchBuffers,
+                                       long[] scratchOffsets, long[] scratchRanges) {
+            BufferRec[] guests = new BufferRec[blockCount];
+            long[] vkBuffers = new long[blockCount];
+            long[] offsets = new long[blockCount];
+            long[] ranges = new long[blockCount];
+            int refCount = 0;
+            for (int i = 0; i < blockCount; i++) {
+                BufferRec g = scratchGuests[i];
+                guests[i] = g;
+                vkBuffers[i] = scratchBuffers[i];
+                offsets[i] = scratchOffsets[i];
+                ranges[i] = scratchRanges[i];
+                if (g != null) {
+                    g.referencedByProgramSets = true;
+                    refCount++;
+                }
+            }
+            List<BufferRec> referenced;
+            if (refCount == 0) {
+                referenced = List.of();
+            } else if (refCount == 1) {
+                BufferRec single = null;
+                for (BufferRec g : guests) {
+                    if (g != null) {
+                        single = g;
+                        break;
+                    }
+                }
+                referenced = List.of(single);
+            } else {
+                BufferRec[] refs = new BufferRec[refCount];
+                int idx = 0;
+                for (BufferRec g : guests) {
+                    if (g != null) {
+                        refs[idx++] = g;
+                    }
+                }
+                referenced = List.of(refs);
+            }
+            return new CachedProgramSet(set, pool, uniformBuffer, uniformRange,
+                    guests, vkBuffers, offsets, ranges, referenced);
+        }
+
+        boolean matches(long uniformBuffer, int uniformRange, int blockCount,
+                        BufferRec[] scratchGuests, long[] scratchBuffers,
+                        long[] scratchOffsets, long[] scratchRanges) {
+            if (this.uniformBuffer != uniformBuffer || this.uniformRange != uniformRange
+                    || this.guests.length != blockCount) {
+                return false;
+            }
+            for (int i = 0; i < blockCount; i++) {
+                if (this.guests[i] != scratchGuests[i]
+                        || this.vkBuffers[i] != scratchBuffers[i]
+                        || this.offsets[i] != scratchOffsets[i]
+                        || this.ranges[i] != scratchRanges[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        boolean references(BufferRec target) {
+            for (BufferRec g : this.guests) {
+                if (g == target) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Bounded MRU cache of {@link CachedProgramSet}s for one (program, frame slot).
+     * Zero-allocation on hit; evicts the least-recently-used entry on overflow so the
+     * caller can retire it through {@code facet$retireCleanup}.
+     */
+    static final class ProgramSetSlotCache {
+        private final CachedProgramSet[] entries;
+        private int size;
+
+        ProgramSetSlotCache(int capacity) {
+            this.entries = new CachedProgramSet[capacity];
+        }
+
+        CachedProgramSet find(long uniformBuffer, int uniformRange, int blockCount,
+                              BufferRec[] scratchGuests, long[] scratchBuffers,
+                              long[] scratchOffsets, long[] scratchRanges) {
+            for (int i = 0; i < this.size; i++) {
+                CachedProgramSet entry = this.entries[i];
+                if (entry.matches(uniformBuffer, uniformRange, blockCount,
+                        scratchGuests, scratchBuffers, scratchOffsets, scratchRanges)) {
+                    if (i > 0) {
+                        System.arraycopy(this.entries, 0, this.entries, 1, i);
+                        this.entries[0] = entry;
+                    }
+                    return entry;
+                }
+            }
+            return null;
+        }
+
+        CachedProgramSet put(CachedProgramSet entry) {
+            CachedProgramSet evicted = null;
+            int shiftCount;
+            if (this.size == this.entries.length) {
+                evicted = this.entries[this.size - 1];
+                shiftCount = this.size - 1;
+            } else {
+                shiftCount = this.size;
+                this.size++;
+            }
+            if (shiftCount > 0) {
+                System.arraycopy(this.entries, 0, this.entries, 1, shiftCount);
+            }
+            this.entries[0] = entry;
+            return evicted;
+        }
+
+        void evictReferencing(BufferRec target, java.util.function.Consumer<CachedProgramSet> onEvict) {
+            int write = 0;
+            for (int i = 0; i < this.size; i++) {
+                CachedProgramSet entry = this.entries[i];
+                if (entry.references(target)) {
+                    onEvict.accept(entry);
+                } else {
+                    this.entries[write++] = entry;
+                }
+            }
+            for (int i = write; i < this.size; i++) {
+                this.entries[i] = null;
+            }
+            this.size = write;
+        }
+
+        void drainAll(java.util.function.Consumer<CachedProgramSet> onEvict) {
+            for (int i = 0; i < this.size; i++) {
+                onEvict.accept(this.entries[i]);
+                this.entries[i] = null;
+            }
+            this.size = 0;
+        }
+
+        int size() {
+            return this.size;
+        }
     }
 
     /**
@@ -3154,6 +3397,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         TextureDim[] samplerDims;
         int fragmentOutputs;
         final UniformSet[] uniformSets = new UniformSet[FrameSubmissionScheduler.FRAME_SLOTS];
+        final ProgramSetSlotCache[] programSetCaches = new ProgramSetSlotCache[FrameSubmissionScheduler.FRAME_SLOTS];
         /** The program's named guest blocks, in the translator's table order. */
         BlockDesc[] blocks = new BlockDesc[0];
         /** The descriptor plan over {@link #blocks}; supported-empty for a block-free program. */

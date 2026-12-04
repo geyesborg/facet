@@ -119,12 +119,13 @@ class DirectGlProgramPoolLifetimeContractTest {
         String ensure = methodSlice(source, "private void ensureProgramSetPool", 1800);
         assertTrue(ensure.contains("programSetPools.add("), "growth appends a fresh pool");
         assertTrue(ensure.contains("PROGRAM_SETS"), "each pool keeps the per-pool set capacity");
-        String allocate = methodSlice(source, "private ProgramSetDraw allocateProgramSet", 2600);
+        String allocate = methodSlice(source, "private ProgramSetDraw allocateProgramSet", 4800);
         assertTrue(allocate.contains("ensureProgramSetPool(stack, handle)"),
                 "allocation makes sure the newest pool has a free set first");
-        assertTrue(allocate.contains("programSetPools.indexOf(pool)"),
+        String retire = methodSlice(source, "private void retireProgramSet", 800);
+        assertTrue(retire.contains("programSetPools.indexOf(pool)"),
                 "a set's retire free looks up the pool it was allocated from");
-        assertTrue(allocate.contains("programSetPoolUsed.set(idx, programSetPoolUsed.get(idx) - 1)"),
+        assertTrue(retire.contains("programSetPoolUsed.set(idx, programSetPoolUsed.get(idx) - 1)"),
                 "the free returns the slot to that pool's count");
     }
 
