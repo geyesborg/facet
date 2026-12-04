@@ -404,6 +404,14 @@ class SectionMesherTest {
     }
 
     @Test
+    void emptyExposureMaskCanSkipGreedyMeshing() {
+        long[] mask = new long[92];
+        assertFalse(SectionMesher.hasExposedFaces(mask));
+        mask[mask.length - 1] = Long.MIN_VALUE;
+        assertTrue(SectionMesher.hasExposedFaces(mask));
+    }
+
+    @Test
     void greedyMergesFullFloor() {
         WorldSectionSnapshot snap = snapshot();
         for (int x = 0; x < 16; x++) {

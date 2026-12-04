@@ -333,11 +333,20 @@ public final class SectionMesher {
                         singles[w] = mask[w];
                     }
                     emitSingles(snapshot, data, options, out, dir, layer);
-                } else {
+                } else if (hasExposedFaces(mask)) {
                     greedyLayer(snapshot, data, options, out, dir, layer);
                 }
             }
         }
+    }
+
+    static boolean hasExposedFaces(long[] mask) {
+        for (long word : mask) {
+            if (word != 0L) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
