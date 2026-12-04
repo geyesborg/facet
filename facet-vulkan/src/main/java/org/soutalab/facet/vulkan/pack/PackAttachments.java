@@ -146,6 +146,11 @@ final class PackAttachments implements AutoCloseable {
 
     PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
                     Set<String> storageTargets) {
+        this(context, plan, shadowExtent, storageTargets, Set.of());
+    }
+
+    PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
+                    Set<String> storageTargets, Set<String> boundTargetNames) {
         this.context = context;
         this.shadowExtent = shadowExtent;
         this.storageTargets = storageTargets;
@@ -156,8 +161,12 @@ final class PackAttachments implements AutoCloseable {
                 org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                 "shader pack attachments");
         this.slab = new TransientAttachmentSlab(context.device(), memoryType);
+        Set<String> referencedTargets = referencedTargetsForAllocation(
+                plan, storageTargets, boundTargetNames);
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
-            targets.put(spec.name(), new Target(spec));
+            if (shouldAllocateTarget(spec, referencedTargets)) {
+                targets.put(spec.name(), new Target(spec));
+            }
         }
         // depthtex2 is depthtex1 under its second name (P0-2) whenever the pack
         // does not require both depthtex1 (with hand) and depthtex2 (no hand).
@@ -177,6 +186,51 @@ final class PackAttachments implements AutoCloseable {
 
     int aliasedTargetCount() {
         return aliasedTargetCount;
+    }
+
+    /**
+     * B-4: collects every render target name referenced by any pass input/output,
+     * storage binding, or shader descriptor binding so unreferenced
+     * {@code shadowcolor*} / {@code colortex*} targets skip VRAM allocation.
+     */
+    static Set<String> referencedTargetsForAllocation(
+            PackExecutionPlan plan, Set<String> storageTargets, Set<String> boundTargetNames) {
+        Set<String> referenced = new java.util.HashSet<>();
+        if (storageTargets != null) {
+            for (String s : storageTargets) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        if (boundTargetNames != null) {
+            for (String s : boundTargetNames) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            for (String name : pass.inputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+            for (String name : pass.outputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+        }
+        return referenced;
+    }
+
+    static boolean shouldAllocateTarget(
+            PackExecutionPlan.RenderTargetSpec spec, Set<String> referencedTargets) {
+        String name = spec.name();
+        if ("colortex0".equals(name)
+                || "depthtex0".equals(name)
+                || "shadowtex0".equals(name)
+                || "shadowcolor0".equals(name)) {
+            return true;
+        }
+        if (spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_COLOR
+                || spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE) {
+            return referencedTargets.contains(name);
+        }
+        return true;
     }
 
     /**

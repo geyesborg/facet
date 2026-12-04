@@ -281,4 +281,36 @@ class PackExecPerfContractTest {
                     "B-3: PackDirectives centerDepthHalflife must reach CompiledShaderPack");
         }
     }
+
+    @Test
+    void b4UnreferencedShadowcolorAndColortexTargetsSkipVramAllocation(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = writeMinimalPack(tempDir);
+        Files.writeString(shaders.resolve("shadow.vsh"), MINIMAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), MINIMAL_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            PackExecutionPlan plan = compiled.executionPlan();
+            var referenced = PackAttachments.referencedTargetsForAllocation(
+                    plan, java.util.Set.of(), java.util.Set.of());
+            var colortex0 = plan.targetNamed("colortex0").orElseThrow();
+            var colortex5 = plan.targetNamed("colortex5").orElseThrow();
+            var shadowcolor0 = plan.targetNamed("shadowcolor0").orElseThrow();
+            var shadowcolor2 = plan.targetNamed("shadowcolor2").orElseThrow();
+            var shadowcolor7 = plan.targetNamed("shadowcolor7").orElseThrow();
+
+            assertTrue(PackAttachments.shouldAllocateTarget(colortex0, referenced),
+                    "floor colortex0 must always be allocated");
+            assertTrue(PackAttachments.shouldAllocateTarget(shadowcolor0, referenced),
+                    "floor shadowcolor0 must always be allocated");
+            assertFalse(PackAttachments.shouldAllocateTarget(colortex5, referenced),
+                    "B-4: unreferenced colortex5 must not be allocated");
+            assertFalse(PackAttachments.shouldAllocateTarget(shadowcolor2, referenced),
+                    "B-4: unreferenced shadowcolor2 must not be allocated");
+            assertFalse(PackAttachments.shouldAllocateTarget(shadowcolor7, referenced),
+                    "B-4: unreferenced shadowcolor7 must not be allocated");
+        }
+    }
 }

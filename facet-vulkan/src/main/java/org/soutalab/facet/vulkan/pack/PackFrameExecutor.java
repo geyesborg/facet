@@ -287,14 +287,23 @@ public final class PackFrameExecutor implements AutoCloseable {
                     plan, this.framesInFlight);
 
             Set<String> storageTargets = new java.util.HashSet<>();
+            Set<String> boundTargetNames = new java.util.HashSet<>();
             for (List<NamedDescriptorBinding> bindings : pack.namedBindings().values()) {
                 for (NamedDescriptorBinding binding : bindings) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
                         storageTargets.add(binding.name());
                     }
+                    String canonical = org.soutalab.facet.core.shader.PackImageNames.canonical(
+                            binding.name());
+                    if (binding.kind() != DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        canonical = org.soutalab.facet.core.shader.PackImageNames
+                                .hardwareSamplerTarget(canonical);
+                    }
+                    boundTargetNames.add(canonical);
                 }
             }
-            builtAttachments = new PackAttachments(context, plan, shadowExtent, storageTargets);
+            builtAttachments = new PackAttachments(
+                    context, plan, shadowExtent, storageTargets, boundTargetNames);
             builtDescriptors = new PackDescriptorManager(context, this.framesInFlight);
             builtPipelines = new PackPipelineFactory(context);
             builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
