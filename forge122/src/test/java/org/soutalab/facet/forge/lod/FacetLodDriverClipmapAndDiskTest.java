@@ -98,6 +98,13 @@ class FacetLodDriverClipmapAndDiskTest {
                     "L2 tile (0,0) is fully covered by the L1 ring and must not be scheduled");
             assertTrue(driver.isTileResidentOrQueued(2, 3, 0),
                     "L2 tile (3,0) is outside the inner hole and schedules from .flod");
+
+            // Flying forward shifts L2 ring center toward tx=3; once (3,0) enters the inner
+            // hole it must be evicted so L2 does not overlap L1 on gentle slopes.
+            driver.updateClipmapRing(0, 2, 260.0, 0.0, new StubBackend());
+            driver.updateClipmapRing(0, 2, 420.0, 0.0, new StubBackend());
+            assertFalse(driver.isTileResidentOrQueued(2, 3, 0),
+                    "L2 tile (3,0) entered the inner hole after camera flight and must be evicted");
         }
     }
 
