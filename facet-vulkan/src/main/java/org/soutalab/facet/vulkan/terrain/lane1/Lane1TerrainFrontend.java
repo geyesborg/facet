@@ -398,7 +398,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 context.deviceType());
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType());
-        this.computeQueue = (this.gpuCull || this.hiZ) && supportsCompute(context);
+        this.computeQueue = this.gpuCull && supportsCompute(context);
         boolean stagedDeviceLocal = context.memoryProfile()
                 == org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.DGPU_STAGED;
         this.axisSpace = stagedDeviceLocal
@@ -1683,7 +1683,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * depth writes. Call once per frame on the acquired scheduler slot.
      */
     public synchronized void recordHiZBuild(VkCommandBuffer commandBuffer, FrameImageTarget target, int frameSlot) {
-        if (!this.hiZ || !computeQueue || !(target instanceof GllessFrameTarget owned)
+        if (!this.hiZ || !canCull() || !(target instanceof GllessFrameTarget owned)
                 || owned.width() <= 0 || owned.height() <= 0 || target.depthImage() == VK10.VK_NULL_HANDLE) {
             return;
         }
@@ -1701,7 +1701,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized boolean recordPackHiZBuild(long cmdHandle, long depthImage,
                                                 int width, int height, int depthFormat,
                                                 int depthLayout, int frameSlot) {
-        if (!this.hiZ || !computeQueue || cmdHandle == VK10.VK_NULL_HANDLE
+        if (!this.hiZ || !canCull() || cmdHandle == VK10.VK_NULL_HANDLE
                 || depthImage == VK10.VK_NULL_HANDLE || width <= 0 || height <= 0) {
             return false;
         }

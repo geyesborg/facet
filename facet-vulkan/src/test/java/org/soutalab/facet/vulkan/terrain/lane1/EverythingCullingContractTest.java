@@ -456,6 +456,19 @@ class EverythingCullingContractTest {
     }
 
     @Test
+    void bothHiZBuildersRequireTheGpuCullConsumer() throws IOException {
+        String frontend = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
+        for (String builder : new String[]{"void recordHiZBuild(", "boolean recordPackHiZBuild("}) {
+            int start = frontend.indexOf(builder);
+            assertTrue(start >= 0, builder);
+            int body = frontend.indexOf('{', start);
+            assertTrue(frontend.substring(body).stripLeading().startsWith(
+                    "{\n        if (!this.hiZ || !canCull() ||"), builder);
+        }
+    }
+
+    @Test
     void packAndVanillaHiZBuildsOwnSeparateDescriptorBanks() throws IOException {
         // F-2 (PR #469 leg, RX BSL): the pack build (depthtex0) and the vanilla
         // build (frame depth) record into the same command buffer in one frame.
