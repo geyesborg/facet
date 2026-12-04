@@ -1016,16 +1016,19 @@ public final class FacetPackCompiler {
 
     /**
      * P1-5: compute on-demand {@code pingPong} flags for {@code colortex0..N}
-     * from the compiled pass graph. Only targets actually flipped by a
-     * fullscreen pass or feedback-isolated (both sampled and written by a
-     * GBuffer/Hand stage) allocate a ping-pong pair; all other color targets
-     * allocate a single image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     * and {@code shadowcolor0..N} from the compiled pass graph. Only targets
+     * actually flipped by a fullscreen pass (including {@code shadowcomp}) or
+     * feedback-isolated (both sampled and written by a GBuffer/Hand stage)
+     * allocate a ping-pong pair; all other color targets allocate a single
+     * image, cutting VRAM and LLC pressure on iGPU/dGPU.
      */
     private static void refineColorPingPong(
             List<RenderTargetSpec> renderTargets, List<OrderedPass> passes) {
         Set<String> flipped = new LinkedHashSet<>();
         for (OrderedPass pass : passes) {
             if (pass instanceof OrderedPass.BeginPass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.ShadowCompositePass p) {
                 flipped.addAll(p.flipTargets());
             } else if (pass instanceof OrderedPass.PreparePass p) {
                 flipped.addAll(p.flipTargets());
@@ -1049,7 +1052,8 @@ public final class FacetPackCompiler {
         }
         for (int i = 0; i < renderTargets.size(); i++) {
             RenderTargetSpec spec = renderTargets.get(i);
-            if (spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+            if ((spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+                    || spec.kind() == RenderTargetSpec.Kind.SHADOW_COLOR)
                     && spec.pingPong() != flipped.contains(spec.name())) {
                 renderTargets.set(i, new RenderTargetSpec(
                         spec.name(),

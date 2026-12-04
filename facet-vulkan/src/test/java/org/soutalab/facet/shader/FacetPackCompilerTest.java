@@ -2194,12 +2194,16 @@ class FacetPackCompilerTest {
      */
     @Test
     void shadowcompFlipsAreDecidedByTheFlipSeat(@TempDir Path tempDir) throws IOException {
-        for (boolean explicitOff : new boolean[]{false, true}) {
-            Path shaders = tempDir.resolve(explicitOff ? "off" : "on").resolve("shaders");
+        for (String mode : new String[]{"default", "explicit_off", "explicit_on"}) {
+            Path shaders = tempDir.resolve(mode).resolve("shaders");
             Files.createDirectories(shaders);
-            if (explicitOff) {
+            if ("explicit_off".equals(mode)) {
                 Files.writeString(shaders.resolve("shaders.properties"), """
                         flip.shadowcomp.shadowcolor0 = false
+                        """, StandardCharsets.UTF_8);
+            } else if ("explicit_on".equals(mode)) {
+                Files.writeString(shaders.resolve("shaders.properties"), """
+                        flip.shadowcomp.shadowcolor1 = true
                         """, StandardCharsets.UTF_8);
             }
             Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
@@ -2223,13 +2227,59 @@ class FacetPackCompilerTest {
                         .map(OrderedPass.ShadowCompositePass.class::cast)
                         .findFirst().orElseThrow();
                 assertEquals(List.of("shadowcolor0"), shadowcomp.outputTargets());
-                assertEquals(explicitOff ? List.of() : List.of("shadowcolor0"),
-                        shadowcomp.flipTargets(),
-                        explicitOff
-                                ? "the explicit flip.shadowcomp.shadowcolor0 = false"
-                                        + " removes the implicit flip through the seat"
-                                : "the implicit draw-buffer flip is the default flip set");
+                List<String> expectedFlips = switch (mode) {
+                    case "explicit_off" -> List.of();
+                    case "explicit_on" -> List.of("shadowcolor0", "shadowcolor1");
+                    default -> List.of("shadowcolor0");
+                };
+                assertEquals(expectedFlips, shadowcomp.flipTargets(),
+                        "shadowcomp flipTargets must come from fullscreenFlips (" + mode + ")");
+                RenderTargetSpec shadowcolor0 = compiled.executionPlan().renderTargets().stream()
+                        .filter(rt -> "shadowcolor0".equals(rt.name()))
+                        .findFirst().orElseThrow();
+                assertEquals(!"explicit_off".equals(mode), shadowcolor0.pingPong(),
+                        "shadowcolor0 pingPong must track whether shadowcomp flips it (" + mode + ")");
+                RenderTargetSpec shadowcolor1 = compiled.executionPlan().renderTargets().stream()
+                        .filter(rt -> "shadowcolor1".equals(rt.name()))
+                        .findFirst().orElseThrow();
+                assertEquals("explicit_on".equals(mode), shadowcolor1.pingPong(),
+                        "shadowcolor1 pingPong must track whether shadowcomp flips it (" + mode + ")");
             }
+        }
+    }
+
+    /**
+     * Semantics F6 (issue #429 section 8-1): {@code flip.*} directives
+     * addressed to passes with no flip seat (terrain, catalog, final) are
+     * logged as unsupported and ignored without rejecting the pack or adding
+     * flip fields to those pass records.
+     */
+    @Test
+    void seatlessFlipDirectivesAreIgnoredWithoutRejectingThePack(@TempDir Path tempDir)
+            throws IOException {
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders);
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                flip.gbuffers_terrain.colortex0 = false
+                flip.final.colortex0 = false
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertTrue(compiled.executionPlan().passes().stream()
+                            .anyMatch(OrderedPass.FinalPass.class::isInstance),
+                    "final pass is still planned when flip.final.* is present");
+            assertTrue(java.util.Arrays.stream(OrderedPass.FinalPass.class.getRecordComponents())
+                            .noneMatch(c -> c.getName().toLowerCase().contains("flip")),
+                    "FinalPass carries no flip field (semantics F4/F6)");
         }
     }
 
