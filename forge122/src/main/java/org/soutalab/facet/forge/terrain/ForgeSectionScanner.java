@@ -346,6 +346,28 @@ public final class ForgeSectionScanner {
                 }
             }
         }
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the section's static block
+        // entities are captured after the cell loop, from the centre chunk's tile
+        // entity map (the loop's own cells carry no tile-entity column). The store
+        // section is cleared first so block entities removed since the previous
+        // fill leave no phantom geometry claims; every tile entity the producer
+        // visits then records a fresh bake or decline.
+        if (realWorld != null && chunks[1][1] != null) {
+            StaticBeBaker.STORE.clearSection(sectionX, sectionY, sectionZ);
+            for (net.minecraft.tileentity.TileEntity tileEntity
+                    : chunks[1][1].getTileEntityMap().values()) {
+                BlockPos tePos = tileEntity.getPos();
+                if (tePos == null
+                        || (tePos.getX() >> 4) != sectionX
+                        || (tePos.getY() >> 4) != sectionY
+                        || (tePos.getZ() >> 4) != sectionZ) {
+                    continue;
+                }
+                int index = WorldSectionSnapshot.index(
+                        (tePos.getX() & 15) + 1, (tePos.getY() & 15) + 1, (tePos.getZ() & 15) + 1);
+                table.captureStaticBlockEntity(snapshot, index, tileEntity, world, tePos);
+            }
+        }
         tintNanosTotal += tintStats.tintNanos;
         tintCellsTotal += tintStats.tintCells;
         for (int cx = 0; cx < 3; cx++) {

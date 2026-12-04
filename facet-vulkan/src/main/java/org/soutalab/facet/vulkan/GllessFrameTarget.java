@@ -1432,7 +1432,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * path gets from the colour image's transfer move, without the move. {@code GENERAL} to
      * {@code GENERAL} - the dependency is the content: every prior attachment, transfer and
      * shader access (the transfer move's own source set) completes and is made available
-     * before the draw's colour-attachment writes.
+     * before the draw's colour-attachment writes. The destination scope is the one stage
+     * that access happens in ({@link #maskedColorPreBarrierDstStage()}), not the whole
+     * consumer set: the source side keeps the full set because its accesses span it.
      */
     private void recordMaskedColorPreBarrier(VkCommandBuffer command) {
         int queueFamily = this.context.queueFamilyIndex();
@@ -1446,7 +1448,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(command, CONSUMER_STAGES,
-                    CONSUMER_STAGES, 0, null, null, barriers);
+                    maskedColorPreBarrierDstStage(), 0, null, null, barriers);
         }
     }
 
@@ -1456,7 +1458,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * barrier is the visibility half alone - the draw's colour-attachment writes published
      * to the same consumers the native hand-back names (attachment, transfer read, shader
      * read) - and the depth half is the native one's, from the transfer layout the depth
-     * clear used to the attachment layout.
+     * clear used to the attachment layout. The source scope is the stages the accesses it
+     * publishes happen in ({@link #maskedClearToAttachmentSrcStage(boolean)}); the
+     * destination side keeps the full consumer set because its accesses span it.
      */
     private void recordMaskedFrameClearToAttachment(VkCommandBuffer command, boolean depth) {
         int queueFamily = this.context.queueFamilyIndex();
@@ -1482,7 +1486,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 depthBarrier.subresourceRange().set(depthAspectMask(), 0, 1, 0, 1);
             }
             BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, CONSUMER_STAGES,
+            vkCmdPipelineBarrier(command, maskedClearToAttachmentSrcStage(depth),
                     CONSUMER_STAGES, 0, null, null, barriers);
         }
     }
@@ -1643,6 +1647,31 @@ public final class GllessFrameTarget implements FrameImageTarget {
     static int colorToTransferSrcAccessMask() {
         return VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                 | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+    }
+
+    /**
+     * {@return the destination stage of {@link #recordMaskedColorPreBarrier}}: the barrier's only
+     * destination access is the masked draw's colour-attachment write, an access that happens in
+     * exactly one pipeline stage - the same one-sided narrowing {@link #recordGameClearsToTransfer}
+     * applies with {@code TRANSFER} on its destination side. Naming the whole consumer set there
+     * ordered every later stage against the draw for no access the barrier declares (DS-11).
+     */
+    static int maskedColorPreBarrierDstStage() {
+        return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    }
+
+    /**
+     * {@return the source stage of {@link #recordMaskedFrameClearToAttachment}}: the accesses that
+     * barrier makes available are the masked draw's colour-attachment write (the colour half) and,
+     * when the depth half rides along, the depth clear's transfer write - the stages those two
+     * accesses happen in, and no others (DS-11).
+     */
+    static int maskedClearToAttachmentSrcStage(boolean depth) {
+        int stage = org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        if (depth) {
+            stage |= VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+        return stage;
     }
 
     /**
