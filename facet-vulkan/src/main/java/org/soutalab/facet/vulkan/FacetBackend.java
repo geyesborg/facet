@@ -120,6 +120,23 @@ public interface FacetBackend {
                                         double cameraX, double cameraY, double cameraZ) {
     }
 
+    /**
+     * Hands the frame's mod-supplied coloured light sources to the terrain path
+     * (Colored Lux integration, q-facet-v041-0062): lights another mod has already
+     * gathered for this frame, republished through that mod's own public API and
+     * consumed by Facet's native terrain light grid - the same seat Facet's own
+     * dynamic lights (item 326) feed, never the GL converter (v0.4.0 condition 2:
+     * the converter is for mods that draw through GL, and terrain is not one).
+     * <p>
+     * {@code packed} carries {@code count} records of 8 floats each, in world
+     * space: x, y, z, radius (blocks), red, green, blue, intensity. The backend
+     * copies what it keeps; the caller may reuse the array on the next frame.
+     * A count of 0 clears the seat, so a supplier that stops publishing takes
+     * its lights with it. The default backend keeps no seat and ignores this.
+     */
+    default void facet$setColoredLightSources(float[] packed, int count) {
+    }
+
         
 
     // ---------------------------------------------------------------- immediate-mode drawing (Forge API swap)
