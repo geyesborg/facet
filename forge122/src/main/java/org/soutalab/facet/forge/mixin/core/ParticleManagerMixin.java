@@ -19,10 +19,10 @@ public abstract class ParticleManagerMixin {
 
     /**
      * The element toggle for particles (issue #429 section 13): with the setting off both particle passes are
-     * skipped. Priority 2000 puts this injector ahead of the bracket pair below, so a skipped pass never opens a
+     * skipped. Declared ahead of the bracket pair below so a skipped pass cancels before opening a
      * {@code particles}/{@code particlesLit} bracket it would not close.
      */
-    @Inject(method = "func_78874_a", at = @At("HEAD"), cancellable = true, priority = 2000, require = 0)
+    @Inject(method = "func_78874_a", at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$particleElementToggle(net.minecraft.entity.Entity entityIn, float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         if (!org.soutalab.facet.impl.render.FacetRenderSettings.particlesEnabled()) {
@@ -30,7 +30,7 @@ public abstract class ParticleManagerMixin {
         }
     }
 
-    @Inject(method = "func_78872_b", at = @At("HEAD"), cancellable = true, priority = 2000, require = 0)
+    @Inject(method = "func_78872_b", at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$litParticleElementToggle(net.minecraft.entity.Entity entityIn, float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         if (!org.soutalab.facet.impl.render.FacetRenderSettings.particlesEnabled()) {

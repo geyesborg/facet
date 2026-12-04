@@ -28,10 +28,10 @@ import org.soutalab.facet.impl.render.entity.FacetRenderDistanceTable;
  * <p>
  * {@code require = 0}: a tree without the method loses the table, never the game.
  */
-@Mixin(Entity.class)
+@Mixin(value = Entity.class, priority = 1500)
 public abstract class EntityTypeRangeMixin {
 
-    @Inject(method = "func_70112_a", at = @At("HEAD"), cancellable = true, priority = 1500, require = 0)
+    @Inject(method = "func_70112_a", at = @At("HEAD"), cancellable = true, require = 0)
     private void facet$typeRangeTable(double distance, CallbackInfoReturnable<Boolean> info) {
         FacetRenderDistanceTable table = FacetRenderSettings.distanceTable();
         if (!table.isCullingAnything()) {
