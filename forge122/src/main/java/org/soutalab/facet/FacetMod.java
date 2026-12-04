@@ -14,6 +14,7 @@ import org.soutalab.facet.core.FacetCompetitors;
 import org.soutalab.facet.forge.FacetCommand;
 import org.soutalab.facet.forge.ui.FacetConfig;
 import org.soutalab.facet.forge.ui.FacetF3Overlay;
+import org.soutalab.facet.forge.ui.ShaderPackFiles;
 
 @Mod(modid = FacetMod.MODID, useMetadata = true, clientSideOnly = true, acceptableRemoteVersions = "*")
 public class FacetMod {
@@ -57,6 +58,7 @@ public class FacetMod {
 
     @EventHandler
     public void onInit(FMLInitializationEvent event) {
+        ShaderPackFiles.registerDropListener();
         ClientCommandHandler.instance.registerCommand(new FacetCommand());
         org.soutalab.facet.forge.zoom.FacetZoom.registerKeyBinding();
         MinecraftForge.EVENT_BUS.register(new org.soutalab.facet.forge.zoom.FacetZoom.ScrollListener());
