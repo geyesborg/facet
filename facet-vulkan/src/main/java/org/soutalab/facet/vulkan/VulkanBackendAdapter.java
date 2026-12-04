@@ -458,6 +458,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 objectKey, minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz);
     }
 
+    @Override
+    public void facet$noteOcclusionNeighborhoodChanged(int sx, int sy, int sz) {
+        if (this.lane1 != null) {
+            this.lane1.noteOcclusionNeighborhoodChanged(sx, sy, sz);
+        }
+    }
+
 
     /**
      * One terrain layer through the Lane 1 path, in the frame shell the retired pass used: the
