@@ -398,6 +398,14 @@ public final class TerrainSectionStore {
 
                     @Override
                     public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
+                        if (count == 0) {
+                            return;
+                        }
+                        if (raw.generalWords() != null) {
+                            MemorySegment.copy(raw.generalWords()[layer], 0, segment, ValueLayout.JAVA_INT,
+                                    (long) quadCursor * GeneralQuad.BYTE_SIZE, count * GeneralQuad.WORD_COUNT);
+                            return;
+                        }
                         float[] positions = raw.generalPositions()[layer];
                         int[] meta = raw.generalMeta()[layer];
                         for (int i = 0; i < count; i++) {
@@ -411,6 +419,9 @@ public final class TerrainSectionStore {
 
                     @Override
                     public TranslucentMeta translucentMeta() {
+                        if (raw.preparedTranslucent() != null) {
+                            return raw.preparedTranslucent();
+                        }
                         return TerrainSectionStore.translucentMeta(
                                 raw.axisWords()[LAYER_TRANSLUCENT],
                                 raw.axisCounts()[LAYER_TRANSLUCENT],
@@ -793,9 +804,14 @@ public final class TerrainSectionStore {
         return sortedCount;
     }
 
-    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot). */
-    public synchronized void writeLayerRanges(MemorySegment segment) {
+    record LayerRangeCapacity(int axisQuads, int generalQuads) {}
+
+    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot)
+     * and returns the largest draw in each stream. */
+    public synchronized LayerRangeCapacity writeLayerRanges(MemorySegment segment) {
         long offset = 0L;
+        int axisQuads = 0;
+        int generalQuads = 0;
         for (int i = 0; i < sortedCount; i++) {
             LayerRange[] ranges = sortedResidents[i].layers;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
@@ -808,8 +824,11 @@ public final class TerrainSectionStore {
                 segment.set(ValueLayout.JAVA_INT, offset + 8, range.generalQuadOffset());
                 segment.set(ValueLayout.JAVA_INT, offset + 12, range.generalQuadCount());
                 offset += 16;
+                axisQuads = Math.max(axisQuads, range.axisQuadCount());
+                generalQuads = Math.max(generalQuads, range.generalQuadCount());
             }
         }
+        return new LayerRangeCapacity(axisQuads, generalQuads);
     }
 
     /** Snapshot of the resident descriptors, in key order - the cull stage's CPU-side input. */
@@ -948,7 +967,7 @@ public final class TerrainSectionStore {
      * The translucent ordering data of one upload: the BH-02 per-quad centroids plus
      * the W2 coplanar flag, reduced from the upload's own CPU-side arrays.
      */
-    private record TranslucentMeta(float[] centroids, boolean coplanar) {
+    public record TranslucentMeta(float[] centroids, boolean coplanar) {
         private static final TranslucentMeta EMPTY = new TranslucentMeta(new float[0], true);
     }
 
@@ -990,13 +1009,7 @@ public final class TerrainSectionStore {
         }
         float[] centroids = new float[(axisCount + generalCount) * 3];
         PlaneTracker plane = new PlaneTracker();
-        if (axisCount > 0) {
-            MemorySegment words = MemorySegment.ofArray(axisWords);
-            for (int i = 0; i < axisCount; i++) {
-                axisCentroid(PackedAxisQuad.readFrom(words,
-                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
-            }
-        }
+        reduceRawAxis(axisWords, axisCount, centroids, plane);
         for (int i = 0; i < generalCount; i++) {
             int base = i * 12;
             generalCentroid(generalPositions[base], generalPositions[base + 1],
@@ -1008,6 +1021,38 @@ public final class TerrainSectionStore {
                     centroids, (axisCount + i) * 3, plane);
         }
         return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    /** Reduces a completed worker mesh before publishing it to the upload thread. */
+    public static TranslucentMeta reducePackedTranslucent(int[] axisWords, int axisCount,
+                                                         int[] generalWords, int generalCount) {
+        if (axisCount + generalCount == 0) {
+            return TranslucentMeta.EMPTY;
+        }
+        float[] centroids = new float[(axisCount + generalCount) * 3];
+        PlaneTracker plane = new PlaneTracker();
+        reduceRawAxis(axisWords, axisCount, centroids, plane);
+        for (int i = 0; i < generalCount; i++) {
+            int base = i * GeneralQuad.WORD_COUNT;
+            generalCentroid(Float.intBitsToFloat(generalWords[base]),
+                    Float.intBitsToFloat(generalWords[base + 1]), Float.intBitsToFloat(generalWords[base + 2]),
+                    Float.intBitsToFloat(generalWords[base + 3]), Float.intBitsToFloat(generalWords[base + 4]),
+                    Float.intBitsToFloat(generalWords[base + 5]), Float.intBitsToFloat(generalWords[base + 6]),
+                    Float.intBitsToFloat(generalWords[base + 7]), Float.intBitsToFloat(generalWords[base + 8]),
+                    Float.intBitsToFloat(generalWords[base + 9]), Float.intBitsToFloat(generalWords[base + 10]),
+                    Float.intBitsToFloat(generalWords[base + 11]), centroids, (axisCount + i) * 3, plane);
+        }
+        return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    private static void reduceRawAxis(int[] axisWords, int axisCount, float[] centroids, PlaneTracker plane) {
+        if (axisCount > 0) {
+            MemorySegment words = MemorySegment.ofArray(axisWords);
+            for (int i = 0; i < axisCount; i++) {
+                axisCentroid(PackedAxisQuad.readFrom(words,
+                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
+            }
+        }
     }
 
     /**

@@ -299,6 +299,11 @@ public final class FacetTerrainDriver {
      */
     private final Set<net.minecraft.entity.Entity> mainDrivenEntities =
             Collections.newSetFromMap(new IdentityHashMap<>());
+    /** #429 section 2 static block-entity bake seam (null until a geometry producer is attached). */
+    private org.soutalab.facet.core.frame.StaticBlockEntityBake.GeometrySource staticBeGeometrySource;
+    /** #429 section 2 per-pass static block-entity route census. */
+    private final org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBeBakeCensus =
+            new org.soutalab.facet.core.frame.StaticBlockEntityBake.Census();
     /** Every tile entity the last index build saw, renderer or not; the freshness check. */
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
@@ -345,6 +350,10 @@ public final class FacetTerrainDriver {
     /** The top-K window {@link #scheduleBuilds} fills per frame: the nearest schedulable sections. */
     private final long[] buildPickKeys = new long[MAX_SNAPSHOTS_PER_FRAME];
     private final double[] buildPickDistances = new double[MAX_SNAPSHOTS_PER_FRAME];
+
+    /** Lane 4 distant LOD driver (lazily created only when enabled in FacetConfig.lod). */
+    private org.soutalab.facet.forge.lod.FacetLodDriver lodDriver;
+    private final LongOpenHashSet ingestedLodChunks = new LongOpenHashSet();
 
     public FacetTerrainDriver() {
         instance = this;
@@ -694,6 +703,10 @@ public final class FacetTerrainDriver {
         pendingSinceMillis.clear();
         pendingBuildGenerations.clear();
         littleTiles.reset();
+        ingestedLodChunks.clear();
+        if (lodDriver != null) {
+            lodDriver.onWorldUnload(backend);
+        }
         // A world switch can rebuild the backend's tables against a new numbering
         // while faceData (and its rebuild seat above) survives: re-arm the table
         // push here too (DS-AUDIT F-3).
@@ -869,6 +882,22 @@ public final class FacetTerrainDriver {
         frameRefusals = 0;
         if (!ensureBuildSide()) {
             return;
+        }
+        // Lane 4 distant LOD per-frame update (zero overhead when disabled)
+        if (org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled()) {
+            if (lodDriver == null) {
+                java.nio.file.Path cacheRoot = Minecraft.getMinecraft().gameDir.toPath().resolve("facet-lod");
+                lodDriver = new org.soutalab.facet.forge.lod.FacetLodDriver(cacheRoot);
+            }
+            int nearRd = Minecraft.getMinecraft().gameSettings != null
+                    ? Minecraft.getMinecraft().gameSettings.renderDistanceChunks : 12;
+            lodDriver.updateFrame(world, cameraX, cameraY, cameraZ, nearRd, FacetBackends.current());
+        } else if (lodDriver != null) {
+            FacetBackend b = FacetBackends.current();
+            if (b != null) {
+                b.facet$lane4Configure(false,
+                        org.soutalab.facet.forge.lod.FacetLodDriver.configuredDistanceChunks(), 12);
+            }
         }
         // Per-tick bookkeeping: the loaded-set diff, the light promotion and the fingerprint
         // sweep only have new information when a client tick lands, so they run on tick
@@ -1204,14 +1233,21 @@ public final class FacetTerrainDriver {
         populatedChunks.clear();
         loadedChunkColumns.clear();
         ChunkProviderClient provider = world.getChunkProvider();
+        int lodIngestedThisTick = 0;
+        boolean lodActive = lodDriver != null && org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled();
         if (provider instanceof ChunkProviderClientAccessor accessor) {
             for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
                 if (chunk == null || chunk.isEmpty()) {
                     continue;
                 }
-                loadedChunkColumns.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
+                loadedChunkColumns.add(colKey);
+                if (lodActive && lodIngestedThisTick < 8 && ingestedLodChunks.add(colKey)) {
+                    lodDriver.onChunkLoaded(world, chunk);
+                    lodIngestedThisTick++;
+                }
                 if (chunk.isLightPopulated()) {
-                    populatedChunks.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                    populatedChunks.add(colKey);
                 }
                 ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
                 for (int y = 0; y < storages.length; y++) {
@@ -2089,14 +2125,18 @@ public final class FacetTerrainDriver {
      * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
+        if (buffers.translucentMeta() == null) {
+            // The build task prepares the reduction on the worker thread; a null here
+            // means a post-build append (LittleTiles, on this drain thread) invalidated
+            // it, so re-prepare against the final counts before the raw is built.
+            buffers.prepareTranslucentMeta();
+        }
         return new SectionGeometryRaw(
                 new int[][]{buffers.axisWords(0), buffers.axisWords(1), buffers.axisWords(2)},
                 new int[]{buffers.axisCount(0), buffers.axisCount(1), buffers.axisCount(2)},
                 new short[][]{buffers.axisAuxArray(0), buffers.axisAuxArray(1), buffers.axisAuxArray(2)},
                 buffers.auxEnabled(),
-                new float[][]{buffers.generalPositions(0), buffers.generalPositions(1),
-                        buffers.generalPositions(2)},
-                new int[][]{buffers.generalMeta(0), buffers.generalMeta(1), buffers.generalMeta(2)},
+                null, null,
                 new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
                 new int[][]{buffers.axisLightArray(0), buffers.axisLightArray(1),
                         buffers.axisLightArray(2)},
@@ -2113,7 +2153,9 @@ public final class FacetTerrainDriver {
                         buffers.axisMidBlockArray(2)},
                 new int[][]{buffers.generalMidBlockArray(0), buffers.generalMidBlockArray(1),
                         buffers.generalMidBlockArray(2)},
-                buffers.midBlockEnabled());
+                buffers.midBlockEnabled(),
+                new int[][]{buffers.generalWords(0), buffers.generalWords(1), buffers.generalWords(2)},
+                buffers.translucentMeta());
     }
 
     // ------------------------------------------------------------------
@@ -2245,6 +2287,9 @@ public final class FacetTerrainDriver {
         // noteMainPassBlockEntityDriven - fills it before the sweep reads it
         // at the end of the same renderEntities call.
         mainDrivenBlockEntities.clear();
+        if (pass == 0) {
+            staticBeBakeCensus.reset();
+        }
         TileEntityRendererDispatcher.instance.preDrawBatch();
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
@@ -2253,7 +2298,9 @@ public final class FacetTerrainDriver {
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
                 }
             });
         } else {
@@ -2266,7 +2313,9 @@ public final class FacetTerrainDriver {
                     if (te.shouldRenderInPass(pass)
                             && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                         mainDrivenBlockEntities.add(te);
-                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        if (shouldInvokeStaticBeTesr(te)) {
+                            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                        }
                     }
                 }
             }
@@ -2274,11 +2323,32 @@ public final class FacetTerrainDriver {
                 if (te.shouldRenderInPass(pass)
                         && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
                     mainDrivenBlockEntities.add(te);
-                    TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
+                    }
                 }
             }
         }
         TileEntityRendererDispatcher.instance.drawBatch(pass);
+    }
+
+    /** Attaches or clears the #429 section 2 baked-geometry producer for static block entities. */
+    public void setStaticBlockEntityGeometrySource(
+            org.soutalab.facet.core.frame.StaticBlockEntityBake.GeometrySource source) {
+        this.staticBeGeometrySource = source;
+    }
+
+    /** Returns the per-frame #429 section 2 route census recorded during {@link #renderBlockEntities}. */
+    public org.soutalab.facet.core.frame.StaticBlockEntityBake.Census staticBlockEntityBakeCensus() {
+        return staticBeBakeCensus;
+    }
+
+    private boolean shouldInvokeStaticBeTesr(TileEntity te) {
+        return StaticBlockEntityRouter.shouldInvokeTesr(
+                te,
+                TileEntityRendererDispatcher.instance.getRenderer(te),
+                staticBeGeometrySource,
+                staticBeBakeCensus);
     }
 
     /**

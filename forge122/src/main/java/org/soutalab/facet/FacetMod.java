@@ -14,6 +14,7 @@ import org.soutalab.facet.core.FacetCompetitors;
 import org.soutalab.facet.forge.FacetCommand;
 import org.soutalab.facet.forge.ui.FacetConfig;
 import org.soutalab.facet.forge.ui.FacetF3Overlay;
+import org.soutalab.facet.forge.ui.ShaderPackFiles;
 
 @Mod(modid = FacetMod.MODID, useMetadata = true, clientSideOnly = true, acceptableRemoteVersions = "*")
 public class FacetMod {
@@ -57,12 +58,24 @@ public class FacetMod {
 
     @EventHandler
     public void onInit(FMLInitializationEvent event) {
+        ShaderPackFiles.registerDropListener();
         ClientCommandHandler.instance.registerCommand(new FacetCommand());
         org.soutalab.facet.forge.zoom.FacetZoom.registerKeyBinding();
         MinecraftForge.EVENT_BUS.register(new org.soutalab.facet.forge.zoom.FacetZoom.ScrollListener());
         LOGGER.info("Facet terrain backend: {}. Optional Vulkan device check: /facet vulkan",
                 org.soutalab.facet.forge.TerrainBackendStatus.describe());
         if ((Boolean) Launch.blackboard.get("fml.deobfuscatedEnvironment")) {
+        }
+        // The v0.4.0 model-path smoke slots (#429 section 6a): the marker line is what makes "the
+        // pack ran with VintageFix" a fact in the leg log instead of a claim in a report. Only
+        // reporting - the model path itself is untouched.
+        try {
+            net.minecraftforge.fml.common.ModContainer vintageFix =
+                    Loader.instance().getIndexedModList().get("vintagefix");
+            org.soutalab.facet.impl.model.ModelSmokeSlots.report(vintageFix != null,
+                    vintageFix == null ? "" : vintageFix.getVersion());
+        } catch (RuntimeException | LinkageError ignored) {
+            // A smoke marker must never break startup.
         }
         if (Loader.isModLoaded("alfheim")) {
             // Unsupported with Facet (2026-10-26): Alfheim's client light pass re-marks the same sections for rebuild

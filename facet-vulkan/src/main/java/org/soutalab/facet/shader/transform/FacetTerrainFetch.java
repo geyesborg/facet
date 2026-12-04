@@ -14,8 +14,8 @@ import java.util.List;
 /**
  * The Method A terrain vertex ABI (diagnosis T0-2): a pack terrain vertex shader no longer
  * receives Lane 1 geometry through vertex attributes - Lane 1 draws are vertex-buffer-free
- * {@code vkCmdDraw}/{@code vkCmdDrawIndirect} calls whose only per-draw state is
- * {@code firstVertex = firstQuad * 6} and {@code firstInstance = sectionSlot}. Instead the
+ * {@code vkCmdDrawIndexed}/{@code vkCmdDrawIndexedIndirect} calls whose only per-draw state is
+ * {@code vertexOffset = firstQuad * 4} and {@code firstInstance = sectionSlot}. Instead the
  * transformed shader pulls its vertices from the same resident slabs the lane's own
  * programs read ({@code Lane1Shaders}), through storage buffers at the fixed fetch
  * bindings below, and the pack executor writes the lane's buffer handles into those
@@ -209,12 +209,11 @@ public final class FacetTerrainFetch {
             layout(std430, set = 0, binding = 49) readonly buffer FacetTerrainQuads {
                 uvec4 facet_quads[];
             };
-            const vec2 facet_CORNERS[6] = vec2[](
-                    vec2(0, 0), vec2(1, 0), vec2(0, 1), vec2(0, 1), vec2(1, 0), vec2(1, 1));
             void facet_fetchTerrain() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = facet_quads[quadIndex];
-                vec2 corner = facet_CORNERS[gl_VertexIndex % 6];
+                uint cornerIndex = uint(gl_VertexIndex) & 3u;
+                vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
                 FacetSectionDesc d = facet_descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u),
                         float((q.x >> 12) & 63u));
@@ -280,7 +279,7 @@ public final class FacetTerrainFetch {
                 if (d.mcEntityBase < 0) {
                     return 0u;
                 }
-                uint localQuad = uint(gl_VertexIndex) / 6u - uint(d.axisOffset.x / 16u);
+                uint localQuad = uint(gl_VertexIndex) / 4u - uint(d.axisOffset.x / 16u);
                 uint element = uint(d.mcEntityBase) + localQuad;
                 return (facet_auxWords[element >> 1u] >> ((element & 1u) * 16u)) & 0xFFFFu;
             }
@@ -289,7 +288,7 @@ public final class FacetTerrainFetch {
                 if (d.midTexCoordBase < 0) {
                     return vec2(0.0);
                 }
-                uint localQuad = uint(gl_VertexIndex) / 6u - uint(d.axisOffset.x / 16u);
+                uint localQuad = uint(gl_VertexIndex) / 4u - uint(d.axisOffset.x / 16u);
                 uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
@@ -299,9 +298,10 @@ public final class FacetTerrainFetch {
                 if (d.midBlockBase < 0) {
                     return vec4(0.0);
                 }
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = facet_quads[quadIndex];
-                vec2 corner = facet_CORNERS[gl_VertexIndex % 6];
+                uint cornerIndex = uint(gl_VertexIndex) & 3u;
+                vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
                 uint axis = (q.x >> 18) & 3u;
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
                 if (negativeFacing == (axis == 2u)) {
@@ -313,7 +313,7 @@ public final class FacetTerrainFetch {
                 return facet_unpackMidBlock(packed);
             }
             vec4 facet_fetchTangent() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = facet_quads[quadIndex];
                 uint axis = (q.x >> 18) & 3u;
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
@@ -334,15 +334,14 @@ public final class FacetTerrainFetch {
             layout(std430, set = 0, binding = 51) readonly buffer FacetTerrainRects {
                 vec4 facet_textureRects[];
             };
-            const int facet_CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
             float facet_unpackNormalComponent(int packed, int shift) {
                 int raw = (packed >> shift) & 0x3FF;
                 int signedValue = raw >= 512 ? raw - 1024 : raw;
                 return float(signedValue) / 511.0;
             }
             void facet_fetchTerrain() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
-                int corner = facet_CORNER_INDEX[gl_VertexIndex % 6];
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
+                int corner = gl_VertexIndex & 3;
                 FacetSectionDesc d = facet_descs[gl_InstanceIndex];
                 uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(facet_generalWords[wordBase + uint(corner * 3)],
@@ -390,7 +389,7 @@ public final class FacetTerrainFetch {
                     return 0u;
                 }
                 uint localQuad = uint(d.axisCount)
-                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                        + (uint(gl_VertexIndex) / 4u - uint(d.generalOffset.x / 84u));
                 uint element = uint(d.mcEntityBase) + localQuad;
                 return (facet_auxWords[element >> 1u] >> ((element & 1u) * 16u)) & 0xFFFFu;
             }
@@ -400,7 +399,7 @@ public final class FacetTerrainFetch {
                     return vec2(0.0);
                 }
                 uint localQuad = uint(d.axisCount)
-                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                        + (uint(gl_VertexIndex) / 4u - uint(d.generalOffset.x / 84u));
                 uint word = uint(d.midTexCoordBase) * 2u + localQuad * 2u;
                 return vec2(uintBitsToFloat(facet_auxWords[word]),
                         uintBitsToFloat(facet_auxWords[word + 1u]));
@@ -410,21 +409,21 @@ public final class FacetTerrainFetch {
                 if (d.midBlockBase < 0) {
                     return vec4(0.0);
                 }
-                int corner = facet_CORNER_INDEX[gl_VertexIndex % 6];
+                int corner = gl_VertexIndex & 3;
                 uint localQuad = uint(d.axisCount)
-                        + (uint(gl_VertexIndex) / 6u - uint(d.generalOffset.x / 84u));
+                        + (uint(gl_VertexIndex) / 4u - uint(d.generalOffset.x / 84u));
                 uint packed = facet_auxWords[uint(d.midBlockBase) + localQuad * 4u + uint(corner)];
                 return facet_unpackMidBlock(packed);
             }
             vec2 facet_unpackLocalUv(int corner) {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uint wordBase = quadIndex * 21u;
                 int uvBits = floatBitsToInt(facet_generalWords[wordBase + 16u + uint(corner)]);
                 return vec2(float(uvBits & 0xFFFF), float((uvBits >> 16) & 0xFFFF))
                         / 32768.0;
             }
             vec4 facet_fetchTangent() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uint wordBase = quadIndex * 21u;
                 vec3 p0 = vec3(facet_generalWords[wordBase],
                         facet_generalWords[wordBase + 1u], facet_generalWords[wordBase + 2u]);

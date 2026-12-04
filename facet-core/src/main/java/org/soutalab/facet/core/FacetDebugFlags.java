@@ -14,13 +14,13 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-04: 66 registered keys include 54 found by
+     * Pinned at the measured tree state of 2026-12-04: 67 registered keys include 55 found by
      * the literal scan, 11 brought under the gate by the constant-mediated scan, and the
      * probes switch. The previous ceiling of 55 covered literal reads plus the probes switch.
      * The newly registered keys are part of the external {@code -D} surface used by leg and
      * script tooling and retain their existing read behavior.
      */
-    public static final int MAX_DIRECT_PROPERTIES = 66;
+    public static final int MAX_DIRECT_PROPERTIES = 67;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -37,6 +37,7 @@ public final class FacetDebugFlags {
             "facet.dynamicLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",

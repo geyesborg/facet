@@ -85,9 +85,9 @@ class Lane1FrontFaceContractTest {
     @Test
     void theTranscriptionIsTheShadersOwnText() {
         String shader = Lane1Shaders.AXIS_VERTEX;
-        assertTrue(shader.contains(
-                        "const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));"),
-                "the corner table the winding arithmetic transcribes");
+        assertTrue(shader.contains("uint cornerIndex = uint(gl_VertexIndex) & 3u;"));
+        assertTrue(shader.contains("vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);"),
+                "the axis indices select corners (0,0), (1,0), (0,1), (1,1)");
         assertTrue(shader.contains(
                         "if (negativeFacing == (axis == 2u)) {"),
                 "the winding mirror fires exactly when negativeFacing == (axis == 2)");

@@ -33,22 +33,45 @@ public final class BindlessTextureTable {
 
     public static final int INVALID_HANDLE = -1;
 
+    private final int capacity;
     private final Int2IntOpenHashMap slotByGlId = new Int2IntOpenHashMap();
-    private final int[] glIdBySlot = new int[CAPACITY];
-    private final int[] generationBySlot = new int[CAPACITY];
-    private final boolean[] retiringBySlot = new boolean[CAPACITY];
-    private final int[] freeSlots = new int[CAPACITY];
+    private final int[] glIdBySlot;
+    private final int[] generationBySlot;
+    private final boolean[] retiringBySlot;
+    private final int[] freeSlots;
     private int freeTop;
     private int size;
     private int retiring;
 
     public BindlessTextureTable() {
+        this(CAPACITY);
+    }
+
+    /**
+     * Creates a table capped at {@code capacity} slots (between 1 and {@link #CAPACITY}), for
+     * devices whose update-after-bind descriptor ceiling sits below 4096 (Tier 1 capped bindless).
+     * Handle bit packing keeps the fixed {@link #SLOT_BITS} layout so generation arithmetic is
+     * unchanged across tiers.
+     */
+    public BindlessTextureTable(int capacity) {
+        if (capacity <= 0 || capacity > CAPACITY) {
+            throw new IllegalArgumentException("capacity " + capacity + " out of [1, " + CAPACITY + "]");
+        }
+        this.capacity = capacity;
+        this.glIdBySlot = new int[capacity];
+        this.generationBySlot = new int[capacity];
+        this.retiringBySlot = new boolean[capacity];
+        this.freeSlots = new int[capacity];
         this.slotByGlId.defaultReturnValue(-1);
         // Fill the free list so slot 0 is handed out first.
-        for (int slot = CAPACITY - 1; slot >= 0; slot--) {
+        for (int slot = capacity - 1; slot >= 0; slot--) {
             this.freeSlots[this.freeTop++] = slot;
             this.glIdBySlot[slot] = -1;
         }
+    }
+
+    public int capacity() {
+        return this.capacity;
     }
 
     /**
@@ -116,7 +139,8 @@ public final class BindlessTextureTable {
             return false;
         }
         int slot = handle & SLOT_MASK;
-        if (!this.retiringBySlot[slot]
+        if (slot >= this.capacity
+                || !this.retiringBySlot[slot]
                 || this.generationBySlot[slot] != (handle >>> SLOT_BITS)) {
             return false;
         }
@@ -138,7 +162,8 @@ public final class BindlessTextureTable {
             return -1;
         }
         int slot = handle & SLOT_MASK;
-        boolean current = this.glIdBySlot[slot] >= 0
+        boolean current = slot < this.capacity
+                && this.glIdBySlot[slot] >= 0
                 && !this.retiringBySlot[slot]
                 && this.generationBySlot[slot] == (handle >>> SLOT_BITS);
         return current ? slot : -1;

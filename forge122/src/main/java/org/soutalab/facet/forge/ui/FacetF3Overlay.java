@@ -111,6 +111,10 @@ public final class FacetF3Overlay {
                 cachedSection.add("Terrain backend: " + backend.getName());
                 if (backend instanceof org.soutalab.facet.vulkan.VulkanBackendAdapter vulkan) {
                     cachedSection.add(vulkan.facet$lane1DiagnosticsSummary());
+                    String lodLine = vulkan.facet$lane4DiagnosticsSummary();
+                    if (lodLine != null && !lodLine.isEmpty()) {
+                        cachedSection.add(lodLine);
+                    }
                 }
             }
             cachedSectionBuiltAt = f3Events;

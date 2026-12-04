@@ -37,7 +37,7 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Frustum cull: one invocation per section, emitting VkDrawIndirectCommand records. */
+    /** Frustum cull: one invocation per section, emitting VkDrawIndexedIndirectCommand records. */
     public static final String CULL_COMPUTE = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + """
@@ -66,11 +66,12 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                uint base = (region * pc.regionStride + index) * 4u;
+                uint base = (region * pc.regionStride + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
-                commands[base + 2u] = firstQuad * 6u;
-                commands[base + 3u] = slot;
+                commands[base + 2u] = 0u;
+                commands[base + 3u] = firstQuad * 4u;
+                commands[base + 4u] = slot;
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
@@ -136,11 +137,12 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                uint base = (region * pc.regionStride + index) * 4u;
+                uint base = (region * pc.regionStride + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
-                commands[base + 2u] = firstQuad * 6u;
-                commands[base + 3u] = slot;
+                commands[base + 2u] = 0u;
+                commands[base + 3u] = firstQuad * 4u;
+                commands[base + 4u] = slot;
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
@@ -238,7 +240,7 @@ public final class Lane1Shaders {
             }
             """;
 
-    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad per six vertices. */
+    /** Vertex-pulling axis draw: unpacks one PackedAxisQuad across four indexed corners. */
     public static final String AXIS_VERTEX = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
             + COMMON + DRAW_LIGHTING + """
@@ -251,11 +253,11 @@ public final class Lane1Shaders {
             layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
             layout(location = 5) out vec2 fragLocalUv;
-            const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = quads[quadIndex];
-                vec2 corner = CORNERS[gl_VertexIndex % 6];
+                uint cornerIndex = uint(gl_VertexIndex) & 3u;
+                vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
                 SectionDesc d = descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u), float((q.x >> 12) & 63u));
                 uint axis = (q.x >> 18) & 3u;
@@ -348,10 +350,9 @@ public final class Lane1Shaders {
             layout(location = 2) out vec2 fragLightMap;
             layout(location = 3) out vec3 fragRelativePos;
             layout(location = 4) out vec3 fragDynamicLight;
-            const int CORNER_INDEX[6] = int[](0, 1, 2, 0, 2, 3);
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 6u;
-                int corner = CORNER_INDEX[gl_VertexIndex % 6];
+                uint quadIndex = uint(gl_VertexIndex) / 4u;
+                int corner = gl_VertexIndex & 3;
                 SectionDesc d = descs[gl_InstanceIndex];
                 uint wordBase = quadIndex * 21u;
                 vec3 local = vec3(generalWords[wordBase + uint(corner * 3)],
