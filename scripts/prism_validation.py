@@ -931,6 +931,13 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         native_matched = None
         try:
             text = console.read_text(errors="replace") if console.is_file() else ""
+            game_log = game / "logs" / "latest.log"
+            if game_log.is_file():
+                # FML folds System.out into the log4j game log once bootstrap finishes, so the
+                # renderer device line - printed after physical-device selection - lands in
+                # logs/latest.log and never reaches the relauncher console. Both files live in
+                # this run's isolated game directory, so the evidence source is unchanged.
+                text += "\n" + game_log.read_text(errors="replace")
             match = re.search(r'FACET_NATIVE_DEVICE name="([^"]*)" uuid=([0-9a-fA-F]*) matchedOpenGl=(\w+)', text)
             if match:
                 native_name, native_uuid, native_matched = match.group(1), match.group(2), match.group(3) == "true"
@@ -1032,12 +1039,15 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
     # dropped groups, stalled submissions, present failures, native-pass refusals. The process
     # console carries the renderer's lines whole; latest.log is the fallback seat. A gate problem
     # is a real failure, so it takes the same precedence the validation messages take above.
-    gate_path = game / "validation-console.log"
-    if not gate_path.is_file():
-        gate_path = game / "logs/latest.log"
-    if gate_path.is_file():
-        loss_problems, loss_breakdown = loss_counter_gate.check(
-            gate_path.read_text(errors="ignore"))
+    # The console carries only the pre-bootstrap lines (FML folds System.out into the game log after
+    # bootstrap), so the gate reads both files of this run; latest.log alone was the fallback seat and
+    # a present-but-partial console silently starved the gate of the renderer lines it judges.
+    gate_text = ""
+    for gate_candidate in (game / "validation-console.log", game / "logs" / "latest.log"):
+        if gate_candidate.is_file():
+            gate_text += gate_candidate.read_text(errors="ignore") + "\n"
+    if gate_text:
+        loss_problems, loss_breakdown = loss_counter_gate.check(gate_text)
         outcome["lossCounters"] = loss_breakdown
         if loss_problems:
             outcome["lossCounterProblems"] = loss_problems
