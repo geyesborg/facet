@@ -310,6 +310,8 @@ final class CopyReadSide {
                 return "UNDEFINED";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL:
                 return "GENERAL";
+            case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                return "COLOR_ATTACHMENT_OPTIMAL";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
                 return "SHADER_READ_ONLY";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -651,9 +653,10 @@ final class CopyReadSide {
     /**
      * {@return rectangle {@code width x height} at {@code x,y} of an owned colour image as ARGB texels}, or null.
      * <p>
-     * The image is a colour attachment in {@code VK_IMAGE_LAYOUT_GENERAL} (both the off-target pairs and the frame image
-     * are), and GENERAL is a legal transfer source - but the next frame attaches the image again, so the barrier pair
-     * below is GENERAL to TRANSFER_SRC and back to GENERAL and the target's own layout bookkeeping stays true. The copy
+     * An off-target pair image is a colour attachment in {@code VK_IMAGE_LAYOUT_GENERAL}, and GENERAL is a legal
+     * transfer source - but the next frame attaches the image again, so the barrier pair
+     * below is GENERAL to TRANSFER_SRC and back to GENERAL and the target's own layout bookkeeping stays true.
+     * The frame image rests in its render layout instead; its readers use the layout-naming form below. The copy
      * goes through {@code VulkanContext.beginCommands}/{@code endCommands}, which waits for the queue before allocating
      * and after submitting: that is the same route the swapchain's own presented-image readback takes.
      */
@@ -661,6 +664,11 @@ final class CopyReadSide {
         // Thin delegate, kept because the chain-time dump (facet$dumpOwnedImage) reads through this name; the
         // implementation moved to TextureCopyService with the rest of the copy path.
         return this.textureCopyService.readImageRectangle(image, x, y, width, height);
+    }
+
+    /** Same read for an image resting in a caller-named layout (the frame image's render layout). */
+    int[] facet$readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return this.textureCopyService.readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
     /** {@return whether a requested presented-image dump has been written}. */

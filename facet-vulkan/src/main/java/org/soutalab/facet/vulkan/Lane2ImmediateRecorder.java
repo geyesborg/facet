@@ -8933,7 +8933,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.frameTarget != null && this.frameTarget.colorImage() != 0L) {
             this.skyFrameProbeLines++;
             int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                    this.targetWidth, this.targetHeight);
+                    this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
             System.out.println("[Facet] FACET_SKY_FRAME_PROBE frame=" + this.frame.frameId
                     + " skyDraws=" + this.skyDrawsThisFrame
                     + " windows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14510,7 +14510,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && this.frameTarget.colorImage() != 0L) {
                         this.frameBoundaryProbes++;
                         int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (framePixels != null) {
                             String frameLine = "FACET_FRAME_AT_WINDOW frame=" + this.frame.frameId
                                     + " afterWindows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14600,7 +14600,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && MIRROR_DUMP_ON) {
                         this.splashProbeCount++;
                         int[] whole = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (whole != null) {
                             java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(
                                     this.targetWidth * this.targetHeight * 4);
@@ -14731,7 +14731,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // other half, the box the copy reads is never repainted by it - which is what the 0.9%
                         // measurement says - and the two dumps are what tells those two apart.
                         for (int band : new int[] {0, this.targetHeight - 256}) {
-                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256);
+                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256,
+                                this.frameTarget.colorImageLayout());
                         if (box != null) {
                             java.nio.ByteBuffer rgba =
                                     org.lwjgl.system.MemoryUtil.memAlloc(256 * 256 * 4);

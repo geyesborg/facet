@@ -1651,6 +1651,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height);
     }
 
+    int[] facet$readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height, restingLayout);
+    }
+
     public boolean facet$presentedImageDumpWritten() {
         return this.copyReadSide.facet$presentedImageDumpWritten();
     }

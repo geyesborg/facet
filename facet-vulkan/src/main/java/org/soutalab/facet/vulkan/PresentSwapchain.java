@@ -882,7 +882,7 @@ final class PresentSwapchain {
                     && funnel.frameTarget.colorImage() != 0L) {
                 funnel.skyPresentProbeLines++;
                 int[] presentFramePixels = seatOwner.facet$readImageRectangle(funnel.frameTarget.colorImage(), 0, 0,
-                        funnel.targetWidth, funnel.targetHeight);
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
                 System.out.println("[Facet] FACET_SKY_PRESENT_PROBE present=" + (seatOwner.framePresentedFromVulkan + 1)
                         + " frame=" + frame.frameId
                         + " skyDraws=" + funnel.skyDrawsThisFrame
@@ -895,8 +895,8 @@ final class PresentSwapchain {
                 funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
                         presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
-                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
-                funnel.frameTarget.noteColorImageLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+                        GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
