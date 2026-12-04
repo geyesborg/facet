@@ -25,6 +25,11 @@ public final class LodCullStage {
 
         public int testedTiles;
         public int visibleTiles;
+        /** Tiles whose AABB fails the near frustum's FAR plane (instrument only; never a cull reason). */
+        public int culledByFarPlane;
+        public int visibleTilesL1;
+        public int visibleTilesL2;
+        public int visibleTilesL3;
 
         void reset() {
             opaqueCount = 0;
@@ -33,6 +38,10 @@ public final class LodCullStage {
             translucentQuads = 0;
             testedTiles = 0;
             visibleTiles = 0;
+            culledByFarPlane = 0;
+            visibleTilesL1 = 0;
+            visibleTilesL2 = 0;
+            visibleTilesL3 = 0;
         }
 
         void addOpaque(int slot, int quads) {
@@ -100,8 +109,19 @@ public final class LodCullStage {
             if (frustum != null && !isAabbVisible(frustum, minX, minY, minZ, maxX, maxY, maxZ)) {
                 continue;
             }
+            if (frustum != null && !isAabbInsidePlane(frustum, FrustumPlanes.FAR,
+                    minX, minY, minZ, maxX, maxY, maxZ)) {
+                out.culledByFarPlane++;
+            }
 
             out.visibleTiles++;
+            switch (d.lodLevel()) {
+                case 1 -> out.visibleTilesL1++;
+                case 2 -> out.visibleTilesL2++;
+                case 3 -> out.visibleTilesL3++;
+                default -> {
+                }
+            }
             if (d.opaqueQuadCount() > 0) {
                 out.addOpaque(slot, d.opaqueQuadCount());
             }
@@ -118,22 +138,34 @@ public final class LodCullStage {
         sortBackToFront(out.translucentSlots, out.translucentDistSq, out.translucentCount);
     }
 
+    /**
+     * Tests an AABB against planes 0..4 (LEFT/RIGHT/BOTTOM/TOP/NEAR) only. The FAR plane
+     * (index 5) of the near-scene frustum must never cull LOD tiles: Lane 4 exists precisely
+     * beyond the near render distance, and the far plane is rebuilt by
+     * {@code Lane4LodFrontend.buildFarMvp} for drawing (DIAG-LANE4 seat #2).
+     */
     private static boolean isAabbVisible(FrustumPlanes f,
                                          float minX, float minY, float minZ,
                                          float maxX, float maxY, float maxZ) {
-        for (int p = 0; p < 6; p++) {
-            float a = f.coefficient(p, 0);
-            float b = f.coefficient(p, 1);
-            float c = f.coefficient(p, 2);
-            float d = f.coefficient(p, 3);
-            float px = a >= 0.0f ? maxX : minX;
-            float py = b >= 0.0f ? maxY : minY;
-            float pz = c >= 0.0f ? maxZ : minZ;
-            if (a * px + b * py + c * pz + d < 0.0f) {
+        for (int p = 0; p < FrustumPlanes.FAR; p++) {
+            if (!isAabbInsidePlane(f, p, minX, minY, minZ, maxX, maxY, maxZ)) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean isAabbInsidePlane(FrustumPlanes f, int p,
+                                             float minX, float minY, float minZ,
+                                             float maxX, float maxY, float maxZ) {
+        float a = f.coefficient(p, 0);
+        float b = f.coefficient(p, 1);
+        float c = f.coefficient(p, 2);
+        float d = f.coefficient(p, 3);
+        float px = a >= 0.0f ? maxX : minX;
+        float py = b >= 0.0f ? maxY : minY;
+        float pz = c >= 0.0f ? maxZ : minZ;
+        return a * px + b * py + c * pz + d >= 0.0f;
     }
 
     private static void sortBackToFront(int[] slots, float[] distSq, int n) {

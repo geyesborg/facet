@@ -181,6 +181,11 @@ public final class LodTileMesher {
         float shade = negFace ? SHADE_NEG_Y : SHADE_POS_Y;
 
         for (int y = minY; y <= maxY; y++) {
+            // The -Y face at y == 0 is the bedrock floor's underside: it can never be seen
+            // from above ground, so skip emitting it (DIAG-LANE4 seat #1 optional item).
+            if (negFace && y == 0) {
+                continue;
+            }
             int rowBase = y * TILE_WIDTH;
             int adjY = negFace ? y - 1 : y + 1;
             boolean anyOpaque = false;
