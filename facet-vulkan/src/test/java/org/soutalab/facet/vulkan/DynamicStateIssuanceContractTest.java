@@ -170,6 +170,33 @@ class DynamicStateIssuanceContractTest {
                         + " bind and the set bind (VUID-07841)");
     }
 
+    // VUID-vkCmdDrawIndexed-None-07841 (HUD cache survival leg, q-facet-v041-0065): the HUD
+    // composite binds a FullscreenPassPipeline - which declares no FRONT_FACE dynamic state -
+    // into the frame's unified command buffer, invalidating the front face the immediate
+    // seats last issued. The recorder's dedup tracker still believes its issue stands, so the
+    // composite seat must reset the trackers to their never-matching sentinels after a
+    // recorded composite, or the next indexed draw reads an invalidated state.
+    @Test
+    void hudCompositeBindResetsTheDynamicStateTrackers() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void compositeHudCacheFront(");
+        int record = body.indexOf("hudCacheCompositePass.record(");
+        assertTrue(record >= 0, "the composite seat records the HUD composite pass");
+        int frontFaceReset = body.indexOf("this.passFrontFace = -1", record);
+        assertTrue(frontFaceReset > record,
+                "compositeHudCacheFront must reset passFrontFace to the -1 sentinel after the"
+                        + " composite bind - the bind invalidates the issued front face while"
+                        + " the tracker would dedup the re-issue (VUID-07841)");
+        int biasReset = body.indexOf("this.passBiasC = this.passBiasS = Float.NaN", record);
+        assertTrue(biasReset > record,
+                "compositeHudCacheFront must also reset the depth-bias tracker after the"
+                        + " composite bind (the fullscreen pipeline declares no depth bias)");
+        int viewportReset = body.indexOf("this.passVpX = this.passVpY", record);
+        assertTrue(viewportReset > record,
+                "compositeHudCacheFront must also reset the viewport tracker after the"
+                        + " composite (FullscreenPassPipeline.viewport issues unconditionally)");
+    }
+
     // The pairing census: for every pipeline-creation seat that declares the front face
     // dynamic, the file named here must carry the issuance seat its draws run under. A new
     // declaring seat fails this test until its issuance seat is named - the audit that

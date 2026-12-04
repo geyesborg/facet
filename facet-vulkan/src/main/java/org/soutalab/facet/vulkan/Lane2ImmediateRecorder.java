@@ -7622,10 +7622,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (this.hudCacheCompositePass == null) {
                     this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
                 }
-                this.hudCacheCompositePass.record(
+                boolean composited = this.hudCacheCompositePass.record(
                         this.frame.commandBuffer, stack, hudTarget, frontFace,
                         this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
                         this.targetWidth, this.targetHeight);
+                if (composited) {
+                    // The composite binds a FullscreenPassPipeline into this frame's unified
+                    // command buffer (submitCommands only records while frameBufferOpen), and
+                    // that pipeline declares none of the immediate pipelines' dynamic states:
+                    // the bind invalidates the front face (measured: VUID-vkCmdDrawIndexed-
+                    // None-07841, invalidated by the fullscreen-pass pipeline, on the first
+                    // indexed draw after the first composite of a survival session) and its
+                    // unconditional viewport/scissor issue overwrites the tracked values -
+                    // while the dedup trackers below still believe their last issues stand.
+                    // Reset every tracker to its never-matching sentinel, exactly as
+                    // FrameCoordinator.beginFrame does for a fresh buffer, so the next bind
+                    // seat re-issues every dynamic state its draw reads.
+                    this.passFrontFace = -1;
+                    this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
+                    this.passScX = this.passScY = this.passScW = this.passScH = -1;
+                    this.passBiasC = this.passBiasS = Float.NaN;
+                }
                 if (gllessTarget != null) {
                     gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
                 } else {
