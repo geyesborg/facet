@@ -16747,8 +16747,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
+        int passColorLayout = (this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage())
+                ? GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT
+                : VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT;
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear);
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
+                passColorLayout);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -18591,13 +18595,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height,
+                discardDepth, clearTarget, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+    }
+
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget,
+            int colorLayout) {
         int colorCount = colorViews.remaining();
         facet$requireWindowViews(colorViews, colorCount, depthView);
         VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
         for (int slot = 0; slot < colorCount; slot++) {
             VkRenderingAttachmentInfo color = colors.get(slot).sType$Default()
                     .imageView(colorViews.get(colorViews.position() + slot))
-                    .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
+                    .imageLayout(colorLayout)
                     .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
                     .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
             if (clearTarget) {

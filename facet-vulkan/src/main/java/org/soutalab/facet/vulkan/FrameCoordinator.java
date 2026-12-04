@@ -1047,7 +1047,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // snapshot is therefore not consulted for the published pair at all.
                 DirectGlFrameBridge.bindFrame(this.commandBuffer, mainTargets,
                         new DirectGlFrameBridge.MainImages(
-                                frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
+                                frameTarget.colorImage(), GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT,
                                 frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
                                 VulkanDepthFormat.hasStencil(depthFormat)));
             }
@@ -1228,7 +1228,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             int[] stageArray = null;
             long[] signalArray = null;
             if (waitArray != null) {
-                stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+                stageArray = new int[] {
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+                };
             }
             try {
                 if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
@@ -1315,7 +1317,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = null;
         long[] signalArray = null;
         if (waitArray != null) {
-            stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+            stageArray = new int[] {
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+            };
         }
         try {
             check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");

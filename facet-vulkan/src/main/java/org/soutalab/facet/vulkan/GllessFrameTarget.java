@@ -91,6 +91,14 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     static final int COLOR_RENDER_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;
     /**
+     * Attachment layout for the main frame colour image (including a borrowed swapchain image).
+     * Staying in {@code COLOR_ATTACHMENT_OPTIMAL} across windows keeps hardware colour compression
+     * (AMD DCC / Intel CCS / NVIDIA delta colour compression) active instead of forcing
+     * full-resolution uncompressed {@code GENERAL} traffic on every 4K pass. Off-target {@link Pair}
+     * images keep {@link #COLOR_RENDER_LAYOUT} ({@code GENERAL}) for copy/sampling interop.
+     */
+    public static final int MAIN_COLOR_RENDER_LAYOUT = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    /**
      * Depth rests in the attachment layout, not GENERAL: on Intel gfx9 a writable GENERAL depth image has no HiZ
      * (no hierarchical depth culling, no fast depth clears), and nothing outside this renderer reads it - the GL-less
      * target is never handed to OpenGL. Clears and readbacks move it to their transfer layouts and back.
@@ -995,8 +1003,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, false);
             this.firstAcquire = false;
-            this.colorImageLayout = COLOR_RENDER_LAYOUT;
+            this.colorImageLayout = MAIN_COLOR_RENDER_LAYOUT;
             this.depthImageLayout = DEPTH_RENDER_LAYOUT;
+            VulkanGlTexture.noteExternalForeignLayout(commandBuffer, colorImage(), MAIN_COLOR_RENDER_LAYOUT);
         }
         applyGameClears(commandBuffer);
     }
@@ -1363,7 +1372,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
                 recordMaskedColorPreBarrier(command);
                 facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
-                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.colorFormat, MAIN_COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
                 float[] rgba = this.clearColourScratch;
@@ -1427,7 +1436,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         try (MemoryStack stack = stackPush()) {
             VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
             barriers.get(0).sType$Default().image(colorImage())
-                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .oldLayout(MAIN_COLOR_RENDER_LAYOUT).newLayout(MAIN_COLOR_RENDER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(colorToTransferSrcAccessMask())
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
@@ -1440,7 +1449,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     /**
      * The masked form's hand-back for the frame image, mirroring
-     * {@link #recordClearToAttachment}: the colour image never left {@code GENERAL}, so its
+     * {@link #recordClearToAttachment}: the colour image stays in {@link #MAIN_COLOR_RENDER_LAYOUT}, so its
      * barrier is the visibility half alone - the draw's colour-attachment writes published
      * to the same consumers the native hand-back names (attachment, transfer read, shader
      * read) - and the depth half is the native one's, from the transfer layout the depth
@@ -1453,7 +1462,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                     VkImageMemoryBarrier.calloc(depth ? 2 : 1, stack);
             VkImageMemoryBarrier colorBarrier = barriers.get(0);
             colorBarrier.sType$Default().image(colorImage())
-                    .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(COLOR_RENDER_LAYOUT)
+                    .oldLayout(MAIN_COLOR_RENDER_LAYOUT).newLayout(MAIN_COLOR_RENDER_LAYOUT)
                     .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                     .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
@@ -1495,7 +1504,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 float[] maskedRgba = new float[] {rgba[0], rgba[1], rgba[2], 1.0f};
                 recordMaskedColorPreBarrier(command);
                 facet$maskedClearDraw().recordDynamic(command, stack, new long[] {colorView()},
-                        this.colorFormat, VK_IMAGE_LAYOUT_GENERAL, channelMask, maskedRgba,
+                        this.colorFormat, MAIN_COLOR_RENDER_LAYOUT, channelMask, maskedRgba,
                         this.width, this.height);
             } else if (color) {
                 org.lwjgl.vulkan.VkClearColorValue value =
@@ -1574,7 +1583,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
             if (color) {
                 VkImageMemoryBarrier barrier = barriers.get(index++);
                 barrier.sType$Default().image(colorImage())
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(DEPTH_TRANSFER_LAYOUT)
+                        .oldLayout(MAIN_COLOR_RENDER_LAYOUT).newLayout(DEPTH_TRANSFER_LAYOUT)
                         .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                         .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                         .srcAccessMask(colorToTransferSrcAccessMask())
@@ -1673,7 +1682,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
                 VkImageMemoryBarrier barrier = barriers.get(index++);
                 barrier.sType$Default().image(colorImage())
                         .oldLayout(DEPTH_TRANSFER_LAYOUT)
-                        .newLayout(COLOR_RENDER_LAYOUT)
+                        .newLayout(MAIN_COLOR_RENDER_LAYOUT)
                         .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
                         .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
                         // The readback (glReadPixels' copy) and the composite's sampling are the consumers a
@@ -1715,7 +1724,10 @@ public final class GllessFrameTarget implements FrameImageTarget {
     public void recordReleaseBarriers(VkCommandBuffer commandBuffer, boolean frameImageAttached) {
         if (frameImageAttached) {
             recordLayoutBarriers(commandBuffer, true);
-            this.colorImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            // Main colour stays in COLOR_ATTACHMENT_OPTIMAL across windows (mirroring depth):
+            // moving to GENERAL between windows would decompress/disable hardware colour
+            // compression (DCC/CCS) on every 4K pass.
+            this.colorImageLayout = MAIN_COLOR_RENDER_LAYOUT;
         }
         // Depth stays in its attachment layout across windows: moving it to GENERAL and back at every window would
         // resolve HiZ each time on the hardware this layout exists for.
@@ -1739,10 +1751,13 @@ public final class GllessFrameTarget implements FrameImageTarget {
 
     private void recordLayoutBarriers(VkCommandBuffer command, boolean release) {
         boolean first = this.firstAcquire && !release;
-        int colorOldLayout = release ? COLOR_RENDER_LAYOUT : this.colorImageLayout;
-        int colorNewLayout = release ? VK_IMAGE_LAYOUT_GENERAL : COLOR_RENDER_LAYOUT;
+        int colorOldLayout = release ? MAIN_COLOR_RENDER_LAYOUT : this.colorImageLayout;
+        int colorNewLayout = MAIN_COLOR_RENDER_LAYOUT;
         int depthOldLayout = release ? DEPTH_RENDER_LAYOUT : this.depthImageLayout;
-        int srcStage = first ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT : (release ? RENDER_STAGES : CONSUMER_STAGES);
+        int srcStage = first
+                ? (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                        | VK_PIPELINE_STAGE_TRANSFER_BIT)
+                : (release ? RENDER_STAGES : CONSUMER_STAGES);
         int dstStage = release ? CONSUMER_STAGES : RENDER_STAGES;
         if (layoutsAreSelfTransitions(colorOldLayout, colorNewLayout, depthOldLayout, DEPTH_RENDER_LAYOUT)) {
             // Steady state (every terrain pass after the first, and every release): both images already sit

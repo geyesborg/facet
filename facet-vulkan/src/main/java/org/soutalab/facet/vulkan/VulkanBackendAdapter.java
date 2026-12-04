@@ -771,7 +771,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
             org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
                     this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
-                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                    GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT,
                     VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
                     VulkanDepthFormat.hasStencil(depthFormat));
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);

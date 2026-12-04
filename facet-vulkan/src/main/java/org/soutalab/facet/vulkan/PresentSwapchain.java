@@ -895,8 +895,8 @@ final class PresentSwapchain {
                 funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
                         presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
-                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
-                funnel.frameTarget.noteColorImageLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+                        GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
@@ -1254,12 +1254,12 @@ final class PresentSwapchain {
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.
         GllessFrameTarget offTarget = funnel.offTargetTarget();
-        // The native main attachment also stays in GENERAL. Treating only auxiliary pairs this way let its
-        // published sampler move the main image to SHADER_READ_ONLY behind the native target owner's back;
-        // the next world/menu acquisition then disagreed with the wrapper's remembered layout.
-        published.notePairImage((funnel.frameTarget instanceof GllessFrameTarget && image == funnel.frameTarget.colorImage())
-                || (offTarget != null && (offTarget.isChainPairColorImage(image)
-                || image == offTarget.offTargetColorImage())));
+        // Off-target auxiliary pairs stay in GENERAL, so their published wrappers declare GENERAL.
+        // The main frame colour image rests in MAIN_COLOR_RENDER_LAYOUT (COLOR_ATTACHMENT_OPTIMAL),
+        // so it is NOT marked as a pair image; when sampled by an off-target pass it transitions to
+        // SHADER_READ_ONLY_OPTIMAL and hands back to MAIN_COLOR_RENDER_LAYOUT on re-attach.
+        published.notePairImage(offTarget != null && (offTarget.isChainPairColorImage(image)
+                || image == offTarget.offTargetColorImage()));
         if (offTarget != null) {
             long owner = offTarget.chainPairIdentityForImage(image);
             if (owner != Long.MIN_VALUE) {
@@ -1628,6 +1628,8 @@ final class PresentSwapchain {
             // below uses, with the owner's own attachment layout as the depth answer.
             long depthKey = this.cachedDepthKeys[cachedIndex];
             int pairSlot = this.cachedPairSlots[cachedIndex];
+            boolean isMainFrameColor = depthKey == 0L && !pairImageName
+                    && frameColorImage != 0L && publishedImageHandleValue == frameColorImage;
             // Whether this name's pair record actually moves below: a settled name writes nothing
             // and earns no layout report (the report's summary cannot have changed through it).
             boolean pairRecordChanged = false;
@@ -1635,6 +1637,10 @@ final class PresentSwapchain {
                 if (depthKey != 0L) {
                     entryValue.ensureHandBackLayout(frame.commandBuffer, facet$publishedHandBackLayout(true, true,
                             GllessFrameTarget.DEPTH_RENDER_LAYOUT));
+                } else if (isMainFrameColor) {
+                    entryValue.ensureHandBackLayout(frame.commandBuffer,
+                            GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
+                    funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
                 } else {
                     entryValue.ensureGeneralLayout(frame.commandBuffer);
                 }
@@ -1649,6 +1655,9 @@ final class PresentSwapchain {
                 }
             } else {
                 entryValue.ensureSampledLayout(frame.commandBuffer);
+                if (isMainFrameColor) {
+                    funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());
+                }
             }
             // The pair's own record of the image's layout follows the wrapper's barrier, but only for the names that
             // stand for the pair image on the hand-back side: on the sampling side (!general), pairImageName already

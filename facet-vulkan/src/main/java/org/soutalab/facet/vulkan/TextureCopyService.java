@@ -1801,10 +1801,13 @@ public final class TextureCopyService {
             // (bands 226..253, opaque=0, run r212-panhost-steady2) while the cube was visibly in the picture.
             copy.get(0).imageOffset().set(x, y, 0);
             copy.get(0).imageExtent().set(width, height, 1);
+            int restLayout = (this.host.frameTarget() != null && this.host.frameTarget().colorImage() == image)
+                    ? this.host.frameTarget().colorImageLayout()
+                    : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer toTransfer =
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
             toTransfer.get(0).sType$Default()
-                    .oldLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL)
+                    .oldLayout(restLayout)
                     .newLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                     .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
@@ -1824,7 +1827,7 @@ public final class TextureCopyService {
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
             backToGeneral.get(0).sType$Default()
                     .oldLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-                    .newLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL)
+                    .newLayout(restLayout)
                     .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .image(image)

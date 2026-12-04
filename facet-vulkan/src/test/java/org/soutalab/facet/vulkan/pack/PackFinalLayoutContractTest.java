@@ -61,14 +61,14 @@ class PackFinalLayoutContractTest {
     }
 
     @Test
-    void frameTargetColourLayoutIsGeneralOnBothSides() throws IOException {
+    void frameTargetColourLayoutMatchesMainRenderLayoutOnBothSides() throws IOException {
         String frameTarget = source("org/soutalab/facet/vulkan/GllessFrameTarget.java");
         assertEquals(1, occurrences(frameTarget,
-                        "static final int COLOR_RENDER_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;"),
-                "the shared frame target's colour image sits in GENERAL while it renders");
+                        "public static final int MAIN_COLOR_RENDER_LAYOUT = org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;"),
+                "the shared frame target's colour image sits in COLOR_ATTACHMENT_OPTIMAL while it renders");
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertEquals(1, occurrences(executor,
-                        "FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;"),
+                        "org.soutalab.facet.vulkan.GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT;"),
                 "the executor's declaration constant names the same layout the image is in");
     }
 

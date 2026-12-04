@@ -2127,8 +2127,10 @@ public final class VulkanSwapchain {
     /** S5-D1 census: direct presents whose transition entry flushed as its batch's only entry. */
     private long transitionSoloFlushes;
 
+    private static final int PRESENT_TRANSITION_SLOTS = 4;
+
     /** {@return the transition slot for a resting layout}, or -1 for a layout no frame rests in. */
-    private static int facet$presentTransitionSlot(int fromLayout) {
+    static int facet$presentTransitionSlot(int fromLayout) {
         if (fromLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             return 0;
         }
@@ -2138,7 +2140,34 @@ public final class VulkanSwapchain {
         if (fromLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
             return 2;
         }
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            return 3;
+        }
         return -1;
+    }
+
+    /**
+     * {@return [srcAccessMask, srcStageMask]} for the final {@code fromLayout -> PRESENT_SRC_KHR} barrier.
+     * Separated as a pure helper so contract tests can verify that {@code COLOR_ATTACHMENT_OPTIMAL}
+     * uses a narrow {@code COLOR_ATTACHMENT_OUTPUT_BIT} barrier rather than {@code ALL_COMMANDS_BIT}.
+     */
+    static int[] facet$presentTransitionMasks(int fromLayout) {
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            return new int[] {
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+            };
+        }
+        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
+            return new int[] {
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                            | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+            };
+        }
+        // UNDEFINED / PRESENT_SRC_KHR: no prior writes of ours to flush, and matching the narrowed
+        // COLOR_ATTACHMENT_OUTPUT_BIT acquire wait stage keeps the layout transition ordered after acquire.
+        return new int[] {0, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT};
     }
 
     /**
@@ -2152,8 +2181,8 @@ public final class VulkanSwapchain {
             return VK_NULL_HANDLE;
         }
         if (this.preRecordedTransitionSwapchain == this.swapchain
-                && this.preRecordedPresentTransitions.length == this.images.length * 3) {
-            long recorded = this.preRecordedPresentTransitions[imageIndex * 3 + slot];
+                && this.preRecordedPresentTransitions.length == this.images.length * PRESENT_TRANSITION_SLOTS) {
+            long recorded = this.preRecordedPresentTransitions[imageIndex * PRESENT_TRANSITION_SLOTS + slot];
             if (recorded != VK_NULL_HANDLE) {
                 this.preRecordedTransitionPresents++;
                 return recorded;
@@ -2169,7 +2198,7 @@ public final class VulkanSwapchain {
                 return VK_NULL_HANDLE;
             }
             this.presentTransitionPool = poolOut.get(0);
-            int bufferCount = this.images.length * 3;
+            int bufferCount = this.images.length * PRESENT_TRANSITION_SLOTS;
             org.lwjgl.vulkan.VkCommandBufferAllocateInfo alloc =
                     org.lwjgl.vulkan.VkCommandBufferAllocateInfo.calloc(stack).sType$Default()
                             .commandPool(this.presentTransitionPool)
@@ -2180,7 +2209,7 @@ public final class VulkanSwapchain {
                 return VK_NULL_HANDLE;
             }
             int[] layouts = {VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
             this.preRecordedPresentTransitions = new long[bufferCount];
             this.preRecordedPresentTransitionBuffers = new VkCommandBuffer[bufferCount];
             for (int i = 0; i < this.images.length; i++) {
@@ -2196,16 +2225,15 @@ public final class VulkanSwapchain {
             }
             this.preRecordedTransitionSwapchain = this.swapchain;
             this.preRecordedTransitionPresents++;
-            return this.preRecordedPresentTransitions[imageIndex * 3 + slot];
+            return this.preRecordedPresentTransitions[imageIndex * PRESENT_TRANSITION_SLOTS + slot];
         }
     }
 
     /**
      * Records one final transition: {@code fromLayout -> VK_IMAGE_LAYOUT_PRESENT_SRC_KHR} on one swapchain
-     * image. Out of GENERAL the barrier flushes the union of accesses a frame may leave pending in that
-     * layout (the same union the frame target's own barriers carry); out of UNDEFINED or PRESENT_SRC there
-     * is nothing of ours to flush - the acquire semaphore the frame's submissions waited on is the ordering
-     * fact for the presentation engine's side.
+     * image. Out of {@code COLOR_ATTACHMENT_OPTIMAL} the barrier flushes only colour-attachment writes at
+     * {@code COLOR_ATTACHMENT_OUTPUT_BIT}; out of {@code GENERAL} it flushes the full union of accesses;
+     * out of {@code UNDEFINED} or {@code PRESENT_SRC_KHR} there is nothing of ours to flush.
      *
      * @return whether the buffer was begun and ended successfully
      */
@@ -2217,13 +2245,9 @@ public final class VulkanSwapchain {
         if (vkBeginCommandBuffer(commands, begin) != VK_SUCCESS) {
             return false;
         }
-        int srcAccess = 0;
-        int srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
-            srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
-                    | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-            srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        }
+        int[] masks = facet$presentTransitionMasks(fromLayout);
+        int srcAccess = masks[0];
+        int srcStage = masks[1];
         VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
         barrier.get(0).sType$Default()
                 .srcAccessMask(srcAccess)
@@ -2250,10 +2274,10 @@ public final class VulkanSwapchain {
         }
         int slot = facet$presentTransitionSlot(fromLayout);
         if (slot < 0 || imageIndex < 0
-                || imageIndex * 3 + slot >= this.preRecordedPresentTransitionBuffers.length) {
+                || imageIndex * PRESENT_TRANSITION_SLOTS + slot >= this.preRecordedPresentTransitionBuffers.length) {
             return null;
         }
-        return this.preRecordedPresentTransitionBuffers[imageIndex * 3 + slot];
+        return this.preRecordedPresentTransitionBuffers[imageIndex * PRESENT_TRANSITION_SLOTS + slot];
     }
 
     /**
@@ -2384,7 +2408,7 @@ public final class VulkanSwapchain {
                 boolean joined = this.context.facet$submitDeferredExternal(transition,
                         unconsumedAcquire == VK_NULL_HANDLE ? null : new long[] {unconsumedAcquire},
                         unconsumedAcquire == VK_NULL_HANDLE
-                                ? null : new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
+                                ? null : new int[] {VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT},
                         new long[] {renderFinished});
                 if (joined) {
                     this.transitionBatchedJoins++;
@@ -3145,7 +3169,7 @@ public final class VulkanSwapchain {
             for (long semaphore : waitSemaphores) {
                 if (semaphore != VK_NULL_HANDLE) {
                     waits[slot] = semaphore;
-                    stages[slot] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                    stages[slot] = VK_PIPELINE_STAGE_TRANSFER_BIT;
                     slot++;
                 }
             }
