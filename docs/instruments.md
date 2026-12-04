@@ -225,7 +225,7 @@
 | `FACET_BOX_PRE` | [Lane2ImmediateRecorder.java:14597](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java#L14597>) |
 | `FACET_BOX_PROBE` | [TextureCopyService.java:940](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TextureCopyService.java#L940>) |
 | `FACET_BUFFER_CENSUS` | [FrameStatsReport.java:151](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameStatsReport.java#L151>) |
-| `FACET_BUFFER_RETIRED` | [VulkanContext.java:6536](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L6536>), [VulkanContext.java:6939](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L6939>) |
+| `FACET_BUFFER_RETIRED` | [VulkanContext.java:6536](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L6536>), [VulkanContext.java:6940](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L6940>) |
 | `FACET_CAMERA_EVENT_PROBE` | [CameraEventProbe.java:26](<../validation/client/src/main/java/org/soutalab/facet/validation/CameraEventProbe.java#L26>) |
 | `FACET_CANCEL_NOT_CANCELLABLE` | [GlStateManagerMixin.java:86](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/GlStateManagerMixin.java#L86>) |
 | `FACET_CANCEL_STATE` | [GlStateManagerMixin.java:74](<../forge122/src/main/java/org/soutalab/facet/forge/mixin/core/GlStateManagerMixin.java#L74>) |

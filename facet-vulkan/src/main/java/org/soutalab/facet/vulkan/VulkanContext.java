@@ -702,7 +702,7 @@ public final class VulkanContext {
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetBufferMemoryRequirements(this.device, buffer, requirements);
             SlabAllocator allocator = facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment());
+            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment(), "textureStagingPool");
             allocator.bindBuffer(buffer, allocation);
             this.textureStagingAddress = allocator.mappedAddress(allocation);
         }
@@ -6841,6 +6841,7 @@ public final class VulkanContext {
                     .append(",bandServes=").append(allocator.slabBandServeSummary())
                     .append(",fixedServes=").append(allocator.fixedPageServeCount())
                     .append(",oversizedSlabs=").append(allocator.oversizedSlabCount())
+                    .append(",siteCensus=").append(allocator.siteCensusSummary())
                     .append(",oversizedSlabSizes=")
                     .append(oversizedSlabSizesText(allocator.oversizedSlabSizes()));
         }

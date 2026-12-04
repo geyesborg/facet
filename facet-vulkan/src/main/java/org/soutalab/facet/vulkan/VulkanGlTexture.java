@@ -3465,7 +3465,7 @@ public final class VulkanGlTexture {
             // offset arithmetic lives in exactly one place, and `memory` stays 0 - the ownership record
             // is imageAllocation, which the destroy path releases back to the pool.
             SlabAllocator imageAllocator = context.facet$deviceLocalImageSlabs(requirements.memoryTypeBits());
-            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment());
+            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureImage");
             imageAllocator.bindImage(image, imageAllocation);
             if (org.soutalab.facet.vulkan.VulkanAllocationFault.shouldFail("VulkanGlTexture:afterBind")) {
                 // After the bind, so the cleanup has an image AND its memory to release. The two sites above fire
@@ -4936,7 +4936,7 @@ public final class VulkanGlTexture {
             // an invalidate, and the mapping is the slab's persistent one - stagingAddress is the slab
             // mapping plus this allocation's offset, stable for the allocation's whole life.
             SlabAllocator stagingAllocator = context.facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment());
+            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureStaging");
             stagingAllocator.bindBuffer(stagingBuffer, stagingAllocation);
             stagingMemory = stagingAllocation.deviceMemory();
             stagingAddress = stagingAllocator.mappedAddress(stagingAllocation);
