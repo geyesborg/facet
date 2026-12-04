@@ -312,6 +312,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.size = states.size();
         tables.allocate();
         tables.statesList = states;
+        tables.ctmGeneralRules = CtmAtlas.rulesRequiringGeneral(sprites);
         tables.stateIds = denseStateIds(states);
         // The per-state dynamic flag (R-184): one reflection probe per block, shared by
         // its states - the scanner's cell loop reads only this flat array.
@@ -1097,7 +1098,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (faceRoutesToAxisInGrid(quads, dir, sprites)) {
+                if (faceRoutesToAxisInGrid(quads, dir, sprites)
+                        && (t.ctmGeneralRules.isEmpty() || !CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+                                String.valueOf(block.getRegistryName()), quads.get(0).getSprite().getIconName(), dir))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -2354,6 +2357,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final class Tables {
         int size;
         List<IBlockState> statesList;
+        List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
         Map<IBlockState, Integer> stateIds;
         boolean[] resolvesActual;
         boolean[] air;

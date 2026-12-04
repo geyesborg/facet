@@ -16,6 +16,10 @@ final class TerrainCtm {
     record Tile(int texture, int cell) {}
 
     private static final String[] FACES = {"down", "up", "north", "south", "west", "east"};
+    static String faceName(int dir) {
+        return FACES[dir];
+    }
+
     private static final int[] RIGHT = {
             TerrainDirs.EAST, TerrainDirs.EAST, TerrainDirs.WEST,
             TerrainDirs.EAST, TerrainDirs.SOUTH, TerrainDirs.NORTH
@@ -84,7 +88,7 @@ final class TerrainCtm {
             default -> -y;
         };
         var query = new CtmResolver.FaceQuery(spriteNames.apply(original), blockNames.apply(state),
-                FACES[dir], snapshot.ctmBiome(i), y, 0, x, y, z, dir, 0, u, v);
+                faceName(dir), snapshot.ctmBiome(i), y, 0, x, y, z, dir, 0, u, v);
         return rules.resolve(query, rule -> neighbours(snapshot, data, rule, i, dir, state, original),
                         rule -> rule.metadata().isEmpty() || rule.metadata().contains(blockMetadata.applyAsInt(state)),
                         ref -> ref.kind() == TileRef.Kind.DEFAULT || tiles.containsKey(ref))

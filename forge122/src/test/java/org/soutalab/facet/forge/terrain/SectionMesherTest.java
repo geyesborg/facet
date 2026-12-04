@@ -330,6 +330,25 @@ class SectionMesherTest {
     }
 
     @Test
+    void overlayCtmAddsCutoutAfterTheSolidBase() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_ctm\n"
+                        + "tiles=0-46\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, quadsWithTexture(out, TerrainLayer.SOLID.ordinal(), 10).size());
+        var overlays = quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 51);
+        assertEquals(1, overlays.size());
+        assertEquals(1, overlays.getFirst().axis());
+        assertEquals(7, overlays.getFirst().minY());
+    }
+
+    @Test
     void emptySectionEmitsNothing() {
         MeshBuffers out = mesh(snapshot(), new Stub(), MesherOptions.PACK_OFF);
         assertEquals(0, out.axisTotal());

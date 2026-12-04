@@ -93,7 +93,7 @@ public final class CtmResolver {
         return Optional.empty();
     }
 
-    static boolean faceMatches(CtmRule rule, String faceName) {
+    public static boolean faceMatches(CtmRule rule, String faceName) {
         List<String> faces = rule.faces();
         if (faces.isEmpty() || faceName == null) {
             return true;

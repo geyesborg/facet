@@ -24,6 +24,7 @@ import net.minecraft.util.ResourceLocation;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.soutalab.facet.core.mcpatcher.CtmNeighbourhood;
+import org.soutalab.facet.core.mcpatcher.CtmResolver;
 import org.soutalab.facet.core.mcpatcher.CtmRule;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackScanner;
@@ -166,6 +167,37 @@ public final class CtmAtlas {
         return List.copyOf(tiles);
     }
 
+    /** Axis shaders sample a single 16-pixel, cell-aligned region. */
+    private static boolean fitsAxis(TextureAtlasSprite sprite) {
+        return sprite.getIconWidth() == 16 && sprite.getIconHeight() == 16
+                && (sprite.getOriginX() & 15) == 0 && (sprite.getOriginY() & 15) == 0;
+    }
+
+    static List<ScannedCtmRule> rulesRequiringGeneral(AtlasSpriteIndex sprites) {
+        if (stitchedRules.isEmpty()) {
+            return List.of();
+        }
+        TextureMap atlas = Minecraft.getMinecraft().getTextureMapBlocks();
+        return stitchedRules.stream().filter(rule -> rule.rule().method() != CtmRule.Method.OVERLAY_CTM
+                && rule.tiles().stream().anyMatch(tile -> {
+                    if (tile.kind() != TileRef.Kind.SPRITE) {
+                        return false;
+                    }
+                    TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
+                    return sprite != atlas.getMissingSprite() && (!fitsAxis(sprite) || sprites.cellOutOfGrid(sprite));
+                })).toList();
+    }
+
+    static boolean requiresGeneral(List<ScannedCtmRule> rules, String block, String sprite, int dir) {
+        for (var rule : rules) {
+            if ((rule.matchesTile(sprite) || rule.matchesBlock(block))
+                    && CtmResolver.faceMatches(rule.rule(), TerrainCtm.faceName(dir))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static TerrainCtm bind(AtlasSpriteIndex sprites, ForgeBlockFaceData data) {
         if (stitchedRules.isEmpty()) {
             return null;
@@ -180,7 +212,7 @@ public final class CtmAtlas {
                 TextureAtlasSprite sprite = atlas.getAtlasSprite(spriteName(location(tile.path())));
                 if (sprite != atlas.getMissingSprite()) {
                     tiles.put(tile, new TerrainCtm.Tile(sprites.indexFor(sprite),
-                            sprites.cellOutOfGrid(sprite) ? -1 : sprites.cellFor(sprite)));
+                            !fitsAxis(sprite) || sprites.cellOutOfGrid(sprite) ? -1 : sprites.cellFor(sprite)));
                 }
             }
         }
