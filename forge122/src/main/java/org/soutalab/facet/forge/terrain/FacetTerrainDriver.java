@@ -445,6 +445,14 @@ public final class FacetTerrainDriver {
         boolean added = dirty.add(k);
         if (added) {
             dirtySinceFrame.put(k, frameCounter);
+            // A section content change may have removed the occluder of a block entity
+            // currently culled inside it: pull those subjects due for an occlusion
+            // retest (issue #429 section 1). markDirty is the single funnel every
+            // section-content change passes through.
+            FacetBackend backend = FacetBackends.current();
+            if (backend != null) {
+                backend.facet$noteOcclusionNeighborhoodChanged(keyX(k), keyY(k), keyZ(k));
+            }
         }
         return added;
     }
@@ -811,8 +819,44 @@ public final class FacetTerrainDriver {
         int sy = net.minecraft.util.math.MathHelper.floor(entity.posY) >> 4;
         int sz = net.minecraft.util.math.MathHelper.floor(entity.posZ) >> 4;
         long k = key(sx, sy, sz);
-        return resident.contains(k) || pending.containsKey(k) || dirty.contains(k)
-                || !present.contains(k);
+        if (!(resident.contains(k) || pending.containsKey(k) || dirty.contains(k)
+                || !present.contains(k))) {
+            return false;
+        }
+        // Everything Culling (Step 2/3, ledger R-173): exempt players, riding/ridden, glowing,
+        // and ignoreFrustumCheck entities; conservatively keep when backend or AABB is absent.
+        if (entity instanceof net.minecraft.entity.player.EntityPlayer
+                || entity.isBeingRidden()
+                || entity.isRiding()
+                || entity.isGlowing()
+                || entity.ignoreFrustumCheck) {
+            return true;
+        }
+        FacetBackend backend = FacetBackends.current();
+        if (backend == null) {
+            return true;
+        }
+        net.minecraft.util.math.AxisAlignedBB box = entity.getRenderBoundingBox();
+        if (box == null) {
+            return true;
+        }
+        // Coarse section-level skip only when the entity AABB stays within this single section.
+        if ((net.minecraft.util.math.MathHelper.floor(box.minX) >> 4) == sx
+                && (net.minecraft.util.math.MathHelper.floor(box.maxX) >> 4) == sx
+                && (net.minecraft.util.math.MathHelper.floor(box.minY) >> 4) == sy
+                && (net.minecraft.util.math.MathHelper.floor(box.maxY) >> 4) == sy
+                && (net.minecraft.util.math.MathHelper.floor(box.minZ) >> 4) == sz
+                && (net.minecraft.util.math.MathHelper.floor(box.maxZ) >> 4) == sz
+                && !backend.facet$isSectionOcclusionVisible(sx, sy, sz)) {
+            return false;
+        }
+        // Fine per-entity Hi-Z AABB query with velocity lead (high bit 0 = entity namespace).
+        long entityKey = Integer.toUnsignedLong(entity.getEntityId());
+        return backend.facet$queryBoxOcclusionVisible(
+                entityKey,
+                box.minX, box.minY, box.minZ,
+                box.maxX, box.maxY, box.maxZ,
+                entity.motionX, entity.motionY, entity.motionZ);
     }
 
     public int getVisibleChunkCount() {
@@ -2304,18 +2348,43 @@ public final class FacetTerrainDriver {
                 }
             });
         } else {
+            FacetBackend backend = FacetBackends.current();
             for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
+                long sectionKey = entry.getKey();
                 if (camera != null && !camera.isBoundingBoxInFrustum(
-                        tileEntitySectionBoxes.get(entry.getKey()))) {
+                        tileEntitySectionBoxes.get(sectionKey))) {
+                    continue;
+                }
+                // Everything Culling Step 2: skip the entire section's block entities when
+                // the shared Hi-Z pyramid confirmed this section is occluded.
+                if (backend != null && !backend.facet$isSectionOcclusionVisible(
+                        keyX(sectionKey), keyY(sectionKey), keyZ(sectionKey))) {
                     continue;
                 }
                 for (TileEntity te : entry.getValue()) {
-                    if (te.shouldRenderInPass(pass)
-                            && (camera == null || camera.isBoundingBoxInFrustum(te.getRenderBoundingBox()))) {
-                        mainDrivenBlockEntities.add(te);
-                        if (shouldInvokeStaticBeTesr(te)) {
-                            TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
-                        }
+                    if (!te.shouldRenderInPass(pass)) {
+                        continue;
+                    }
+                    net.minecraft.util.math.AxisAlignedBB box = te.getRenderBoundingBox();
+                    if (camera != null && !camera.isBoundingBoxInFrustum(box)) {
+                        continue;
+                    }
+                    // Everything Culling Step 3: per-block-entity Hi-Z test.
+                    // Bit 37 sits in the unused upper bits of 1.12.2 BlockPos.toLong()'s 12-bit Y
+                    // field (valid world Y is 0..255), keeping Entity IDs (bits 0..31) disjoint
+                    // without clobbering X's sign bit (bit 63).
+                    if (backend != null && box != null
+                            && !TileEntity.INFINITE_EXTENT_AABB.equals(box)
+                            && !backend.facet$queryBoxOcclusionVisible(
+                                    (1L << 37) | te.getPos().toLong(),
+                                    box.minX, box.minY, box.minZ,
+                                    box.maxX, box.maxY, box.maxZ,
+                                    0.0, 0.0, 0.0)) {
+                        continue;
+                    }
+                    mainDrivenBlockEntities.add(te);
+                    if (shouldInvokeStaticBeTesr(te)) {
+                        TileEntityRendererDispatcher.instance.render(te, partialTicks, -1);
                     }
                 }
             }
