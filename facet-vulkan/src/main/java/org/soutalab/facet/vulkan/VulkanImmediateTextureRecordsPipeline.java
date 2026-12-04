@@ -307,23 +307,30 @@ public final class VulkanImmediateTextureRecordsPipeline {
                 like.colorBlend, like.depthTest, like.depthWrite, like.cull, like.depthCompareOp,
                 like.recordsLayout);
         pipeline.colorAttachments = like.colorAttachments;
+        pipeline.lit = like.lit;
+        pipeline.texGen = like.texGen;
+        pipeline.combine4 = like.combine4;
+        pipeline.positionOnly = like.positionOnly;
+        pipeline.positionNoTexture = like.positionNoTexture;
+        pipeline.extraTrailingElementBytes = like.extraTrailingElementBytes;
+        pipeline.explicitStride = like.explicitStride;
         pipeline.arrayRecords = true;
         pipeline.arrayLayout = arraySetLayout;
         return pipeline.build();
     }
 
     /**
-     * {@return whether this pipeline is the base textured variant the bindless array form
-     * twins}: the array vertex shader declares only the base TEX_COLOR attribute form, so the
-     * position variants (which keep sampling per texture), the generated-coordinate and
-     * combine forms (which have no array shader pair), the widened-stride forms and an array
-     * variant itself are all refused. The batch capture asks this of the prepared pipeline
-     * before resolving its array twin.
+     * {@return whether this pipeline can produce a bindless array twin}: every textured/position
+     * variant now carries its own array shader pair (Slice 2 of the Lane-2 bindless rollout), so
+     * only an array twin itself is refused.
      */
     public boolean facet$bindlessArrayEligible() {
-        return !this.arrayRecords && !this.lit && !this.texGen && !this.combine4 && !this.positionOnly
-                && !this.positionNoTexture && this.extraTrailingElementBytes == 0
-                && this.explicitStride == 0;
+        return !this.arrayRecords;
+    }
+
+    /** {@return whether this variant has no texture attribute (POSITION / POSITION_NORMAL)}. */
+    public boolean positionNoTexture() {
+        return this.positionNoTexture;
     }
 
     /**
@@ -424,9 +431,10 @@ public final class VulkanImmediateTextureRecordsPipeline {
      * it pushes nothing.
      */
     public int facet$pushConstantBytes() {
-        if (this.context.facet$pushConstantFallback()) {
-            // The narrow form's array fragment declares no push block either (its inputs arrive as flat
-            // varyings off the record), so an entry captured against it pushes nothing.
+        if (this.context.facet$pushConstantFallback()
+                || this.lit || this.texGen || this.combine4 || this.positionOnly || this.positionNoTexture) {
+            // The narrow form and every Slice-2 array variant declare no push block (their inputs arrive
+            // as flat varyings off the record), so an entry captured against them pushes nothing.
             return 0;
         }
         return this.arrayRecords ? PUSH_CONSTANT_BYTES : 0;
@@ -1424,53 +1432,55 @@ public final class VulkanImmediateTextureRecordsPipeline {
 
     private void createPipelineLayout() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
-                    org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(this.lit ? 2 : 1, stack);
-            binding.get(0).binding(0)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1)
-                    .stageFlags(this.lit
-                            ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
-                            : VK_SHADER_STAGE_FRAGMENT_BIT);
-            if (this.lit) {
-                // BH-29: the light map the lit vertex stage samples, at the ITEM lit family's seat - set 0
-                // binding 1, vertex stage only. The sets are written by descriptorSetFor(texture, lightmap).
-                binding.get(1).binding(1)
+            if (!this.arrayRecords) {
+                org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
+                        org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(this.lit ? 2 : 1, stack);
+                binding.get(0).binding(0)
                         .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                         .descriptorCount(1)
-                        .stageFlags(VK_SHADER_STAGE_VERTEX_BIT);
+                        .stageFlags(this.lit
+                                ? VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT
+                                : VK_SHADER_STAGE_FRAGMENT_BIT);
+                if (this.lit) {
+                    // BH-29: the light map the lit vertex stage samples, at the ITEM lit family's seat - set 0
+                    // binding 1, vertex stage only. The sets are written by descriptorSetFor(texture, lightmap).
+                    binding.get(1).binding(1)
+                            .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                            .descriptorCount(1)
+                            .stageFlags(VK_SHADER_STAGE_VERTEX_BIT);
+                }
+                org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo layoutInfo =
+                        org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default()
+                                .pBindings(binding);
+                LongBuffer layoutHandle = stack.mallocLong(1);
+                check(vkCreateDescriptorSetLayout(this.context.device(), layoutInfo, null, layoutHandle),
+                        "vkCreateDescriptorSetLayout(immediate textured)");
+                this.descriptorSetLayout = layoutHandle.get(0);
+                // BH-20's acceptance hook: a failure *inside* the transaction, after the first handle exists, so the
+                // rollback is exercised rather than assumed. The fault is one-shot (VulkanAllocationFault), so the first
+                // build fails and the rollback runs; the next build - the one the acceptance requires to succeed - is
+                // untouched.
+                if (org.soutalab.facet.vulkan.VulkanAllocationFault.shouldFail(
+                        "VulkanImmediateTextureRecordsPipeline:afterLayout")) {
+                    throw new IllegalStateException("injected pipeline-build failure (afterLayout)");
+                }
+                // The first of the pipeline's pools. It is created here rather than inline so the growth path
+                // (allocateDescriptorSet -> createDescriptorPool) has exactly one shape to keep correct.
+                if (createDescriptorPool() == VK_NULL_HANDLE) {
+                    throw new IllegalStateException("vkCreateDescriptorPool(immediate textured) failed");
+                }
+                org.lwjgl.vulkan.VkDescriptorSetAllocateInfo allocate =
+                        org.lwjgl.vulkan.VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
+                                .descriptorPool(this.descriptorPools.get(0).longValue())
+                                .pSetLayouts(stack.longs(this.descriptorSetLayout));
+                LongBuffer setHandle = stack.mallocLong(1);
+                check(vkAllocateDescriptorSets(this.context.device(), allocate, setHandle),
+                        "vkAllocateDescriptorSets(immediate textured)");
+                this.descriptorSet = setHandle.get(0);
+                this.descriptorSetGenerations.put(this.descriptorSet, ++this.nextDescriptorSetGeneration);
+                this.descriptorSetsAllocated++;
+                DESCRIPTOR_SETS_ALLOCATED.incrementAndGet();
             }
-            org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo layoutInfo =
-                    org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default()
-                            .pBindings(binding);
-            LongBuffer layoutHandle = stack.mallocLong(1);
-            check(vkCreateDescriptorSetLayout(this.context.device(), layoutInfo, null, layoutHandle),
-                    "vkCreateDescriptorSetLayout(immediate textured)");
-            this.descriptorSetLayout = layoutHandle.get(0);
-            // BH-20's acceptance hook: a failure *inside* the transaction, after the first handle exists, so the
-            // rollback is exercised rather than assumed. The fault is one-shot (VulkanAllocationFault), so the first
-            // build fails and the rollback runs; the next build - the one the acceptance requires to succeed - is
-            // untouched.
-            if (org.soutalab.facet.vulkan.VulkanAllocationFault.shouldFail(
-                    "VulkanImmediateTextureRecordsPipeline:afterLayout")) {
-                throw new IllegalStateException("injected pipeline-build failure (afterLayout)");
-            }
-            // The first of the pipeline's pools. It is created here rather than inline so the growth path
-            // (allocateDescriptorSet -> createDescriptorPool) has exactly one shape to keep correct.
-            if (createDescriptorPool() == VK_NULL_HANDLE) {
-                throw new IllegalStateException("vkCreateDescriptorPool(immediate textured) failed");
-            }
-            org.lwjgl.vulkan.VkDescriptorSetAllocateInfo allocate =
-                    org.lwjgl.vulkan.VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
-                            .descriptorPool(this.descriptorPools.get(0).longValue())
-                            .pSetLayouts(stack.longs(this.descriptorSetLayout));
-            LongBuffer setHandle = stack.mallocLong(1);
-            check(vkAllocateDescriptorSets(this.context.device(), allocate, setHandle),
-                    "vkAllocateDescriptorSets(immediate textured)");
-            this.descriptorSet = setHandle.get(0);
-            this.descriptorSetGenerations.put(this.descriptorSet, ++this.nextDescriptorSetGeneration);
-            this.descriptorSetsAllocated++;
-            DESCRIPTOR_SETS_ALLOCATED.incrementAndGet();
             VkPipelineLayoutCreateInfo create = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default();
             if (this.arrayRecords) {
                 if (this.recordsLayout == VK_NULL_HANDLE) {
@@ -1480,10 +1490,12 @@ public final class VulkanImmediateTextureRecordsPipeline {
                     throw new IllegalStateException("the array-records pipeline needs the texture array layout");
                 }
                 create.pSetLayouts(stack.longs(this.arrayLayout, this.recordsLayout));
-                if (!this.context.facet$pushConstantFallback()) {
-                    // The narrow form's array fragment declares no push block, so its layout declares no range.
+                int arrayPushBytes = facet$pushConstantBytes();
+                if (arrayPushBytes > 0) {
+                    // Only the base non-fallback array fragment declares a push block; Slice-2 variants and
+                    // the narrow form carry all fragment terms in flat varyings and declare no push range.
                     VkPushConstantRange.Buffer fragmentRange = VkPushConstantRange.calloc(1, stack);
-                    fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(PUSH_CONSTANT_BYTES);
+                    fragmentRange.get(0).stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT).offset(0).size(arrayPushBytes);
                     create.pPushConstantRanges(fragmentRange);
                 }
             } else {
@@ -1523,27 +1535,59 @@ public final class VulkanImmediateTextureRecordsPipeline {
             // stage still reads the push range, so it gets the varying-fed twin; every other pair already
             // declares no push block and is shared between the forms.
             boolean arrayFallback = this.arrayRecords && this.context.facet$pushConstantFallback();
-            ByteBuffer vertexCode = SpirvShaders.load(this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_VERTEX
-                    : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_VERTEX
-                    : this.arrayRecords ? (arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX
-                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX)
-                    // BH-29: the lit form swaps only the vertex stage - each layout keeps its own fragment
-                    // stage and varying contract, and gains the lighting its normal element carries.
-                    : this.lit ? (this.positionNoTexture
-                            ? SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX
-                            : this.positionOnly
-                            ? SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX
-                            : SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX)
-                    : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX
-                    : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_VERTEX
-                    : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX);
-            ByteBuffer fragmentCode = SpirvShaders.load(this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_FRAGMENT
-                    : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_FRAGMENT
-                    : this.arrayRecords ? (arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT
-                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT)
-                    : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT
-                    : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT
-                    : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_FRAGMENT);
+            String vertexName;
+            String fragmentName;
+            if (this.arrayRecords) {
+                if (this.combine4) {
+                    vertexName = SpirvShaders.IMMEDIATE_COMBINE4_ARRAY_VERTEX;
+                    fragmentName = SpirvShaders.IMMEDIATE_COMBINE4_ARRAY_FRAGMENT;
+                } else if (this.texGen) {
+                    vertexName = SpirvShaders.IMMEDIATE_TEXGEN_ARRAY_VERTEX;
+                    fragmentName = SpirvShaders.IMMEDIATE_TEXGEN_ARRAY_FRAGMENT;
+                } else if (this.lit) {
+                    if (this.positionNoTexture) {
+                        vertexName = SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_ARRAY_VERTEX;
+                        fragmentName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT;
+                    } else if (this.positionOnly) {
+                        vertexName = SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_ARRAY_VERTEX;
+                        fragmentName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT;
+                    } else {
+                        vertexName = SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_ARRAY_VERTEX;
+                        fragmentName = SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT;
+                    }
+                } else if (this.positionNoTexture) {
+                    vertexName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX;
+                    fragmentName = SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT;
+                } else if (this.positionOnly) {
+                    vertexName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_VERTEX;
+                    fragmentName = SpirvShaders.IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT;
+                } else {
+                    vertexName = arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX
+                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_VERTEX;
+                    fragmentName = arrayFallback ? SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT
+                            : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT;
+                }
+            } else {
+                vertexName = this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_VERTEX
+                        : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_VERTEX
+                        // BH-29: the lit form swaps only the vertex stage - each layout keeps its own fragment
+                        // stage and varying contract, and gains the lighting its normal element carries.
+                        : this.lit ? (this.positionNoTexture
+                                ? SpirvShaders.IMMEDIATE_POSITION_NORMAL_LIT_RECORDS_VERTEX
+                                : this.positionOnly
+                                ? SpirvShaders.IMMEDIATE_POSITION_TEX_NORMAL_LIT_RECORDS_VERTEX
+                                : SpirvShaders.IMMEDIATE_TEX_COLOR_NORMAL_LIT_RECORDS_VERTEX)
+                        : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_VERTEX
+                        : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_VERTEX
+                        : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX;
+                fragmentName = this.combine4 ? SpirvShaders.IMMEDIATE_COMBINE4_RECORDS_FRAGMENT
+                        : this.texGen ? SpirvShaders.IMMEDIATE_TEXGEN_RECORDS_FRAGMENT
+                        : this.positionNoTexture ? SpirvShaders.IMMEDIATE_POSITION_RECORDS_FRAGMENT
+                        : this.positionOnly ? SpirvShaders.IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT
+                        : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_FRAGMENT;
+            }
+            ByteBuffer vertexCode = SpirvShaders.load(vertexName);
+            ByteBuffer fragmentCode = SpirvShaders.load(fragmentName);
             long vertexModule = VK_NULL_HANDLE;
             long fragmentModule = VK_NULL_HANDLE;
             try {

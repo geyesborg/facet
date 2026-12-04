@@ -18,9 +18,9 @@ import org.soutalab.facet.core.DebugProps;
  *   <li><b>draw stage issuance</b> - {@link TerrainDrawStage}: CPU-path passes with their
  *       command and quad counts, and GPU-cull (indirect) passes.</li>
  *   <li><b>sink staging</b> - {@code Lane1TerrainFrontend.sinkDraw}: runs and commands staged
- *       into the host indirect buffer with their {@code vkCmdDrawIndirect} issuances, and the
- *       direct-draw fallback's runs, commands and {@code vkCmdDraw} issuances; plus
- *       {@code drawPass}'s {@code vkCmdDrawIndirectCount} issuances on the GPU-cull path.</li>
+ *       into the host indirect buffer with their {@code vkCmdDrawIndexedIndirect} issuances, and the
+ *       direct-draw fallback's runs, commands and {@code vkCmdDrawIndexed} issuances; plus
+ *       {@code drawPass}'s {@code vkCmdDrawIndexedIndirectCount} issuances on the GPU-cull path.</li>
  * </ol>
  *
  * Arming: {@code -Dfacet.debug.lane1SinkTrace=1} (default OFF). When disarmed every note
@@ -223,7 +223,7 @@ public final class Lane1SinkTrace {
         }
     }
 
-    /** Sink seat: one {@code vkCmdDrawIndirectCount} issuance (GPU-cull path). */
+    /** Sink seat: one {@code vkCmdDrawIndexedIndirectCount} issuance (GPU-cull path). */
     public static void noteCountDraw(long frameId, int layer) {
         if (!armed || !validLayer(layer)) {
             return;

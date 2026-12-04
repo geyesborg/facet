@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
+import org.lwjgl.vulkan.VkMemoryBarrier2;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
@@ -338,32 +339,32 @@ final class PackCustomImages implements AutoCloseable {
             clear(cmd, owned);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            // One batched Barrier2 for every cleared image (P0-1): the
-            // clears are transfer writes, the consumers are shader reads
-            // and writes in the fragment, compute and vertex stages
-            // (Complementary's shadow vertex shader stores into the voxel
-            // and puddle images) - the precise stages, never ALL_COMMANDS.
-            VkImageMemoryBarrier2.Buffer barriers = VkImageMemoryBarrier2.calloc(clearing.size(), stack);
-            for (int i = 0; i < clearing.size(); i++) {
-                barriers.get(i)
-                        .sType$Default()
-                        .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
-                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                        .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
-                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
-                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                        .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                        .image(clearing.get(i).image);
-                barriers.get(i).subresourceRange()
-                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                        .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
-            }
+            // One memory barrier for the whole cleared set: every cleared
+            // image already sits in GENERAL and stays in GENERAL, so the
+            // per-image barriers this replaces performed no layout
+            // transition at all - they were purely the execution and memory
+            // dependency between the transfer clears and the shader accesses
+            // that follow. A single VkMemoryBarrier2 with the same stage and
+            // access masks carries a dependency at least as strong (it
+            // covers all memory, not only these images) and skips the
+            // per-image transition bookkeeping the driver records for each
+            // image barrier - the same collapse GllessFrameTarget applies
+            // to its steady-state self-transitions. The clears are transfer
+            // writes, the consumers are shader reads and writes in the
+            // fragment, compute and vertex stages (Complementary's shadow
+            // vertex shader stores into the voxel and puddle images) - the
+            // precise stages, never ALL_COMMANDS.
+            VkMemoryBarrier2.Buffer memoryBarrier = VkMemoryBarrier2.calloc(1, stack);
+            memoryBarrier.get(0)
+                    .sType$Default()
+                    .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
-                    .pImageMemoryBarriers(barriers);
+                    .pMemoryBarriers(memoryBarrier);
             org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }

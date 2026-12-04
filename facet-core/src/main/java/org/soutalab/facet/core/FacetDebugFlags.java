@@ -14,15 +14,13 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-03 (52 direct reads plus the probes switch
-     * itself in {@link #REGISTERED_PROPERTIES}): the R-287 dump instruments had added four
-     * unregistered direct reads ({@code indirectGateDump}/{@code lightLevelDump} and their
-     * limits) that the contract test never caught, because the scan reads other modules'
-     * sources - not task inputs - so the test only re-runs when facet-core itself changes.
-     * The ceiling's bite is the registration requirement, and it applies to every new
-     * direct read from here.
+     * Pinned at the measured tree state of 2026-12-04: 67 registered keys include 55 found by
+     * the literal scan, 11 brought under the gate by the constant-mediated scan, and the
+     * probes switch. The previous ceiling of 55 covered literal reads plus the probes switch.
+     * The newly registered keys are part of the external {@code -D} surface used by leg and
+     * script tooling and retain their existing read behavior.
      */
-    public static final int MAX_DIRECT_PROPERTIES = 55;
+    public static final int MAX_DIRECT_PROPERTIES = 67;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -39,6 +37,7 @@ public final class FacetDebugFlags {
             "facet.dynamicLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
@@ -89,7 +88,19 @@ public final class FacetDebugFlags {
             "facet.vulkan.passSplit",
             "facet.vulkan.presentMarker",
             "facet.vulkan.recordsDedicatedPool",
-            "facet.vulkan.terrainToBoundTarget"
+            "facet.vulkan.terrainToBoundTarget",
+            // External leg / script switches read through named constants
+            "facet.debug.atlasPoisonCells",
+            "facet.debug.atlasPoisonRepeat",
+            "facet.debug.lane1SinkTrace",
+            "facet.debug.ltCacheProbe",
+            "facet.debug.sampledTexelCapture",
+            "facet.patch.census",
+            "facet.patch.file",
+            "facet.vulkan.atlasWriteJournal",
+            "facet.vulkan.depthFormat",
+            "facet.vulkan.diagnostics",
+            "facet.vulkan.hideExternalFdExtensions"
     );
 
     private FacetDebugFlags() {
