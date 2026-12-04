@@ -149,6 +149,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int SAMPLER_SET = 1;
     private static final int MAX_SAMPLERS = 16;
     private static final int SAMPLER_SETS = 512;
+    /** Max cached sampler sets per frame recording (reused within the same frame, DS-2 / q-0169). */
+    static final int MAX_CACHED_SAMPLER_SETS_PER_FRAME = 512;
     /** Per-draw program sets (set 0 of a block program's own layout) one pool hands out. */
     private static final int PROGRAM_SETS = 512;
     /** Max cached program sets per (program, frame slot) before LRU eviction + retire. */
@@ -188,6 +190,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      */
     private final List<Long> samplerPools = new ArrayList<>();
     private final List<Integer> samplerPoolUsed = new ArrayList<>();
+    /** Per-frame sampler descriptor set cache keyed by (imageView, sampler, imageLayout) tuple. */
+    private final SamplerSetFrameCache samplerSetCache = new SamplerSetFrameCache(MAX_CACHED_SAMPLER_SETS_PER_FRAME);
     /** Pipeline layouts of programs with guest blocks, by block-plan signature. */
     private final Map<String, BlockLayout> blockLayouts = new HashMap<>();
     /** The pools per-draw program sets are allocated from; appended on growth, like {@link #samplerPools}. */
@@ -524,7 +528,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * The resolution keeps the two families apart so the dimension guard can compare
      * what the program declared against what is actually bound.
      */
-    private record ResolvedSampler(long image, long imageView, long sampler, int imageLayout) {
+    record ResolvedSampler(long image, long imageView, long sampler, int imageLayout) {
     }
 
     private ResolvedSampler[] resolveSamplers(VkCommandBuffer cmd, ProgramRec program, FboRec fbo) {
@@ -683,6 +687,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private long allocateSamplerSet(MemoryStack stack, ResolvedSampler[] textures) {
+        long generation = DirectGlFrameBridge.frameGeneration();
+        long cached = this.samplerSetCache.find(generation, textures);
+        if (cached != VK_NULL_HANDLE) {
+            return cached;
+        }
         LongBuffer handle = stack.mallocLong(1);
         ensureSamplerPool(stack, handle);
         int poolIndex = this.samplerPools.size() - 1;
@@ -710,6 +719,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .pImageInfo(VkDescriptorImageInfo.create(infos.get(i).address(), 1));
         }
         VK10.vkUpdateDescriptorSets(this.device, writes, null);
+        this.samplerSetCache.put(generation, textures, set);
         return set;
     }
 
@@ -3036,6 +3046,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.samplerPools.clear();
         this.samplerPoolUsed.clear();
+        this.samplerSetCache.clear();
         for (long pool : this.programSetPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.programSetPools.clear();
         this.programSetPoolUsed.clear();
@@ -3084,6 +3095,151 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     // -- records ------------------------------------------------------------------------
+
+    /**
+     * Per-frame sampler descriptor set cache (DS-2 / q-0169): within a single frame
+     * recording, image views and samplers stay alive until retire cleanup after submission,
+     * so draws sharing the exact same (imageView, sampler, imageLayout) tuple reuse one
+     * descriptor set instead of allocating, updating, and registering a retire lambda on
+     * every draw. Advancing to a new frame generation clears the cache immediately so no
+     * set is ever reused after its frame's retire cleanup frees it.
+     */
+    static final class SamplerSetFrameCache {
+        private final int maxEntries;
+        private final Map<SamplerSetKey, Long> sets = new HashMap<>();
+        private final SamplerSetKey lookup = new SamplerSetKey(MAX_SAMPLERS);
+        private long generation;
+
+        SamplerSetFrameCache(int maxEntries) {
+            this.maxEntries = maxEntries;
+        }
+
+        long find(long frameGeneration, ResolvedSampler[] textures) {
+            if (frameGeneration == 0L || textures == null || textures.length == 0 || textures.length > MAX_SAMPLERS) {
+                return VK_NULL_HANDLE;
+            }
+            if (frameGeneration != this.generation) {
+                this.sets.clear();
+                this.generation = frameGeneration;
+                return VK_NULL_HANDLE;
+            }
+            if (this.sets.isEmpty()) {
+                return VK_NULL_HANDLE;
+            }
+            this.lookup.set(textures);
+            Long hit = this.sets.get(this.lookup);
+            return hit == null ? VK_NULL_HANDLE : hit;
+        }
+
+        void put(long frameGeneration, ResolvedSampler[] textures, long set) {
+            if (frameGeneration == 0L || set == VK_NULL_HANDLE
+                    || textures == null || textures.length == 0 || textures.length > MAX_SAMPLERS) {
+                return;
+            }
+            if (frameGeneration != this.generation) {
+                this.sets.clear();
+                this.generation = frameGeneration;
+            }
+            if (this.sets.size() >= this.maxEntries) {
+                return;
+            }
+            this.sets.put(SamplerSetKey.copyOf(textures), set);
+        }
+
+        void clear() {
+            this.sets.clear();
+            this.generation = 0L;
+        }
+
+        int size() {
+            return this.sets.size();
+        }
+    }
+
+    private static final class SamplerSetKey {
+        private int count;
+        private final long[] imageViews;
+        private final long[] samplers;
+        private final int[] layouts;
+        private int hash;
+
+        SamplerSetKey(int capacity) {
+            this.imageViews = new long[capacity];
+            this.samplers = new long[capacity];
+            this.layouts = new int[capacity];
+        }
+
+        private SamplerSetKey(int count, long[] imageViews, long[] samplers, int[] layouts, int hash) {
+            this.count = count;
+            this.imageViews = imageViews;
+            this.samplers = samplers;
+            this.layouts = layouts;
+            this.hash = hash;
+        }
+
+        void set(ResolvedSampler[] textures) {
+            int n = textures.length;
+            this.count = n;
+            int h = n;
+            for (int i = 0; i < n; i++) {
+                ResolvedSampler t = textures[i];
+                long view = t.imageView();
+                long sampler = t.sampler();
+                int layout = t.imageLayout();
+                this.imageViews[i] = view;
+                this.samplers[i] = sampler;
+                this.layouts[i] = layout;
+                h = 31 * h + Long.hashCode(view);
+                h = 31 * h + Long.hashCode(sampler);
+                h = 31 * h + layout;
+            }
+            this.hash = h;
+        }
+
+        static SamplerSetKey copyOf(ResolvedSampler[] textures) {
+            int n = textures.length;
+            long[] views = new long[n];
+            long[] samplers = new long[n];
+            int[] layouts = new int[n];
+            int h = n;
+            for (int i = 0; i < n; i++) {
+                ResolvedSampler t = textures[i];
+                long view = t.imageView();
+                long sampler = t.sampler();
+                int layout = t.imageLayout();
+                views[i] = view;
+                samplers[i] = sampler;
+                layouts[i] = layout;
+                h = 31 * h + Long.hashCode(view);
+                h = 31 * h + Long.hashCode(sampler);
+                h = 31 * h + layout;
+            }
+            return new SamplerSetKey(n, views, samplers, layouts, h);
+        }
+
+        @Override
+        public int hashCode() {
+            return this.hash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof SamplerSetKey other) || this.hash != other.hash || this.count != other.count) {
+                return false;
+            }
+            for (int i = 0; i < this.count; i++) {
+                if (this.imageViews[i] != other.imageViews[i]
+                        || this.samplers[i] != other.samplers[i]
+                        || this.layouts[i] != other.layouts[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
 
     static final class BufferRec {
         /** Slab-backed, persistently mapped; owns no device memory of its own. */

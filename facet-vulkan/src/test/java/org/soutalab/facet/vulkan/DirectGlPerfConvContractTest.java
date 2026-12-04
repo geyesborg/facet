@@ -4,6 +4,8 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.BufferRec;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.CachedProgramSet;
 import org.soutalab.facet.vulkan.VulkanDirectGlSink.ProgramSetSlotCache;
+import org.soutalab.facet.vulkan.VulkanDirectGlSink.ResolvedSampler;
+import org.soutalab.facet.vulkan.VulkanDirectGlSink.SamplerSetFrameCache;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -83,5 +85,32 @@ class DirectGlPerfConvContractTest {
         cache.drainAll(retired::add);
         assertEquals(List.of(e3), retired);
         assertEquals(0, cache.size());
+    }
+
+    @Test
+    void samplerSetFrameCacheReusesWithinFrameAndClearsOnNextGeneration() {
+        SamplerSetFrameCache cache = new SamplerSetFrameCache(2);
+        ResolvedSampler[] s1 = {new ResolvedSampler(1L, 10L, 100L, 5)};
+        ResolvedSampler[] s1Same = {new ResolvedSampler(999L, 10L, 100L, 5)};
+        ResolvedSampler[] s2 = {new ResolvedSampler(2L, 20L, 200L, 5)};
+        ResolvedSampler[] s3 = {new ResolvedSampler(3L, 30L, 300L, 5)};
+
+        assertEquals(0L, cache.find(1L, s1));
+        cache.put(1L, s1, 501L);
+        assertEquals(501L, cache.find(1L, s1));
+        assertEquals(501L, cache.find(1L, s1Same));
+
+        cache.put(1L, s2, 502L);
+        assertEquals(502L, cache.find(1L, s2));
+        // Capacity cap of 2: s3 is not cached, existing entries stay intact.
+        cache.put(1L, s3, 503L);
+        assertEquals(0L, cache.find(1L, s3));
+        assertEquals(2, cache.size());
+
+        // Advancing frame generation invalidates the previous frame's sets.
+        assertEquals(0L, cache.find(2L, s1));
+        assertEquals(0, cache.size());
+        cache.put(2L, s1, 601L);
+        assertEquals(601L, cache.find(2L, s1));
     }
 }
