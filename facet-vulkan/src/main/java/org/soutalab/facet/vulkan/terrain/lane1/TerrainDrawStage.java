@@ -129,43 +129,65 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // camera has moved at least one block from it (the lineage hysteresis): a rebuild
     // re-measures against the SAME origin, so near-tie sections cannot swap order
     // frame to frame while the camera drifts sub-block.
-    private int[] translucentOrder = new int[0];
-    private int[] translucentScratch = new int[0];
-    private double[] translucentDistances = new double[0];
-    private double[] translucentDistScratch = new double[0];
-    private int translucentCount;
+    //
+    // The order, its plans and its sort origin are held PER PASS - one state for the main
+    // camera, one for the shadow camera ({@link TranslucentOrder}). A pack that declares
+    // shadow water draws MAIN_TRANSLUCENT and SHADOW_TRANSLUCENT in the same frame, and the
+    // two sort from cameras that are blocks apart: one shared origin would make every pass
+    // look 'moved' to the other, so the hysteresis would never engage (both passes would
+    // rebuild their order and every in-section plan on every frame) and a main-pass section
+    // could be re-ordered on a sub-block drift. The visible cache stays single (one pass's
+    // set at a time, keyed on the pass), so the per-pass state carries its own copy of the
+    // cache fingerprint it was built against.
+    private static final class TranslucentOrder {
+        // The cache indices of the visible sections that carry translucent quads, sorted
+        // back-to-front, and the squared distances they were sorted by.
+        int[] order = new int[0];
+        int[] orderScratch = new int[0];
+        double[] distances = new double[0];
+        double[] distanceScratch = new double[0];
+        int count;
+        // The in-section emission plans, in packed-command form (four ints per command, the
+        // same layout emit() writes), indexed per translucent entry: entry e's plan occupies
+        // plan[planStart[e] * 4, +planCount[e] * 4) and covers planQuads[e] quads. An entry
+        // with plan count 0 has no plan and emits its layer ranges directly. Plan commands
+        // already carry the section's slot: slots are a property of the visible cache the
+        // plans were built against, and the plans die with that cache.
+        int[] plan = new int[0];
+        int planCommandTotal;
+        int[] planStart = new int[0];
+        int[] planCount = new int[0];
+        long[] planQuads = new long[0];
+        // Scratch for the in-section (per-quad) sort, grown to the largest section seen.
+        int[] quadOrder = new int[0];
+        int[] quadOrderScratch = new int[0];
+        double[] quadDistances = new double[0];
+        double[] quadDistanceScratch = new double[0];
+        // The fingerprint and store generation this pass's order was built against.
+        int sortedVisibleCount = -1;
+        long sortedVisibleHash;
+        long sortedTranslucentGeneration = -1L;
+        double originX;
+        double originY;
+        double originZ;
+        boolean originSet;
+        // Instrument: how many times this pass rebuilt its order (one re-sort plus one plan
+        // rebuild), read by the contract tests and useful in a leg's census.
+        long rebuilds;
+    }
+
+    private final TranslucentOrder mainTranslucent = new TranslucentOrder();
+    private final TranslucentOrder shadowTranslucent = new TranslucentOrder();
     // The translucent fingerprint of the current visible cache: how many visible
     // sections carry translucent quads, and a hash of their (cache index, descriptor
     // slot) sequence in cache order. The order array indexes the cache, so skipping a
     // re-sort is sound exactly while this fingerprint stands: any change to a
     // translucent section's cache position or identity changes it, while churn among
-    // opaque sections after the last translucent one leaves it untouched.
+    // opaque sections after the last translucent one leaves it untouched. This is the
+    // cache's value for the pass that last rebuilt it; each pass's state keeps the copy
+    // it was built against.
     private int translucentVisibleCount;
     private long translucentVisibleHash;
-    private int sortedVisibleCount = -1;
-    private long sortedVisibleHash;
-    private long sortedTranslucentGeneration = -1L;
-    private double sortOriginX;
-    private double sortOriginY;
-    private double sortOriginZ;
-    private boolean sortOriginSet;
-
-    // The in-section emission plans, in packed-command form (four ints per command, the
-    // same layout emit() writes), indexed per translucent entry: entry e's plan occupies
-    // translucentPlan[translucentPlanStart[e] * 4, +translucentPlanCount[e] * 4) and
-    // covers translucentPlanQuads[e] quads. An entry with plan count 0 has no plan and
-    // emits its layer ranges directly. Plan commands already carry the section's slot:
-    // slots are a property of the visible cache the plans were built against, and the
-    // plans die with that cache.
-    private int[] translucentPlan = new int[0];
-    private int translucentPlanCommandTotal;
-    private int[] translucentPlanStart = new int[0];
-    private int[] translucentPlanCount = new int[0];
-    private long[] translucentPlanQuads = new long[0];
-    private int[] quadOrderScratch = new int[0];
-    private int[] quadOrderScratch2 = new int[0];
-    private double[] quadDistScratch = new double[0];
-    private double[] quadDistScratch2 = new double[0];
 
     private IndirectDrawSink indirectSink;
     private long indirectFrame;
@@ -498,16 +520,21 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // without a plan emit their two layer ranges as they always have.
         boolean translucent = isTranslucent(kind);
         boolean groupStreams = !translucent;
+        // Each pass sorts from its own camera, so each keeps its own order, plans and sort
+        // origin (the main and shadow passes of one pack frame are blocks apart).
+        TranslucentOrder sort = translucent
+                ? (kind.isShadow() ? shadowTranslucent : mainTranslucent)
+                : null;
         if (translucent) {
-            ensureTranslucentOrder(pose, store.translucentGeneration());
+            ensureTranslucentOrder(sort, pose, store.translucentGeneration());
             // The packed array is sized for two commands per cached section; plans split
             // a section's ranges into runs, so grow it to this pass's exact command total
             // (plan commands plus at most two range commands per unplanned entry).
-            int needed = translucentPlanCommandTotal;
-            for (int e = 0; e < translucentCount; e++) {
-                if (translucentPlanCount[e] == 0) {
+            int needed = sort.planCommandTotal;
+            for (int e = 0; e < sort.count; e++) {
+                if (sort.planCount[e] == 0) {
                     TerrainSectionStore.LayerRange range =
-                            cacheRanges[translucentOrder[e]][layer];
+                            cacheRanges[sort.order[e]][layer];
                     needed += (range.axisQuadCount() > 0 ? 1 : 0)
                             + (range.generalQuadCount() > 0 ? 1 : 0);
                 }
@@ -523,14 +550,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int count = 0;
         int generalCount = 0;
         long quads = 0L;
-        int emissionCount = translucent ? translucentCount : cacheCount;
+        int emissionCount = translucent ? sort.count : cacheCount;
         // Only SOLID (layer 0) uses backface culling; CUTOUT (grass/vines) is double-sided.
         boolean shadowSolid = kind == TerrainPassKind.SHADOW_SOLID;
         boolean faceCullActive = layer == TerrainSectionStore.LAYER_SOLID
                 && pose != null && (shadowSolid || faceBucketCulling);
         int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         for (int e = 0; e < emissionCount; e++) {
-            int i = translucent ? translucentOrder[e] : e;
+            int i = translucent ? sort.order[e] : e;
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
             TerrainSectionStore.LayerRange range = cacheRanges[i][layer];
@@ -539,24 +566,24 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // array the sink consumes is exactly this (firstQuad, count, slot, stream).
             boolean watched = org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
                     desc.sectionX(), desc.sectionY(), desc.sectionZ());
-            if (translucent && translucentPlanCount[e] > 0) {
+            if (translucent && sort.planCount[e] > 0) {
                 // The section's in-section plan: copy its prebuilt runs into the packed
                 // stream. The census notes the runs actually issued, as it does below.
-                int planStart = translucentPlanStart[e] * 4;
-                int planCommands = translucentPlanCount[e];
-                System.arraycopy(translucentPlan, planStart, packed, count * 4,
+                int planStart = sort.planStart[e] * 4;
+                int planCommands = sort.planCount[e];
+                System.arraycopy(sort.plan, planStart, packed, count * 4,
                         planCommands * 4);
                 if (watched) {
                     for (int c = 0; c < planCommands; c++) {
                         int base = planStart + c * 4;
                         org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
                                 desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer,
-                                translucentPlan[base + 3], translucentPlan[base + 1],
-                                translucentPlan[base] / 6, slot, false);
+                                sort.plan[base + 3], sort.plan[base + 1],
+                                sort.plan[base] / 6, slot, false);
                     }
                 }
                 count += planCommands;
-                quads += translucentPlanQuads[e];
+                quads += sort.planQuads[e];
                 continue;
             }
             if (range.axisQuadCount() > 0) {
@@ -684,30 +711,33 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * translucent generation moved (an upload or removal touched a section carrying
      * translucent quads), or when the visible cache's translucent fingerprint changed;
      * the origin itself only advances on the move, so a rebuild re-measures against
-     * the same reference and the order of surviving sections is stable.
+     * the same reference and the order of surviving sections is stable. The origin,
+     * the fingerprint and the result belong to ONE pass's state, so the other pass's
+     * camera and visible set cannot force this one to re-sort.
      */
-    private void ensureTranslucentOrder(CameraPose pose, long translucentGeneration) {
-        double dx = pose.x() - sortOriginX;
-        double dy = pose.y() - sortOriginY;
-        double dz = pose.z() - sortOriginZ;
-        boolean moved = !sortOriginSet || dx * dx + dy * dy + dz * dz >= 1.0;
-        if (!moved && translucentGeneration == sortedTranslucentGeneration
-                && translucentVisibleCount == sortedVisibleCount
-                && translucentVisibleHash == sortedVisibleHash) {
+    private void ensureTranslucentOrder(TranslucentOrder state, CameraPose pose,
+                                        long translucentGeneration) {
+        double dx = pose.x() - state.originX;
+        double dy = pose.y() - state.originY;
+        double dz = pose.z() - state.originZ;
+        boolean moved = !state.originSet || dx * dx + dy * dy + dz * dz >= 1.0;
+        if (!moved && translucentGeneration == state.sortedTranslucentGeneration
+                && translucentVisibleCount == state.sortedVisibleCount
+                && translucentVisibleHash == state.sortedVisibleHash) {
             return;
         }
         if (moved) {
-            sortOriginX = pose.x();
-            sortOriginY = pose.y();
-            sortOriginZ = pose.z();
-            sortOriginSet = true;
+            state.originX = pose.x();
+            state.originY = pose.y();
+            state.originZ = pose.z();
+            state.originSet = true;
         }
-        if (translucentOrder.length < cacheCount) {
-            int capacity = Math.max(cacheCount, Math.max(16, translucentOrder.length * 2));
-            translucentOrder = Arrays.copyOf(translucentOrder, capacity);
-            translucentScratch = new int[capacity];
-            translucentDistances = Arrays.copyOf(translucentDistances, capacity);
-            translucentDistScratch = new double[capacity];
+        if (state.order.length < cacheCount) {
+            int capacity = Math.max(cacheCount, Math.max(16, state.order.length * 2));
+            state.order = Arrays.copyOf(state.order, capacity);
+            state.orderScratch = new int[capacity];
+            state.distances = Arrays.copyOf(state.distances, capacity);
+            state.distanceScratch = new double[capacity];
         }
         int count = 0;
         for (int i = 0; i < cacheCount; i++) {
@@ -717,19 +747,28 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             SectionDesc desc = cacheDescs[i];
-            double cx = desc.sectionX() * 16.0 + 8.0 - sortOriginX;
-            double cy = desc.sectionY() * 16.0 + 8.0 - sortOriginY;
-            double cz = desc.sectionZ() * 16.0 + 8.0 - sortOriginZ;
-            translucentOrder[count] = i;
-            translucentDistances[count] = cx * cx + cy * cy + cz * cz;
+            double cx = desc.sectionX() * 16.0 + 8.0 - state.originX;
+            double cy = desc.sectionY() * 16.0 + 8.0 - state.originY;
+            double cz = desc.sectionZ() * 16.0 + 8.0 - state.originZ;
+            state.order[count] = i;
+            state.distances[count] = cx * cx + cy * cy + cz * cz;
             count++;
         }
-        mergeSortBackToFront(0, count);
-        translucentCount = count;
-        sortedTranslucentGeneration = translucentGeneration;
-        sortedVisibleCount = translucentVisibleCount;
-        sortedVisibleHash = translucentVisibleHash;
-        buildTranslucentPlans(count);
+        mergeSortBackToFront(state, 0, count);
+        state.count = count;
+        state.sortedTranslucentGeneration = translucentGeneration;
+        state.sortedVisibleCount = translucentVisibleCount;
+        state.sortedVisibleHash = translucentVisibleHash;
+        state.rebuilds++;
+        buildTranslucentPlans(state, count);
+    }
+
+    /**
+     * How many times the main or the shadow translucent pass rebuilt its order (one
+     * re-sort plus one plan rebuild). A pass that keeps its order does not count.
+     */
+    int translucentSortRebuilds(TerrainPassKind kind) {
+        return (int) (kind.isShadow() ? shadowTranslucent : mainTranslucent).rebuilds;
     }
 
     /**
@@ -754,19 +793,19 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * quad count, and the sink's indirect budget falls back to direct draws past it -
      * the same fallback the unplanned emission already uses.
      */
-    private void buildTranslucentPlans(int entries) {
-        if (translucentPlanStart.length < entries) {
-            int capacity = Math.max(entries, Math.max(16, translucentPlanStart.length * 2));
-            translucentPlanStart = Arrays.copyOf(translucentPlanStart, capacity);
-            translucentPlanCount = Arrays.copyOf(translucentPlanCount, capacity);
-            translucentPlanQuads = Arrays.copyOf(translucentPlanQuads, capacity);
+    private void buildTranslucentPlans(TranslucentOrder state, int entries) {
+        if (state.planStart.length < entries) {
+            int capacity = Math.max(entries, Math.max(16, state.planStart.length * 2));
+            state.planStart = Arrays.copyOf(state.planStart, capacity);
+            state.planCount = Arrays.copyOf(state.planCount, capacity);
+            state.planQuads = Arrays.copyOf(state.planQuads, capacity);
         }
         int planUsed = 0;
         for (int e = 0; e < entries; e++) {
-            translucentPlanStart[e] = -1;
-            translucentPlanCount[e] = 0;
-            translucentPlanQuads[e] = 0L;
-            int i = translucentOrder[e];
+            state.planStart[e] = -1;
+            state.planCount[e] = 0;
+            state.planQuads[e] = 0L;
+            int i = state.order[e];
             TerrainSectionStore.LayerRange range =
                     cacheRanges[i][TerrainSectionStore.LAYER_TRANSLUCENT];
             int axisCount = range.axisQuadCount();
@@ -776,25 +815,25 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     || centroids.length < quadCount * 3) {
                 continue;
             }
-            if (quadOrderScratch.length < quadCount) {
-                int capacity = Math.max(quadCount, Math.max(16, quadOrderScratch.length * 2));
-                quadOrderScratch = Arrays.copyOf(quadOrderScratch, capacity);
-                quadOrderScratch2 = new int[capacity];
-                quadDistScratch = Arrays.copyOf(quadDistScratch, capacity);
-                quadDistScratch2 = new double[capacity];
+            if (state.quadOrder.length < quadCount) {
+                int capacity = Math.max(quadCount, Math.max(16, state.quadOrder.length * 2));
+                state.quadOrder = Arrays.copyOf(state.quadOrder, capacity);
+                state.quadOrderScratch = new int[capacity];
+                state.quadDistances = Arrays.copyOf(state.quadDistances, capacity);
+                state.quadDistanceScratch = new double[capacity];
             }
             SectionDesc desc = cacheDescs[i];
-            double baseX = desc.sectionX() * 16.0 - sortOriginX;
-            double baseY = desc.sectionY() * 16.0 - sortOriginY;
-            double baseZ = desc.sectionZ() * 16.0 - sortOriginZ;
+            double baseX = desc.sectionX() * 16.0 - state.originX;
+            double baseY = desc.sectionY() * 16.0 - state.originY;
+            double baseZ = desc.sectionZ() * 16.0 - state.originZ;
             for (int q = 0; q < quadCount; q++) {
                 double dx = baseX + centroids[q * 3];
                 double dy = baseY + centroids[q * 3 + 1];
                 double dz = baseZ + centroids[q * 3 + 2];
-                quadOrderScratch[q] = q;
-                quadDistScratch[q] = dx * dx + dy * dy + dz * dz;
+                state.quadOrder[q] = q;
+                state.quadDistances[q] = dx * dx + dy * dy + dz * dz;
             }
-            mergeSortQuadsBackToFront(0, quadCount);
+            mergeSortQuadsBackToFront(state, 0, quadCount);
             int slot = cacheSlots[i];
             int axisBase = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
             int generalBase = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
@@ -804,8 +843,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             for (int s = 1; s <= quadCount; s++) {
                 boolean continues = false;
                 if (s < quadCount) {
-                    int prev = quadOrderScratch[s - 1];
-                    int current = quadOrderScratch[s];
+                    int prev = state.quadOrder[s - 1];
+                    int current = state.quadOrder[s];
                     // A run continues while the sorted sequence walks one stream's slab
                     // range in ascending steps of one quad.
                     continues = current == prev + 1
@@ -814,111 +853,111 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (continues) {
                     continue;
                 }
-                int first = quadOrderScratch[runStart];
+                int first = state.quadOrder[runStart];
                 int runLength = s - runStart;
-                if (translucentPlan.length < (planUsed + 1) * 4) {
+                if (state.plan.length < (planUsed + 1) * 4) {
                     int capacity = Math.max((planUsed + 1) * 4,
-                            Math.max(64, translucentPlan.length * 2));
-                    translucentPlan = Arrays.copyOf(translucentPlan, capacity);
+                            Math.max(64, state.plan.length * 2));
+                    state.plan = Arrays.copyOf(state.plan, capacity);
                 }
                 int base = planUsed * 4;
-                translucentPlan[base] = runLength * 6;
-                translucentPlan[base + 1] = first < axisCount
+                state.plan[base] = runLength * 6;
+                state.plan[base + 1] = first < axisCount
                         ? axisBase + first
                         : generalBase + (first - axisCount);
-                translucentPlan[base + 2] = slot;
-                translucentPlan[base + 3] = first < axisCount ? 0 : 1;
+                state.plan[base + 2] = slot;
+                state.plan[base + 3] = first < axisCount ? 0 : 1;
                 planUsed++;
                 runStart = s;
             }
-            translucentPlanStart[e] = start;
-            translucentPlanCount[e] = planUsed - start;
-            translucentPlanQuads[e] = quadCount;
+            state.planStart[e] = start;
+            state.planCount[e] = planUsed - start;
+            state.planQuads[e] = quadCount;
         }
-        translucentPlanCommandTotal = planUsed;
+        state.planCommandTotal = planUsed;
     }
 
     /**
-     * Stable merge sort of {@code quadOrderScratch[lo, hi)} by descending squared
-     * distance in {@code quadDistScratch}; equal distances keep slab order (the merge
+     * Stable merge sort of {@code state.quadOrder[lo, hi)} by descending squared
+     * distance in {@code state.quadDistances}; equal distances keep slab order (the merge
      * takes the left run on ties), so coplanar neighbours never swap between rebuilds.
      */
-    private void mergeSortQuadsBackToFront(int lo, int hi) {
+    private void mergeSortQuadsBackToFront(TranslucentOrder state, int lo, int hi) {
         if (hi - lo < 2) {
             return;
         }
         int mid = (lo + hi) >>> 1;
-        mergeSortQuadsBackToFront(lo, mid);
-        mergeSortQuadsBackToFront(mid, hi);
-        System.arraycopy(quadOrderScratch, lo, quadOrderScratch2, lo, hi - lo);
-        System.arraycopy(quadDistScratch, lo, quadDistScratch2, lo, hi - lo);
+        mergeSortQuadsBackToFront(state, lo, mid);
+        mergeSortQuadsBackToFront(state, mid, hi);
+        System.arraycopy(state.quadOrder, lo, state.quadOrderScratch, lo, hi - lo);
+        System.arraycopy(state.quadDistances, lo, state.quadDistanceScratch, lo, hi - lo);
         int i = lo;
         int j = mid;
         int k = lo;
         while (i < mid && j < hi) {
-            if (quadDistScratch2[i] >= quadDistScratch2[j]) {
-                quadOrderScratch[k] = quadOrderScratch2[i];
-                quadDistScratch[k] = quadDistScratch2[i];
+            if (state.quadDistanceScratch[i] >= state.quadDistanceScratch[j]) {
+                state.quadOrder[k] = state.quadOrderScratch[i];
+                state.quadDistances[k] = state.quadDistanceScratch[i];
                 i++;
             } else {
-                quadOrderScratch[k] = quadOrderScratch2[j];
-                quadDistScratch[k] = quadDistScratch2[j];
+                state.quadOrder[k] = state.quadOrderScratch[j];
+                state.quadDistances[k] = state.quadDistanceScratch[j];
                 j++;
             }
             k++;
         }
         while (i < mid) {
-            quadOrderScratch[k] = quadOrderScratch2[i];
-            quadDistScratch[k] = quadDistScratch2[i];
+            state.quadOrder[k] = state.quadOrderScratch[i];
+            state.quadDistances[k] = state.quadDistanceScratch[i];
             i++;
             k++;
         }
         while (j < hi) {
-            quadOrderScratch[k] = quadOrderScratch2[j];
-            quadDistScratch[k] = quadDistScratch2[j];
+            state.quadOrder[k] = state.quadOrderScratch[j];
+            state.quadDistances[k] = state.quadDistanceScratch[j];
             j++;
             k++;
         }
     }
 
     /**
-     * Stable merge sort of {@code translucentOrder[lo, hi)} by descending distance.
+     * Stable merge sort of {@code state.order[lo, hi)} by descending distance.
      * Candidates are collected in cache order, and the merge takes the left run on ties,
      * so equal-distance sections keep descriptor (key) order.
      */
-    private void mergeSortBackToFront(int lo, int hi) {
+    private void mergeSortBackToFront(TranslucentOrder state, int lo, int hi) {
         if (hi - lo < 2) {
             return;
         }
         int mid = (lo + hi) >>> 1;
-        mergeSortBackToFront(lo, mid);
-        mergeSortBackToFront(mid, hi);
-        System.arraycopy(translucentOrder, lo, translucentScratch, lo, hi - lo);
-        System.arraycopy(translucentDistances, lo, translucentDistScratch, lo, hi - lo);
+        mergeSortBackToFront(state, lo, mid);
+        mergeSortBackToFront(state, mid, hi);
+        System.arraycopy(state.order, lo, state.orderScratch, lo, hi - lo);
+        System.arraycopy(state.distances, lo, state.distanceScratch, lo, hi - lo);
         int i = lo;
         int j = mid;
         int k = lo;
         while (i < mid && j < hi) {
-            if (translucentDistScratch[i] >= translucentDistScratch[j]) {
-                translucentOrder[k] = translucentScratch[i];
-                translucentDistances[k] = translucentDistScratch[i];
+            if (state.distanceScratch[i] >= state.distanceScratch[j]) {
+                state.order[k] = state.orderScratch[i];
+                state.distances[k] = state.distanceScratch[i];
                 i++;
             } else {
-                translucentOrder[k] = translucentScratch[j];
-                translucentDistances[k] = translucentDistScratch[j];
+                state.order[k] = state.orderScratch[j];
+                state.distances[k] = state.distanceScratch[j];
                 j++;
             }
             k++;
         }
         while (i < mid) {
-            translucentOrder[k] = translucentScratch[i];
-            translucentDistances[k] = translucentDistScratch[i];
+            state.order[k] = state.orderScratch[i];
+            state.distances[k] = state.distanceScratch[i];
             i++;
             k++;
         }
         while (j < hi) {
-            translucentOrder[k] = translucentScratch[j];
-            translucentDistances[k] = translucentDistScratch[j];
+            state.order[k] = state.orderScratch[j];
+            state.distances[k] = state.distanceScratch[j];
             j++;
             k++;
         }
