@@ -35,7 +35,7 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `facet.allowCompetitors` | `DebugProps.bool` | [FacetCompetitors.java:133](<../forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java#L133>) |
+| `facet.allowCompetitors` | `DebugProps.bool` | [FacetCompetitors.java:155](<../forge122/src/main/java/org/soutalab/facet/core/FacetCompetitors.java#L155>) |
 
 <a id="group-facet-debug"></a>
 ## `facet.debug.*`
