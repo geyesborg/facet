@@ -66,6 +66,7 @@ public final class SectionMesher {
     private final long[] gridKeyA = new long[256];
     private final long[] gridKeyB = new long[256];
     private final long[] gridKeyC = new long[256];
+    private final int[] gridOverlay = new int[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -87,6 +88,23 @@ public final class SectionMesher {
     private final int[] greedyCell = new int[3];
     /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
     private final int[] gridCell = new int[3];
+
+    private TerrainCtm.Tile ctmTile(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                   int index, int dir, int original) {
+        TerrainCtm ctm = data.terrainCtm();
+        return ctm == null ? null : ctm.replacement(snapshot, data, index, dir, original);
+    }
+
+    private TerrainCtm.Tile ctmOverlay(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                      MesherOptions options, int index, int dir, int original) {
+        TerrainCtm ctm = data.terrainCtm();
+        if (ctm == null || options.packInUse()
+                || data.layer(snapshot.stateAt(index)) != TerrainLayer.SOLID.ordinal()) {
+            return null;
+        }
+        TerrainCtm.Tile tile = ctm.overlay(snapshot, data, index, dir, original);
+        return tile == null || tile.cell() < 0 ? null : tile;
+    }
 
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
@@ -457,11 +475,12 @@ public final class SectionMesher {
                     long keyA = gridKeyA[g];
                     long keyB = gridKeyB[g];
                     long keyC = gridKeyC[g];
+                    int overlay = gridOverlay[g];
                     int width = 1;
                     while (u + width < WorldSectionSnapshot.INNER) {
                         int n = v * 16 + u + width;
                         if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                || gridKeyC[n] != keyC) {
+                                || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
                             break;
                         }
                         width++;
@@ -472,7 +491,7 @@ public final class SectionMesher {
                         for (int du = 0; du < width; du++) {
                             int n = (v + height) * 16 + u + du;
                             if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
-                                    || gridKeyC[n] != keyC) {
+                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
                                 break grow;
                             }
                         }
@@ -512,7 +531,14 @@ public final class SectionMesher {
                 gridFilled[g] = true;
                 int state = snapshot.stateAt(i);
                 int texture = data.faceTexture(state, dir);
+                TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, i, dir, texture);
+                gridOverlay[g] = overlay == null ? -1 : overlay.texture();
                 int cellKey = data.faceCell(state, dir);
+                TerrainCtm.Tile tile = ctmTile(snapshot, data, i, dir, texture);
+                if (tile != null && tile.cell() >= 0) {
+                    texture = tile.texture();
+                    cellKey = tile.cell();
+                }
                 int sky = snapshot.faceSkyLight(i, dir);
                 int block = snapshot.faceBlockLight(i, dir);
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
@@ -592,12 +618,19 @@ public final class SectionMesher {
 
         int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
         int flags = tint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
+        int texture = data.faceTexture(state, dir);
+        TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, snapIndex, dir, texture);
         int cellKey = data.faceCell(state, dir);
+        TerrainCtm.Tile tile = ctmTile(snapshot, data, snapIndex, dir, texture);
+        if (tile != null && tile.cell() >= 0) {
+            texture = tile.texture();
+            cellKey = tile.cell();
+        }
         PackedAxisQuad quad = PackedAxisQuad.of(
                 cornerX, cornerY, cornerZ,
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
-                data.faceTexture(state, dir),
+                texture,
                 PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
                 snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
                 TerrainDirs.SHADE[dir],
@@ -616,7 +649,7 @@ public final class SectionMesher {
         float midU = 0.0f;
         float midV = 0.0f;
         if (options.requirements().midTexCoord()) {
-            data.spriteRect(data.faceTexture(state, dir), spriteRect);
+            data.spriteRect(texture, spriteRect);
             midU = spriteRect[0] + spriteRect[2] * 0.5f;
             midV = spriteRect[1] + spriteRect[3] * 0.5f;
         }
@@ -627,6 +660,22 @@ public final class SectionMesher {
         out.addAxisQuad(layer, quad, aux,
                 cornerFields[0] | (cornerFields[1] << 16),
                 cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+        // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
+        if (overlay != null) {
+            int overlayCell = overlay.cell();
+            PackedAxisQuad decal = PackedAxisQuad.of(cornerX, cornerY, cornerZ, axis,
+                    TerrainDirs.NEGATIVE[dir], extentU, extentV, overlay.texture(),
+                    PackedAxisQuad.cellU(overlayCell), PackedAxisQuad.cellV(overlayCell),
+                    quad.skyLight(), quad.blockLight(), quad.shade(), 0, 0, 0, 0, 255);
+            if (options.requirements().midTexCoord()) {
+                data.spriteRect(overlay.texture(), spriteRect);
+                midU = spriteRect[0] + spriteRect[2] * 0.5f;
+                midV = spriteRect[1] + spriteRect[3] * 0.5f;
+            }
+            out.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), decal, aux,
+                    cornerFields[0] | (cornerFields[1] << 16),
+                    cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+        }
     }
 
     /**
@@ -969,6 +1018,19 @@ public final class SectionMesher {
             // wrote out unconditionally (six 84 B quads per buried cell).
             // Same-material thinning (C-3) rides in the same test: liquid
             // interiors and same-state breakables, which occludes() never sees.
+            //
+            // #429 section 10 (SpecialFaceCullRules): the state's signed duplicate
+            // quads draw identical geometry twice in the same cell, so every
+            // occurrence after the first is dropped. Opaque records only -
+            // blending the same translucent quad twice is not the same as once -
+            // and the mask is never consulted for the per-cell dynamic records
+            // (their geometry is not a function of the state).
+            if (!dynamic && data.generalQuadDuplicate(state, q)
+                    && SpecialFaceCullRules.duplicateDroppable(
+                            data.isTranslucent(state), quadView.alpha)) {
+                noteEmittedGeneral(state, quadView.textureIndex, false);
+                continue;
+            }
             int cullFace = quadView.cullFace;
             if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
                     && generalQuadCulled(data, state,
@@ -1000,6 +1062,11 @@ public final class SectionMesher {
             int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;
+            int texture = quadView.textureIndex;
+            TerrainCtm.Tile tile = liquid ? null : ctmTile(snapshot, data, i, faceDir, texture);
+            if (tile != null) {
+                texture = tile.texture();
+            }
             int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
@@ -1023,7 +1090,7 @@ public final class SectionMesher {
             float midU = 0.0f;
             float midV = 0.0f;
             if (out.midEnabled()) {
-                data.spriteRect(quadView.textureIndex, spriteRect);
+                data.spriteRect(texture, spriteRect);
                 float localU = 0.0f;
                 float localV = 0.0f;
                 for (int c = 0; c < 4; c++) {
@@ -1050,13 +1117,14 @@ public final class SectionMesher {
                             quadView.positions[c * 3 + 2], emission);
                 }
             }
-            out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
+            // The texture changes independently of the four sprite-local words (carryLocal).
+            out.addGeneralQuad(layer, generalPositions, texture,
                     lightWord, quadView.normalPacked, flags, quadView.uvPacked,
                     quadView.shade, quadView.alpha,
                     cornerFields[0] | (cornerFields[1] << 16),
                     cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                     aux, midBlockFields);
-            noteEmittedGeneral(state, quadView.textureIndex, true);
+            noteEmittedGeneral(state, texture, true);
             countPath(state, false);
         }
     }

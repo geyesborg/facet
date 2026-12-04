@@ -4,6 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
+import org.soutalab.facet.core.mcpatcher.CtmFaceUvRewriter;
+import org.soutalab.facet.core.mcpatcher.McPatcherPackScanner;
+import org.soutalab.facet.core.mcpatcher.PackResourceSource;
+import org.soutalab.facet.core.mcpatcher.TileRef;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,9 +69,17 @@ class SectionMesherTest {
             int emission = 0;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
             int[] quadNormals = null;
+            /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
+            boolean[] quadDuplicates = null;
         }
 
         final Row[] rows = new Row[16];
+        TerrainCtm ctm;
+
+        @Override
+        public TerrainCtm terrainCtm() {
+            return ctm;
+        }
 
         Stub() {
             for (int i = 0; i < rows.length; i++) {
@@ -236,6 +248,12 @@ class SectionMesherTest {
         }
 
         @Override
+        public boolean generalQuadDuplicate(int state, int quadIndex) {
+            boolean[] duplicates = rows[state].quadDuplicates;
+            return duplicates != null && quadIndex < duplicates.length && duplicates[quadIndex];
+        }
+
+        @Override
         public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
             System.arraycopy(rows[state].quads[quadIndex], 0, out.positions, 0, 12);
             out.normalPacked = rows[state].quadNormals != null
@@ -282,6 +300,60 @@ class SectionMesherTest {
             }
         }
         return found;
+    }
+
+    @Test
+    void ctmResolvesOriginalFacesAcrossTheApronAndCarriesPackedUv() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 15, 5, 5, STONE);
+        set(snap, 16, 5, 5, STONE); // east apron, connects on the south face
+        set(snap, 4, 5, 5, MODEL);
+        int[] uv = {GeneralQuad.packUv(0.25f, 0.5f), GeneralQuad.packUv(0.75f, 0.5f),
+                GeneralQuad.packUv(0.75f, 1.0f), GeneralQuad.packUv(0.25f, 1.0f)};
+        stub.rows[MODEL].quadUvs = uv;
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.UP};
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "axis.properties", ("matchTiles=axis\nfaces=south\nconnect=block\n"
+                        + "method=ctm\ntiles=0-46\n").getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                root + "model.properties", ("matchTiles=model\nfaces=up\nmethod=fixed\ntiles=model_tile\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        int modelTexture = stub.rows[MODEL].quadTexture;
+        stub.ctm = new TerrainCtm(rules, i -> i == 10 ? "minecraft:blocks/axis"
+                : i == modelTexture ? "minecraft:blocks/model" : null,
+                i -> "state_" + i, i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "1.png"), new TerrainCtm.Tile(50, 3),
+                        TileRef.sprite(root + "model_tile.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers mesh = mesh(snap, stub, MesherOptions.PACK_OFF);
+        var changed = quadsWithTexture(mesh, TerrainLayer.SOLID.ordinal(), 50);
+        assertEquals(1, changed.size());
+        assertEquals(2, changed.getFirst().axis());
+        assertFalse(changed.getFirst().negativeFacing());
+        assertEquals(3, changed.getFirst().cellU());
+        assertEquals(4, quadsWithTexture(mesh, TerrainLayer.SOLID.ordinal(), 10).size());
+        var model = mesh.generalLayerList(TerrainLayer.SOLID.ordinal()).getFirst();
+        assertEquals(51, model.textureIndex());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(CtmFaceUvRewriter.carryLocal(uv), model.uvPacked());
+    }
+
+    @Test
+    void overlayCtmAddsCutoutAfterTheSolidBase() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_ctm\n"
+                        + "tiles=0-46\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, quadsWithTexture(out, TerrainLayer.SOLID.ordinal(), 10).size());
+        var overlays = quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 51);
+        assertEquals(1, overlays.size());
+        assertEquals(1, overlays.getFirst().axis());
+        assertEquals(7, overlays.getFirst().minY());
     }
 
     @Test

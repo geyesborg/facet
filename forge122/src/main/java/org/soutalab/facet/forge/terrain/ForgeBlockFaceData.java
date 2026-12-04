@@ -100,6 +100,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final TerrainCtm terrainCtm;
     private final List<IBlockState> states;
     private final Map<IBlockState, Integer> stateIds;
     private final boolean[] resolvesActual;
@@ -142,6 +143,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
     private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
     private final byte[] quadLayerFaces;   // pool: AO layer facing per quad (ModelQuadView.layerFace)
+    private final byte[] quadDuplicates;   // pool: 1 = signed duplicate of an earlier quad of the same state
 
     private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
         this.sprites = sprites;
@@ -186,6 +188,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadUvs = tables.quadUvs;
         this.quadCullFaces = tables.quadCullFaces;
         this.quadLayerFaces = tables.quadLayerFaces;
+        this.terrainCtm = CtmAtlas.bind(sprites, this);
+        this.quadDuplicates = tables.quadDuplicates;
     }
 
     /**
@@ -310,6 +314,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.size = states.size();
         tables.allocate();
         tables.statesList = states;
+        tables.ctmGeneralRules = CtmAtlas.rulesRequiringGeneral(sprites);
         tables.stateIds = denseStateIds(states);
         // The per-state dynamic flag (R-184): one reflection probe per block, shared by
         // its states - the scanner's cell loop reads only this flat array.
@@ -360,6 +365,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.quadUvs = uvs.toIntArray();
         tables.quadCullFaces = cullFaces.toByteArray();
         tables.quadLayerFaces = layerFaces.toByteArray();
+        // #429 section 10 (SpecialFaceCullRules): the signed-duplicate mask over the pool, computed
+        // once here so the mesher's inner loop reads one byte per quad instead of re-comparing corners.
+        tables.quadDuplicates = computeDuplicateQuads(tables);
+        // The #429 section 6c census line: the pooled quad total, the signed-duplicate count this
+        // build found, and the entry measurement's bake share (the 6b input) - one line per build,
+        // so every leg log carries the numbers both conditional entries are decided on.
+        System.out.println(org.soutalab.facet.impl.model.ModelBakePolicy.censusLine(
+                tables.quadMeta.length / 4, countMarked(tables.quadDuplicates),
+                org.soutalab.facet.impl.model.ModelPhaseTrace.lastBakeNanos(),
+                org.soutalab.facet.impl.model.ModelPhaseTrace.lastModelTotalNanos()));
         // Resolve only the distinct model tint indices used by this state; the
         // section scanner reads the finished rows without walking model quads.
         IntArrayList indices = new IntArrayList();
@@ -398,6 +413,40 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (tintIndex != -1 && !indices.contains(tintIndex)) {
             indices.add(tintIndex);
         }
+    }
+
+    /**
+     * The number of set bytes in a mask (the census's duplicate count). A plain loop: the mask is
+     * read once per build, and {@code Long.bitCount} on a byte array would need the same walk.
+     */
+    private static int countMarked(byte[] mask) {
+        int count = 0;
+        for (byte value : mask) {
+            if (value != 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * The #429 section 10 signed-duplicate mask over the quad pool (one byte per pool quad),
+     * computed once at table build from the finished pool: every state's quad range is walked
+     * by {@link SpecialFaceCullRules#markDuplicateQuads}. A state whose range is unset (no
+     * pooled quads) contributes nothing, and the mask is empty when the pool is.
+     */
+    private static byte[] computeDuplicateQuads(Tables tables) {
+        byte[] duplicate = new byte[tables.quadMeta.length / 4];
+        for (int id = 0; id < tables.size; id++) {
+            int count = tables.generalCount[id];
+            if (count < 2) {
+                continue;
+            }
+            SpecialFaceCullRules.markDuplicateQuads(tables.quadPositions, tables.quadMeta,
+                    tables.quadUvs, tables.quadCullFaces, tables.quadLayerFaces,
+                    tables.generalOffset[id], count, duplicate);
+        }
+        return duplicate;
     }
 
     /**
@@ -1095,7 +1144,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (faceRoutesToAxisInGrid(quads, dir, sprites)) {
+                if (faceRoutesToAxisInGrid(quads, dir, sprites)
+                        && (t.ctmGeneralRules.isEmpty() || !CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+                                String.valueOf(block.getRegistryName()), quads.get(0).getSprite().getIconName(), dir))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -1954,6 +2005,25 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public TerrainCtm terrainCtm() {
+        return terrainCtm;
+    }
+
+    String ctmBlockName(int id) {
+        var name = states.get(id).getBlock().getRegistryName();
+        return name == null ? "" : name.toString();
+    }
+
+    int ctmMetadata(int id) {
+        IBlockState state = states.get(id);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    Material ctmMaterial(int id) {
+        return states.get(id).getMaterial();
+    }
+
+    @Override
     public int faceTexture(int state, int dir) {
         return state >= 0 && state < stateCount ? faceTexture[state * 6 + dir] : 0;
     }
@@ -2050,6 +2120,15 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     @Override
     public int generalQuadCount(int state) {
         return state >= 0 && state < stateCount ? generalCount[state] : 0;
+    }
+
+    @Override
+    public boolean generalQuadDuplicate(int state, int quadIndex) {
+        if (state < 0 || state >= stateCount || quadDuplicates == null) {
+            return false;
+        }
+        int poolIndex = generalOffset[state] + quadIndex;
+        return poolIndex >= 0 && poolIndex < quadDuplicates.length && quadDuplicates[poolIndex] != 0;
     }
 
     @Override
@@ -2333,6 +2412,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final class Tables {
         int size;
         List<IBlockState> statesList;
+        List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
         Map<IBlockState, Integer> stateIds;
         boolean[] resolvesActual;
         boolean[] air;
@@ -2376,6 +2456,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int[] quadUvs;
         byte[] quadCullFaces;
         byte[] quadLayerFaces;
+        byte[] quadDuplicates;
 
         void allocate() {
             resolvesActual = new boolean[size];
