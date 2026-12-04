@@ -1004,10 +1004,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             Lane1QuadIndices indices = general ? generalIndices : axisIndices;
             indices.ensureCapacity(largestIndexCount / 6);
             indices.bind(cmd);
-            int count = end - index;
-            if (useIndirect && indirectCursor[slot] + count <= MAX_INDIRECT_COMMANDS
-                    && Integer.compareUnsigned(count, context.maxDrawIndirectCount()) <= 0) {
-                int base = indirectCursor[slot];
+            int maxDrawCount = context.maxDrawIndirectCount();
+            int base = indirectCursor[slot];
+            int count = useIndirect && maxDrawCount != 0
+                    ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
+            if (count > 0) {
                 MemorySegment segment = MemorySegment.ofAddress(indirectBuffers[slot].mappedAddress())
                         .reinterpret(INDIRECT_BYTES);
                 for (int i = 0; i < count; i++) {
@@ -1028,18 +1029,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
                             general, kind, watchedBySlot);
                 }
-                VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
-                        (long) base * COMMAND_STRIDE, count, COMMAND_STRIDE);
+                for (int submitted = 0; submitted < count;) {
+                    int batch = indirectBatchSize(count - submitted, maxDrawCount);
+                    VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
+                            (long) (base + submitted) * COMMAND_STRIDE, batch, COMMAND_STRIDE);
+                    submitted += batch;
+                    if (sinkTrace) {
+                        traceDrawIndirectCalls++;
+                    }
+                }
                 indirectCursor[slot] = base + count;
+                index += count;
                 if (sinkTrace) {
                     traceStagedRuns++;
                     traceStagedCommands += count;
-                    traceDrawIndirectCalls++;
                 }
-            } else {
+            }
+            if (index < end) {
+                int directCount = end - index;
                 if (sampleCaptureArmed) {
                     anyDirect = true;
-                    directTotal += count;
+                    directTotal += directCount;
                 }
                 for (int i = index; i < end; i++) {
                     int command = i * 4;
@@ -1048,8 +1058,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 if (sinkTrace) {
                     traceDirectRuns++;
-                    traceDirectCommands += count;
-                    traceDrawCalls += count;
+                    traceDirectCommands += directCount;
+                    traceDrawCalls += directCount;
                 }
             }
             index = end;
@@ -1111,6 +1121,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
         }
         return mismatches;
+    }
+
+    static int indirectBatchSize(int remaining, int maxDrawCount) {
+        return Integer.compareUnsigned(remaining, maxDrawCount) <= 0 ? remaining : maxDrawCount;
     }
 
     private boolean canCull() {
