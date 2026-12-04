@@ -101,6 +101,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final TerrainCtm terrainCtm;
     private final List<IBlockState> states;
     private final Map<IBlockState, Integer> stateIds;
     private final boolean[] resolvesActual;
@@ -188,6 +189,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadUvs = tables.quadUvs;
         this.quadCullFaces = tables.quadCullFaces;
         this.quadLayerFaces = tables.quadLayerFaces;
+        this.terrainCtm = CtmAtlas.bind(sprites, this);
         this.quadDuplicates = tables.quadDuplicates;
     }
 
@@ -313,6 +315,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.size = states.size();
         tables.allocate();
         tables.statesList = states;
+        tables.ctmGeneralRules = CtmAtlas.rulesRequiringGeneral(sprites);
         tables.stateIds = denseStateIds(states);
         // The per-state dynamic flag (R-184): one reflection probe per block, shared by
         // its states - the scanner's cell loop reads only this flat array.
@@ -1150,7 +1153,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (faceRoutesToAxisInGrid(quads, dir, sprites)) {
+                if (faceRoutesToAxisInGrid(quads, dir, sprites)
+                        && (t.ctmGeneralRules.isEmpty() || !CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+                                String.valueOf(block.getRegistryName()), quads.get(0).getSprite().getIconName(), dir))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -2081,6 +2086,25 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public TerrainCtm terrainCtm() {
+        return terrainCtm;
+    }
+
+    String ctmBlockName(int id) {
+        var name = states.get(id).getBlock().getRegistryName();
+        return name == null ? "" : name.toString();
+    }
+
+    int ctmMetadata(int id) {
+        IBlockState state = states.get(id);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    Material ctmMaterial(int id) {
+        return states.get(id).getMaterial();
+    }
+
+    @Override
     public int faceTexture(int state, int dir) {
         return state >= 0 && state < stateCount ? faceTexture[state * 6 + dir] : 0;
     }
@@ -2473,6 +2497,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final class Tables {
         int size;
         List<IBlockState> statesList;
+        List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
         Map<IBlockState, Integer> stateIds;
         boolean[] resolvesActual;
         boolean[] air;
