@@ -393,6 +393,31 @@ class TerrainSectionStoreTest {
                 generalAux, new int[layers][], new int[layers][], false);
     }
 
+    private static SectionGeometryRaw packedRawOf(SectionGeometry geometry, boolean auxEnabled) {
+        SectionGeometryRaw split = rawOf(geometry, auxEnabled);
+        int layers = TerrainSectionStore.LAYER_COUNT;
+        int[][] words = new int[layers][];
+        for (int layer = 0; layer < layers; layer++) {
+            // Extra backing capacity must never get copied into the slab.
+            words[layer] = new int[(split.generalCounts()[layer] + 1) * GeneralQuad.WORD_COUNT];
+            for (int quad = 0; quad < split.generalCounts()[layer]; quad++) {
+                int base = quad * GeneralQuad.WORD_COUNT;
+                for (int i = 0; i < 12; i++) {
+                    words[layer][base + i] = Float.floatToRawIntBits(split.generalPositions()[layer][quad * 12 + i]);
+                }
+                System.arraycopy(split.generalMeta()[layer], quad * 9, words[layer], base + 12, 9);
+            }
+        }
+        int translucent = TerrainSectionStore.LAYER_TRANSLUCENT;
+        var meta = TerrainSectionStore.reducePackedTranslucent(
+                split.axisWords()[translucent], split.axisCounts()[translucent],
+                words[translucent], split.generalCounts()[translucent]);
+        return new SectionGeometryRaw(split.axisWords(), split.axisCounts(), split.axisAux(),
+                auxEnabled, null, null, split.generalCounts(), split.axisLight(), split.generalLight(),
+                split.axisMid(), split.generalMid(), split.midEnabled(), split.generalAux(),
+                split.axisMidBlock(), split.generalMidBlock(), split.midBlockEnabled(), words, meta);
+    }
+
     private static byte[] rangeBytes(SlabSpace space, long offset, long bytes) {
         if (bytes == 0L) {
             return new byte[0];
@@ -415,6 +440,12 @@ class TerrainSectionStoreTest {
 
     @Test
     void rawUploadProducesIdenticalSlabBytesDescriptorsAndRanges() {
+        assertRawUploadParity(TerrainSectionStoreTest::rawOf);
+        assertRawUploadParity(TerrainSectionStoreTest::packedRawOf);
+    }
+
+    private void assertRawUploadParity(
+            java.util.function.BiFunction<SectionGeometry, Boolean, SectionGeometryRaw> carrier) {
         TerrainSectionStore objectStore = newStore();
         TerrainSectionStore rawStore = newStore();
         objectStore.setRequirements(MC_ENTITY, 1L);
@@ -423,25 +454,27 @@ class TerrainSectionStoreTest {
         short[] ids = {10, 11, 12, 13, 14, 15, 16, 17, 18};
         SectionGeometry geometry = richGeometry(new int[]{3, 2, 1}, new int[]{2, 0, 1}, ids, 5);
         SectionDesc viaObjects = objectStore.upload(2, 3, 4, geometry, 1L);
-        SectionDesc viaRaw = rawStore.uploadRaw(2, 3, 4, rawOf(geometry, true), 1L);
+        SectionDesc viaRaw = rawStore.uploadRaw(2, 3, 4, carrier.apply(geometry, true), 1L);
         assertEquals(viaObjects, viaRaw, "descriptor of the raw upload");
         assertTrue(viaRaw.hasAuxiliaryColumn(), "aux armed on both paths");
 
         SectionGeometry empty = richGeometry(new int[3], new int[3], new short[0], 0);
         assertEquals(objectStore.upload(-1, 0, 7, empty, 1L),
-                rawStore.uploadRaw(-1, 0, 7, rawOf(empty, false), 1L),
+                rawStore.uploadRaw(-1, 0, 7, carrier.apply(empty, false), 1L),
                 "empty section through both paths");
 
         SectionGeometry noAux = richGeometry(new int[]{2, 0, 0}, new int[]{0, 1, 0},
                 new short[0], 40);
         assertEquals(objectStore.upload(5, -2, 5, noAux, 1L),
-                rawStore.uploadRaw(5, -2, 5, rawOf(noAux, false), 1L),
+                rawStore.uploadRaw(5, -2, 5, carrier.apply(noAux, false), 1L),
                 "section without an auxiliary column through both paths");
 
         for (int[] coords : new int[][]{{2, 3, 4}, {-1, 0, 7}, {5, -2, 5}}) {
             assertArrayEquals(objectStore.layerRanges(coords[0], coords[1], coords[2]),
                     rawStore.layerRanges(coords[0], coords[1], coords[2]),
                     "layer ranges at " + Arrays.toString(coords));
+            assertArrayEquals(objectStore.translucentCentroidsRef(coords[0], coords[1], coords[2]),
+                    rawStore.translucentCentroidsRef(coords[0], coords[1], coords[2]));
             byte[][] objectBytes = sectionBytes(objectStore,
                     objectStore.descriptor(coords[0], coords[1], coords[2]));
             byte[][] rawBytes = sectionBytes(rawStore,

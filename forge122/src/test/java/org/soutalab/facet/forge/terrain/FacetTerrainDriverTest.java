@@ -720,13 +720,16 @@ class FacetTerrainDriverTest {
         buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
         buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
 
+        buffers.prepareTranslucentMeta();
         SectionGeometryRaw raw = toRaw(buffers);
+        assertSame(buffers.translucentMeta(), raw.preparedTranslucent());
         assertEquals(3, raw.axisQuadCount());
         assertEquals(2, raw.generalQuadCount());
         // earlyS7: the column rides per layer, as references to the buffers' own light
         // arrays - no concatenated copy is materialised on the upload path.
         assertTrue(raw.hasCornerLight(), "the carrier holds the light column");
         for (int layer = 0; layer < 3; layer++) {
+            assertSame(buffers.generalWords(layer), raw.generalWords()[layer]);
             assertSame(buffers.axisLightArray(layer), raw.axisLight()[layer],
                     "axis light layer " + layer + " is the buffers' own array");
             assertSame(buffers.generalLightArray(layer), raw.generalLight()[layer],
