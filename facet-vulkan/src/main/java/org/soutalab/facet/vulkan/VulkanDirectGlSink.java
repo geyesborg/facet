@@ -155,6 +155,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int PROGRAM_SETS = 512;
     /** Max cached program sets per (program, frame slot) before LRU eviction + retire. */
     static final int MAX_CACHED_PROGRAM_SETS_PER_SLOT = 16;
+    /** Max pooled capture-held draw entries reused across frames (DS-21 / q-0180). */
+    static final int MAX_POOLED_HELD_ENTRIES = 256;
     /** Max size of the reusable read-only zero buffer for createTexture2D (DS-10 / q-0175). */
     private static final int MAX_RETAINED_ZERO_TEX_BYTES = 1 << 20;
     /** Size of the zero stand-in buffer an unbound guest block reads through. */
@@ -221,6 +223,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private int descriptorPoolCapacity;
     private int descriptorPoolUsed;
 
+    /** Pool of capture-held main-target draw entries, reused across frames on the render thread. */
+    private final HeldMainDrawEntry[] heldEntryPool = new HeldMainDrawEntry[MAX_POOLED_HELD_ENTRIES];
+    private int heldEntryPoolSize;
     private ExtendedFixedState extendedState = ExtendedFixedState.DEFAULT;
 
     public VulkanDirectGlSink(VulkanContext context, VulkanTextureRegistry textures,
@@ -333,47 +338,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // emitted once at the settle:
                 // on pack success as an overlay over the final (the Q-B overlay
                 // contract), on failure in capture order at this draw's own position.
-                final long heldPipeline = pipeline;
-                final UniformDraw heldUniforms = uniforms;
-                final ProgramSetDraw heldProgramSet = programSet;
-                final long heldLayout = drawLayout;
-                final long heldSamplerSet = samplerSet;
-                final BufferRec heldVertexBuffer = vertexBuffer;
-                final BufferRec heldIndexBuffer = indexBuffer;
-                boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
-                    @Override
-                    public FrameCoordinator.HeldKind kind() {
-                        return FrameCoordinator.HeldKind.LANE3;
-                    }
-
-                    @Override
-                    public void onPackSuccess() {
-                        try {
-                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
-                        } finally {
-                            releaseHeldBuffer(heldVertexBuffer);
-                            if (heldIndexBuffer != null) {
-                                releaseHeldBuffer(heldIndexBuffer);
-                            }
-                            releaseHeldBlockBuffers(heldProgramSet);
-                        }
-                    }
-
-                    @Override
-                    public void onPackFailure() {
-                        try {
-                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
-                        } finally {
-                            releaseHeldBuffer(heldVertexBuffer);
-                            if (heldIndexBuffer != null) {
-                                releaseHeldBuffer(heldIndexBuffer);
-                            }
-                            releaseHeldBlockBuffers(heldProgramSet);
-                        }
-                    }
-                });
+                HeldMainDrawEntry heldEntry = acquireHeldMainDrawEntry(pipeline, uniforms, programSet,
+                        drawLayout, samplerSet, vertexBuffer, indexBuffer, vertices, indices, draw, drawState);
+                boolean held = FrameCoordinator.holdEntryAny(heldEntry);
                 if (held) {
                     // Pin both buffers for the hold's life: a destroy that lands
                     // before the settle (the assembler's stream replacement, or the
@@ -386,18 +353,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // take the same pins, one per descriptor reference: their
                     // destroy path is the guest's own orphaning or delete, and the
                     // emit's dead-handle net only inspects the vertex/index pair.
-                    heldVertexBuffer.hold.pin();
-                    if (heldIndexBuffer != null) {
-                        heldIndexBuffer.hold.pin();
+                    vertexBuffer.hold.pin();
+                    if (indexBuffer != null) {
+                        indexBuffer.hold.pin();
                     }
-                    if (heldProgramSet != null) {
-                        for (BufferRec blockBuffer : heldProgramSet.blockBuffers()) {
+                    if (programSet != null) {
+                        for (BufferRec blockBuffer : programSet.blockBuffers()) {
                             blockBuffer.hold.pin();
                         }
                     }
                     BackendCallCounters.noteLane3Draw();
                     return;
                 }
+                recycleHeldMainDrawEntry(heldEntry);
             }
             if (!mainTarget) {
                 // A side-FBO draw is not held: it executes now, during the capture,
@@ -454,6 +422,115 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
         }
         BackendCallCounters.noteLane3Draw();
+    }
+
+    private HeldMainDrawEntry acquireHeldMainDrawEntry(long pipeline, UniformDraw uniforms,
+                                                       ProgramSetDraw programSet, long drawLayout, long samplerSet,
+                                                       BufferRec vertexBuffer, BufferRec indexBuffer,
+                                                       VertexBindingSpan vertices, IndexSpan indices,
+                                                       DrawCommand draw, ExtendedFixedState drawState) {
+        HeldMainDrawEntry entry;
+        if (this.heldEntryPoolSize > 0) {
+            entry = this.heldEntryPool[--this.heldEntryPoolSize];
+            this.heldEntryPool[this.heldEntryPoolSize] = null;
+        } else {
+            entry = new HeldMainDrawEntry(this);
+        }
+        entry.init(pipeline, uniforms, programSet, drawLayout, samplerSet,
+                vertexBuffer, indexBuffer, vertices, indices, draw, drawState);
+        return entry;
+    }
+
+    private void recycleHeldMainDrawEntry(HeldMainDrawEntry entry) {
+        entry.clear();
+        if (this.heldEntryPoolSize < this.heldEntryPool.length) {
+            this.heldEntryPool[this.heldEntryPoolSize++] = entry;
+        }
+    }
+
+    /**
+     * Reusable {@link FrameCoordinator.HeldEntry} for capture-held main-target draws
+     * (DS-21 / q-0180). Pooled per sink and cleared on settle so capture intervals do not
+     * allocate an anonymous closure per draw.
+     */
+    private static final class HeldMainDrawEntry implements FrameCoordinator.HeldEntry {
+        private final VulkanDirectGlSink owner;
+        private long pipeline;
+        private UniformDraw uniforms;
+        private ProgramSetDraw programSet;
+        private long drawLayout;
+        private long samplerSet;
+        private BufferRec vertexBuffer;
+        private BufferRec indexBuffer;
+        private VertexBindingSpan vertices;
+        private IndexSpan indices;
+        private DrawCommand draw;
+        private ExtendedFixedState drawState;
+
+        HeldMainDrawEntry(VulkanDirectGlSink owner) {
+            this.owner = owner;
+        }
+
+        void init(long pipeline, UniformDraw uniforms, ProgramSetDraw programSet, long drawLayout,
+                  long samplerSet, BufferRec vertexBuffer, BufferRec indexBuffer,
+                  VertexBindingSpan vertices, IndexSpan indices, DrawCommand draw,
+                  ExtendedFixedState drawState) {
+            this.pipeline = pipeline;
+            this.uniforms = uniforms;
+            this.programSet = programSet;
+            this.drawLayout = drawLayout;
+            this.samplerSet = samplerSet;
+            this.vertexBuffer = vertexBuffer;
+            this.indexBuffer = indexBuffer;
+            this.vertices = vertices;
+            this.indices = indices;
+            this.draw = draw;
+            this.drawState = drawState;
+        }
+
+        void clear() {
+            this.pipeline = VK_NULL_HANDLE;
+            this.uniforms = null;
+            this.programSet = null;
+            this.drawLayout = VK_NULL_HANDLE;
+            this.samplerSet = VK_NULL_HANDLE;
+            this.vertexBuffer = null;
+            this.indexBuffer = null;
+            this.vertices = null;
+            this.indices = null;
+            this.draw = null;
+            this.drawState = null;
+        }
+
+        @Override
+        public FrameCoordinator.HeldKind kind() {
+            return FrameCoordinator.HeldKind.LANE3;
+        }
+
+        @Override
+        public void onPackSuccess() {
+            settle();
+        }
+
+        @Override
+        public void onPackFailure() {
+            settle();
+        }
+
+        private void settle() {
+            try {
+                this.owner.emitHeldMainDraw(this.pipeline, this.uniforms, this.programSet,
+                        this.drawLayout, this.samplerSet, this.vertexBuffer, this.indexBuffer,
+                        this.vertices, this.indices, this.draw, this.drawState);
+            } finally {
+                releaseHeldBuffer(this.vertexBuffer);
+                if (this.indexBuffer != null) {
+                    releaseHeldBuffer(this.indexBuffer);
+                }
+                releaseHeldBlockBuffers(this.programSet);
+                this.owner.recycleHeldMainDrawEntry(this);
+            }
+        }
     }
 
     /**
