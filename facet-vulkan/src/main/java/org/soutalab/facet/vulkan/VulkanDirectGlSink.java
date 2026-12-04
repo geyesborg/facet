@@ -155,6 +155,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int PROGRAM_SETS = 512;
     /** Max cached program sets per (program, frame slot) before LRU eviction + retire. */
     static final int MAX_CACHED_PROGRAM_SETS_PER_SLOT = 16;
+    /** Max size of the reusable read-only zero buffer for createTexture2D (DS-10 / q-0175). */
+    private static final int MAX_RETAINED_ZERO_TEX_BYTES = 1 << 20;
     /** Size of the zero stand-in buffer an unbound guest block reads through. */
     private static final int DUMMY_BYTES = 65536;
 
@@ -204,6 +206,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final long[] scratchBlockRanges = new long[DirectGlBlockPlan.MAX_BLOCKS];
     /** The zero stand-in an unbound guest block reads through; created on first need. */
     private VulkanHostBuffer dummyBuffer;
+    /** Reusable read-only zero buffer for RGBA8 createTexture2D uploads up to 1 MiB. */
+    private ByteBuffer zeroTextureScratch;
     /**
      * Every descriptor pool created for program uniform sets, oldest first. Pools are only ever
      * appended, never destroyed or replaced while the sink lives: a set allocated from an earlier
@@ -2023,6 +2027,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return null;
     }
 
+    private ByteBuffer ensureZeroTextureScratch(int neededBytes) {
+        if (this.zeroTextureScratch == null || this.zeroTextureScratch.capacity() < neededBytes) {
+            if (this.zeroTextureScratch != null) {
+                MemoryUtil.memFree(this.zeroTextureScratch);
+            }
+            this.zeroTextureScratch = MemoryUtil.memCalloc(neededBytes);
+        }
+        return this.zeroTextureScratch;
+    }
+
     // -- texture ops -------------------------------------------------------------
 
     private final TextureOps textureOps = new TextureOps() {
@@ -2035,8 +2049,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             rec.format = attachmentFormat(format);
             int id;
             if (rec.format == VK_FORMAT_R8G8B8A8_UNORM) {
-                ByteBuffer zeros = ByteBuffer.allocateDirect(Math.max(4, width * height * 4));
-                id = textures.createTexture2d(width, height, false, zeros, true);
+                int bytes = Math.max(4, Math.multiplyExact(Math.multiplyExact(width, height), 4));
+                if (bytes <= MAX_RETAINED_ZERO_TEX_BYTES) {
+                    ByteBuffer zeros = ensureZeroTextureScratch(bytes);
+                    zeros.position(0).limit(bytes);
+                    id = textures.createTexture2d(width, height, false, zeros, true);
+                } else {
+                    ByteBuffer zeros = MemoryUtil.memCalloc(bytes);
+                    try {
+                        id = textures.createTexture2d(width, height, false, zeros, true);
+                    } finally {
+                        MemoryUtil.memFree(zeros);
+                    }
+                }
             } else {
                 id = RenderObjectIds.reserve(1);
                 int aspects = depthAspects(rec.format);
@@ -3060,6 +3085,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (this.dummyBuffer != null) {
             this.dummyBuffer.delete();
             this.dummyBuffer = null;
+        }
+        if (this.zeroTextureScratch != null) {
+            MemoryUtil.memFree(this.zeroTextureScratch);
+            this.zeroTextureScratch = null;
         }
         if (this.pipelineLayout != VK_NULL_HANDLE) VK10.vkDestroyPipelineLayout(this.device, this.pipelineLayout, null);
         if (this.samplerSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.samplerSetLayout, null);
