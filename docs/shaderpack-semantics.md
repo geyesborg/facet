@@ -22,9 +22,12 @@ page is the statement and the comment is stale.
   the set even if the draw buffers already put it there, `false`
   removes it even if they did. Target names carry their own
   namespace (`colortex` / `shadowcolor`); no prefix is reconstructed.
-- F3: Shadow composite passes carry the implicit draw-buffer flips
-  only. Resolving explicit flip directives against the shadow colour
-  namespace is the flip seat's own work, not the call site's.
+- F3: Shadow composite passes are decided by the same seat: their
+  flip set is the implicit draw-buffer flips plus the pack's explicit
+  `flip.shadowcomp.*` directives, resolved by `fullscreenFlips`
+  against the shadow colour namespace the targets already carry
+  (`shadowcolor<N>` names are never rewritten into the `colortex`
+  namespace). The call site makes no flip decision of its own.
 - F4: Presentation adds no flip of its own. The presented dump is a
   row-for-row non-flipped read of the swapchain image and is by
   contract identical to the real display, so a divergence between
@@ -37,6 +40,14 @@ page is the statement and the comment is stale.
   (R-343 / issue #429 §8-1): they read and write storage images
   in place on the read-side view, carry no `flipTargets` field, and
   never flip ping-pong pairs.
+- F6: A `flip.*` directive addressed to a pass that carries no
+  `flipTargets` - a terrain or catalog (gbuffers / shadow / hand)
+  program, the final pass, or a compute pass - is unsupported and
+  ignored, and the ignore is never silent: the compiler logs a
+  warning naming the addressed program when the plan is built.
+  Terrain and catalog passes do have feedback isolation, but that is
+  a separate executor mechanism (input-intersect-output alternates)
+  that never reads `flip.*`; the directive does not steer it.
 
 ## Depth textures
 
@@ -70,3 +81,14 @@ page is the statement and the comment is stale.
   draws ever change what `depthtex2` holds. The two names are one
   image by construction (D2), never two snapshots that could drift
   apart.
+- D4: The hand-less frame rule (issue #429 §8-3): the hand echo
+  into `depthtex1` is additive only - in a frame with no hand
+  inputs it writes nothing, so in that frame `depthtex1` reads
+  identically to `depthtex2` (the same opaque-boundary snapshot
+  content), whether the two names alias one image or hold separate
+  ones. A program may therefore treat `depthtex1` as `depthtex2`
+  in any frame where nothing was drawn into the hand pass, and
+  must not expect a distinct hand-free copy under the `depthtex1`
+  name. The `DepthCopyPass` itself is seated unconditionally at
+  the opaque boundary and pruned only by the D2 rule (no program
+  samples either snapshot name).
