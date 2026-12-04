@@ -43,6 +43,7 @@ public final class McPatcherPackScanner {
 
         List<ScannedCtmRule> ctm = new ArrayList<>();
         List<CitRule> cit = new ArrayList<>();
+        CustomColors colors = null;
         List<String> scanned = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         for (String path : candidates) {
@@ -65,7 +66,14 @@ public final class McPatcherPackScanner {
                 continue;
             }
             scanned.add(path);
-            if (l.kind().equals("ctm")) {
+            if (l.kind().equals("color")) {
+                // One color.properties per root wins by the twin rule above; a second
+                // namespace's file does not exist in practice (the file is global),
+                // so the first in path order is kept and later ones stay scanned-only.
+                if (colors == null) {
+                    colors = CustomColors.parse(props);
+                }
+            } else if (l.kind().equals("ctm")) {
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
@@ -81,7 +89,7 @@ public final class McPatcherPackScanner {
             }
         }
         return new Result(new McPatcherPackIndex(
-                List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned)),
+                List.copyOf(ctm), List.copyOf(cit), List.copyOf(scanned), colors),
                 List.copyOf(skipped));
     }
 
@@ -112,10 +120,17 @@ public final class McPatcherPackScanner {
             return null;
         }
         String[] seg = path.split("/");
-        if (seg.length < 5 || !seg[0].equals("assets")) {
+        if (seg.length < 4 || !seg[0].equals("assets")) {
             return null;
         }
         if (!seg[2].equals("mcpatcher") && !seg[2].equals("optifine")) {
+            return null;
+        }
+        // MP-5: color.properties sits directly under the root, not in a kind directory.
+        if (seg.length == 4 && seg[3].equals("color.properties")) {
+            return new Layout(seg[1], seg[2], "color", "color.properties");
+        }
+        if (seg.length < 5) {
             return null;
         }
         if (!seg[3].equals("ctm") && !seg[3].equals("cit")) {
