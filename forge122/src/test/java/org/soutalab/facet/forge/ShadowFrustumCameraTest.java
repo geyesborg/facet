@@ -73,6 +73,20 @@ class ShadowFrustumCameraTest {
     }
 
     @Test
+    void supplyDistanceMeasuresClosestBoundsFromTheMainEye() {
+        ShadowFrustumCamera camera = new ShadowFrustumCamera(cubeFrustum(),
+                new CameraPose(100, 160, -200, 0.0f, 90.0f), 100, 64, -200, 5.0f);
+        assertTrue(camera.isWithinSupplyDistance(new AxisAlignedBB(103, 64, -196, 120, 65, -190)));
+        assertFalse(camera.isWithinSupplyDistance(new AxisAlignedBB(103, 64, -195, 120, 65, -190)));
+        assertFalse(camera.isWithinSupplyDistance(new AxisAlignedBB(100, 160, -200, 101, 161, -199)));
+        assertTrue(camera.isWithinSupplyDistance(new AxisAlignedBB(
+                Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY,
+                Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY)));
+        assertTrue(cameraAt(100, 64, -200).isWithinSupplyDistance(
+                new AxisAlignedBB(200, 200, 200, 201, 201, 201)));
+    }
+
+    @Test
     void infiniteRenderBoxAlwaysPasses() {
         ShadowFrustumCamera camera = cameraAt(0, 0, 0);
         assertTrue(camera.isBoundingBoxInFrustum(new AxisAlignedBB(

@@ -192,7 +192,7 @@ public final class FacetLodDriver implements AutoCloseable {
         // Drain completed background meshes within per-frame upload budget
         scheduler.drainCompleted(budget, backend::facet$lane4UploadTile);
 
-        // Process debounced L1 dirty tiles
+        // Process debounced L1 dirty tiles (only those currently tracked in the active ring)
         long now = System.currentTimeMillis();
         if (!dirtyL1Debounce.isEmpty()) {
             long[] keys = dirtyL1Debounce.keySet().toLongArray();
@@ -200,9 +200,11 @@ public final class FacetLodDriver implements AutoCloseable {
                 long due = dirtyL1Debounce.get(key);
                 if (due >= 0L && now >= due) {
                     dirtyL1Debounce.remove(key);
-                    int tx = unpackTileX(key);
-                    int tz = unpackTileZ(key);
-                    scheduleTileBuild(dim, 1, tx, tz, camX, camZ, backend);
+                    if (residentOrQueuedTiles.contains(key)) {
+                        int tx = unpackTileX(key);
+                        int tz = unpackTileZ(key);
+                        scheduleTileBuild(dim, 1, tx, tz, camX, camZ, backend);
+                    }
                 }
             }
         }
@@ -299,7 +301,10 @@ public final class FacetLodDriver implements AutoCloseable {
             if (lvl != level) continue;
             int tx = unpackTileX(key);
             int tz = unpackTileZ(key);
-            if (Math.abs(tx - cx) > evictRadius || Math.abs(tz - cz) > evictRadius) {
+            int dx = tx - cx;
+            int dz = tz - cz;
+            if (Math.abs(dx) > evictRadius || Math.abs(dz) > evictRadius
+                    || (level >= 2 && isCoveredByInnerRing(level, dx, dz))) {
                 residentOrQueuedTiles.remove(key);
                 backend.facet$lane4RemoveTile(level, tx, tz);
             }
