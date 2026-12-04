@@ -45,6 +45,8 @@ public final class FacetLodDriver implements AutoCloseable {
     // Resident / in-flight tile tracking: key = LodTileGeometryRaw.tileKey(level, tx, tz)
     private final LongOpenHashSet residentOrQueuedTiles = new LongOpenHashSet();
     private final Long2LongOpenHashMap dirtyL1Debounce = new Long2LongOpenHashMap();
+    // Enclosing L2/L3 tiles of a changed L1 tile, rebuilt on the same debounce (seat #3b)
+    private final Long2LongOpenHashMap dirtyHigherDebounce = new Long2LongOpenHashMap();
 
     // Hysteresis-quantized ring centers (in tile coordinates) per level 1..MAX_LOD_LEVEL
     private final int[] ringCenterX = new int[MAX_LOD_LEVEL + 1];
@@ -60,6 +62,7 @@ public final class FacetLodDriver implements AutoCloseable {
         this.scheduler = new LodBuildScheduler(budget.maxMeshThreads());
         this.diskStore = cacheDir != null ? new LodDiskStore(cacheDir) : null;
         this.dirtyL1Debounce.defaultReturnValue(-1L);
+        this.dirtyHigherDebounce.defaultReturnValue(-1L);
         activeInstance = this;
     }
 
@@ -116,7 +119,7 @@ public final class FacetLodDriver implements AutoCloseable {
             final int cz = chunk.z;
             scheduler.submitIo(() -> {
                 try {
-                    diskStore.writeChunk(dim, cx, cz, grid);
+                    diskStore.writeChunk(dim, cx, cz, grid, palette);
                 } catch (IOException ignored) {
                 }
             });
@@ -127,6 +130,7 @@ public final class FacetLodDriver implements AutoCloseable {
         int tz = Math.floorDiv(chunk.z, 4);
         long l1Key = LodTileGeometryRaw.tileKey(1, tx, tz);
         dirtyL1Debounce.put(l1Key, System.currentTimeMillis() + EDIT_DEBOUNCE_MS);
+        markEnclosingHigherTilesDirty(tx, tz);
     }
 
     /** Marks the enclosing L1 tile dirty after a block edit (debounced 250 ms, §2.4). */
@@ -140,6 +144,16 @@ public final class FacetLodDriver implements AutoCloseable {
         int tz = Math.floorDiv(cz, 4);
         long l1Key = LodTileGeometryRaw.tileKey(1, tx, tz);
         dirtyL1Debounce.put(l1Key, System.currentTimeMillis() + EDIT_DEBOUNCE_MS);
+        markEnclosingHigherTilesDirty(tx, tz);
+    }
+
+    /** Marks the L2/L3 tiles enclosing L1 tile {@code (l1Tx, l1Tz)} for debounced rebuild. */
+    private void markEnclosingHigherTilesDirty(int l1Tx, int l1Tz) {
+        long due = System.currentTimeMillis() + EDIT_DEBOUNCE_MS;
+        dirtyHigherDebounce.put(
+                LodTileGeometryRaw.tileKey(2, Math.floorDiv(l1Tx, 2), Math.floorDiv(l1Tz, 2)), due);
+        dirtyHigherDebounce.put(
+                LodTileGeometryRaw.tileKey(3, Math.floorDiv(l1Tx, 4), Math.floorDiv(l1Tz, 4)), due);
     }
 
     /**
@@ -192,6 +206,22 @@ public final class FacetLodDriver implements AutoCloseable {
                 }
             }
         }
+        // Process debounced enclosing L2/L3 rebuilds (seat #3b)
+        if (!dirtyHigherDebounce.isEmpty()) {
+            long[] keys = dirtyHigherDebounce.keySet().toLongArray();
+            for (long key : keys) {
+                long due = dirtyHigherDebounce.get(key);
+                if (due >= 0L && now >= due) {
+                    dirtyHigherDebounce.remove(key);
+                    int level = (int) ((key >>> 56) & 0x7L);
+                    int tx = unpackTileX(key);
+                    int tz = unpackTileZ(key);
+                    if (residentOrQueuedTiles.contains(key)) {
+                        scheduleTileBuild(dim, level, tx, tz, camX, camZ, backend);
+                    }
+                }
+            }
+        }
 
         // Update hysteresis clipmap rings for active LOD levels
         int maxActiveLevel = configuredDistanceChunks <= 32 ? 1
@@ -201,7 +231,7 @@ public final class FacetLodDriver implements AutoCloseable {
         }
     }
 
-    private void updateClipmapRing(int dim, int level, double camX, double camZ, FacetBackend backend) {
+    void updateClipmapRing(int dim, int level, double camX, double camZ, FacetBackend backend) {
         int tileWidthBlocks = 32 << level; // L1=64, L2=128, L3=256
         int targetTx = (int) Math.floor(camX / tileWidthBlocks);
         int targetTz = (int) Math.floor(camZ / tileWidthBlocks);
@@ -235,6 +265,11 @@ public final class FacetLodDriver implements AutoCloseable {
 
         for (int dz = -radiusTiles; dz <= radiusTiles; dz++) {
             for (int dx = -radiusTiles; dx <= radiusTiles; dx++) {
+                // Inner-hole exclusion (seat #3a): tiles fully covered by the inner level's
+                // ring are not generated or drawn again at this coarser level.
+                if (level >= 2 && isCoveredByInnerRing(level, dx, dz)) {
+                    continue;
+                }
                 int tx = cx + dx;
                 int tz = cz + dz;
                 long key = LodTileGeometryRaw.tileKey(level, tx, tz);
@@ -245,7 +280,7 @@ public final class FacetLodDriver implements AutoCloseable {
                     continue;
                 }
                 if (!residentOrQueuedTiles.contains(key)) {
-                    if (hasAnyCachedChunkForTile(level, tx, tz)) {
+                    if (hasAnyCachedChunkForTile(dim, level, tx, tz)) {
                         residentOrQueuedTiles.add(key);
                         scheduleTileBuild(dim, level, tx, tz, camX, camZ, backend);
                     }
@@ -381,7 +416,30 @@ public final class FacetLodDriver implements AutoCloseable {
         return mask;
     }
 
-    private boolean hasAnyCachedChunkForTile(int level, int tx, int tz) {
+    /**
+     * Inner-hole exclusion radius, in this level's tiles, for clipmap rings at
+     * {@code level >= 2}: the inner level's ring radius converted to this level's tile
+     * units, shrunk by one tile as a safety margin for the per-level hysteresis centers
+     * drifting apart (DIAG-LANE4 seat #3a).
+     */
+    int innerExcludeRadiusTiles(int level) {
+        if (level < 2) {
+            return 0;
+        }
+        return Math.max(0, ringRadiusTiles(level - 1) / 2 - 1);
+    }
+
+    /** True when ring offset {@code (dx, dz)} at {@code level} lies fully inside the inner ring. */
+    boolean isCoveredByInnerRing(int level, int dx, int dz) {
+        int exclude = innerExcludeRadiusTiles(level);
+        return exclude > 0 && Math.abs(dx) < exclude && Math.abs(dz) < exclude;
+    }
+
+    boolean isTileResidentOrQueued(int level, int tx, int tz) {
+        return residentOrQueuedTiles.contains(LodTileGeometryRaw.tileKey(level, tx, tz));
+    }
+
+    boolean hasAnyCachedChunkForTile(int dim, int level, int tx, int tz) {
         int chunksPerTile = 4 << (level - 1);
         int baseCx = tx * chunksPerTile;
         int baseCz = tz * chunksPerTile;
@@ -393,6 +451,13 @@ public final class FacetLodDriver implements AutoCloseable {
                     }
                 }
             }
+        }
+        // RAM miss: fall back to the .flod headers so tiles persisted by an earlier run
+        // schedule immediately instead of waiting for a live chunk load (seat #3b).
+        if (diskStore != null) {
+            return diskStore.hasAnyChunkInRegionRange(dim,
+                    baseCx, baseCz,
+                    baseCx + chunksPerTile - 1, baseCz + chunksPerTile - 1);
         }
         return false;
     }
@@ -407,7 +472,7 @@ public final class FacetLodDriver implements AutoCloseable {
         }
         if (diskStore != null) {
             try {
-                ColumnarSpan.ColumnGrid loaded = diskStore.readChunk(dim, cx, cz);
+                ColumnarSpan.ColumnGrid loaded = diskStore.readChunk(dim, cx, cz, palette);
                 if (loaded != null) {
                     putChunkCache(key, loaded);
                     return loaded;
@@ -448,6 +513,7 @@ public final class FacetLodDriver implements AutoCloseable {
     public void onWorldUnload(FacetBackend backend) {
         scheduler.cancelAll();
         dirtyL1Debounce.clear();
+        dirtyHigherDebounce.clear();
         residentOrQueuedTiles.clear();
         for (int i = 0; i < ringInitialized.length; i++) {
             ringInitialized[i] = false;
