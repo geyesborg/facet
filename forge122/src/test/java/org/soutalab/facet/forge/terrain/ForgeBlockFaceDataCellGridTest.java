@@ -153,4 +153,49 @@ class ForgeBlockFaceDataCellGridTest {
         assertEquals(0, ForgeBlockFaceData.axisCellEscapeCensusSnapshot(),
                 "only faces the grid bound itself turns away are counted");
     }
+
+    private static TextureAtlasSprite sizedSpriteAt(int originX, int originY, int width, int height) {
+        TextureAtlasSprite sprite = new TextureAtlasSprite(
+                "biomesoplenty:blocks/sized_" + originX + "_" + originY + "_" + width + "x" + height) {
+        };
+        sprite.setIconWidth(width);
+        sprite.setIconHeight(height);
+        sprite.initSprite(8192, 8192, originX, originY, false);
+        return sprite;
+    }
+
+    @Test
+    void subCellAlignedOriginEscapesToGeneralAndIsCounted() {
+        AtlasSpriteIndex index = index8192();
+        // 16x16 sprite packed at an 8px-offset origin (half a 16px cell): cellFor
+        // would round to the next cell and sample half of this sprite plus half of
+        // the adjacent sprite ("half-and-half"). Must escape to the general pool.
+        BakedQuad shiftedU = quad(sizedSpriteAt(264, 512, 16, 16), TerrainDirs.SOUTH, FULL_LOCALS);
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
+                List.of(shiftedU), TerrainDirs.SOUTH, index),
+                "a 16x16 sprite with originX % 16 == 8 must escape to the general pool");
+        BakedQuad shiftedV = quad(sizedSpriteAt(256, 520, 16, 16), TerrainDirs.SOUTH, FULL_LOCALS);
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
+                List.of(shiftedV), TerrainDirs.SOUTH, index),
+                "a 16x16 sprite with originY % 16 == 8 must escape to the general pool");
+        assertEquals(2, ForgeBlockFaceData.axisCellEscapeCensusSnapshot());
+    }
+
+    @Test
+    void non16x16SpriteEscapesToGeneralAndIsCounted() {
+        AtlasSpriteIndex index = index8192();
+        // 32x32 sprite on a 16px-aligned origin: axis shaders hardcode 16px cells
+        // and would crop it to its top-left 16x16 quadrant.
+        BakedQuad hd32 = quad(sizedSpriteAt(256, 512, 32, 32), TerrainDirs.SOUTH, FULL_LOCALS);
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
+                List.of(hd32), TerrainDirs.SOUTH, index),
+                "a 32x32 sprite must escape to the general pool");
+        // 8x8 sprite on a 16px-aligned origin: axis shaders would bleed 8px into
+        // neighbouring sprites (half-and-half).
+        BakedQuad small8 = quad(sizedSpriteAt(256, 512, 8, 8), TerrainDirs.SOUTH, FULL_LOCALS);
+        assertFalse(ForgeBlockFaceData.faceRoutesToAxisInGrid(
+                List.of(small8), TerrainDirs.SOUTH, index),
+                "an 8x8 sprite must escape to the general pool");
+        assertEquals(2, ForgeBlockFaceData.axisCellEscapeCensusSnapshot());
+    }
 }
