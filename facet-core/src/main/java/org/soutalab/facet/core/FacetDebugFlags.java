@@ -20,7 +20,7 @@ public final class FacetDebugFlags {
      * The newly registered keys are part of the external {@code -D} surface used by leg and
      * script tooling and retain their existing read behavior.
      */
-    public static final int MAX_DIRECT_PROPERTIES = 67;
+    public static final int MAX_DIRECT_PROPERTIES = 68;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -35,6 +35,7 @@ public final class FacetDebugFlags {
             // Operational & user-facing switches
             "facet.allowCompetitors",
             "facet.dynamicLights",
+            "facet.luxColoredLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.vulkan.bindless",
