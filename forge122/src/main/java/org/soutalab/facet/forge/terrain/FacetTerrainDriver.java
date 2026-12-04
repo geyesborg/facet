@@ -328,9 +328,11 @@ public final class FacetTerrainDriver {
     private long lastStatsWindow;
 
     /**
-     * FACET_TERRAIN_CENSUS instrument (permanent set; no switch): while a world is
-     * set, setupTerrain prints the driver census and the lane 1 diagnostics
-     * summary to stdout once a second, and setWorld prints one engagement line.
+     * FACET_TERRAIN_CENSUS instrument (gated since DS-9 / q-facet-v040-0172 by
+     * {@code -Dfacet.vulkan.terrainCensusLog=true}; see TERRAIN_CENSUS_ENABLED):
+     * while a world is set and the switch is on, setupTerrain prints the driver
+     * census and the lane 1 diagnostics summary to stdout once a second, and
+     * setWorld prints one engagement line.
      * The tag is exempt from the per-tag log limit (see FacetLogLimiter): the
      * line's own one-second throttle is its bound. It began as a one-run
      * diagnostic behind a dedicated -Dfacet.vulkan.terrainCensusLog switch, and
@@ -351,6 +353,17 @@ public final class FacetTerrainDriver {
      * presents nothing.
      */
     private long lastTerrainCensusPrintMillis;
+
+    /**
+     * Whether the terrain census prints (DS-9 / q-facet-v040-0172): the census line is
+     * built by string-concatenating full driver/lane-1 state on the render thread, so
+     * since DS-9 it is opt-in again through the census's original switch,
+     * {@code -Dfacet.vulkan.terrainCensusLog=true} - a leg that diagnoses the terrain
+     * setup path re-enables it with that one argument. Read once at class load; the
+     * switch is a launch argument, not a runtime toggle.
+     */
+    private static final boolean TERRAIN_CENSUS_ENABLED =
+            "true".equals(System.getProperty("facet.vulkan.terrainCensusLog"));
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -692,7 +705,9 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
-        System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        if (TERRAIN_CENSUS_ENABLED) {
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        }
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -914,7 +929,7 @@ public final class FacetTerrainDriver {
             return;
         }
         long censusNow = System.currentTimeMillis();
-        if (censusNow - lastTerrainCensusPrintMillis >= 1000L) {
+        if (TERRAIN_CENSUS_ENABLED && censusNow - lastTerrainCensusPrintMillis >= 1000L) {
             lastTerrainCensusPrintMillis = censusNow;
             FacetBackend backend = FacetBackends.current();
             System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()

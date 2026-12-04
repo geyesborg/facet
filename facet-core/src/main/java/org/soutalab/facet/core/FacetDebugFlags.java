@@ -89,6 +89,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.presentMarker",
             "facet.vulkan.recordsDedicatedPool",
             "facet.vulkan.terrainToBoundTarget",
+            "facet.vulkan.terrainCensusLog",
             // External leg / script switches read through named constants
             "facet.debug.atlasPoisonCells",
             "facet.debug.atlasPoisonRepeat",
