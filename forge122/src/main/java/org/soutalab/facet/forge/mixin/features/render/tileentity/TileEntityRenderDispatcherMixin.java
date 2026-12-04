@@ -20,6 +20,22 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(TileEntityRendererDispatcher.class)
 public class TileEntityRenderDispatcherMixin {
     /**
+     * The element toggle for block entities (issue #429 section 13): with the setting off, no TESR body runs.
+     * <p>
+     * The injector sits at priority 2000, above this class's own bracket pair, so a skipped pass never opens the
+     * {@code blockEntities} bracket it would then fail to close - the bracket's begin and end stay a pair
+     * whether the pass draws or not.
+     */
+    @Inject(method = {"render(Lnet/minecraft/tileentity/TileEntity;FI)V",
+            "func_180546_a(Lnet/minecraft/tileentity/TileEntity;FI)V"},
+            at = @At("HEAD"), cancellable = true, priority = 2000, require = 0)
+    private void facet$blockEntityElementToggle(TileEntity tileEntity, float partialTicks,
+            int destroyStage, CallbackInfo info) {
+        if (!org.soutalab.facet.impl.render.FacetRenderSettings.blockEntitiesEnabled()) {
+            info.cancel();
+        }
+    }
+    /**
      * The {@code blockEntities} world section (diagnosis T1-1 (1e)): every batch a
      * special renderer submits is a block entity draw, whether the renderer draws
      * immediately inside {@code render} or buffers into the batch {@code drawBatch}

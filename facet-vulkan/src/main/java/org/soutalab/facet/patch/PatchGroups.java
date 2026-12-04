@@ -206,6 +206,7 @@ public final class PatchGroups {
         group("entities", "entities", true,
               "range limiting, the light cache and some TESRs return to the vanilla path; the design marks this group as still to be audited, so it stays essential until that read is done",
               "core.EntityItemRangeMixin",
+              "core.EntityTypeRangeMixin",
               "core.EntityLightCacheMixin",
               "core.WorldCombinedLightMixin",
               "core.EntityPlayerMPMixin",
@@ -252,7 +253,8 @@ public final class PatchGroups {
         group("particles", "particles", false,
               "particles fall back to the generic recording through the GL stub (unmeasured)",
               "core.ParticleMixin",
-              "core.ParticleManagerMixin"
+              "core.ParticleManagerMixin",
+              "core.ParticleSpawnThrottleMixin"
         );
         group("sky", "sky and weather", false,
               "cloud cellisation and the pack weather-particle suppression stop (unmeasured)",

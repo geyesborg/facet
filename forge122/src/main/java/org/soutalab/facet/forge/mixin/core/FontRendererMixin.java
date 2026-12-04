@@ -265,5 +265,74 @@ public abstract class FontRendererMixin {
     @Inject(method = "func_110549_a", at = @At("RETURN"), require = 0)
     private void facet$dropSignTextCache(net.minecraft.client.resources.IResourceManager manager, CallbackInfo info) {
         org.soutalab.facet.impl.render.producer.SignTextCache.invalidate();
+        // The reload rebuilds charWidth/glyphWidth from the packs, so every width and wrap answer this renderer
+        // memoised describes the previous tables (issue #429 section 11).
+        facet$textLayoutCache.invalidate("resource-reload");
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Text layout cache (issue #429 section 11): a bounded memo of the vanilla answers to the two text
+    // measurements the game repeats every frame. Nothing is reimplemented - the RETURN injection stores
+    // what the vanilla body just returned, and a later identical call is answered from the store at HEAD.
+    //
+    // The cache lives on the renderer instance, never in a static: vanilla creates FontRenderer instances
+    // with different unicodeFlag/locale settings (the enchanting table's standard galactic sheet, a mod's
+    // own font), and a width measured under one must never be served to another.
+    // ------------------------------------------------------------------------------------------------
+
+    /** Kill switch: {@code -Dfacet.debug.probes=facet.textLayoutCache=false}. */
+    private static final boolean FACET_TEXT_LAYOUT_CACHE =
+            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.textLayoutCache", "true"));
+
+    /** This renderer's own memo; one per FontRenderer, dropped with it. */
+    @org.spongepowered.asm.mixin.Unique
+    private final org.soutalab.facet.impl.font.FacetTextLayoutCache facet$textLayoutCache =
+            new org.soutalab.facet.impl.font.FacetTextLayoutCache();
+
+    @Inject(method = "func_78256_a", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$cachedStringWidth(String text, CallbackInfoReturnable<Integer> info) {
+        if (!FACET_TEXT_LAYOUT_CACHE) {
+            return;
+        }
+        Integer cached = facet$textLayoutCache.width(text);
+        if (cached != null) {
+            info.setReturnValue(cached);
+        }
+    }
+
+    @Inject(method = "func_78256_a", at = @At("RETURN"), require = 0)
+    private void facet$storeStringWidth(String text, CallbackInfoReturnable<Integer> info) {
+        if (FACET_TEXT_LAYOUT_CACHE) {
+            facet$textLayoutCache.storeWidth(text, info.getReturnValueI());
+        }
+    }
+
+    @Inject(method = "func_78271_c", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$cachedWrap(String text, int wrapWidth, CallbackInfoReturnable<java.util.List<String>> info) {
+        if (!FACET_TEXT_LAYOUT_CACHE) {
+            return;
+        }
+        java.util.List<String> cached = facet$textLayoutCache.wrap(text, wrapWidth);
+        if (cached != null) {
+            info.setReturnValue(cached);
+        }
+    }
+
+    @Inject(method = "func_78271_c", at = @At("RETURN"), require = 0)
+    private void facet$storeWrap(String text, int wrapWidth, CallbackInfoReturnable<java.util.List<String>> info) {
+        if (FACET_TEXT_LAYOUT_CACHE) {
+            facet$textLayoutCache.storeWrap(text, wrapWidth, info.getReturnValue());
+        }
+    }
+
+    /** {@code setUnicodeFlag} routes every glyph through a different width table: the memo is for one mode only. */
+    @Inject(method = "func_78264_a", at = @At("RETURN"), require = 0)
+    private void facet$dropTextLayoutCacheOnUnicodeToggle(boolean unicode, CallbackInfo info) {
+        facet$textLayoutCache.invalidate(unicode ? "unicode-on" : "unicode-off");
+    }
+
+    /** {@return this renderer's text layout memo, for the F3 line and for diagnostics}. */
+    public org.soutalab.facet.impl.font.FacetTextLayoutCache facet$textLayoutCache() {
+        return facet$textLayoutCache;
     }
 }

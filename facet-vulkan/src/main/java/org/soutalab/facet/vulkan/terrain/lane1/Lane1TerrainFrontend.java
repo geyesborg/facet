@@ -295,6 +295,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final VulkanHostBuffer[] shadowCullCommands = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullCounters = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
+    /** The cull shader's Hi-Z uniform block per slot (issue #429 section 14): view-projection + test params. */
+    private final VulkanHostBuffer[] cullHiZView = new VulkanHostBuffer[FRAME_SLOTS];
     private final boolean[] shadowCullSetBound = new boolean[FRAME_SLOTS];
     private long shadowIndirectCommandBuffer;
     private int shadowIndirectSlot = -1;
@@ -1135,13 +1137,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             source.toGeneral(commandBuffer, stack);
             if (cullImages[slot] != source) {
                 long set = cullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(5, stack);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(6, stack);
                 writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                 writes.put(1, bufferWrite(stack, set, 1, commands, CULL_COMMAND_BYTES));
                 writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
                 imageWrite(stack, writes.get(3), set, 3, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                         source.fullView, hiZSampler);
                 writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+                writes.put(5, uniformBufferWrite(stack, set, 5, cullHiZView[slot].buffer(),
+                        CullHiZView.BYTES));
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
                 source.retain();
                 if (cullImages[slot] != null) {
@@ -1150,6 +1154,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 cullImages[slot] = source;
             }
             cullProgram.bind(commandBuffer, slot, stack);
+            // The Hi-Z block goes with this dispatch's view: the test is only ever meaningful against the
+            // previous frame's depth seen through this frame's projection (issue #429 section 14).
+            CullHiZView.write(mapped(cullHiZView[slot], CullHiZView.BYTES), this.viewProj,
+                    CullHiZView.enabled() && hiZValid && pyramid != null && pyramid.built);
             ByteBuffer push = stack.malloc(PUSH_BYTES);
             for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
                 for (int component = 0; component < 4; component++) {
@@ -1419,10 +1427,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             } else {
                 pyramid.toGeneral(commandBuffer, stack);
             }
-            ByteBuffer push = stack.malloc(Integer.BYTES);
+            // The pyramid stores the FARTHEST occluder per cell, so the occlusion test can prove a cell is
+            // fully covered: MAX reduction for a normal-Z projection, MIN for a reverse-Z one (issue #429
+            // section 14). The flag travels with the same probe that switches the test on.
+            ByteBuffer push = stack.malloc(CullHiZView.HIZ_PUSH_BYTES);
             for (int level = 0; level < pyramid.levels; level++) {
                 hiZProgram.bind(commandBuffer, slot * MAX_HIZ_LEVELS + level, stack);
                 push.putInt(0, level);
+                push.putInt(Integer.BYTES, CullHiZView.reduceMax() ? 1 : 0);
                 VK10.vkCmdPushConstants(commandBuffer, hiZProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
                 int w = Math.max(1, width >> level);
                 int h = Math.max(1, height >> level);
@@ -1470,7 +1482,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
             }
             cullProgram = new ComputeProgram(Lane1Shaders.CULL_COMPUTE, PUSH_BYTES, FRAME_SLOTS,
-                    storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storage);
+                    storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storage,
+                    VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
         }
         int indirectStorage = VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                 | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -1479,6 +1492,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (cullCounters[slot] == null) {
             cullCounters[slot] = new VulkanHostBuffer(context, COUNTER_BYTES, indirectStorage);
+        }
+        if (cullHiZView[slot] == null) {
+            cullHiZView[slot] = new VulkanHostBuffer(context, CullHiZView.BYTES,
+                    VK10.VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
         }
     }
 
@@ -1516,7 +1533,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long depthImage = target.depthImage();
         ensureHiZSampler();
         if (hiZProgram == null) {
-            hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, Integer.BYTES, FRAME_SLOTS * MAX_HIZ_LEVELS,
+            hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, CullHiZView.HIZ_PUSH_BYTES,
+                    FRAME_SLOTS * MAX_HIZ_LEVELS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
         }
         if (pyramid == null || width != pyramid.width || height != pyramid.height) {
@@ -2487,6 +2505,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             if (cullCounters[slot] != null) {
                 cullCounters[slot].delete();
+            }
+            if (cullHiZView[slot] != null) {
+                cullHiZView[slot].delete();
             }
             if (shadowCullCommands[slot] != null) {
                 shadowCullCommands[slot].delete();
