@@ -26,6 +26,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.forge.terrain.RenderGlobalDriverHolder;
 import org.soutalab.facet.impl.render.entity.EntityGatherer;
@@ -189,7 +190,7 @@ public abstract class RenderGlobalAnchorMixin {
         if (session == null || !org.soutalab.facet.vulkan.FrameCoordinator.captureActiveAny()) {
             return;
         }
-        ICamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowSupplyCameraOrNull();
+        ShadowFrustumCamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowSupplyCameraOrNull();
         if (shadowCamera == null) {
             return;
         }
@@ -327,7 +328,7 @@ public abstract class RenderGlobalAnchorMixin {
         if (session == null || !org.soutalab.facet.vulkan.FrameCoordinator.captureActiveAny()) {
             return;
         }
-        ICamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowEntitySupplyCameraOrNull();
+        ShadowFrustumCamera shadowCamera = org.soutalab.facet.forge.ui.ShaderPackAccess.shadowEntitySupplyCameraOrNull();
         if (shadowCamera == null) {
             return;
         }
@@ -340,9 +341,10 @@ public abstract class RenderGlobalAnchorMixin {
         net.minecraft.client.renderer.GlStateManager.pushMatrix();
         try {
             facet$driver().renderShadowSupplyEntities(celeritas$collectedEntities[pass], session,
-                    entity -> (this.renderManager.shouldRender(entity, shadowCamera,
-                            renderViewX, renderViewY, renderViewZ)
-                            || entity.isRidingOrBeingRiddenBy(player))
+                    entity -> shadowCamera.isEntityWithinSupplyDistance(entity, partialTicks)
+                            && (this.renderManager.shouldRender(entity, shadowCamera,
+                                renderViewX, renderViewY, renderViewZ)
+                                || entity.isRidingOrBeingRiddenBy(player))
                             && (entity.posY >= 0.0D && entity.posY < 256.0D
                             && this.world.isBlockLoaded(entityBlockPos.setPos(entity))),
                     entity -> this.renderManager.renderEntityStatic(entity, partialTicks, false));
