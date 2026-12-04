@@ -102,6 +102,7 @@ public final class WorldSectionSnapshot {
     private int[] beCellOffset;
     private int[] beCellCount;
     private int[] beTouched = new int[4];
+    private boolean[] beCutout = new boolean[4];
     private int beTouchedCount;
     /** Set when a fill captured any block-entity quad; only then does the next fill clear the cell map. */
     private boolean beWritten;
@@ -278,7 +279,8 @@ public final class WorldSectionSnapshot {
      * block-entity capture; the lists are copied, never retained.
      */
     public void setBeCellQuads(int index, FloatList positions, IntList meta,
-                               IntList uvs, ByteList cullFaces, ByteList layerFaces) {
+                               IntList uvs, ByteList cullFaces, ByteList layerFaces,
+                               boolean cutout) {
         int count = cullFaces.size();
         if (count == 0) {
             return;
@@ -290,7 +292,9 @@ public final class WorldSectionSnapshot {
         if (beCellCount[index] == 0) {
             if (beTouchedCount == beTouched.length) {
                 beTouched = Arrays.copyOf(beTouched, beTouched.length * 2);
+                beCutout = Arrays.copyOf(beCutout, beTouched.length);
             }
+            beCutout[beTouchedCount] = cutout;
             beTouched[beTouchedCount++] = index;
         }
         int need = beQuadTotal + count;
@@ -334,6 +338,11 @@ public final class WorldSectionSnapshot {
     /** The snapshot cell indices that carry block-entity records in this fill. */
     public int beTouchedCell(int t) {
         return beTouched[t];
+    }
+
+    /** Whether the baked texture for this touched cell needs an alpha test. */
+    public boolean beTouchedCutout(int t) {
+        return beCutout[t];
     }
 
     /** How many cells carry block-entity records in this fill. */

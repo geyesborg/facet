@@ -1136,7 +1136,8 @@ public final class SectionMesher {
      * snapshot (#429 section 2, PERF-BUG-HUNT C-3), through the general path's own
      * write: the records carry the pool layout, take their own cell's light with the
      * flat corner form (their records declare no facing, like an internal model
-     * quad), and ride the block state's own layer and mc_Entity id. Positions are
+     * quad), and ride the block state's own layer unless the entity texture requires
+     * an alpha test. The mc_Entity id always comes from the block state. Positions are
      * block-local in the record and may leave the cell (a large chest spans two
      * cells) - the cell origin offset below is the only translation, exactly as a
      * general cell's quads are placed.
@@ -1156,7 +1157,7 @@ public final class SectionMesher {
             if (count == 0) {
                 continue;
             }
-            int layer = data.layer(state);
+            int layer = snapshot.beTouchedCutout(t) ? TerrainLayer.CUTOUT.ordinal() : data.layer(state);
             int sky = snapshot.skyLightAt(i);
             int block = snapshot.blockLightAt(i);
             int lightWord = (sky * 17) | ((block * 17) << 8);
