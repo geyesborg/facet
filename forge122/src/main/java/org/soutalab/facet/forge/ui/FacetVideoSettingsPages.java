@@ -258,6 +258,30 @@ public final class FacetVideoSettingsPages {
                         RENDERER_UPDATE,
                         () -> facetOpts.performance.animateOnlyVisibleTextures,
                         v -> facetOpts.performance.animateOnlyVisibleTextures = v
+                ),
+                new ToggleOption(
+                        "facet.options.hud_cache.name",
+                        "facet.options.hud_cache.tooltip",
+                        ConfigTarget.FACET,
+                        RENDERER_UPDATE,
+                        () -> facetOpts.performance.useHudCache,
+                        v -> {
+                            facetOpts.performance.useHudCache = v;
+                            EngineSettingsBridge.applyHudCache(facetOpts);
+                        }
+                ),
+                new SliderOption(
+                        "facet.options.hud_cache_refresh.name",
+                        "facet.options.hud_cache_refresh.tooltip",
+                        ConfigTarget.FACET,
+                        RENDERER_UPDATE,
+                        10, 60, 1,
+                        v -> I18n.format("facet.options.hud_cache_refresh.value", v),
+                        () -> facetOpts.performance.hudCacheRefreshHz,
+                        v -> {
+                            facetOpts.performance.hudCacheRefreshHz = v;
+                            EngineSettingsBridge.applyHudCache(facetOpts);
+                        }
                 )
         ));
 
