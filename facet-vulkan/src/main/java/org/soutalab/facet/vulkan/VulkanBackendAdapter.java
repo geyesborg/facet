@@ -132,6 +132,32 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     DynamicLightService dynamicLightService;
 
+    /** Floats per record of the coloured-light seat: x, y, z, radius, r, g, b, intensity. */
+    static final int COLORED_LIGHT_FLOATS = 8;
+
+    /**
+     * The current mod-supplied coloured lights (see {@link #facet$setColoredLightSources}):
+     * an owned copy, replaced wholesale on every publish, read by the frame
+     * preparation on the same thread that publishes. Zero count is the empty seat.
+     */
+    private float[] coloredLightSources = new float[0];
+    private int coloredLightCount;
+
+    @Override
+    public void facet$setColoredLightSources(float[] packed, int count) {
+        int clamped = Math.max(0, Math.min(count, packed == null ? 0 : packed.length / COLORED_LIGHT_FLOATS));
+        if (clamped == 0) {
+            this.coloredLightCount = 0;
+            return;
+        }
+        int floats = clamped * COLORED_LIGHT_FLOATS;
+        if (this.coloredLightSources.length < floats) {
+            this.coloredLightSources = new float[floats];
+        }
+        System.arraycopy(packed, 0, this.coloredLightSources, 0, floats);
+        this.coloredLightCount = clamped;
+    }
+
     final int uniformAlignment;
 
     VulkanGlTexture atlasTexture;
@@ -881,6 +907,27 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                         cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
                         cameraZ + gathered[i * 4 + 2], level + 2.0f,
                         1.0f, 0.92f, 0.78f, strength * strength));
+            }
+        }
+        // Mod-supplied coloured lights (Colored Lux integration, q-facet-v041-0062):
+        // the forge driver republishes the supplying mod's gathered list through
+        // facet$setColoredLightSources once per frame; the records are already in
+        // world space, so they join the grid list verbatim. The grid builder ranks
+        // and truncates the combined list, so an over-large supply costs nothing
+        // downstream. An empty seat (no supplier, or the supplier stopped) adds
+        // nothing and the frame shades exactly as it did before the seat existed.
+        int coloredCount = this.coloredLightCount;
+        if (coloredCount > 0) {
+            float[] colored = this.coloredLightSources;
+            for (int i = 0; i < coloredCount; i++) {
+                int base = i * COLORED_LIGHT_FLOATS;
+                float radius = colored[base + 3];
+                if (radius <= 0.0f) {
+                    continue;
+                }
+                lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                        colored[base], colored[base + 1], colored[base + 2], radius,
+                        colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]));
             }
         }
         boolean fogEnabled = this.funnel.fog.enabled();
