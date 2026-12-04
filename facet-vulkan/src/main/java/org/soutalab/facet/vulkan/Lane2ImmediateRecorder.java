@@ -7556,6 +7556,46 @@ public final class Lane2ImmediateRecorder {
     }
 
 
+    // The HUD cache runtime's recorder seat (ruling §2.2.1, item 0054): unlike the P0 census above
+    // this feed is not opt-in - it is the drive that makes the cache's scheduler run on the real
+    // drawing path. Every group closed inside the gui bracket is classified by the cache's own
+    // gate (HudGroupClass, the same rules the census counts) and the finished frame's group count
+    // becomes the next frame's scheduler hint, because a frame's group sequence is only known
+    // once it has been drawn. The runtime line prints at most once per 300 frames, and only while
+    // the cache is enabled, so an OFF session pays two field reads per closed gui group.
+    long hudCacheFrameId = -1L;
+    int hudCacheFrameGroups;
+    long hudCacheLineFrames;
+
+    void facet$noteHudCacheGroup() {
+        if (!FramePassTimings.guiSectionActive()) {
+            return;
+        }
+        if (this.hudCacheFrameId != this.frame.frameId) {
+            if (this.hudCacheFrameId >= 0L) {
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiFrameGroups(this.hudCacheFrameGroups);
+                this.hudCacheLineFrames++;
+                if (this.hudCacheLineFrames % 300L == 0L
+                        && org.soutalab.facet.vulkan.hud.HudCacheRuntime.snapshot().enabled()) {
+                    System.out.println("[Facet] "
+                            + org.soutalab.facet.vulkan.hud.HudCacheRuntime.hudCacheLine());
+                }
+            }
+            this.hudCacheFrameId = this.frame.frameId;
+            this.hudCacheFrameGroups = 0;
+        }
+        this.hudCacheFrameGroups++;
+        long identity = this.currentGroupTarget;
+        boolean isMain = this.targetRegistry.currentIsMain()
+                || identity == this.gameFramebufferIdentity
+                || identity == this.targetRegistry.mainIdentity();
+        boolean samplesTarget = this.currentGroupTexture != 0
+                && this.publishedTextures.identityForColorTexture(this.currentGroupTexture) != Long.MIN_VALUE;
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiGroupClass(
+                org.soutalab.facet.vulkan.hud.HudGroupClass.classify(
+                        this.currentGroupState, isMain, samplesTarget));
+    }
+
     /** Prints the accumulated frame's census line and folds it into the running totals. */
     void facet$flushHudP0Frame() {
         HudP0Census.Frame frame = this.hudP0Frame;
@@ -17091,6 +17131,7 @@ public final class Lane2ImmediateRecorder {
             }
             facet$reportHudGroup(projection);
             facet$noteHudP0Group();
+            facet$noteHudCacheGroup();
             ImmediateGroup group = ImmediateGroup.obtain(this.currentImmediateMesh, projection, modelView,
                     this.currentGroupFormatId, this.currentGroupTexture,
                     this.currentGroupStateKey, this.currentGroupState, this.currentGroupTarget);

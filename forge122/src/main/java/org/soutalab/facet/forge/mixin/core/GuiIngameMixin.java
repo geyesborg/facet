@@ -20,15 +20,21 @@ import org.spongepowered.asm.mixin.injection.Inject;
 @Mixin(GuiIngameForge.class)
 public abstract class GuiIngameMixin {
 
+    private long facet$guiHeadNanos;
+
     @Inject(method = "func_175180_a", at = @At("HEAD"), require = 0)
     private void facet$guiTimedBegin(float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("gui");
+        this.facet$guiHeadNanos = System.nanoTime();
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameHead();
     }
 
     @Inject(method = "func_175180_a", at = @At("RETURN"), require = 0)
     private void facet$guiTimedEnd(float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.end("gui");
+        org.soutalab.facet.forge.hud.HudCacheController.INSTANCE.frameEnd(
+                System.nanoTime() - this.facet$guiHeadNanos);
     }
 }
