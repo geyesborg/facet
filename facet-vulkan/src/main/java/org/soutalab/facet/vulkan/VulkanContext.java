@@ -481,6 +481,7 @@ public final class VulkanContext {
      * present (INV-1b). Registered once, when the backend is constructed.
      */
     private Runnable postBatchFlushHook;
+    private java.util.function.LongConsumer pendingHiZReduction;
     private final java.util.ArrayList<DeferredSubmit> flushBatchScratch = new java.util.ArrayList<DeferredSubmit>();
     private SharedBatch pendingBatch;
     /** Serial of the most recent batch this context created; the next takes the next value (item 529, I3). */
@@ -2255,6 +2256,32 @@ public final class VulkanContext {
                 + " submitInfosSaved=" + savedSubmitInfos + "]";
     }
 
+    // A producer/consumer recorded before the normal present flush must see the seed's
+    // actual timeline value before adding a compute wait to a later graphics batch.
+    public void facet$flushPendingHiZSeed() {
+        if (this.pendingHiZReduction != null) {
+            facet$flushBatchedSubmits();
+        }
+    }
+
+    public void facet$awaitHiZDescriptors(long value) {
+        try {
+            if (!this.asyncComputeQueue.awaitValue(value, 1_000_000_000L)) {
+                throw new IllegalStateException("Timed out waiting for async HiZ descriptor reuse");
+            }
+        } catch (RuntimeException failure) {
+            if (this.asyncComputeQueue.isDeviceLost()) {
+                throw facet$lostDevice("async HiZ descriptor reuse");
+            }
+            throw failure;
+        }
+    }
+
+    void facet$afterHiZSeedSubmit(java.util.function.LongConsumer reduction) {
+        assert !this.pendingBatchedSubmits.isEmpty() && this.pendingHiZReduction == null;
+        this.pendingHiZReduction = reduction;
+    }
+
     /**
      * Submits every queued deferred submission in one {@code vkQueueSubmit} call: one VkSubmitInfo per entry, each
      * keeping its own command buffer and wait/signal semaphores, and the batch's single confirmation armed by the
@@ -2277,6 +2304,8 @@ public final class VulkanContext {
         entries.clear();
         entries.addAll(this.pendingBatchedSubmits);
         this.pendingBatchedSubmits.clear();
+        var reduction = this.pendingHiZReduction;
+        this.pendingHiZReduction = null;
         Throwable submitError = submitBatch(batch, entries);
         if (submitError != null) {
             this.usable = false;
@@ -2309,6 +2338,16 @@ public final class VulkanContext {
             }
         }
         entries.clear();
+        if (reduction != null) {
+            try {
+                reduction.accept(batch.timelineValue);
+            } catch (RuntimeException failure) {
+                if (this.asyncComputeQueue.isDeviceLost()) {
+                    throw facet$lostDevice("async HiZ reduction");
+                }
+                throw failure;
+            }
+        }
         // The batch is accepted and committed: this is the one point a checkpoint
         // may stamp against the submission currency. The failure path above never
         // reaches here, and the guards keep the stamp from firing while a
