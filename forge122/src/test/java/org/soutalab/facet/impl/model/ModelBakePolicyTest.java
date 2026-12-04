@@ -14,22 +14,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class ModelBakePolicyTest {
 
-    private static final String[] FLAGS = {
-            "facet.model.parallelBake",
-            "facet.model.bakeDominanceConfirmed",
-            "facet.model.quadDedup",
-            "facet.model.quadCensusConfirmed",
-    };
+    /**
+     * The gates read the one consolidated probe switch ({@code -Dfacet.debug.probes}) through
+     * {@code FacetDebugFlags.probeBool}, so no new direct {@code -Dfacet.*} property exists and
+     * the whole matrix is driven from this single property.
+     */
+    private static final String PROBES = "facet.debug.probes";
 
     @AfterEach
     void clearFlags() {
-        for (String flag : FLAGS) {
-            System.clearProperty(flag);
-        }
+        System.clearProperty(PROBES);
     }
 
     private static void set(String flag, boolean value) {
-        System.setProperty(flag, Boolean.toString(value));
+        java.util.List<String> tokens = new java.util.ArrayList<>();
+        String current = System.getProperty(PROBES);
+        if (current != null) {
+            for (String token : current.split(",")) {
+                if (!token.isBlank() && !token.startsWith(flag + "=")) {
+                    tokens.add(token.trim());
+                }
+            }
+        }
+        tokens.add(flag + "=" + value);
+        System.setProperty(PROBES, String.join(",", tokens));
     }
 
     @Test
@@ -42,8 +50,8 @@ class ModelBakePolicyTest {
 
     @Test
     void optInAloneIsNotEnough() {
-        set("facet.model.parallelBake", true);
-        set("facet.model.quadDedup", true);
+        set("modelParallelBake", true);
+        set("modelQuadDedup", true);
         assertFalse(ModelBakePolicy.parallelBakePermitted(900_000_000L, 1_000_000_000L),
                 "wanting it is not the measurement");
         assertFalse(ModelBakePolicy.quadDedupPermitted(1_000L, 500L),
@@ -52,8 +60,8 @@ class ModelBakePolicyTest {
 
     @Test
     void declarationWithoutADominantMeasurementIsRefused() {
-        set("facet.model.parallelBake", true);
-        set("facet.model.bakeDominanceConfirmed", true);
+        set("modelParallelBake", true);
+        set("modelBakeDominanceConfirmed", true);
         assertFalse(ModelBakePolicy.parallelBakePermitted(0L, 0L),
                 "no measurement at all: zero share, refused");
         assertFalse(ModelBakePolicy.parallelBakePermitted(100_000_000L, 1_000_000_000L),
@@ -62,8 +70,8 @@ class ModelBakePolicyTest {
 
     @Test
     void theEntryMeasurementAndTheDeclarationPermitTheParallelBake() {
-        set("facet.model.parallelBake", true);
-        set("facet.model.bakeDominanceConfirmed", true);
+        set("modelParallelBake", true);
+        set("modelBakeDominanceConfirmed", true);
         assertTrue(ModelBakePolicy.parallelBakePermitted(300_000_000L, 1_000_000_000L),
                 "a 30 % bake phase, opted in and confirmed, is permitted");
         assertFalse(ModelBakePolicy.parallelBakePermitted(240_000_000L, 1_000_000_000L),
@@ -72,8 +80,8 @@ class ModelBakePolicyTest {
 
     @Test
     void theQuadCensusAndTheDeclarationPermitTheDedup() {
-        set("facet.model.quadDedup", true);
-        set("facet.model.quadCensusConfirmed", true);
+        set("modelQuadDedup", true);
+        set("modelQuadCensusConfirmed", true);
         assertTrue(ModelBakePolicy.quadDedupPermitted(1_000L, 50L),
                 "5 % duplicates justify the dedup");
         assertFalse(ModelBakePolicy.quadDedupPermitted(1_000L, 49L),
@@ -91,10 +99,10 @@ class ModelBakePolicyTest {
         assertTrue(off.contains("parallelBake=off:bake-share-below-threshold"), off);
         assertTrue(off.contains("quadDedup=off:duplicate-rate-below-threshold"), off);
 
-        set("facet.model.parallelBake", true);
-        set("facet.model.bakeDominanceConfirmed", true);
-        set("facet.model.quadDedup", true);
-        set("facet.model.quadCensusConfirmed", true);
+        set("modelParallelBake", true);
+        set("modelBakeDominanceConfirmed", true);
+        set("modelQuadDedup", true);
+        set("modelQuadCensusConfirmed", true);
         String on = ModelBakePolicy.censusLine(1_000L, 50L, 400_000_000L, 1_000_000_000L);
         assertTrue(on.contains("parallelBake=permitted"), on);
         assertTrue(on.contains("quadDedup=permitted"), on);
