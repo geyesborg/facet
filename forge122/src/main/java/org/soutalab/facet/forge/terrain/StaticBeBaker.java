@@ -423,7 +423,7 @@ public final class StaticBeBaker {
         if (sprite == null) {
             return Plan.decline(kind, signature, "no-sprite");
         }
-        return new Plan(kind, signature, null, harvestBedShape(facing, head), sprite, true);
+        return new Plan(kind, signature, null, harvestBedShape(facing, head), sprite);
     }
 
     /** One bed piece's shape under the TESR's per-facing placement (renderPiece):
