@@ -367,14 +367,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         long dSampler = depthtex1Sampler != 0L ? depthtex1Sampler : lightmapSampler;
 
         syncSlotDescriptors(slot, lmView, depthtex1View, dSampler);
-        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, lastFrustum, visibleSet);
+        // Pack ON uses per-pixel depthtex1 masking, so do not wholesale-skip 0xFFFF-overlap L1 tiles.
+        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, lastFrustum, visibleSet, false);
         noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return;
         }
 
         ensureTransientLodDepth(width, height);
-        buildFarMvp(projection, modelView, lastRenderDistanceChunks, lodDistanceChunks, mvpFloats);
+        buildFarMvp(projection, modelView, lastRenderDistanceChunks, lodDistanceChunks, true, mvpFloats);
         float nearFade = Math.max(16.0f, lastRenderDistanceChunks * 16.0f);
         float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
         float effFogStart = Math.max(fogStart, farEnd * 0.55f);
@@ -482,7 +483,17 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
      */
     static void buildFarMvp(float[] projection, float[] modelView,
                             int renderDistanceChunks, int lodDistanceChunks, float[] outMvp) {
-        float nearLod = Math.max(16.0f, renderDistanceChunks * 16.0f - 48.0f);
+        buildFarMvp(projection, modelView, renderDistanceChunks, lodDistanceChunks, false, outMvp);
+    }
+
+    static void buildFarMvp(float[] projection, float[] modelView,
+                            int renderDistanceChunks, int lodDistanceChunks,
+                            boolean packCompose, float[] outMvp) {
+        // Pack ON renders into its own D32_SFLOAT transient depth with per-pixel depthtex1
+        // masking, so keep the near plane at 8m to avoid clipping any near-edge/midband gap.
+        float nearLod = packCompose
+                ? 8.0f
+                : Math.max(16.0f, renderDistanceChunks * 16.0f - 48.0f);
         float farLod = Math.max(nearLod + 128.0f, lodDistanceChunks * 16.0f * 1.15f);
 
         Matrix4f proj = new Matrix4f(

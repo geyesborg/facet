@@ -102,4 +102,42 @@ class LodDiskAndSchedulerTest {
             assertTrue(batch1.get(0).opaqueQuadCount() > 0);
         }
     }
+
+    @Test
+    void schedulerCoalescesStaleRebuildsForSameTile() throws Exception {
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x888888, LodQuad.MAX_ALPHA_6, 0, LodQuad.MATERIAL_SAND_STONE, false);
+        int w = 32;
+        int h = 16;
+        int[] mats = new int[w * h * w];
+        for (int z = 0; z < w; z++) {
+            for (int x = 0; x < w; x++) {
+                mats[(0 * w + z) * w + x] = stone;
+            }
+        }
+        ColumnarSpan.ColumnGrid tileGrid = LodColumnIngester.ingestDenseGrid(w, h, mats, null, null, null, palette);
+
+        try (LodBuildScheduler sched = new LodBuildScheduler(1)) {
+            // Submit 3 rapid rebuilds for the same tile (1, 0, 0) with different overlap masks.
+            sched.submitMesh(1, 0, 0, 0, 0, 0x0001, true, 0, palette, () -> tileGrid);
+            sched.submitMesh(1, 0, 0, 0, 0, 0x0003, true, 0, palette, () -> tileGrid);
+            sched.submitMesh(1, 0, 0, 0, 0, 0x0007, true, 0, palette, () -> tileGrid);
+
+            long deadline = System.currentTimeMillis() + 3000L;
+            List<LodTileGeometryRaw> uploaded = new ArrayList<>();
+            LodBudgetLimits budget = LodBudgetLimits.forDevice(false, 64, 8);
+            while (uploaded.isEmpty() && System.currentTimeMillis() < deadline) {
+                sched.drainCompleted(budget, raw -> {
+                    uploaded.add(raw);
+                    return true;
+                });
+                if (uploaded.isEmpty()) {
+                    Thread.sleep(10L);
+                }
+            }
+            assertEquals(1, uploaded.size(), "stale partial rebuilds for the same tile must coalesce");
+            assertEquals(0x0007, uploaded.get(0).nearOverlapMask16(),
+                    "only the latest rebuild should be uploaded");
+        }
+    }
 }

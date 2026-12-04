@@ -118,6 +118,29 @@ class ShaderFrameStateFeederShadowAngleTest {
     }
 
     @Test
+    void shadowPoseLooksAlongTheIncomingRays() {
+        Vector3d origin = new Vector3d(1000.25, 64.5, -2000.75);
+        float distance = 128.0f;
+        for (Vector3f light : new Vector3f[] {
+                new Vector3f(0.0f, 1.0f, 0.0f),
+                new Vector3f(-2.0f, 3.0f, 4.0f).normalize(),
+                new Vector3f(4.0f, 0.0f, -3.0f).normalize()
+        }) {
+            CameraPose pose = ShaderFrameStateFeeder.shadowCameraPose(origin, light, distance);
+            assertEquals(origin.x + light.x * distance, pose.x(), 1e-6);
+            assertEquals(origin.y + light.y * distance, pose.y(), 1e-6);
+            assertEquals(origin.z + light.z * distance, pose.z(), 1e-6);
+            double yaw = Math.toRadians(pose.yawDegrees());
+            double pitch = Math.toRadians(pose.pitchDegrees());
+            Vector3f forward = new Vector3f(
+                    (float) (-Math.sin(yaw) * Math.cos(pitch)),
+                    (float) -Math.sin(pitch),
+                    (float) (Math.cos(yaw) * Math.cos(pitch)));
+            assertVec(forward, new Vector3f(light).negate(), 1e-6f, "shadow pose forward");
+        }
+    }
+
+    @Test
     void stateDefaultsPairTheRawAngleWithThePackAngle() {
         // No frame fed yet: the raw angle's noon (0) pairs with the pack
         // scalar's noon (0.25), the same pairing the feed maintains.
