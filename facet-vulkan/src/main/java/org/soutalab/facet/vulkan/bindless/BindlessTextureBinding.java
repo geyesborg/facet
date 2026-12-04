@@ -37,7 +37,7 @@ public final class BindlessTextureBinding {
         void writeSlot(int slot, long imageView, long sampler);
     }
 
-    private final BindlessTextureTable table = new BindlessTextureTable();
+    private final BindlessTextureTable table;
     private final BindlessDeferredReleaseQueue releases = new BindlessDeferredReleaseQueue();
     private final BindlessDescriptorArray array;
     private final SlotWriter slotWriter;
@@ -76,20 +76,27 @@ public final class BindlessTextureBinding {
      */
     BindlessTextureBinding(BindlessDescriptorArray array, SlotWriter slotWriter,
                            LongSupplier retireValueSource) {
+        this(array, slotWriter, retireValueSource,
+                array == null ? BindlessTextureTable.CAPACITY : array.capacity());
+    }
+
+    BindlessTextureBinding(BindlessDescriptorArray array, SlotWriter slotWriter,
+                           LongSupplier retireValueSource, int capacity) {
         if (slotWriter == null) {
             throw new NullPointerException("slotWriter");
         }
         if (retireValueSource == null) {
             throw new NullPointerException("retireValueSource");
         }
+        this.table = new BindlessTextureTable(capacity);
         this.array = array;
         this.slotWriter = slotWriter;
         this.retireValueSource = retireValueSource;
         if (SLOT_DUMP_ENABLED) {
-            this.writtenImages = new long[BindlessTextureTable.CAPACITY];
-            this.writtenViews = new long[BindlessTextureTable.CAPACITY];
-            this.writtenSamplers = new long[BindlessTextureTable.CAPACITY];
-            this.writtenGlIds = new int[BindlessTextureTable.CAPACITY];
+            this.writtenImages = new long[capacity];
+            this.writtenViews = new long[capacity];
+            this.writtenSamplers = new long[capacity];
+            this.writtenGlIds = new int[capacity];
             java.util.Arrays.fill(this.writtenGlIds, -1);
             this.slotJournal = new java.util.ArrayList<String>();
         } else {
@@ -116,7 +123,15 @@ public final class BindlessTextureBinding {
         if (context == null || !context.textureArraySupported()) {
             return null;
         }
-        return new BindlessTextureBinding(new BindlessDescriptorArray(context), retireValueSource);
+        int capacity = context.bindlessCapabilities().effectiveCapacity();
+        if (capacity <= 0) {
+            return null;
+        }
+        return new BindlessTextureBinding(new BindlessDescriptorArray(context, capacity), retireValueSource);
+    }
+
+    public int capacity() {
+        return this.table.capacity();
     }
 
     /**
