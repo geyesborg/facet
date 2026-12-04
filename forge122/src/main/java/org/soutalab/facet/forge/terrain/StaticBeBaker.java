@@ -653,7 +653,7 @@ public final class StaticBeBaker {
     }
 
     private static EnumFacing facingOf(IBlockAccess world, BlockPos pos,
-                                       net.minecraft.block.properties.PropertyDirection property,
+                                       net.minecraft.block.properties.IProperty<EnumFacing> property,
                                        EnumFacing fallback) {
         try {
             EnumFacing facing = world.getBlockState(pos).getValue(property);
