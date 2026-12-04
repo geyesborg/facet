@@ -3170,6 +3170,53 @@ public final class VulkanContext {
     }
 
     /**
+     * Pure memory-type selector that prefers a type matching {@code requiredProperties | preferredProperties}
+     * and falls back to the first type matching {@code requiredProperties} alone. Returns {@code -1} when no
+     * type in {@code typeBits} satisfies {@code requiredProperties}.
+     */
+    static int selectMemoryTypeIndex(int typeBits, int[] typePropertyFlags,
+            int requiredProperties, int preferredProperties) {
+        int fallback = -1;
+        int desired = requiredProperties | preferredProperties;
+        for (int i = 0; i < typePropertyFlags.length; i++) {
+            if ((typeBits & (1 << i)) == 0) {
+                continue;
+            }
+            int flags = typePropertyFlags[i];
+            if ((flags & desired) == desired) {
+                return i;
+            }
+            if (fallback < 0 && (flags & requiredProperties) == requiredProperties) {
+                fallback = i;
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * Selects a Vulkan memory type matching {@code requiredProperties}, preferring one that also
+     * carries {@code preferredProperties} (e.g. {@code VK_MEMORY_PROPERTY_HOST_CACHED_BIT} to avoid
+     * Write-Combined CPU read stalls on dGPU ReBAR).
+     */
+    public int memoryTypeIndexPreferring(int typeBits, int requiredProperties,
+            int preferredProperties, String purpose) {
+        requireUsable();
+        int count = this.memoryProperties.memoryTypeCount();
+        int[] flags = new int[count];
+        for (int i = 0; i < count; i++) {
+            flags[i] = this.memoryProperties.memoryTypes(i).propertyFlags();
+        }
+        int selected = selectMemoryTypeIndex(typeBits, flags, requiredProperties, preferredProperties);
+        if (selected >= 0) {
+            return selected;
+        }
+        throw new IllegalStateException("No Vulkan memory type on " + this.deviceName + " satisfies " + purpose
+                + " (required flags 0x" + Integer.toHexString(requiredProperties)
+                + ", preferred flags 0x" + Integer.toHexString(preferredProperties)
+                + ", allowed type bits 0x" + Integer.toHexString(typeBits) + ").");
+    }
+
+    /**
      * Rounds a byte count up to the next multiple of 4, the alignment Vulkan requires for buffer copies.
      */
     static long alignUp4(long value) {
@@ -6710,8 +6757,9 @@ public final class VulkanContext {
      * the slab cap (plus one dedicated slab per live oversized &gt;64 MiB request), not by the buffer count.
      */
     public SlabAllocator facet$hostVisibleSlabs(int memoryTypeBits) {
-        int type = memoryTypeIndex(memoryTypeBits,
+        int type = memoryTypeIndexPreferring(memoryTypeBits,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
                 "the host-visible slab pool");
         SlabAllocator allocator = this.hostVisibleSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
