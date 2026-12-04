@@ -45,31 +45,36 @@ public final class ModelBakePolicy {
      */
     public static final double QUAD_DEDUP_MIN_RATE = 0.05;
 
-    /** {@code -Dfacet.model.parallelBake=true}: the operator wants the parallel bake. */
+    /**
+     * {@code -Dfacet.debug.probes=modelParallelBake=true}: the operator wants the parallel bake.
+     * Read through {@link org.soutalab.facet.core.FacetDebugFlags#probeBool} - the consolidated
+     * probe switch - so the gate adds no new direct {@code -Dfacet.*} property (the minimal-set
+     * gate in {@code FacetDebugFlagsContractTest}) and inherits the one boolean grammar.
+     */
     public static boolean parallelBakeOptIn() {
-        return Boolean.getBoolean("facet.model.parallelBake");
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("modelParallelBake");
     }
 
     /**
-     * {@code -Dfacet.model.bakeDominanceConfirmed=true}: an operator has read the entry
-     * measurement on a target pack and confirmed the bake phase dominates. Declared
+     * {@code -Dfacet.debug.probes=modelBakeDominanceConfirmed=true}: an operator has read the
+     * entry measurement on a target pack and confirmed the bake phase dominates. Declared
      * separately from the wish so that "I want it" and "it is justified" are two facts.
      */
     public static boolean bakeDominanceConfirmed() {
-        return Boolean.getBoolean("facet.model.bakeDominanceConfirmed");
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("modelBakeDominanceConfirmed");
     }
 
-    /** {@code -Dfacet.model.quadDedup=true}: the operator wants the quad dedup. */
+    /** {@code -Dfacet.debug.probes=modelQuadDedup=true}: the operator wants the quad dedup. */
     public static boolean quadDedupOptIn() {
-        return Boolean.getBoolean("facet.model.quadDedup");
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("modelQuadDedup");
     }
 
     /**
-     * {@code -Dfacet.model.quadCensusConfirmed=true}: the census ran on the target pack and
-     * its duplicate rate justifies the dedup.
+     * {@code -Dfacet.debug.probes=modelQuadCensusConfirmed=true}: the census ran on the target
+     * pack and its duplicate rate justifies the dedup.
      */
     public static boolean quadCensusConfirmed() {
-        return Boolean.getBoolean("facet.model.quadCensusConfirmed");
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("modelQuadCensusConfirmed");
     }
 
     /** The bake phase's share of the whole model reload; 0 when either side is unmeasured. */
