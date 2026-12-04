@@ -20696,7 +20696,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * must not be copied into the ring under its pipeline.
      */
     boolean facet$batchEligible(ImmediateGroup group, VulkanDynamicMesh mesh, PreparedImmediate prepared) {
-        if (prepared == null || mesh == null || this.drawRecords == null) {
+        if (group == null || prepared == null || mesh == null || this.drawRecords == null) {
+            return false;
+        }
+        // Retained geometry (RetainedGeometryCache: "No per-frame vertex copy") already owns a
+        // GPU-resident vertex buffer. Pulling it through batch capture reads mesh.vertexAddress()
+        // back over the CPU every frame (distance-key scan + staging-ring memCopy), causing
+        // ~8 ms/frame on-CPU Write-Combined read stalls on dGPU ReBAR (RX 6400 vanilla clouds).
+        // Returning false routes it through facet$drawGroupDirect after flushing any open batch
+        // segment, preserving exact draw order with zero per-frame vertex copies.
+        if (group.geometryLease != null) {
             return false;
         }
         if (!mesh.usesSharedQuadIndex() || mesh.vertexCount() <= 0 || (mesh.vertexCount() & 3) != 0
