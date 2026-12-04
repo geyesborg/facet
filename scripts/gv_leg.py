@@ -736,6 +736,12 @@ def postcheck(plan: Plan, harness_code: int) -> dict:
                 if fixture.get(field) is not True:
                     problems.append(f"fixture gate is not established: {field}")
         console = (plan.paths["game"] / "validation-console.log").read_text(errors="replace")
+        game_log = plan.paths["game"] / "logs" / "latest.log"
+        if game_log.is_file():
+            # FML folds System.out into the log4j game log after bootstrap, so the renderer
+            # evidence lines (FACET_NATIVE_DEVICE / FACET_VERIFY) live in logs/latest.log,
+            # not in the relauncher console. Same isolated run directory, same provenance.
+            console += "\n" + game_log.read_text(errors="replace")
         devices = NATIVE_DEVICE.findall(console)
         name, device_uuid = devices[-1] if devices else (None, None)
         if plan.reference_renderer:

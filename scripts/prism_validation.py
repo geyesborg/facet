@@ -931,6 +931,13 @@ def run_locked(args, game, cp, main_class, tweakers, jvm_args, java, assets, ass
         native_matched = None
         try:
             text = console.read_text(errors="replace") if console.is_file() else ""
+            game_log = game / "logs" / "latest.log"
+            if game_log.is_file():
+                # FML folds System.out into the log4j game log once bootstrap finishes, so the
+                # renderer device line - printed after physical-device selection - lands in
+                # logs/latest.log and never reaches the relauncher console. Both files live in
+                # this run's isolated game directory, so the evidence source is unchanged.
+                text += "\n" + game_log.read_text(errors="replace")
             match = re.search(r'FACET_NATIVE_DEVICE name="([^"]*)" uuid=([0-9a-fA-F]*) matchedOpenGl=(\w+)', text)
             if match:
                 native_name, native_uuid, native_matched = match.group(1), match.group(2), match.group(3) == "true"
