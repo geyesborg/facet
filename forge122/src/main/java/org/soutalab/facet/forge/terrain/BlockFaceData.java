@@ -66,6 +66,8 @@ public interface BlockFaceData {
     int layer(int state);
 
     /** The bindless texture-table index of this state's face on side {@code dir}. */
+    default TerrainCtm terrainCtm() { return null; }
+
     int faceTexture(int state, int dir);
 
     /**
@@ -204,6 +206,17 @@ public interface BlockFaceData {
      * calls). Positions are block-local (0..1 space, may exceed it for overhanging models).
      */
     void readGeneralQuad(int state, int quadIndex, ModelQuadView out);
+
+    /**
+     * Whether general quad {@code quadIndex} of {@code state} is a signed duplicate of an
+     * earlier quad of the same state - the same four corners (unordered), the same packed
+     * normal, sprite index and tint (see {@link SpecialFaceCullRules#markDuplicateQuads}).
+     * Such a quad re-submits identical geometry into the same cell, so the mesher drops it;
+     * tables that do not compute the mask answer {@code false} and keep every quad.
+     */
+    default boolean generalQuadDuplicate(int state, int quadIndex) {
+        return false;
+    }
 
     /**
      * Whether this state's baked model can depend on the extended state - the block's

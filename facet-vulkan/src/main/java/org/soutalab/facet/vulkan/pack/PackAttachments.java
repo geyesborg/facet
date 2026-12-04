@@ -252,10 +252,49 @@ final class PackAttachments implements AutoCloseable {
     // frame's largest fixed synchronization tax on integrated GPUs.
 
     /** One accumulated image transition, in flush order. */
-    private record PendingBarrier(long image, int aspectMask, int baseMipLevel, int levelCount,
-                                  int oldLayout, int newLayout,
-                                  long srcStageMask, int srcAccessMask,
-                                  long dstStageMask, int dstAccessMask) {
+    record PendingBarrier(long image, int aspectMask, int baseMipLevel, int levelCount,
+                          int oldLayout, int newLayout,
+                          long srcStageMask, int srcAccessMask,
+                          long dstStageMask, int dstAccessMask) {
+    }
+
+    /**
+     * Appends one transition to the pending set, folding it into the latest
+     * pending entry for the same image and subresource range when the two
+     * chain (q-facet-v041-0032, the R1 seat): a stage that both samples and
+     * writes a non-ping-pong target - BSL's translucent G-buffer half samples
+     * depthtex0, which is also the stage's depth output - accumulates a
+     * sampled-then-attachment pair for one image inside a single flush
+     * window. No command is recorded between the two transitions (flush
+     * points sit at every use point), so the intermediate layout is never
+     * observed and the pair collapses to one transition from the first
+     * layout to the last, keeping the first entry's source masks and the
+     * second's destination masks. A round trip folds to an equal-layout
+     * barrier, which records no layout change but still carries the
+     * execution and memory dependency. The scan stops at the latest entry
+     * for the same image: folding never reaches across a later entry for
+     * that image, and entries for other images are independent.
+     */
+    static void appendFolded(List<PendingBarrier> pending, PendingBarrier next) {
+        for (int i = pending.size() - 1; i >= 0; i--) {
+            PendingBarrier prev = pending.get(i);
+            if (prev.image() != next.image()) {
+                continue;
+            }
+            if (prev.aspectMask() == next.aspectMask()
+                    && prev.baseMipLevel() == next.baseMipLevel()
+                    && prev.levelCount() == next.levelCount()
+                    && prev.newLayout() == next.oldLayout()) {
+                pending.set(i, new PendingBarrier(next.image(), next.aspectMask(),
+                        next.baseMipLevel(), next.levelCount(),
+                        prev.oldLayout(), next.newLayout(),
+                        prev.srcStageMask(), prev.srcAccessMask(),
+                        next.dstStageMask(), next.dstAccessMask()));
+                return;
+            }
+            break;
+        }
+        pending.add(next);
     }
 
     private final List<PendingBarrier> pendingBarriers = new ArrayList<>();
@@ -844,7 +883,7 @@ final class PackAttachments implements AutoCloseable {
         if (image.layout == newLayout) {
             return;
         }
-        pendingBarriers.add(new PendingBarrier(image.image,
+        appendFolded(pendingBarriers, new PendingBarrier(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 0, target.mipLevels, image.layout, newLayout,
                 stageMaskForLayout(image.layout), accessMaskFor(image.layout),
