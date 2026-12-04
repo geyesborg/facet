@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.mixin.features.options;
 
 import net.minecraft.client.settings.GameSettings;
 
+import org.soutalab.facet.forge.util.ResourcePackSelectionNames;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;

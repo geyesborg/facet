@@ -1,4 +1,4 @@
-package org.soutalab.facet.forge.mixin.features.options;
+package org.soutalab.facet.forge.util;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
