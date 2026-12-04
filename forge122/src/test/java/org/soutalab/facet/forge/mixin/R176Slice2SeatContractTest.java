@@ -92,8 +92,9 @@ class R176Slice2SeatContractTest {
         int seat = access.indexOf("shadowSupplyCameraOrNull()");
         assertTrue(seat >= 0, "the sweep gate was not found");
         int pending = access.indexOf("if (passFeedPending)", seat);
-        int directives = access.indexOf("shadow.renderBlockEntities() || shadow.renderEntities()", seat);
+        int directives = access.indexOf("entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities()", seat);
         int camera = access.indexOf("ShadowFrustumCamera.of(", seat);
+        assertTrue(access.contains("shadow.entityCullDistance(state.shadowDistance)"));
         assertTrue(pending > seat && directives > pending && camera > directives,
                 "the gate refuses an unfed state, then requires a shadow pass asking for"
                         + " casters, then builds the camera over the fed state");
