@@ -86,6 +86,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
+        /** Cached compute shader local workgroup size from load-time SPIR-V reflection (B-6a). */
+        int[] computeLocalSize;
         /**
          * Whether this program is a Lane 2 catalog (window) program: the
          * only family whose draws carry per-draw values, so the only one
@@ -481,8 +483,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 int[] words = pack.computeModules().get(pass.name());
                 if (words != null) {
-                    for (SpirvReflection.DescriptorVariable variable
-                            : SpirvReflection.reflect(words).descriptors()) {
+                    SpirvReflection.ModuleInfo reflected = SpirvReflection.reflect(words);
+                    info.computeLocalSize = reflected.computeLocalSize();
+                    for (SpirvReflection.DescriptorVariable variable : reflected.descriptors()) {
                         info.add(variable.binding(), kindOf(variable.kind()),
                                 VK_SHADER_STAGE_COMPUTE_BIT, 1,
                                 names.getOrDefault(variable.binding(), variable.name()),
@@ -1254,16 +1257,23 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
         entities.clear();
-        if (!translucentPhase && pass.renderBlockEntities()) {
-            // The gather walks the shadow frustum itself: a block entity
-            // outside it writes no fragment into the shadow map, so scanning
-            // for it would be wasted work under the unified culling pass.
+        if (shouldGatherShadowBlockEntities(translucentPhase, pass.renderBlockEntities(),
+                PackFrameCorrespondence.PRINT)) {
+            // The gather walks the shadow frustum itself for telemetry only (B-6b):
+            // PackLane2Windows.drawShadow only records blockEntities.size() and draws
+            // from the captured TESR inputs, so normal frames skip the synchronized
+            // world walk and per-BE object allocations.
             terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }
         env.lane2().drawShadow(cmd,
                 stageTarget("shadow", targets, slot), entities, translucentPhase);
+    }
+
+    static boolean shouldGatherShadowBlockEntities(
+            boolean translucentPhase, boolean renderBlockEntities, boolean telemetryEnabled) {
+        return telemetryEnabled && !translucentPhase && renderBlockEntities;
     }
 
     private void runGBufferStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.GBufferPass pass,
@@ -1955,7 +1965,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                     Math.max(1, absolute.groupsZ()));
             return;
         }
-        int[] localSize = SpirvReflection.reflect(words).computeLocalSize();
+        ProgramInfo info = programs.get(key);
+        int[] localSize = info != null && info.computeLocalSize != null
+                ? info.computeLocalSize
+                : SpirvReflection.reflect(words).computeLocalSize();
         int localX = localSize != null ? Math.max(localSize[0], 1) : 1;
         int localY = localSize != null ? Math.max(localSize[1], 1) : 1;
         int extentX = lastViewWidth;

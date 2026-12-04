@@ -313,4 +313,27 @@ class PackExecPerfContractTest {
                     "B-4: unreferenced shadowcolor7 must not be allocated");
         }
     }
+
+    @Test
+    void b6ShadowBeGatherSkipsNormalFramesAndComputeLocalSizeCachedInRegisterPrograms()
+            throws IOException {
+        assertFalse(PackFrameExecutor.shouldGatherShadowBlockEntities(false, true, false),
+                "B-6b: normal frames (telemetry off) must skip full-world shadow BE gather");
+        assertFalse(PackFrameExecutor.shouldGatherShadowBlockEntities(true, true, true),
+                "translucent phase must never gather shadow BEs");
+        assertFalse(PackFrameExecutor.shouldGatherShadowBlockEntities(false, false, true),
+                "shadowBlockEntities=false must never gather shadow BEs");
+        assertTrue(PackFrameExecutor.shouldGatherShadowBlockEntities(false, true, true),
+                "telemetry-enabled opaque phase with shadowBlockEntities=true gathers BEs");
+
+        Path executorPath = Path.of("src/main/java/org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
+        if (!Files.isRegularFile(executorPath)) {
+            executorPath = Path.of("facet-vulkan").resolve(executorPath);
+        }
+        String src = Files.readString(executorPath, StandardCharsets.UTF_8);
+        assertTrue(src.contains("info.computeLocalSize = reflected.computeLocalSize();"),
+                "B-6a: registerPrograms must cache computeLocalSize at load time");
+        assertTrue(src.contains("info != null && info.computeLocalSize != null"),
+                "B-6a: runComputePass must use cached computeLocalSize before falling back");
+    }
 }
