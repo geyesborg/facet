@@ -1296,8 +1296,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
             hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
         }
-        System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
-        cullSectionCounts[slot] = descCount;
+        if (this.hiZ) {
+            System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
+            cullSectionCounts[slot] = descCount;
+        }
         int boxCount = hiZActive ? occlusionManager.stageBoxQueries(
                 mapped(boxCullQueries[slot], OcclusionCullManager.BOX_BUFFER_BYTES),
                 boxCullKeys[slot], prevCamX, prevCamY, prevCamZ) : 0;
@@ -1308,17 +1310,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             long counters = cullCounters[slot].buffer();
             long visibleBits = cullVisibleBits[slot].buffer();
             VK10.vkCmdFillBuffer(commandBuffer, counters, 0, COUNTER_BYTES, 0);
-            // Pre-fill section visibility bits to all-1s so frustum-culled sections stay visible.
-            VK10.vkCmdFillBuffer(commandBuffer, visibleBits, 0, SECTION_BITS_BYTES, ~0);
+            if (this.hiZ) {
+                // A Hi-Z-enabled slot keeps frustum-culled sections visible, including
+                // frames where the pyramid is temporarily guarded.
+                VK10.vkCmdFillBuffer(commandBuffer, visibleBits, 0, SECTION_BITS_BYTES, ~0);
+            }
             if (boxCount > 0) {
                 VK10.vkCmdFillBuffer(commandBuffer, boxCullBits[slot].buffer(), 0,
                         OcclusionCullManager.BOX_BITS_BYTES, 0);
             }
-            VkBufferMemoryBarrier.Buffer reset = VkBufferMemoryBarrier.calloc(boxCount > 0 ? 3 : 2, stack);
+            VkBufferMemoryBarrier.Buffer reset = VkBufferMemoryBarrier.calloc(
+                    1 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0), stack);
             bufferBarrier(reset.get(0), counters, COUNTER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
                     VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-            bufferBarrier(reset.get(1), visibleBits, SECTION_BITS_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+            if (this.hiZ) {
+                bufferBarrier(reset.get(1), visibleBits, SECTION_BITS_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+            }
             if (boxCount > 0) {
                 bufferBarrier(reset.get(2), boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES,
                         VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
