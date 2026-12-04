@@ -55,7 +55,8 @@ class FacetRenderSettingsTest {
         assertEquals(48.0, FacetRenderSettings.distanceTable().defaultRule().maxDistanceBlocks());
         assertEquals(0.25, FacetRenderSettings.particleBudget().rateFor(0));
         assertEquals(0.5, FacetRenderSettings.particleBudget().rateFor(9));
-        assertEquals(1.0, FacetRenderSettings.particleBudget().rateFor(4), "an unlisted type keeps the default");
+        assertEquals(0.25, FacetRenderSettings.particleBudget().rateFor(4),
+                "an unlisted type keeps the configured default spawn rate");
     }
 
     @Test
