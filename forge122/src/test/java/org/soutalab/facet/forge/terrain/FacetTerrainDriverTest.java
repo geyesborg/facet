@@ -704,6 +704,42 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void toRawRePreparesTranslucentMetaAfterPostBuildAppend() throws Exception {
+        // q-facet-v041-0031: the build task prepares the translucent reduction on the
+        // worker thread, but the drain may still append to the buffers afterwards
+        // (LittleTiles appends on the render thread, before toRaw). A translucent-layer
+        // append must invalidate the prepared reduction - the raw carrier rejects a
+        // centroid array whose length disagrees with the final counts - and toRaw must
+        // re-prepare against the final counts instead of handing over the stale one.
+        MeshBuffers buffers = new MeshBuffers();
+        buffers.reset(false, true);
+        float[] positions = new float[12];
+        int[] uv = new int[4];
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
+        buffers.prepareTranslucentMeta();
+        assertEquals(3, buffers.translucentMeta().centroids().length);
+
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
+        assertNull(buffers.translucentMeta(), "translucent general append invalidates");
+        SectionGeometryRaw raw = toRaw(buffers);
+        assertEquals(6, raw.preparedTranslucent().centroids().length,
+                "re-prepared against the appended counts");
+
+        PackedAxisQuad quad = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 3, 0, 0, 15, 15,
+                255, 0, 0, 0, 0);
+        buffers.addAxisQuad(2, quad, (short) 0, 1000, 1001, 0.10f, 0.11f);
+        assertNull(buffers.translucentMeta(), "translucent axis append invalidates");
+        assertEquals(9, toRaw(buffers).preparedTranslucent().centroids().length);
+
+        // Appends on other layers leave the prepared reduction untouched.
+        var prepared = buffers.translucentMeta();
+        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
+        buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101, 0.30f, 0.31f);
+        assertSame(prepared, buffers.translucentMeta());
+        assertSame(prepared, toRaw(buffers).preparedTranslucent());
+    }
+
+    @Test
     void toRawCarriesTheCornerLightColumnInStoreLayout() throws Exception {
         // R-107, ruling #15648 condition 1: the driver's toRaw handoff must carry the
         // per-corner light column into the raw carrier, in the store's layout - every
@@ -720,13 +756,16 @@ class FacetTerrainDriverTest {
         buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
         buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
 
+        buffers.prepareTranslucentMeta();
         SectionGeometryRaw raw = toRaw(buffers);
+        assertSame(buffers.translucentMeta(), raw.preparedTranslucent());
         assertEquals(3, raw.axisQuadCount());
         assertEquals(2, raw.generalQuadCount());
         // earlyS7: the column rides per layer, as references to the buffers' own light
         // arrays - no concatenated copy is materialised on the upload path.
         assertTrue(raw.hasCornerLight(), "the carrier holds the light column");
         for (int layer = 0; layer < 3; layer++) {
+            assertSame(buffers.generalWords(layer), raw.generalWords()[layer]);
             assertSame(buffers.axisLightArray(layer), raw.axisLight()[layer],
                     "axis light layer " + layer + " is the buffers' own array");
             assertSame(buffers.generalLightArray(layer), raw.generalLight()[layer],
