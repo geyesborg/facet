@@ -18,45 +18,45 @@ final class DirectGlProgramRelinkContractTest {
     @Test
     void identicalSourceRelinkReusesSinkProgramWhileChangedSourceRecompiles() {
         DirectGlExecutorTest.FakeSink sink = new DirectGlExecutorTest.FakeSink();
-        DirectGlExecutor executor = new DirectGlExecutor();
-        executor.setSink(sink);
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        runtime.setSink(sink);
 
-        int program = executor.createProgram();
-        int vs = executor.createShader(GL_VERTEX_SHADER);
-        executor.shaderSource(vs, """
+        int program = runtime.programStore.createProgram();
+        int vs = runtime.programStore.createShader(GL_VERTEX_SHADER);
+        runtime.programStore.shaderSource(vs, """
                 #version 120
                 attribute vec2 position;
                 void main() { gl_Position = vec4(position, 0.0, 1.0); }
                 """);
-        executor.attachShader(program, vs);
-        int fs = executor.createShader(GL_FRAGMENT_SHADER);
-        executor.shaderSource(fs, """
+        runtime.programStore.attachShader(program, vs);
+        int fs = runtime.programStore.createShader(GL_FRAGMENT_SHADER);
+        runtime.programStore.shaderSource(fs, """
                 #version 120
                 void main() { gl_FragColor = vec4(1.0); }
                 """);
-        executor.attachShader(program, fs);
+        runtime.programStore.attachShader(program, fs);
 
-        executor.linkProgram(program);
-        Assumptions.assumeTrue(executor.getProgrami(program, GL_LINK_STATUS) == 1,
+        runtime.programStore.linkProgram(program);
+        Assumptions.assumeTrue(runtime.programStore.getProgrami(program, GL_LINK_STATUS) == 1,
                 "shader compiler unavailable in this JVM");
-        DirectGlRecords.Program rec = executor.runtime.programStore.programs.get(program);
+        DirectGlRecords.Program rec = runtime.programStore.programs.get(program);
         long firstHandle = rec.sinkHandle;
         assertNotEquals(0L, firstHandle);
 
         // Relinking with identical sources reuses the existing sink handle and applies new pre-link attrib binds.
-        executor.bindAttribLocation(program, 5, "position");
-        executor.linkProgram(program);
-        assertEquals(1, executor.getProgrami(program, GL_LINK_STATUS));
+        runtime.programStore.bindAttribLocation(program, 5, "position");
+        runtime.programStore.linkProgram(program);
+        assertEquals(1, runtime.programStore.getProgrami(program, GL_LINK_STATUS));
         assertEquals(firstHandle, rec.sinkHandle, "identical-source relink must reuse sinkHandle");
-        assertEquals(5, executor.getAttribLocation(program, "position"));
+        assertEquals(5, runtime.programStore.getAttribLocation(program, "position"));
 
         // Modifying shader source forces recompilation and replaces the sink handle.
-        executor.shaderSource(fs, """
+        runtime.programStore.shaderSource(fs, """
                 #version 120
                 void main() { gl_FragColor = vec4(0.5); }
                 """);
-        executor.linkProgram(program);
-        assertEquals(1, executor.getProgrami(program, GL_LINK_STATUS));
+        runtime.programStore.linkProgram(program);
+        assertEquals(1, runtime.programStore.getProgrami(program, GL_LINK_STATUS));
         assertNotEquals(firstHandle, rec.sinkHandle, "changed-source relink must create a fresh sinkHandle");
     }
 }
