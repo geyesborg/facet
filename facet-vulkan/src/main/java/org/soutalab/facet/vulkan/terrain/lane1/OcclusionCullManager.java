@@ -305,12 +305,16 @@ public final class OcclusionCullManager {
             boxLastTestFrame.remove(objectKey);
             return true;
         }
-        long prevSeen = boxLastSeenFrame.put(objectKey, currentFrameId);
+        boxLastSeenFrame.put(objectKey, currentFrameId);
         byte streak = boxOccludedStreak.get(objectKey);
         boolean occluded = streak >= OCCLUDE_HYSTERESIS;
-        if (prevSeen == currentFrameId && currentFrameId != Long.MIN_VALUE) {
-            // Already queried/enqueued this frame (e.g. render pass 0 -> pass 1); avoid duplicate
-            // GPU tests that would double-increment boxOccludedStreak and break hysteresis.
+        if (boxLastTestFrame.get(objectKey) == currentFrameId
+                && currentFrameId != Long.MIN_VALUE) {
+            // Already enqueued for a GPU test this frame (e.g. render pass 0 -> pass 1);
+            // avoid duplicate tests that would double-increment boxOccludedStreak and
+            // break hysteresis. A subject that was merely queried while not due is NOT a
+            // duplicate: a neighborhood change later in the same frame can still pull it
+            // due and have it tested (see noteNeighborhoodChanged).
             return !occluded;
         }
         double speed = Math.max(Math.abs(vx), Math.max(Math.abs(vy), Math.abs(vz)));
