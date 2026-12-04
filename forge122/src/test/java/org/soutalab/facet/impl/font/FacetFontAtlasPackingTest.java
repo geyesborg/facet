@@ -29,17 +29,20 @@ class FacetFontAtlasPackingTest {
     }
 
     @Test
-    void theVanillaPageSetBuildsAFourByFourGridInsteadOfTheFullSixteenBySixteen() {
+    void theVanillaPageSetCompactsFarBelowTheFullSixteenBySixteenWhileKeepingBlankCellAboveAscii() {
         FacetFontAtlasPacking packing = FacetFontAtlasPacking.plan(PAGE, ASCII, pages(
                 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15));
 
         assertEquals(16, packing.presentPageCount());
-        assertEquals(4, packing.columns());
+        // 16 shipped pages + 1 shared blank cell = 17 cells -> 5x4 grid (blank cell stays above the ASCII strip).
+        assertEquals(5, packing.columns());
         assertEquals(4, packing.rows());
-        assertEquals(4 * PAGE, packing.atlasWidth());
+        assertEquals(5 * PAGE, packing.atlasWidth());
         assertEquals(4 * PAGE + ASCII, packing.atlasHeight());
         assertEquals(4 * PAGE, packing.asciiOriginY());
-        // 1024 x 1152 at four bytes a pixel against the fixed layout's 4096 x 4224: a sixteenth of the heap.
+        assertTrue(packing.pageOriginY(16) + PAGE <= packing.asciiOriginY(),
+                "blank cell must not overlap the ASCII strip even for a perfect-square page count");
+        // 1280 x 1152 at four bytes a pixel against the fixed layout's 4096 x 4224: less than a tenth of the heap.
         assertTrue(packing.imageBytes(4) * 10 < FacetFontAtlasPacking.fullGrid(PAGE, ASCII).imageBytes(4));
     }
 
@@ -123,11 +126,15 @@ class FacetFontAtlasPackingTest {
     void aSinglePageDoesNotReserveASixteenColumnStrip() {
         FacetFontAtlasPacking packing = FacetFontAtlasPacking.plan(PAGE, ASCII, pages(0));
 
-        assertEquals(1, packing.columns());
+        // 1 shipped page + 1 shared blank cell = 2 cells -> 2x1 grid.
+        assertEquals(2, packing.columns());
         assertEquals(1, packing.rows());
-        assertEquals(PAGE, packing.atlasWidth());
+        assertEquals(2 * PAGE, packing.atlasWidth());
         assertEquals(0, packing.pageOriginX(0));
         assertEquals(0, packing.pageOriginY(0));
+        assertEquals(PAGE, packing.pageOriginX(1));
+        assertEquals(0, packing.pageOriginY(1));
+        assertTrue(packing.pageOriginY(1) + PAGE <= packing.asciiOriginY());
         assertTrue(packing.shipped(0));
     }
 
@@ -146,11 +153,21 @@ class FacetFontAtlasPackingTest {
     void theCellSizeDrivesTheAtlasAndNotAHardcodedOne() {
         FacetFontAtlasPacking packing = FacetFontAtlasPacking.plan(128, 64, pages(0, 1, 2, 3));
 
-        assertEquals(2, packing.columns());
+        // 4 shipped pages + 1 shared blank cell = 5 cells -> 3x2 grid.
+        assertEquals(3, packing.columns());
         assertEquals(2, packing.rows());
-        assertEquals(256, packing.atlasWidth());
+        assertEquals(3 * 128, packing.atlasWidth());
         assertEquals(2 * 128 + 64, packing.asciiOriginY() + 64);
         assertEquals(256, packing.asciiOriginY());
+        assertTrue(packing.pageOriginY(4) + 128 <= packing.asciiOriginY());
+    }
+
+    @Test
+    void hdAsciiSheetWidensAtlasInsteadOfClipping() {
+        FacetFontAtlasPacking packing = FacetFontAtlasPacking.plan(128, 1024, pages(0));
+
+        assertEquals(1024, packing.atlasWidth());
+        assertEquals(128 + 1024, packing.atlasHeight());
     }
 
     @Test

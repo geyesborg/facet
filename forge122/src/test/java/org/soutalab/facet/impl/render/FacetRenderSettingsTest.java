@@ -27,6 +27,8 @@ class FacetRenderSettingsTest {
         assertFalse(FacetRenderSettings.particleBudget().isThrottlingAnything());
         assertTrue(FacetRenderSettings.particlesEnabled());
         assertTrue(FacetRenderSettings.blockEntitiesEnabled());
+        assertFalse(FacetRenderSettings.particleTickPolicy().asyncTickEnabled());
+        assertTrue(FacetRenderSettings.particleLightCache().enabled());
     }
 
     @Test
@@ -38,6 +40,8 @@ class FacetRenderSettingsTest {
         config.elements.entityMaxDistanceBlocks = 48.0;
         config.elements.entityMaxYDifferenceBlocks = 8.0;
         config.elements.particleSpawnRate = 0.25;
+        config.elements.asyncParticleTick = true;
+        config.elements.particleLightCache = false;
         config.elements.entityMaxDistanceByType.put("minecraft:zombie", 16.0);
         config.elements.particleSpawnRateByType.put("9", 0.5);
 
@@ -45,6 +49,8 @@ class FacetRenderSettingsTest {
 
         assertFalse(FacetRenderSettings.particlesEnabled());
         assertFalse(FacetRenderSettings.blockEntitiesEnabled());
+        assertTrue(FacetRenderSettings.particleTickPolicy().asyncTickEnabled());
+        assertFalse(FacetRenderSettings.particleLightCache().enabled());
         assertEquals(16.0, FacetRenderSettings.distanceTable().ruleFor("minecraft:zombie").maxDistanceBlocks());
         assertEquals(48.0, FacetRenderSettings.distanceTable().defaultRule().maxDistanceBlocks());
         assertEquals(0.25, FacetRenderSettings.particleBudget().rateFor(0));

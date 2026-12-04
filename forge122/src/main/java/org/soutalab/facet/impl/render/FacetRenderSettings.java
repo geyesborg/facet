@@ -3,7 +3,9 @@ package org.soutalab.facet.impl.render;
 import org.soutalab.facet.FacetMod;
 import org.soutalab.facet.forge.ui.FacetConfig;
 import org.soutalab.facet.impl.render.entity.FacetRenderDistanceTable;
+import org.soutalab.facet.impl.render.particle.FacetParticleLightCache;
 import org.soutalab.facet.impl.render.particle.FacetParticleSpawnBudget;
+import org.soutalab.facet.impl.render.particle.FacetParticleTickPolicy;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -27,6 +29,8 @@ public final class FacetRenderSettings {
 
     private static final FacetRenderDistanceTable DISTANCE = new FacetRenderDistanceTable();
     private static final FacetParticleSpawnBudget PARTICLES = new FacetParticleSpawnBudget();
+    private static final FacetParticleTickPolicy PARTICLE_TICK_POLICY = new FacetParticleTickPolicy();
+    private static final FacetParticleLightCache PARTICLE_LIGHT_CACHE = new FacetParticleLightCache();
 
     private static long lastRefreshNanos;
     private static boolean configured;
@@ -46,6 +50,18 @@ public final class FacetRenderSettings {
     public static FacetParticleSpawnBudget particleBudget() {
         refreshIfDue();
         return PARTICLES;
+    }
+
+    /** {@return the async particle tick policy, refreshed from the settings file if a second has passed}. */
+    public static FacetParticleTickPolicy particleTickPolicy() {
+        refreshIfDue();
+        return PARTICLE_TICK_POLICY;
+    }
+
+    /** {@return the per-tick particle light cache, refreshed from the settings file if a second has passed}. */
+    public static FacetParticleLightCache particleLightCache() {
+        refreshIfDue();
+        return PARTICLE_LIGHT_CACHE;
     }
 
     /** {@return whether the particle passes should draw (the settings screen's "particles" toggle)}. */
@@ -87,6 +103,8 @@ public final class FacetRenderSettings {
         if (config == null || config.elements == null) {
             DISTANCE.configure(true, -1.0, -1.0, Map.of());
             PARTICLES.configure(1.0, Map.of());
+            PARTICLE_TICK_POLICY.setAsyncTickEnabled(false);
+            PARTICLE_LIGHT_CACHE.setEnabled(true);
             drawParticles = true;
             drawBlockEntities = true;
             return;
@@ -122,6 +140,8 @@ public final class FacetRenderSettings {
             }
         }
         PARTICLES.configure(elements.particleSpawnRate, rates);
+        PARTICLE_TICK_POLICY.setAsyncTickEnabled(elements.asyncParticleTick);
+        PARTICLE_LIGHT_CACHE.setEnabled(elements.particleLightCache);
     }
 
     /** {@return one line for the F3 overlay and the diagnostics dump}. */

@@ -64,10 +64,13 @@ public final class FacetFontAtlasPacking {
                 count++;
             }
         }
-        // Square-ish grid: the smallest column count whose rows cover the pages, ceilinged by the fixed
-        // layout's own width. A single present page therefore builds a 1x1 page grid, not a 16x1 strip.
-        int columns = Math.max(1, Math.min(MAX_COLUMNS, (int) Math.ceil(Math.sqrt(count))));
-        int rows = Math.max(1, (count + columns - 1) / columns);
+        // Reserve one shared blank cell whenever at least one page is absent so absent-page glyphs never
+        // alias onto the ASCII strip (e.g., when count is a perfect square such as vanilla's 16 pages).
+        int totalCells = count < PAGE_COUNT ? count + 1 : PAGE_COUNT;
+        // Square-ish grid: the smallest column count whose rows cover the pages (plus the blank cell when
+        // needed), ceilinged by the fixed layout's own width.
+        int columns = Math.max(1, Math.min(MAX_COLUMNS, (int) Math.ceil(Math.sqrt(totalCells))));
+        int rows = Math.max(1, (totalCells + columns - 1) / columns);
         FacetFontAtlasPacking packing = new FacetFontAtlasPacking(dim, ascii, columns, rows, count, count);
         int next = 0;
         for (int page = 0; page < PAGE_COUNT; page++) {
@@ -112,7 +115,7 @@ public final class FacetFontAtlasPacking {
     }
 
     public int atlasWidth() {
-        return columns * unicodeDim;
+        return Math.max(columns * unicodeDim, asciiDim);
     }
 
     public int atlasHeight() {

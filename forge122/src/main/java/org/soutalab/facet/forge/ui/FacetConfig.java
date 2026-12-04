@@ -148,6 +148,13 @@ public class FacetConfig {
         public double particleSpawnRate = 1.0;
         /** Per particle-type spawn rates, keyed by the numeric particle id as a string. */
         public java.util.Map<String, Double> particleSpawnRateByType = new java.util.LinkedHashMap<>();
+        /**
+         * Opt-in async ticking for allowlisted pure-physics vanilla particles (issue #429 section 12).
+         * Default is {@code false} (synchronous) for mod-particle thread safety.
+         */
+        public boolean asyncParticleTick = false;
+        /** Per-tick spatial light cache for particles (issue #429 section 12). */
+        public boolean particleLightCache = true;
     }
 
     public static class AdvancedSettings {
