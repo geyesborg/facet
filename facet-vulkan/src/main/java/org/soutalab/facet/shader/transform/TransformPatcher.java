@@ -246,8 +246,22 @@ public class TransformPatcher {
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
             FacetTerrainParameters.Stream stream,
             boolean separateAo) {
+        return patchFacetTerrain(vertex, geometry, fragment, textureMap, stream, separateAo, false);
+    }
+
+    /**
+     * As {@link #patchFacetTerrain(String, String, String, Object2ObjectMap,
+     * FacetTerrainParameters.Stream, boolean)}, carrying whether this compilation targets a
+     * shadow pass so {@link FacetTerrainFetch} can prune dead light/AO fetches (S-3).
+     */
+    public static Map<PatchShaderType, String> patchFacetTerrain(
+            String vertex, String geometry, String fragment,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            FacetTerrainParameters.Stream stream,
+            boolean separateAo,
+            boolean shadowPass) {
         return transform(vertex, geometry, null, null, fragment,
-                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo));
+                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo, shadowPass));
     }
 
     public static Map<PatchShaderType, String> patchComposite(String vertex, String geometry, String fragment) {
