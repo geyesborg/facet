@@ -683,11 +683,7 @@ public final class ModGlslTranslator {
             offset = align(offset, layout[0]);
             UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
             members.add(member);
-            if (structDefs.containsKey(d.type)) {
-                expandStructLeaves(reportedUniforms, member, structDefs);
-            } else {
-                reportedUniforms.add(member);
-            }
+            reportMember(reportedUniforms, member, structDefs);
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -839,11 +835,10 @@ public final class ModGlslTranslator {
         // exactly as before - the pack plan has no leaf-expanded supply shape for them.
         Map<String, StructDef> structDefs = new LinkedHashMap<>();
         if (direct) {
-            vertex = extractStructDefinitions(vertex, structDefs, "vertex");
-            fragment = extractStructDefinitions(fragment, structDefs, "fragment");
-            if (geometry != null) {
-                geometry = extractStructDefinitions(geometry, structDefs, "geometry");
-            }
+            String[] bodies = extractStructDefinitions(vertex, fragment, geometry, structDefs);
+            vertex = bodies[0];
+            fragment = bodies[1];
+            geometry = bodies[2];
         }
         // A laid-out image's format qualifier rides the ImageBinding to the
         // re-declared header below (C4-01), exactly as on the compute entry:
@@ -965,11 +960,7 @@ public final class ModGlslTranslator {
             offset = align(offset, layout[0]);
             UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
             members.add(member);
-            if (structDefs.containsKey(d.type)) {
-                expandStructLeaves(reportedUniforms, member, structDefs);
-            } else {
-                reportedUniforms.add(member);
-            }
+            reportMember(reportedUniforms, member, structDefs);
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -3307,6 +3298,15 @@ public final class ModGlslTranslator {
      * as a shape of its own. Two stages defining the same name with different members
      * refuse: the header is shared, so there is only one type the name can mean.
      */
+    /** The pair/geometry route's extraction over all stage bodies at once; returns {vertex, fragment, geometry}. */
+    private static String[] extractStructDefinitions(String vertex, String fragment, String geometry,
+                                                     Map<String, StructDef> into) {
+        return new String[] {
+                extractStructDefinitions(vertex, into, "vertex"),
+                extractStructDefinitions(fragment, into, "fragment"),
+                geometry == null ? null : extractStructDefinitions(geometry, into, "geometry")};
+    }
+
     private static String extractStructDefinitions(String source, Map<String, StructDef> into, String stage) {
         byte[] activity = conditionalActivity(source);
         Matcher m = STRUCT_DEFINITION.matcher(source);
@@ -3418,6 +3418,16 @@ public final class ModGlslTranslator {
             return new StructLayout(structAlign, align(offset, structAlign), offsets);
         } finally {
             visiting.remove(name);
+        }
+    }
+
+    /** Records one block member in the reported interface: a struct-typed member as its leaf expansion, any other as itself. */
+    private static void reportMember(List<UniformMember> reported, UniformMember member,
+                                     Map<String, StructDef> structs) {
+        if (structs.containsKey(member.type())) {
+            expandStructLeaves(reported, member, structs);
+        } else {
+            reported.add(member);
         }
     }
 
