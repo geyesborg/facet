@@ -146,6 +146,83 @@ final class ModGlslTranslatorStructUniformTest {
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
+    /**
+     * The full Albedo shape (q-facet-v041-0067): the struct uniform sits AFTER two sampler
+     * declarations in the vertex stage, and one of those samplers is named {@code sampler} -
+     * legal in the source's GLSL 120, a reserved word at 450, where the re-emitted declaration
+     * {@code uniform sampler2D sampler;} died in shaderc with "syntax error, unexpected
+     * SAMPLER, expecting COMMA or SEMICOLON" (the live leg's programs 6 and 9, lowered lines
+     * 37 and 35). The lowering renames the name in the header and in body references alike,
+     * and keeps reporting it under its GL name.
+     */
+    @Test
+    void lowersTheAlbedoShapeWithASamplerNamedSampler() {
+        Result result = ModGlslTranslator.translateDirect("""
+                #version 120
+                struct Light {
+                    vec4 color;
+                    vec3 position;
+                    vec3 heading;
+                    float angle;
+                };
+                uniform int chunkX;
+                uniform sampler2D sampler;
+                uniform sampler2D lightmap;
+                uniform mat4 modelview;
+                uniform Light lights[100];
+                uniform int lightCount;
+                void main() {
+                    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex
+                            + lights[0].color * float(lightCount + chunkX)
+                            + texture2D(sampler, vec2(0.0)) + texture2D(lightmap, vec2(0.0));
+                }
+                """, """
+                #version 120
+                uniform sampler2D sampler;
+                uniform sampler2D lightmap;
+                void main() {
+                    gl_FragColor = texture2D(sampler, vec2(0.0)) + texture2D(lightmap, vec2(0.0));
+                }
+                """);
+        assertTrue(result.ok(), () -> "albedo shape refused: " + result.failure());
+        assertEquals(java.util.List.of("sampler", "lightmap"),
+                result.samplers().stream().map(ModGlslTranslator.SamplerBinding::name).toList());
+        for (String stage : java.util.List.of(result.vertex(), result.fragment())) {
+            assertTrue(stage.contains("uniform sampler2D facet_r_sampler;"),
+                    () -> "sampler not renamed in the header:\n" + stage);
+            assertFalse(stage.contains("uniform sampler2D sampler;"),
+                    () -> "reserved name re-emitted verbatim:\n" + stage);
+            assertFalse(stage.contains("texture(sampler,"),
+                    () -> "body reference not renamed with the declaration:\n" + stage);
+        }
+        assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
+    }
+
+    /**
+     * The other seat of the word in a modern source: {@code uniform sampler s;} spells the
+     * sampler-object TYPE, a keyword position the reserved-word rename must not touch
+     * (q-facet-v041-0067). The declaration survives verbatim and still compiles.
+     */
+    @Test
+    void keepsTheSamplerObjectTypeSpellingInAModernSource() {
+        Result result = ModGlslTranslator.translateComputeDirect("""
+                #version 450
+                layout(local_size_x = 1) in;
+                uniform sampler s;
+                layout(std430, binding = 4) buffer Values {
+                    float data[];
+                } values;
+                void main() {
+                    values.data[0] = 1.0;
+                }
+                """);
+        assertTrue(result.ok(), () -> "sampler-object type refused: " + result.failure());
+        assertTrue(result.vertex().contains("uniform sampler s;"),
+                () -> "sampler-object type renamed:\n" + result.vertex());
+        assertCompiles(result.vertex(), Shaderc.shaderc_compute_shader);
+    }
+
     @Test
     void refusesTheSameStructNameWithDifferentMembersAcrossStages() {
         Result result = ModGlslTranslator.translateDirect("""
