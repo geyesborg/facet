@@ -144,6 +144,54 @@ class SpecialFaceCullRulesTest {
     }
 
     @Test
+    void differentShadeAlphaCullFaceLayerFaceOrUvIsNotADuplicate() {
+        float[] pos = positions(FACE, FACE);
+        int[] baseMeta = meta(10, 10);
+        int[] sameUvs = {1, 2, 3, 4, 1, 2, 3, 4};
+        byte[] sameCull = {1, 1};
+        byte[] sameLayer = {1, 1};
+
+        // Control: identical across every field is marked duplicate.
+        byte[] control = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(pos, baseMeta, sameUvs, sameCull, sameLayer, 0, 2, control);
+        assertEquals(1, control[1], "identical full record is a duplicate");
+
+        // Different shade/alpha word (meta[3]): e.g. translucent quad 0 vs opaque quad 1.
+        int[] diffShadeAlpha = baseMeta.clone();
+        diffShadeAlpha[3] = (128 << 8) | 1;
+        diffShadeAlpha[7] = (255 << 8) | 1;
+        byte[] outShade = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(pos, diffShadeAlpha, sameUvs, sameCull, sameLayer, 0, 2, outShade);
+        assertEquals(0, outShade[1], "different shade/alpha word must not be treated as duplicate");
+
+        // Different cullFace: if quad 0 is culled against a neighbor while quad 1 is unculled (-1),
+        // dropping quad 1 would open a hole.
+        byte[] diffCull = {1, -1};
+        byte[] outCull = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(pos, baseMeta, sameUvs, diffCull, sameLayer, 0, 2, outCull);
+        assertEquals(0, outCull[1], "different cullFace must not be treated as duplicate");
+
+        // Different AO layerFace: shades differently.
+        byte[] diffLayer = {1, -1};
+        byte[] outLayer = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(pos, baseMeta, sameUvs, sameCull, diffLayer, 0, 2, outLayer);
+        assertEquals(0, outLayer[1], "different AO layerFace must not be treated as duplicate");
+
+        // Different per-corner UVs on identical positions (e.g. flipped/mirrored UV mapping).
+        int[] diffUvs = {1, 2, 3, 4, 4, 3, 2, 1};
+        byte[] outUv = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(pos, baseMeta, diffUvs, sameCull, sameLayer, 0, 2, outUv);
+        assertEquals(0, outUv[1], "different per-corner UVs must not be treated as duplicate");
+
+        // Rotated corner order WITH matching rotated UVs IS a duplicate.
+        float[] rotatedPos = positions(FACE, FACE_ROTATED);
+        int[] rotatedUvs = {1, 2, 3, 4, 3, 4, 1, 2};
+        byte[] outRotatedMatch = new byte[2];
+        SpecialFaceCullRules.markDuplicateQuads(rotatedPos, baseMeta, rotatedUvs, sameCull, sameLayer, 0, 2, outRotatedMatch);
+        assertEquals(1, outRotatedMatch[1], "rotated corners carrying the matching rotated UVs are a duplicate");
+    }
+
+    @Test
     void pathologicalQuadCountsSkipThePairwisePass() {
         // Past the bound the pass is skipped for that state: the rule is an optimisation and
         // must never make the table build quadratic in a large pack.
