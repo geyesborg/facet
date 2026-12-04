@@ -407,8 +407,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType());
         this.computeQueue = this.gpuCull && supportsCompute(context);
+        // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
+        // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use
+        // DeviceLocalSlabSpace so terrain vertex/quad/aux pulls hit local VRAM instead of PCIe.
         boolean stagedDeviceLocal = context.memoryProfile()
-                == org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.DGPU_STAGED;
+                != org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.UMA_ZERO_COPY;
         // D-5 (q-facet-v040-0157): axis/general ranges are always 4-byte aligned (16 B axis
         // quads, 84 B general quads) and are written, optionally read back within the same
         // upload, flushed and never read again, so they use transient per-segment staging

@@ -6062,10 +6062,23 @@ public final class VulkanContext {
 
     /** {@return a ring slot with room for {@code bytes} that no in-flight batch owns, or -1 when there is none}. */
     private int facet$writableSlot(long bytes) {
-        for (int i = 0; i < UPLOAD_SLOT_COUNT; i++) {
-            int candidate = (this.uploadSlot + 1 + i) % UPLOAD_SLOT_COUNT;
-            if (this.uploadSlotFree[candidate]
-                    && this.uploadSlotCursor[candidate] + bytes <= UPLOAD_SLOT_BYTES) {
+        return facet$selectWritableSlot(this.uploadSlot, this.uploadSlotFree, this.uploadSlotCursor,
+                UPLOAD_SLOT_BYTES, bytes);
+    }
+
+    /**
+     * Packs consecutive copies of the same unsubmitted batch into the current slot before advancing
+     * to the next free slot. Advancing {@code uploadSlot + 1} on every copy spread 16 small copies
+     * across all 16 slots, marking every slot in-flight on a single {@code flushUploads()} and
+     * forcing synchronous {@code uploadRingPressureWaits} on the very next frame.
+     */
+    static int facet$selectWritableSlot(int currentSlot, boolean[] slotFree, long[] slotCursor,
+            long slotBytes, long bytes) {
+        int count = slotFree.length;
+        int start = currentSlot >= 0 && currentSlot < count ? currentSlot : 0;
+        for (int i = 0; i < count; i++) {
+            int candidate = (start + i) % count;
+            if (slotFree[candidate] && slotCursor[candidate] + bytes <= slotBytes) {
                 return candidate;
             }
         }

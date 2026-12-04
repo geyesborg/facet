@@ -83,4 +83,31 @@ class UploadCopyGroupingContractTest {
         assertTrue(body.contains("if (batchCount == maxBatchRegions)"),
                 "a full chunk is flushed before recording the next region of the same destination");
     }
+
+    @Test
+    void uploadRingPacksConsecutiveCopiesIntoCurrentSlotBeforeAdvancing() {
+        boolean[] free = new boolean[16];
+        java.util.Arrays.fill(free, true);
+        long[] cursor = new long[16];
+        long slotBytes = 1L << 20;
+
+        int first = VulkanContext.facet$selectWritableSlot(-1, free, cursor, slotBytes, 64 * 1024);
+        org.junit.jupiter.api.Assertions.assertEquals(0, first);
+        cursor[0] += 64 * 1024;
+
+        // Second small copy must pack into slot 0 instead of round-robining into slot 1.
+        int second = VulkanContext.facet$selectWritableSlot(first, free, cursor, slotBytes, 64 * 1024);
+        org.junit.jupiter.api.Assertions.assertEquals(0, second);
+        cursor[0] += 64 * 1024;
+
+        // Only once slot 0 cannot fit the copy does selection advance to slot 1.
+        int overflow = VulkanContext.facet$selectWritableSlot(second, free, cursor, slotBytes, 960 * 1024);
+        org.junit.jupiter.api.Assertions.assertEquals(1, overflow);
+
+        // In-flight slots (free == false) are skipped.
+        free[0] = false;
+        free[1] = false;
+        int nextFree = VulkanContext.facet$selectWritableSlot(1, free, cursor, slotBytes, 64 * 1024);
+        org.junit.jupiter.api.Assertions.assertEquals(2, nextFree);
+    }
 }
