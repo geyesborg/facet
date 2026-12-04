@@ -73,7 +73,7 @@ class DirectGlProgramPoolLifetimeContractTest {
 
     @Test
     void destroyProgramEvictsAndRetiresTheProgramsCachedPipelines() throws IOException {
-        String body = methodSlice(sinkSource(), "public void destroyProgram(long programHandle)", 2400);
+        String body = methodSlice(sinkSource(), "public void destroyProgram(long programHandle)", 3000);
         assertTrue(body.contains("pipelineCache.entrySet().iterator()"),
                 "the pipeline cache is walked on program destruction");
         assertTrue(body.contains("entry.getKey().state().programHandle() != programHandle"),
