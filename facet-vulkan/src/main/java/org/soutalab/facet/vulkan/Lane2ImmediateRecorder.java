@@ -3692,8 +3692,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long[] bindCache = new long[6];
         try {
             if (this.frame.frameBufferOpen && this.frame.commandState.recording()) {
-                this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
+                int executed = this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
                         facet$frameSerial(), bindCache);
+                if (executed > 0) {
+                    // Each executed pass binds a FullscreenPassPipeline (VIEWPORT/SCISSOR
+                    // dynamic only) into this open frame buffer and issues its viewport
+                    // outside the trackers: the same foreign-bind invalidation as the HUD
+                    // composite seat (VUID-07841's mechanism), with the recorder's own
+                    // stages still to record into this buffer afterwards.
+                    facet$resetDynamicStateTrackers();
+                }
             } else if (this.owner.ensureFrameTarget()) {
                 this.frameTarget.beginFrame();
                 this.frame.beginFrame(false);
@@ -7627,13 +7635,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // indexed draw after the first composite of a survival session) and its
                     // unconditional viewport/scissor issue overwrites the tracked values -
                     // while the dedup trackers below still believe their last issues stand.
-                    // Reset every tracker to its never-matching sentinel, exactly as
-                    // FrameCoordinator.beginFrame does for a fresh buffer, so the next bind
-                    // seat re-issues every dynamic state its draw reads.
-                    this.passFrontFace = -1;
-                    this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
-                    this.passScX = this.passScY = this.passScW = this.passScH = -1;
-                    this.passBiasC = this.passBiasS = Float.NaN;
+                    facet$resetDynamicStateTrackers();
                 }
                 if (gllessTarget != null) {
                     gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
@@ -16470,10 +16472,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                             offTarget.sharedDepthClearedFrameSerial(windowDepthKey),
                                             facet$frameSerial())) {
                                 double depthVal = FramebufferClearState.current().depth();
+                                long maskedBeforeHandoff = offTarget.facet$maskedClearDraw().maskedDraws();
                                 if (offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         0x0100, new float[4], depthVal)) {
                                     offTarget.noteSharedDepthCleared(windowDepthKey, facet$frameSerial());
                                 }
+                                facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeHandoff);
                             }
                             this.targetRegistry.noteChainPairCleared(chainIdentityValue,
                                     facet$frameSerial(), chainIdentityValue);
@@ -16518,8 +16522,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 facet$noteClearApplied(chainIdentityValue,
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                                         (latchedMask & 0x4000) != 0, true);
+                                long maskedBeforeLatched = offTarget.facet$maskedClearDraw().maskedDraws();
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         latchedMask, latchedColour, latchedDepth, latched.channelMask);
+                                facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeLatched);
                             } else if (offTarget.deferChainPairClear(chainIdentityValue, this.frame.commandBuffer)) {
                                 // The clear is recorded inside the pass below, as one vkCmdClearAttachments: the two
                                 // barriers and the two vkCmdClear*Image calls it replaces are the window's largest named
@@ -16663,7 +16669,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // pair stays matched. Rare by construction (the off-target path is the one that just failed), so the
                 // barrier it costs is not on the measured path.
                 if (!this.frame.windowFrameImageAttached && this.frameTarget instanceof GllessFrameTarget gllessFallback) {
+                    long maskedBeforeFallback = gllessFallback.facet$maskedClearDraw().maskedDraws();
                     gllessFallback.recordAcquireBarriers(this.frame.commandBuffer, true);
+                    facet$resetTrackersIfMaskedClearRecorded(gllessFallback, maskedBeforeFallback);
                     this.frame.windowFrameImageAttached = true;
                 }
                 if (this.pendingChainPairClear != 0L) {
@@ -16672,7 +16680,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // deferral. The pair is cleared either way; only the command that performs it differs.
                     GllessFrameTarget deferredOwner = offTargetTarget();
                     if (deferredOwner != null) {
+                        long maskedBeforeChainClear = deferredOwner.facet$maskedClearDraw().maskedDraws();
                         deferredOwner.clearChainPair(this.pendingChainPairClear, this.frame.commandBuffer);
+                        facet$resetTrackersIfMaskedClearRecorded(deferredOwner, maskedBeforeChainClear);
                     }
                     this.pendingChainPairClear = 0L;
                     this.pendingChainPairClearColors = 1;
@@ -16846,9 +16856,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         this.openPassColorCount, this.openPassDepthFormat, masked);
                 if (masked.maskedDraws() != maskedBefore) {
                     // The masked form set the dynamic viewport and scissor to the clear rect,
-                    // which the trackers do not describe: invalidate them so the window's own
-                    // setViewportAndScissor below re-emits instead of matching a stale record.
-                    this.passVpW = this.passVpH = this.passScW = this.passScH = -1;
+                    // which the trackers do not describe - and its pipeline declares neither
+                    // FRONT_FACE nor DEPTH_BIAS dynamic, so the bind invalidated both as a
+                    // previous pass of this buffer issued them. Reset every tracker so the
+                    // window's own setViewportAndScissor below re-emits and the pass's first
+                    // bind seat re-issues the front face and depth bias (VUID-07841/07834's
+                    // mechanism), instead of each deduping against a stale record.
+                    facet$resetDynamicStateTrackers();
                 }
             }
         }
@@ -17934,8 +17948,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // rule (this clear is Facet's own once-per-frame form, not an issued clear).
                 channelMask = NativeRasterState.current().colorMask();
             }
+            long maskedBeforePairClear = owner.facet$maskedClearDraw().maskedDraws();
             applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth,
                     channelMask);
+            facet$resetTrackersIfMaskedClearRecorded(owner, maskedBeforePairClear);
         }
         if (!applied) {
             // The pair went away between the decision and the clear; nothing was recorded and nothing is recorded as
@@ -18602,6 +18618,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             this.openPassColorFormat, this.openPassColorCount, this.openPassDepthFormat, 0,
                             clear.channelMask, clear.rgba, 0, 0, w, h);
                     facet$restorePassViewportScissor(stack);
+                    // The restore re-issues only the viewport/scissor the masked draw
+                    // overwrote. Its pipeline declares neither FRONT_FACE nor DEPTH_BIAS
+                    // dynamic, so the bind also invalidated both states as this pass's
+                    // earlier groups issued them (VUID-07841/07834's mechanism, mid-pass):
+                    // the two remaining trackers go to their sentinels so the next group
+                    // re-issues both instead of deduping against a stale record.
+                    this.passFrontFace = -1;
+                    this.passBiasC = this.passBiasS = Float.NaN;
                     if (depthBit) {
                         facet$recordNativeQueuedClear(stack, clear, false, true, w, h);
                     }
@@ -21491,6 +21515,40 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (effective != this.passFrontFace) {
             org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(this.frame.commandBuffer, effective);
             this.passFrontFace = effective;
+        }
+    }
+
+
+    /**
+     * Resets every dynamic-state dedup tracker to its never-matching sentinel, exactly as
+     * {@code FrameCoordinator.beginFrame} does for a fresh buffer. A foreign pipeline bind
+     * into this frame's unified command buffer - one that declares none of the immediate
+     * pipelines' dynamic states, or that issues viewport/scissor outside the trackers -
+     * invalidates the states the trackers believe stand (VUID-07841's mechanism, measured
+     * at the HUD composite seat), so every seat that records such a bind into the open
+     * frame buffer calls this before the recorder's own draws resume: the next bind seat
+     * then re-issues every dynamic state its draw reads.
+     */
+    void facet$resetDynamicStateTrackers() {
+        this.passFrontFace = -1;
+        this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
+        this.passScX = this.passScY = this.passScW = this.passScH = -1;
+        this.passBiasC = this.passBiasS = Float.NaN;
+    }
+
+
+    /**
+     * The {@link MaskedClearDraw} counterpart of {@link #facet$resetDynamicStateTrackers()}:
+     * a Glless target's clear routes bind the masked form's pipeline (VIEWPORT/SCISSOR
+     * dynamic only) into this frame buffer when a partial channel mask asks for it, which
+     * is the same foreign-bind invalidation - but only on the calls that actually record
+     * one. Callers snapshot the target's masked-draw count before the route and pass it
+     * here; a route that recorded no masked draw changed no dynamic state and costs no
+     * re-issue.
+     */
+    void facet$resetTrackersIfMaskedClearRecorded(GllessFrameTarget target, long maskedDrawsBefore) {
+        if (target.facet$maskedClearDraw().maskedDraws() != maskedDrawsBefore) {
+            facet$resetDynamicStateTrackers();
         }
     }
 
