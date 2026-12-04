@@ -271,7 +271,7 @@ public final class VulkanImmediateItemRecordsPipeline {
             throw new IllegalArgumentException("like and arraySetLayout must be set");
         }
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(
-                like.context, like.renderPass, like.colorBlend, like.depthTest, like.depthWrite,
+                like.context, like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite,
                 like.cull, like.depthCompareOp, like.lit, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
         result.arrayRecords = true;

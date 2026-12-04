@@ -204,7 +204,7 @@ public final class VulkanImmediateBlockRecordsPipeline {
             throw new IllegalArgumentException("like and arraySetLayout must be set");
         }
         VulkanImmediateBlockRecordsPipeline result = new VulkanImmediateBlockRecordsPipeline(like.context,
-                like.renderPass, like.colorBlend, like.depthTest, like.depthWrite, like.cull,
+                like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite, like.cull,
                 like.depthCompareOp, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
         result.arrayRecords = true;
