@@ -100,6 +100,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final TerrainCtm terrainCtm;
     private final List<IBlockState> states;
     private final Map<IBlockState, Integer> stateIds;
     private final boolean[] resolvesActual;
@@ -186,6 +187,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.quadUvs = tables.quadUvs;
         this.quadCullFaces = tables.quadCullFaces;
         this.quadLayerFaces = tables.quadLayerFaces;
+        this.terrainCtm = CtmAtlas.bind(sprites, this);
     }
 
     /**
@@ -1951,6 +1953,25 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     @Override
     public int layer(int state) {
         return state >= 0 && state < stateCount ? layer[state] : TerrainLayer.SOLID.ordinal();
+    }
+
+    @Override
+    public TerrainCtm terrainCtm() {
+        return terrainCtm;
+    }
+
+    String ctmBlockName(int id) {
+        var name = states.get(id).getBlock().getRegistryName();
+        return name == null ? "" : name.toString();
+    }
+
+    int ctmMetadata(int id) {
+        IBlockState state = states.get(id);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    Material ctmMaterial(int id) {
+        return states.get(id).getMaterial();
     }
 
     @Override

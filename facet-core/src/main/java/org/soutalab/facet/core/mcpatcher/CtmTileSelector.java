@@ -3,33 +3,8 @@ package org.soutalab.facet.core.mcpatcher;
 /**
  * Chooses the tile slot of one face for a scanned CTM rule, per method.
  *
- * <p>Everything here is a pure function of the face-plane neighbourhood
- * and the block position — the mesher supplies both, this class owns
- * the method arithmetic. Slot conventions for the small methods are
- * this seat's contract, in the same index-into-{@code tiles=} spirit
- * as {@link CtmNeighbourhood}:</p>
- *
- * <ul>
- *   <li>{@code horizontal}: slot = (left?1:0) | (right?2:0), from the
- *       face-plane W/E bits</li>
- *   <li>{@code vertical}: slot = (up?1:0) | (down?2:0), from N/S bits</li>
- *   <li>{@code horizontal+vertical} / {@code vertical+horizontal}
- *       (7 tiles): slot 0 = no connection; a non-zero primary-axis mask
- *       gives slots 1..3 by its {@code (a?1:0)|(b?2:0)} value; a zero
- *       primary falls to the secondary axis at slots 4..6
- *       ({@code 3 + value})</li>
- *   <li>{@code top}: slot 0 when the block above connects, else no tile</li>
- *   <li>{@code fixed}: slot 0</li>
- *   <li>{@code random}: the grammar core's deterministic
- *       {@link CtmRule#randomSlot}</li>
- *   <li>{@code repeat}: slot from the face-plane pattern coordinates,
- *       {@code (u mod width) + width * (v mod height)}</li>
- * </ul>
- *
- * <p>{@code ctm_compact} and the {@code overlay*} methods return
- * {@link #NO_TILE} here: compact's 5-tile composition and the overlay
- * dual-draw path are separate seats (inventory MP-2 remainder), and
- * faking them in this selector would draw the wrong picture.</p>
+ * <p>The mask follows sprite-local directions. Compact rules may supply a
+ * 47-slot table of precomposed sprites from the atlas loader.</p>
  */
 public final class CtmTileSelector {
 
@@ -57,9 +32,10 @@ public final class CtmTileSelector {
             case CTM -> CtmNeighbourhood.tileIndex47(mask);
             case HORIZONTAL -> horizontalSlot(mask);
             case VERTICAL -> verticalSlot(mask);
-            case HORIZONTAL_VERTICAL -> hvSlot(mask);
-            case TOP -> (mask & CtmNeighbourhood.N) != 0 ? 0 : NO_TILE;
-            case ALL, SIDES, FIXED -> 0;
+            case HORIZONTAL_VERTICAL -> hvSlot(mask, scanned.verticalFirst());
+            case TOP -> face >= 2 && (mask & CtmNeighbourhood.N) != 0 ? 0 : NO_TILE;
+            case ALL, FIXED -> 0;
+            case SIDES -> face >= 2 ? 0 : NO_TILE;
             case RANDOM -> {
                 int slot = rule.randomSlot(x, y, z, face, seed);
                 yield slot == TileRange.SKIP ? NO_TILE : indexOfTile(rule, slot);
@@ -69,31 +45,47 @@ public final class CtmTileSelector {
                 int h = scanned.repeatHeight();
                 yield Math.floorMod(patternU, w) + w * Math.floorMod(patternV, h);
             }
-            case CTM_COMPACT, OVERLAY, OVERLAY_CTM, UNKNOWN -> NO_TILE;
+            case CTM_COMPACT -> compactSlot(scanned, mask);
+            case OVERLAY_CTM -> scanned.cutoutOverlay() ? CtmNeighbourhood.tileIndex47(mask) : NO_TILE;
+            case OVERLAY, UNKNOWN -> NO_TILE;
         };
     }
 
     static int horizontalSlot(int mask) {
-        return ((mask & CtmNeighbourhood.W) != 0 ? 1 : 0)
-                | ((mask & CtmNeighbourhood.E) != 0 ? 2 : 0);
+        return lineSlot(mask, CtmNeighbourhood.W, CtmNeighbourhood.E);
     }
 
     static int verticalSlot(int mask) {
-        return ((mask & CtmNeighbourhood.N) != 0 ? 1 : 0)
-                | ((mask & CtmNeighbourhood.S) != 0 ? 2 : 0);
+        return lineSlot(mask, CtmNeighbourhood.S, CtmNeighbourhood.N);
     }
 
-    private static int hvSlot(int mask) {
-        // 7 slots: 0 = no connection, 1..3 = horizontal states (mask
-        // values 1..3), 4..6 = vertical states (mask values 1..3). The
-        // grammar core folds both spellings into HORIZONTAL_VERTICAL,
-        // so horizontal is the primary axis here.
-        int primary = horizontalSlot(mask);
-        if (primary != 0) {
-            return primary;
+    private static int lineSlot(int mask, int first, int second) {
+        if ((mask & first) != 0) {
+            return (mask & second) != 0 ? 1 : 2;
         }
-        int secondary = verticalSlot(mask);
-        return secondary == 0 ? 0 : 3 + secondary;
+        return (mask & second) != 0 ? 0 : 3;
+    }
+
+    private static int hvSlot(int mask, boolean verticalFirst) {
+        int horizontal = horizontalSlot(mask);
+        int vertical = verticalSlot(mask);
+        int primary = verticalFirst ? vertical : horizontal;
+        int secondary = verticalFirst ? horizontal : vertical;
+        return primary != 3 ? primary : secondary == 3 ? 3 : secondary + 4;
+    }
+
+    private static int compactSlot(ScannedCtmRule scanned, int mask) {
+        int slot = CtmNeighbourhood.tileIndex47(mask);
+        if (scanned.tiles().size() == 47) {
+            return slot;
+        }
+        int first = CtmNeighbourhood.compactTile(slot, 0);
+        for (int quadrant = 1; quadrant < 4; quadrant++) {
+            if (CtmNeighbourhood.compactTile(slot, quadrant) != first) {
+                return NO_TILE;
+            }
+        }
+        return first;
     }
 
     /** randomSlot returns a tile value; the slot is its position in the expanded list. */

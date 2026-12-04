@@ -1,8 +1,9 @@
 package org.soutalab.facet.core.mcpatcher;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.ToIntFunction;
+import java.util.function.Predicate;
 
 /**
  * The MP-2 consumer seat: for one block face, walk the scanned CTM
@@ -51,30 +52,40 @@ public final class CtmResolver {
     }
 
     public Optional<Resolved> resolve(FaceQuery q) {
-        List<ScannedCtmRule> tileFirst = new ArrayList<>();
-        List<ScannedCtmRule> blockSecond = new ArrayList<>();
+        return resolve(q, ignored -> q.neighbourMask());
+    }
+
+    public Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood) {
+        return resolve(q, neighbourhood, ignored -> true, ignored -> true);
+    }
+
+    public Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
+                                       Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available) {
+        Optional<Resolved> tileMatch = resolve(q, neighbourhood, eligible, available, true);
+        return tileMatch.isPresent() ? tileMatch : resolve(q, neighbourhood, eligible, available, false);
+    }
+
+    private Optional<Resolved> resolve(FaceQuery q, ToIntFunction<ScannedCtmRule> neighbourhood,
+                                       Predicate<ScannedCtmRule> eligible, Predicate<TileRef> available,
+                                       boolean matchTile) {
         for (ScannedCtmRule s : index.ctmRules()) {
-            if (s.matchesTile(q.tileName())) {
-                tileFirst.add(s);
-            } else if (s.matchesBlock(q.blockName())) {
-                blockSecond.add(s);
+            boolean matchesTile = s.matchesTile(q.tileName());
+            if (matchTile ? !matchesTile : matchesTile || !s.matchesBlock(q.blockName())) {
+                continue;
             }
-        }
-        tileFirst.addAll(blockSecond);
-        for (ScannedCtmRule s : tileFirst) {
             if (!faceMatches(s.rule(), q.faceName())
                     || !biomeMatches(s.rule(), q.biome())
-                    || !s.rule().heightMatches(q.blockY())) {
+                    || !s.rule().heightMatches(q.blockY()) || !eligible.test(s)) {
                 continue;
             }
             long ruleSeed = q.seed() ^ (s.rule().sourceName().hashCode() & 0xFFFFFFFFL);
-            int slot = CtmTileSelector.select(s, q.neighbourMask(),
+            int slot = CtmTileSelector.select(s, neighbourhood.applyAsInt(s),
                     q.x(), q.y(), q.z(), q.faceOrdinal(), ruleSeed, q.patternU(), q.patternV());
             if (slot == CtmTileSelector.NO_TILE || slot >= s.tiles().size()) {
                 continue;
             }
             TileRef ref = s.tiles().get(slot);
-            if (ref.kind() == TileRef.Kind.SKIP) {
+            if (ref.kind() == TileRef.Kind.SKIP || !available.test(ref)) {
                 continue;
             }
             return Optional.of(new Resolved(s, slot, ref));
@@ -89,7 +100,9 @@ public final class CtmResolver {
         }
         for (String f : faces) {
             String t = f.toLowerCase(java.util.Locale.ROOT);
-            if (t.equals("all") || t.equals(faceName)) {
+            if (t.equals("all") || t.equals(faceName)
+                    || (t.equals("top") && faceName.equals("up"))
+                    || (t.equals("bottom") && faceName.equals("down"))) {
                 return true;
             }
             if (t.equals("sides") && (faceName.equals("north") || faceName.equals("south")
@@ -102,8 +115,11 @@ public final class CtmResolver {
 
     static boolean biomeMatches(CtmRule rule, String biome) {
         List<String> biomes = rule.biomes();
-        if (biomes.isEmpty() || biome == null) {
+        if (biomes.isEmpty()) {
             return true;
+        }
+        if (biome == null) {
+            return false;
         }
         String first = biomes.get(0);
         if (first.startsWith("!")) {

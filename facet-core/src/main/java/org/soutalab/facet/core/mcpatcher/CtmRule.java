@@ -37,7 +37,7 @@ public record CtmRule(
             }
             return switch (s.trim().toLowerCase(Locale.ROOT)) {
                 case "ctm" -> CTM;
-                case "ctm_compact" -> CTM_COMPACT;
+                case "ctm_compact", "compact" -> CTM_COMPACT;
                 case "overlay" -> OVERLAY;
                 case "overlay_ctm" -> OVERLAY_CTM;
                 case "random" -> RANDOM;
@@ -45,7 +45,7 @@ public record CtmRule(
                 case "fixed" -> FIXED;
                 case "horizontal" -> HORIZONTAL;
                 case "vertical" -> VERTICAL;
-                case "horizontal+vertical", "horizontal_vertical" -> HORIZONTAL_VERTICAL;
+                case "horizontal+vertical", "horizontal_vertical", "vertical+horizontal" -> HORIZONTAL_VERTICAL;
                 case "top" -> TOP;
                 case "all" -> ALL;
                 case "sides" -> SIDES;
@@ -79,7 +79,8 @@ public record CtmRule(
         return new CtmRule(
                 Method.parse(props.get("method")),
                 List.copyOf(tiles),
-                Connect.parse(props.get("connect")),
+                Connect.parse(props.get("connect") == null && props.tokens("matchBlocks").isEmpty()
+                        && !props.tokens("matchTiles").isEmpty() ? "tile" : props.get("connect")),
                 props.tokens("connect"),
                 props.tokens("matchTiles"),
                 props.tokens("matchBlocks"),

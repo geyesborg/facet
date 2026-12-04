@@ -66,6 +66,8 @@ public interface BlockFaceData {
     int layer(int state);
 
     /** The bindless texture-table index of this state's face on side {@code dir}. */
+    default TerrainCtm terrainCtm() { return null; }
+
     int faceTexture(int state, int dir);
 
     /**

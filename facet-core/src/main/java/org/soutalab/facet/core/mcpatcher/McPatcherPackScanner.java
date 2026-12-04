@@ -66,6 +66,11 @@ public final class McPatcherPackScanner {
             }
             scanned.add(path);
             if (l.kind().equals("ctm")) {
+                if (props.get("name") != null || props.get("heights") != null
+                        || props.asMap().keySet().stream().anyMatch(key -> key.startsWith("ctm."))) {
+                    skipped.add(path);
+                    continue;
+                }
                 String dir = path.substring(0, path.lastIndexOf('/'));
                 String assetsRoot = "assets/" + l.namespace();
                 List<TileRef> tiles = TileRef.expand(props.tokens("tiles"), dir, assetsRoot);
@@ -75,7 +80,12 @@ public final class McPatcherPackScanner {
                         Math.max(1, props.getInt("width", 1)),
                         Math.max(1, props.getInt("height", 1)),
                         inferMatchBlocks(path),
-                        path));
+                        path, TileRange.expand(props.tokens("metadata")),
+                        props.getInt("tintIndex", -1) == -1
+                                && props.get("tintBlock") == null
+                                && (props.get("layer") == null || "cutout_mipped".equals(props.get("layer"))
+                                    || "cutout".equals(props.get("layer"))),
+                        "vertical+horizontal".equalsIgnoreCase(props.get("method"))));
             } else {
                 cit.add(CitRule.parse(props, path));
             }

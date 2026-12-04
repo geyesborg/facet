@@ -10,13 +10,8 @@ package org.soutalab.facet.core.mcpatcher;
  * changes the picture when both of its adjacent edge neighbours also
  * connect, so the mask is first <em>reduced</em> by clearing such
  * unsupported corners — the 256 raw masks collapse to exactly 47
- * reduced masks. The tile index is the rank of the reduced mask among
- * all reduced masks in ascending order: tile 0 is the isolated face,
- * tile 46 the fully surrounded one. This numbering is the seat's
- * contract (the "blob" convention); the mesher consumes tiles strictly
- * by index into the rule's expanded {@code tiles=} list, so a pack
- * whose sheet order differs is expressed through its own list order,
- * not through this table.</p>
+ * reduced masks. The reduced masks map to the slot order used by
+ * MCPatcher and OptiFine CTM sheets.</p>
  */
 public final class CtmNeighbourhood {
 
@@ -29,8 +24,20 @@ public final class CtmNeighbourhood {
     public static final int W = 1 << 6;
     public static final int NW = 1 << 7;
 
-    /** Reduced-mask → tile index (0..46), built once from the reduction rule. */
-    private static final int[] TILE_INDEX = buildTileIndex();
+    // N, NE, E, SE, S, SW, W, NW bits, indexed by the pack's tiles= slot.
+    private static final int[] MASK_BY_SLOT = {
+            0, 4, 68, 64, 20, 80, 21, 84, 87, 93, 245, 215,
+            16, 28, 124, 112, 5, 65, 69, 81, 213, 117, 125, 95,
+            17, 31, 255, 241, 29, 116, 23, 92, 247, 223, 119, 221,
+            1, 7, 199, 193, 71, 209, 197, 113, 253, 127, 85
+    };
+    private static final int[] TILE_INDEX = new int[256];
+
+    static {
+        for (int slot = 0; slot < MASK_BY_SLOT.length; slot++) {
+            TILE_INDEX[MASK_BY_SLOT[slot]] = slot;
+        }
+    }
 
     private CtmNeighbourhood() {
     }
@@ -58,39 +65,21 @@ public final class CtmNeighbourhood {
         return TILE_INDEX[reduce(mask)];
     }
 
-    /** Number of distinct reduced masks; the contract says 47. */
     public static int distinctTiles() {
-        int n = 0;
-        for (int v : TILE_INDEX) {
-            if (v >= n) {
-                n = v + 1;
-            }
-        }
-        return n;
+        return MASK_BY_SLOT.length;
     }
 
-    private static int[] buildTileIndex() {
-        boolean[] seen = new boolean[256];
-        for (int mask = 0; mask < 256; mask++) {
-            seen[reduce(mask)] = true;
+    /** Compact source tile at one quarter of the sprite, in TL, TR, BL, BR order. */
+    public static int compactTile(int slot, int quadrant) {
+        int mask = MASK_BY_SLOT[slot];
+        boolean left = (quadrant & 1) == 0;
+        boolean top = (quadrant & 2) == 0;
+        boolean horizontal = (mask & (left ? W : E)) != 0;
+        boolean vertical = (mask & (top ? N : S)) != 0;
+        int corner = top ? (left ? NW : NE) : (left ? SW : SE);
+        if (horizontal && vertical) {
+            return (mask & corner) != 0 ? 1 : 4;
         }
-        int[] index = new int[256];
-        java.util.Arrays.fill(index, -1);
-        int next = 0;
-        for (int reduced = 0; reduced < 256; reduced++) {
-            if (seen[reduced]) {
-                index[reduced] = next++;
-            }
-        }
-        if (next != 47) {
-            throw new ExceptionInInitializerError(
-                    "CTM reduction yields " + next + " tiles, the grammar says 47");
-        }
-        // Raw (non-reduced) masks share the index of their reduction.
-        int[] byRaw = new int[256];
-        for (int mask = 0; mask < 256; mask++) {
-            byRaw[mask] = index[reduce(mask)];
-        }
-        return byRaw;
+        return horizontal ? 3 : vertical ? 2 : 0;
     }
 }

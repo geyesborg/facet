@@ -54,6 +54,14 @@ public class TextureAtlasMixin implements TextureMapExtension {
 
     private int celeritas$width, celeritas$height;
 
+    @Inject(method = "loadTextureAtlas", at = @At("HEAD"))
+    private void facet$registerCtmSprites(IResourceManager resources, CallbackInfo ci) {
+        TextureMap atlas = (TextureMap) (Object) this;
+        if (atlas == Minecraft.getMinecraft().getTextureMapBlocks()) {
+            org.soutalab.facet.forge.terrain.CtmAtlas.register(atlas, resources, field_147636_j);
+        }
+    }
+
     @Inject(method = "loadTextureAtlas", at = @At("RETURN"))
     private void generateQuadTree(CallbackInfo ci, @Local(ordinal = 0) Stitcher stitcher) {
         this.celeritas$width = stitcher.getCurrentWidth();
