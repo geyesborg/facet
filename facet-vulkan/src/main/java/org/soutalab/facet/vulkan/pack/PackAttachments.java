@@ -837,11 +837,21 @@ final class PackAttachments implements AutoCloseable {
      * depth-test against it.
      */
     ActiveRenderTargets discardColorClearLoads(ActiveRenderTargets targets) {
+        return discardColorLoads(targets, false);
+    }
+
+    /**
+     * C-3a / B-9: rewrites colour attachment {@code CLEAR} load ops (and {@code LOAD}
+     * load ops when {@code includeLoad} is true, i.e. the fragment shader has no
+     * {@code discard}/kill instruction) to {@code DONT_CARE}. Depth is never touched.
+     */
+    static ActiveRenderTargets discardColorLoads(ActiveRenderTargets targets, boolean includeLoad) {
         List<ActiveRenderTargets.RenderTargetView> colors =
                 new ArrayList<>(targets.colorAttachments().size());
         boolean changed = false;
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
+                    || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD)) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                         view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
                 changed = true;

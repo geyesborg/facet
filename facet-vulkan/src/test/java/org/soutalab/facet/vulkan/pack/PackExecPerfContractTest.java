@@ -192,4 +192,60 @@ class PackExecPerfContractTest {
                     "shadowcolor targets must continue following pack-wide shadow mip directives");
         }
     }
+
+    @Test
+    void b9DiscardColorLoadsRewritesLoadOpLoadWhenNoDiscardAndDetectsOpKill(@TempDir Path tempDir)
+            throws IOException {
+        var colorLoad = new org.soutalab.facet.vulkan.ActiveRenderTargets.RenderTargetView(
+                1L, 37,
+                org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                org.soutalab.facet.vulkan.ActiveRenderTargets.StoreOp.STORE);
+        var depthLoad = new org.soutalab.facet.vulkan.ActiveRenderTargets.RenderTargetView(
+                2L, 126,
+                org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                org.soutalab.facet.vulkan.ActiveRenderTargets.StoreOp.STORE);
+        var active = new org.soutalab.facet.vulkan.ActiveRenderTargets(
+                java.util.List.of(colorLoad), depthLoad, 1920, 1080);
+
+        var discarded = PackAttachments.discardColorLoads(active, true);
+        assertTrue(discarded.colorAttachments().get(0).loadOp()
+                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.DONT_CARE,
+                "B-9: opaque fullscreen pass without discard must rewrite LOAD to DONT_CARE");
+        assertTrue(discarded.depthAttachment().loadOp()
+                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                "depth attachment loadOp must never be rewritten");
+
+        var preserved = PackAttachments.discardColorLoads(active, false);
+        assertTrue(preserved.colorAttachments().get(0).loadOp()
+                        == org.soutalab.facet.vulkan.ActiveRenderTargets.LoadOp.LOAD,
+                "when includeLoad=false (fragment has discard), LOAD must be preserved");
+
+        Path shaders = writeMinimalPack(tempDir);
+        String discardFsh = """
+                #version 120
+                uniform sampler2D colortex0;
+                varying vec2 texcoord;
+                void main() {
+                    if (texcoord.x < 0.0) discard;
+                    gl_FragData[0] = texture2D(colortex0, texcoord);
+                }
+                """;
+        Files.writeString(shaders.resolve("composite.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite.fsh"), FINAL_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.vsh"), FINAL_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("composite1.fsh"), discardFsh, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            var comp0 = compiled.executionPlan().passes().stream()
+                    .filter(p -> p.name().equals("composite")).findFirst().orElseThrow();
+            var comp1 = compiled.executionPlan().passes().stream()
+                    .filter(p -> p.name().equals("composite1")).findFirst().orElseThrow();
+            assertFalse(PackFrameExecutor.fragmentHasDiscard(comp0.program().orElseThrow().fragmentWords()),
+                    "opaque composite without discard must report fragmentHasDiscard=false");
+            assertTrue(PackFrameExecutor.fragmentHasDiscard(comp1.program().orElseThrow().fragmentWords()),
+                    "composite with discard must report fragmentHasDiscard=true");
+        }
+    }
 }

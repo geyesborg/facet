@@ -84,6 +84,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean[] writtenBySlotSlice;
         long[] writtenResizeGenBySlotSlice;
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
+        /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
+        boolean fragmentHasDiscard;
         /**
          * Whether this program is a Lane 2 catalog (window) program: the
          * only family whose draws carry per-draw values, so the only one
@@ -437,6 +439,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
+                    info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
                     for (SpirvReflection.ModuleInfo module : List.of(
                             SpirvReflection.reflect(bundle.vertexWords()),
                             SpirvReflection.reflect(bundle.fragmentWords()))) {
@@ -1604,7 +1607,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      * viewport before calling). A {@code null} blend spec is the pipeline factory's
      * opaque default, which is exactly the same overwrite.
      */
-    private ActiveRenderTargets discardClearLoadsWhenOpaque(ActiveRenderTargets targets,
+    private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
+                                                            ActiveRenderTargets targets,
                                                             BlendStateSpec blendSpec) {
         int colors = targets.colorAttachments().size();
         if (colors == 0) {
@@ -1619,7 +1623,34 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
         }
-        return attachments.discardColorClearLoads(targets);
+        ProgramInfo info = programs.get(programKey);
+        boolean includeLoad = info != null && !info.fragmentHasDiscard;
+        return PackAttachments.discardColorLoads(targets, includeLoad);
+    }
+
+    /**
+     * Scans a SPIR-V module header+instructions for fragment discard opcodes
+     * ({@code OpKill}=252, {@code OpDemoteToHelperInvocation}=238,
+     * {@code OpTerminateInvocation}=4416). Returns {@code true} conservatively
+     * when the module is null or malformed.
+     */
+    static boolean fragmentHasDiscard(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return true;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0) {
+                return true;
+            }
+            if (opcode == 252 || opcode == 238 || opcode == 4416) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
     }
 
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
@@ -1659,7 +1690,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // C-3a: an opaque fullscreen pass overwrites every pixel of the
                 // attachments it declares, so a first-writer clear (or a load) is
                 // dead bandwidth. The clear arm was consumed above either way.
-                targets = discardClearLoadsWhenOpaque(targets, blendSpec);
+                targets = discardClearLoadsWhenOpaque(key, targets, blendSpec);
             }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
