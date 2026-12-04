@@ -2302,6 +2302,14 @@ public final class FacetTerrainDriver {
         double originX = viewpoint != null ? cameraX + viewpoint[0] : cameraX;
         double originY = viewpoint != null ? cameraY + viewpoint[1] : cameraY;
         double originZ = viewpoint != null ? cameraZ + viewpoint[2] : cameraZ;
+        if (ordinal == 0) {
+            // The frame's first layer call: republish the coloured lights a mod
+            // (Colored Lux) gathered for this frame into the backend's native
+            // light-grid seat, ahead of the frame preparation the first draw
+            // triggers (q-facet-v041-0062). Later layers reuse the same seat.
+            org.soutalab.facet.forge.light.LuxColoredLightFeed.publish(
+                    backend, originX, originY, originZ);
+        }
         backend.facet$lane1DrawLayer(ordinal, projection, modelView, originX, originY, originZ);
     }
 
