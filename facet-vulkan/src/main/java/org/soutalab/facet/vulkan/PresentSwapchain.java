@@ -882,7 +882,7 @@ final class PresentSwapchain {
                     && funnel.frameTarget.colorImage() != 0L) {
                 funnel.skyPresentProbeLines++;
                 int[] presentFramePixels = seatOwner.facet$readImageRectangle(funnel.frameTarget.colorImage(), 0, 0,
-                        funnel.targetWidth, funnel.targetHeight);
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
                 System.out.println("[Facet] FACET_SKY_PRESENT_PROBE present=" + (seatOwner.framePresentedFromVulkan + 1)
                         + " frame=" + frame.frameId
                         + " skyDraws=" + funnel.skyDrawsThisFrame
@@ -895,8 +895,8 @@ final class PresentSwapchain {
                 funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
                         presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
-                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
-                funnel.frameTarget.noteColorImageLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+                        GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
@@ -1254,12 +1254,17 @@ final class PresentSwapchain {
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.
         GllessFrameTarget offTarget = funnel.offTargetTarget();
-        // The native main attachment also stays in GENERAL. Treating only auxiliary pairs this way let its
-        // published sampler move the main image to SHADER_READ_ONLY behind the native target owner's back;
-        // the next world/menu acquisition then disagreed with the wrapper's remembered layout.
-        published.notePairImage((funnel.frameTarget instanceof GllessFrameTarget && image == funnel.frameTarget.colorImage())
-                || (offTarget != null && (offTarget.isChainPairColorImage(image)
-                || image == offTarget.offTargetColorImage())));
+        // The frame image is NOT pair-marked: the pair mark is the standing GENERAL declaration, and it is
+        // only true for images that rest in GENERAL. Since the frame colour image came to rest in
+        // COLOR_ATTACHMENT_OPTIMAL, a GENERAL declaration for its published name is a falsehood the first
+        // window that samples the name exposes (VUID-vkCmdDraw-None-09600: descriptor GENERAL, image in the
+        // render layout, and the walk's pair arm serving no transition). Unmarked, the name is a normal
+        // sampled name: its descriptor declares SHADER_READ_ONLY_OPTIMAL and the walk's sampling side
+        // serves that transition, like every other published texture. The owner's own acquire names the
+        // tracked layout it restores from, so a sampling move in between is the same lag every published
+        // name's owner already lives with.
+        published.notePairImage(offTarget != null && (offTarget.isChainPairColorImage(image)
+                || image == offTarget.offTargetColorImage()));
         if (offTarget != null) {
             long owner = offTarget.chainPairIdentityForImage(image);
             if (owner != Long.MIN_VALUE) {

@@ -76,6 +76,11 @@ facet.options.greedy_meshing.name=Greedy Meshing
 facet.options.greedy_meshing.tooltip=If enabled, coplanar faces of the same material are merged into larger quads while chunks are built, reducing the number of vertices the GPU processes. Disabling it emits every face separately, which is slower but shows the raw block geometry.
 facet.options.animate_only_visible_textures.name=Animate Only Visible Textures
 facet.options.animate_only_visible_textures.tooltip=If enabled, only animated textures currently visible in the scene are updated each tick.
+facet.options.hud_cache.name=HUD Cache
+facet.options.hud_cache.tooltip=If enabled, the static HUD layer is cached and only redrawn when vanilla state changes or at the refresh rate below. Crosshair, vignette and other live elements always draw every frame. Default off.
+facet.options.hud_cache_refresh.name=HUD Cache Refresh Rate
+facet.options.hud_cache_refresh.tooltip=How often the cached HUD layer is rebuilt for mod overlays whose state cannot be fingerprinted, in Hz. Vanilla state changes always apply immediately.
+facet.options.hud_cache_refresh.value=%s Hz
 
 facet.options.pace_to_refresh.name=Pace to Refresh
 facet.options.pace_to_refresh.tooltip=If enabled, CPU frame submission is paced to the display's refresh interval while presenting with V-Sync, evening out frame times. Disabling it lets the CPU run ahead, which can lower latency slightly at the cost of uneven pacing.
@@ -171,3 +176,11 @@ facet.options.zoom_smooth.name=Smooth Zoom
 facet.options.zoom_smooth.tooltip=Smoothly interpolates FOV when entering or leaving zoom.
 facet.options.zoom_cinematic.name=Cinematic Camera
 facet.options.zoom_cinematic.tooltip=Temporarily enables smooth camera movement while holding the Zoom key.
+
+facet.options.groups.distant_lod=Distant LOD (Lane 4)
+facet.options.lod_enabled.name=Distant LOD Terrain
+facet.options.lod_enabled.tooltip=Renders simplified distant terrain beyond the near render distance using Facet's native Lane 4 Vulkan pipeline.
+facet.options.lod_distance.name=LOD Distance
+facet.options.lod_distance.tooltip=Maximum view distance for Lane 4 distant LOD terrain (32, 64, or 128 chunks).
+facet.options.lod_cache_limit.name=LOD Memory Cache
+facet.options.lod_cache_limit.tooltip=Hard upper limit for the CPU columnar LOD cache in MiB.

@@ -2284,11 +2284,10 @@ class FacetPackCompilerTest {
     }
 
     /**
-     * The compute-to-graphics barrier contract (hunt C4-06): the barrier every
-     * fullscreen-family pass carries must name compute shader writes on its
-     * source side - a stage's compute companions write render targets through
-     * storage images, and the next graphics pass samples them. Without the
-     * compute stage/access in the source mask that edge is unbarriered.
+     * The compute-to-graphics barrier contract (hunt C4-06 + B-5): a graphics pass
+     * that follows a compute pass must carry compute shader writes on its source
+     * side, while a graphics pass with no preceding compute/storage writes omits
+     * COMPUTE_SHADER_BIT and SHADER_WRITE_BIT from its global memory barrier.
      */
     @Test
     void fullscreenPassBarriersCoverComputeWrites(@TempDir Path tempDir) throws IOException {
@@ -2297,6 +2296,11 @@ class FacetPackCompilerTest {
         Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.fsh"), POST_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("deferred.csh"),
+                COMPUTE_SAMPLE_WRITE.formatted("colortex0", "colortex1", "colortex1", "colortex0"),
+                StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("composite.vsh"), POST_VSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("composite.fsh"), POST_FSH, StandardCharsets.UTF_8);
         Files.writeString(shaders.resolve("composite.csh"),
@@ -2313,7 +2317,8 @@ class FacetPackCompilerTest {
             int finalPass = indexOfFirst(passes, p -> p instanceof OrderedPass.FinalPass);
             int translucent = indexOfFirst(passes,
                     p -> p instanceof OrderedPass.GBufferPass && ((OrderedPass.GBufferPass) p).translucent());
-            for (int index : List.of(compositePass, finalPass, translucent)) {
+            // translucent follows deferred.csh and final follows composite.csh: both must cover compute writes.
+            for (int index : List.of(finalPass, translucent)) {
                 assertTrue(index >= 0, "the pack plans the fullscreen-family passes");
                 PackExecutionPlan.BarrierSpec barrier = passes.get(index).barrier();
                 assertTrue((barrier.srcStageMask()
@@ -2323,6 +2328,12 @@ class FacetPackCompilerTest {
                                 & org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT) != 0,
                         passes.get(index).name() + " barrier src access covers shader writes: " + barrier);
             }
+            // composite follows gbuffers_hand (no pending compute write): must NOT carry compute barrier.
+            assertTrue(compositePass >= 0, "the pack plans composite");
+            PackExecutionPlan.BarrierSpec compositeBarrier = passes.get(compositePass).barrier();
+            assertEquals(0L, compositeBarrier.srcStageMask()
+                            & org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    "composite without preceding compute must omit COMPUTE_SHADER_BIT: " + compositeBarrier);
         }
     }
 

@@ -128,6 +128,27 @@ public interface PackTerrainDriver {
      */
     void gatherShadowBlockEntities(FrustumPlanes shadowFrustum, BlockEntitySink sink);
 
+    /**
+     * Monotonic residency generation of the terrain section store, bumped on every section
+     * upload or removal (block edits, mesh rebuilds, chunk loads/unloads). Negative when the
+     * driver does not track residency generations.
+     */
+    default long terrainResidencyGeneration() {
+        return -1L;
+    }
+
+    /**
+     * Whether any terrain section uploaded or removed since {@code sinceGeneration} lies
+     * within {@code radiusBlocks} of {@code (camX, camY, camZ)}. Drivers without spatial
+     * dirty tracking conservatively return {@code true} whenever the generation changed.
+     */
+    default boolean hasTerrainChangeWithin(long sinceGeneration,
+                                           double camX, double camY, double camZ,
+                                           double radiusBlocks) {
+        long current = terrainResidencyGeneration();
+        return sinceGeneration < 0L || current < 0L || current != sinceGeneration;
+    }
+
     /** A one-line human summary of the driver's state, for the F3 panel and telemetry. */
     String diagnosticsSummary();
 }

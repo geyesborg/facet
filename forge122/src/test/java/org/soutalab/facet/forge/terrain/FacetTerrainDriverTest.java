@@ -867,6 +867,31 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void pickNearestBuildsPrefersInFrustumSectionsOverNearerOffFrustumOnes() {
+        // D-7 (q-facet-v040-0152): with a frustum predicate, a farther visible
+        // section takes the frame's slots ahead of nearer sections behind the
+        // camera; off-frustum sections still fill the slots the view does not
+        // need, nearest first among themselves.
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0)); // nearest, off-frustum
+        dirty.add(sectionKey(1, 0, 0)); // near, off-frustum
+        dirty.add(sectionKey(6, 0, 0)); // far, in frustum
+        dirty.add(sectionKey(4, 0, 0)); // mid, in frustum
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        java.util.function.LongPredicate inFrustum =
+                k -> k == sectionKey(6, 0, 0) || k == sectionKey(4, 0, 0);
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, new Long2LongOpenHashMap(),
+                new LongOpenHashSet(), 100L, 8, 8, 8, 3, keys, distances,
+                inFrustum);
+        assertEquals(3, picks);
+        assertEquals(sectionKey(4, 0, 0), keys[0], "nearest visible first");
+        assertEquals(sectionKey(6, 0, 0), keys[1], "then the farther visible one");
+        assertEquals(sectionKey(0, 0, 0), keys[2],
+                "the nearest off-frustum section fills the leftover slot");
+    }
+
+    @Test
     void pickNearestBuildsMatchesTheSortedWalkOracle() {
         // The oracle is the old form: every schedulable key, stable-sorted by distance
         // over the set's own iteration order, first `limit` taken. Random sections on a

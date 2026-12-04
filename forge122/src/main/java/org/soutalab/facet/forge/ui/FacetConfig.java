@@ -84,6 +84,25 @@ public class FacetConfig {
          */
         public boolean paceToRefresh = true;
 
+        /**
+         * HUD cache (ruling §2.2, v0.4.1): caches the static HUD layer and re-runs the cached
+         * overlay elements only on invalidation or the bounded refresh. Default ON since the
+         * G5 main integration (C-2 / q-facet-v040-0147): the composite seat is registered and
+         * the K-HUD acceptance leg passed (PR #516), so the staged OFF default only kept the
+         * cache from ever running for real users. Consumed by HudCacheController through
+         * EngineSettingsBridge.
+         */
+        public boolean useHudCache = true;
+
+        /** Bounded HUD cache refresh rate in Hz [10..60]; default 20 = one Minecraft tick. */
+        public int hudCacheRefreshHz = 20;
+
+        /**
+         * Overlay element names (RenderGameOverlayEvent.ElementType) the user forces to draw
+         * live every frame even while the HUD cache is on, on top of the ruling's fixed Live set.
+         */
+        public java.util.List<String> hudCacheLiveExclusions = new java.util.ArrayList<>();
+
         // Idle/unfocused frame cap (default OFF so headless validation/KPI legs are not silently capped).
         public boolean useIdleFrameCap = false;
         public int unfocusedFrameLimit = 30;

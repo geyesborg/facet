@@ -261,7 +261,9 @@ public abstract class RenderGlobalMixin implements RenderGlobalDriverHolder {
         double x = entity.lastTickPosX + (entity.posX - entity.lastTickPosX) * tick;
         double y = entity.lastTickPosY + (entity.posY - entity.lastTickPosY) * tick;
         double z = entity.lastTickPosZ + (entity.posZ - entity.lastTickPosZ) * tick;
-        this.renderer.setupTerrain(x, y, z);
+        // The camera rides along so build scheduling can prioritise the frustum
+        // over nearer sections behind the view (D-7, q-facet-v040-0152).
+        this.renderer.setupTerrain(x, y, z, camera);
     }
 
     /**

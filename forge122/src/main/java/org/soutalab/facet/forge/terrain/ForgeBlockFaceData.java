@@ -2373,6 +2373,88 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         dynCaptureNanosTotal += System.nanoTime() - started;
     }
 
+    // One block entity's converted records, reused across captures (the scanner's
+    // fill is single-owner, exactly like the dynamic capture's scratch above).
+    private final FloatArrayList bePositions = new FloatArrayList();
+    private final IntArrayList beMeta = new IntArrayList();
+    private final IntArrayList beUvs = new IntArrayList();
+    private final ByteArrayList beCullFaces = new ByteArrayList();
+    private final ByteArrayList beLayerFaces = new ByteArrayList();
+
+    /**
+     * Captures one static block entity's baked quads into the snapshot and records
+     * the outcome in the producer's store (#429 section 2, PERF-BUG-HUNT C-3).
+     * Called from the scanner's fill for inner cells that hold a tile entity. A
+     * baked plan's quads are converted with the block-entity record conversion
+     * ({@link #appendBeQuadRecord}) and stored on the snapshot; a decline writes
+     * no records and is recorded in the store with zero quads, so the geometry
+     * source can never claim geometry this capture did not produce.
+     */
+    public void captureStaticBlockEntity(WorldSectionSnapshot snapshot, int cellIndex,
+                                         net.minecraft.tileentity.TileEntity tileEntity,
+                                         net.minecraft.world.IBlockAccess world,
+                                         BlockPos pos) {
+        StaticBeBaker.Plan plan = StaticBeBaker.plan(tileEntity, world);
+        if (plan == null) {
+            return;
+        }
+        if (!plan.baked()) {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+            return;
+        }
+        bePositions.clear();
+        beMeta.clear();
+        beUvs.clear();
+        beCullFaces.clear();
+        beLayerFaces.clear();
+        for (StaticBeModelHarvest.Quad quad : plan.quads()) {
+            appendBeQuadRecord(bePositions, beMeta, beUvs, beCullFaces, beLayerFaces,
+                    sprites, quad, plan.sprite());
+        }
+        int written = beCullFaces.size();
+        if (written > 0) {
+            snapshot.setBeCellQuads(cellIndex, bePositions, beMeta, beUvs,
+                    beCullFaces, beLayerFaces);
+            StaticBeBaker.STORE.putBaked(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), written, plan.signature());
+        } else {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+        }
+    }
+
+    /**
+     * The record conversion for one harvested block-entity quad: the pool layout
+     * {@link #appendQuad} writes for baked-model quads, with the differences the
+     * harvest already settled - positions are block-local, UVs are sprite-local
+     * (the harvested texture fractions of the model's own texture, whose whole
+     * image is the sprite), the normal is the model's face normal, and the quad
+     * carries no tint index, full shade and alpha, and no culling or layer facing
+     * (its light is its own cell's flat form, like an internal model quad).
+     */
+    static void appendBeQuadRecord(FloatList positions, IntList meta, IntList uvs,
+                                   ByteList cullFaces, ByteList layerFaces,
+                                   AtlasSpriteIndex sprites,
+                                   StaticBeModelHarvest.Quad quad,
+                                   net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
+        float[] pos = quad.positions();
+        for (int k = 0; k < 12; k++) {
+            positions.add(pos[k]);
+        }
+        meta.add(sprites.indexFor(sprite));
+        meta.add(quad.normalPacked());
+        meta.add(-1);
+        meta.add(255 | (255 << 8));
+        float[] uv = quad.uvs();
+        for (int c = 0; c < 4; c++) {
+            uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.packUv(
+                    uv[c * 2], uv[c * 2 + 1]));
+        }
+        cullFaces.add((byte) -1);
+        layerFaces.add((byte) -1);
+    }
+
     /**
      * Tint-index sets of dynamic-model states, discovered at capture time: the
      * table build cannot know them (it must not query a dynamic model at all -

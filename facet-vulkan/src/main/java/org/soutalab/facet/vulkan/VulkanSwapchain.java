@@ -2132,7 +2132,7 @@ public final class VulkanSwapchain {
         if (fromLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             return 0;
         }
-        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             return 1;
         }
         if (fromLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
@@ -2179,7 +2179,7 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            int[] layouts = {VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            int[] layouts = {VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
             this.preRecordedPresentTransitions = new long[bufferCount];
             this.preRecordedPresentTransitionBuffers = new VkCommandBuffer[bufferCount];
@@ -2202,8 +2202,10 @@ public final class VulkanSwapchain {
 
     /**
      * Records one final transition: {@code fromLayout -> VK_IMAGE_LAYOUT_PRESENT_SRC_KHR} on one swapchain
-     * image. Out of GENERAL the barrier flushes the union of accesses a frame may leave pending in that
-     * layout (the same union the frame target's own barriers carry); out of UNDEFINED or PRESENT_SRC there
+     * image. Out of the render layout ({@code COLOR_ATTACHMENT_OPTIMAL}, where the frame image rests) the
+     * barrier flushes only the colour-attachment accesses a frame can leave pending in that layout, at the
+     * attachment-output stage they complete in - in GENERAL the source stage had to be ALL_COMMANDS, because
+     * any stage could have written there; out of UNDEFINED or PRESENT_SRC there
      * is nothing of ours to flush - the acquire semaphore the frame's submissions waited on is the ordering
      * fact for the presentation engine's side.
      *
@@ -2219,10 +2221,9 @@ public final class VulkanSwapchain {
         }
         int srcAccess = 0;
         int srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
-            srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
-                    | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-            srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+            srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         }
         VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
         barrier.get(0).sType$Default()

@@ -28,4 +28,20 @@ class ChainPairMultiFramebufferTest {
             }
         }
     }
+
+    @Test
+    void pairWindowsDeclareThePairLayoutForEverySlot() {
+        // The production begin site passes the attached image's own layout: a chain-pair window's images
+        // rest in GENERAL, and declaring the frame layout for them is VUID-vkCmdBeginRendering-09592.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var views = stack.longs(100, 101, 102);
+            var info = Lane2ImmediateRecorder.facet$windowRenderingInfo(stack,
+                    views.limit(3), 200, VK_FORMAT_D32_SFLOAT_S8_UINT, 256, 128, true, false,
+                    VK_IMAGE_LAYOUT_GENERAL);
+            assertEquals(3, info.colorAttachmentCount());
+            for (int slot = 0; slot < 3; slot++) {
+                assertEquals(VK_IMAGE_LAYOUT_GENERAL, info.pColorAttachments().get(slot).imageLayout());
+            }
+        }
+    }
 }

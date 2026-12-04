@@ -404,6 +404,14 @@ class SectionMesherTest {
     }
 
     @Test
+    void emptyExposureMaskCanSkipGreedyMeshing() {
+        long[] mask = new long[92];
+        assertFalse(SectionMesher.hasExposedFaces(mask));
+        mask[mask.length - 1] = Long.MIN_VALUE;
+        assertTrue(SectionMesher.hasExposedFaces(mask));
+    }
+
+    @Test
     void greedyMergesFullFloor() {
         WorldSectionSnapshot snap = snapshot();
         for (int x = 0; x < 16; x++) {
@@ -528,6 +536,29 @@ class SectionMesherTest {
                 "the corner-light-different end face must not merge with the uniform row");
         assertTrue(tops.stream().anyMatch(q -> q.extentU() == 3));
         assertTrue(tops.stream().anyMatch(q -> q.extentU() == 1));
+    }
+
+    @Test
+    void greedyCornerFieldsMatchUnitFacesAtRectangleCorners() {
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        snap.skyLight()[WorldSectionSnapshot.index(9, 2, 5)] = 7;
+        MeshBuffers greedy = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        MeshBuffers singles = mesh(snap, new Stub(), MesherOptions.PACK_OFF.withGreedyEnabled(false));
+        assertEquals(3, greedy.axisQuad(0, upFaceIndex(greedy, 4, 4)).extentU());
+        assertEquals(1, greedy.axisQuad(0, upFaceIndex(greedy, 7, 4)).extentU());
+        for (int start : new int[]{4, 7}) {
+            int mergedIndex = upFaceIndex(greedy, start, 4);
+            int width = greedy.axisQuad(0, mergedIndex).extentU();
+            for (int corner = 0; corner < 4; corner++) {
+                int x = start + (corner & 1) * (width - 1);
+                int singleIndex = upFaceIndex(singles, x, 4);
+                assertEquals(cornerField(singles, 0, singleIndex, false, corner),
+                        cornerField(greedy, 0, mergedIndex, false, corner));
+            }
+        }
     }
 
     @Test

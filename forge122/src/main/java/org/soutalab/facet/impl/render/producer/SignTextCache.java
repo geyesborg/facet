@@ -4,7 +4,6 @@ import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.GuiUtilRenderComponents;
 import net.minecraft.util.text.ITextComponent;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.IdentityHashMap;
@@ -26,12 +25,14 @@ import java.util.IdentityHashMap;
  * Components and fonts enter keys by identity: a sign's components are replaced, not mutated, when its text changes,
  * so the same object always gives the same answer. Value keys are not usable - vanilla's {@code Style.hashCode} throws
  * for a style without a colour (measured: a sign leg crashed in {@code WeakHashMap.get}). The maps are bounded instead of
- * weak: past {@link #LIMIT} entries they are cleared, which also lets go of components no sign holds any more.
+ * weak: past {@link #LIMIT} entries the eldest quarter is evicted (DS-13 / q-facet-v040-0178 - the old
+ * clear-on-overflow dropped every cached answer at once and thrashed a sign-dense world into recomputing
+ * all of them), which also lets go of components no sign holds any more.
  * Render thread only.
  */
 public final class SignTextCache {
     private static final int LIMIT = 4096;
-    private static final Map<SplitKey, List<ITextComponent>> SPLIT = new HashMap<>();
+    private static final Map<SplitKey, List<ITextComponent>> SPLIT = new java.util.LinkedHashMap<>();
     private static final Map<ITextComponent, String> FORMATTED = new IdentityHashMap<>();
     private static long hits;
     private static long misses;
@@ -52,7 +53,7 @@ public final class SignTextCache {
             misses++;
             lines = GuiUtilRenderComponents.splitText(component, width, font, trimSpace, forceTextColor);
             if (SPLIT.size() >= LIMIT) {
-                SPLIT.clear();
+                evictEldestQuarter(SPLIT);
             }
             SPLIT.put(key, lines);
         } else {
@@ -73,11 +74,21 @@ public final class SignTextCache {
         if (text == null) {
             text = component.getFormattedText();
             if (FORMATTED.size() >= LIMIT) {
-                FORMATTED.clear();
+                evictEldestQuarter(FORMATTED);
             }
             FORMATTED.put(component, text);
         }
         return text;
+    }
+
+    /** Removes roughly the eldest quarter of a bounded map, keeping the rest of the cache warm. */
+    private static void evictEldestQuarter(Map<?, ?> map) {
+        int evictions = LIMIT / 4;
+        java.util.Iterator<?> it = map.keySet().iterator();
+        while (it.hasNext() && evictions-- > 0) {
+            it.next();
+            it.remove();
+        }
     }
 
     /** Drops every cached answer: the font's widths (and so the line splits) may have changed. */

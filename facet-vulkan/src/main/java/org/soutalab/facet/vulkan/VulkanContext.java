@@ -3086,10 +3086,44 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, sourceAddress, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): a copy larger than one ring slot used to fall
+            // whole into the immediate path - one dedicated submission and a fence
+            // wait for a single terrain column (the DGPU_STAGED general column at
+            // 84 B/quad crosses the 1 MiB slot past 12,484 quads). The copy is now
+            // cut into slot-sized pieces, each staged and batched like any other
+            // upload; the pieces land in consecutive destination ranges, so their
+            // relative order carries no meaning. Only a piece the ring genuinely
+            // cannot take (after the reserve path's own flush/poll/wait) still
+            // takes the immediate path, and only that piece pays for it.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied,
+                        sourceAddress + copied, chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * Stages one slot-sized piece of an upload into the ring and enqueues it for
+     * {@link #flushUploads()}; a piece the ring cannot take goes through the settled
+     * immediate path instead (counted in {@link #uploadFallbackCopies}, so a workload
+     * that needs the blocking form says so instead of hiding inside the batch
+     * counters). The piece's padded length must not exceed {@link #UPLOAD_SLOT_BYTES}.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, long sourceAddress,
+            long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
         if (stagingOffset < 0L) {
-            // Larger than a ring slot: the settled path, which blocks until the copy has completed. Counted, so a
-            // workload that needs the blocking form says so instead of hiding inside the batch counters.
             this.uploadFallbackCopies++;
             facet$immediateStagingCopy(target.buffer(), destinationOffset, sourceAddress, length, paddedLength);
             return;
@@ -3098,11 +3132,6 @@ public final class VulkanContext {
         MemoryUtil.memCopy(sourceAddress, this.uploadRingMapped + stagingOffset, length);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += length;
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += length;
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -3126,22 +3155,49 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, source, 0L, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): the same slot-sized chunking as the
+            // native-address form; only a piece the ring cannot take pays for
+            // the immediate path.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied, source, copied,
+                        chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * The heap-buffer piece of the chunked upload: copies the
+     * {@code [sourceOffset, sourceOffset + length)} window of {@code source} (through
+     * a duplicate; the source's own position is left untouched) into a ring slot, or
+     * through the immediate path when the ring cannot take the piece.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, ByteBuffer source,
+            long sourceOffset, long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
+        ByteBuffer window = source.duplicate();
+        window.position((int) (source.position() + sourceOffset));
+        window.limit((int) (source.position() + sourceOffset + length));
         if (stagingOffset < 0L) {
             this.uploadFallbackCopies++;
-            facet$immediateStagingCopy(target.buffer(), destinationOffset, source, paddedLength);
+            facet$immediateStagingCopy(target.buffer(), destinationOffset, window, paddedLength);
             return;
         }
         ByteBuffer staging = MemoryUtil.memByteBuffer(this.uploadRingMapped + stagingOffset, (int) paddedLength);
         long copyStarted = System.nanoTime();
-        MemoryUtil.memCopy(source.duplicate(), staging);
+        MemoryUtil.memCopy(window, staging);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += source.remaining();
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += source.remaining();
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -3184,6 +3240,53 @@ public final class VulkanContext {
         }
         throw new IllegalStateException("No Vulkan memory type on " + this.deviceName + " satisfies " + purpose
                 + " (required flags 0x" + Integer.toHexString(requiredProperties)
+                + ", allowed type bits 0x" + Integer.toHexString(typeBits) + ").");
+    }
+
+    /**
+     * Pure memory-type selector that prefers a type matching {@code requiredProperties | preferredProperties}
+     * and falls back to the first type matching {@code requiredProperties} alone. Returns {@code -1} when no
+     * type in {@code typeBits} satisfies {@code requiredProperties}.
+     */
+    static int selectMemoryTypeIndex(int typeBits, int[] typePropertyFlags,
+            int requiredProperties, int preferredProperties) {
+        int fallback = -1;
+        int desired = requiredProperties | preferredProperties;
+        for (int i = 0; i < typePropertyFlags.length; i++) {
+            if ((typeBits & (1 << i)) == 0) {
+                continue;
+            }
+            int flags = typePropertyFlags[i];
+            if ((flags & desired) == desired) {
+                return i;
+            }
+            if (fallback < 0 && (flags & requiredProperties) == requiredProperties) {
+                fallback = i;
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * Selects a Vulkan memory type matching {@code requiredProperties}, preferring one that also
+     * carries {@code preferredProperties} (e.g. {@code VK_MEMORY_PROPERTY_HOST_CACHED_BIT} to avoid
+     * Write-Combined CPU read stalls on dGPU ReBAR).
+     */
+    public int memoryTypeIndexPreferring(int typeBits, int requiredProperties,
+            int preferredProperties, String purpose) {
+        requireUsable();
+        int count = this.memoryProperties.memoryTypeCount();
+        int[] flags = new int[count];
+        for (int i = 0; i < count; i++) {
+            flags[i] = this.memoryProperties.memoryTypes(i).propertyFlags();
+        }
+        int selected = selectMemoryTypeIndex(typeBits, flags, requiredProperties, preferredProperties);
+        if (selected >= 0) {
+            return selected;
+        }
+        throw new IllegalStateException("No Vulkan memory type on " + this.deviceName + " satisfies " + purpose
+                + " (required flags 0x" + Integer.toHexString(requiredProperties)
+                + ", preferred flags 0x" + Integer.toHexString(preferredProperties)
                 + ", allowed type bits 0x" + Integer.toHexString(typeBits) + ").");
     }
 
@@ -5977,10 +6080,23 @@ public final class VulkanContext {
 
     /** {@return a ring slot with room for {@code bytes} that no in-flight batch owns, or -1 when there is none}. */
     private int facet$writableSlot(long bytes) {
-        for (int i = 0; i < UPLOAD_SLOT_COUNT; i++) {
-            int candidate = (this.uploadSlot + 1 + i) % UPLOAD_SLOT_COUNT;
-            if (this.uploadSlotFree[candidate]
-                    && this.uploadSlotCursor[candidate] + bytes <= UPLOAD_SLOT_BYTES) {
+        return facet$selectWritableSlot(this.uploadSlot, this.uploadSlotFree, this.uploadSlotCursor,
+                UPLOAD_SLOT_BYTES, bytes);
+    }
+
+    /**
+     * Packs consecutive copies of the same unsubmitted batch into the current slot before advancing
+     * to the next free slot. Advancing {@code uploadSlot + 1} on every copy spread 16 small copies
+     * across all 16 slots, marking every slot in-flight on a single {@code flushUploads()} and
+     * forcing synchronous {@code uploadRingPressureWaits} on the very next frame.
+     */
+    static int facet$selectWritableSlot(int currentSlot, boolean[] slotFree, long[] slotCursor,
+            long slotBytes, long bytes) {
+        int count = slotFree.length;
+        int start = currentSlot >= 0 && currentSlot < count ? currentSlot : 0;
+        for (int i = 0; i < count; i++) {
+            int candidate = (start + i) % count;
+            if (slotFree[candidate] && slotCursor[candidate] + bytes <= slotBytes) {
                 return candidate;
             }
         }
@@ -6117,36 +6233,71 @@ public final class VulkanContext {
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, preCopyBarrier, null, null);
                 int maxBatchRegions = Math.min(64, this.pendingUploads.size());
                 VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(maxBatchRegions, stack);
-                long batchDestination = VK_NULL_HANDLE;
-                int batchCount = 0;
-                for (int i = 0, n = this.pendingUploads.size(); i < n; i++) {
-                    PendingUpload pending = this.pendingUploads.get(i);
+                // D-2 (q-facet-v040-0162): regroup the pending copies by destination before recording.
+                // Producers interleave destinations - a terrain section upload enqueues general, then
+                // axis, then aux, section after section - so the old consecutive-only batching split
+                // every section into one vkCmdCopyBuffer per column (48 calls for 16 sections where 3
+                // suffice). Copies into different buffers are independent: each reads a distinct ring
+                // range and writes a disjoint destination buffer, so reordering across destinations
+                // changes nothing observable. Within one destination the original record order is
+                // preserved, so overlapping writes to the same buffer still land in order. The
+                // destinations are visited in first-appearance order.
+                int pendingCount = this.pendingUploads.size();
+                long[] destinations = new long[pendingCount];
+                for (int i = 0; i < pendingCount; i++) {
                     // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
                     // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
                     // resolves to VK_NULL_HANDLE - the arena or the world it belonged to was released, nothing reads
                     // it any more - and the copy is skipped rather than submitted against a dead handle.
-                    long destination = pending.target.buffer();
-                    if (destination == VK_NULL_HANDLE) {
+                    destinations[i] = this.pendingUploads.get(i).target.buffer();
+                    if (destinations[i] == VK_NULL_HANDLE) {
                         this.uploadSkippedDeletedDestinations++;
+                    }
+                }
+                long[] distinctDestinations = new long[pendingCount];
+                int distinctCount = 0;
+                for (int i = 0; i < pendingCount; i++) {
+                    long destination = destinations[i];
+                    if (destination == VK_NULL_HANDLE) {
                         continue;
                     }
-                    if (batchCount > 0 && (destination != batchDestination || batchCount == maxBatchRegions)) {
+                    boolean seen = false;
+                    for (int j = 0; j < distinctCount; j++) {
+                        if (distinctDestinations[j] == destination) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) {
+                        distinctDestinations[distinctCount++] = destination;
+                    }
+                }
+                for (int d = 0; d < distinctCount; d++) {
+                    long batchDestination = distinctDestinations[d];
+                    int batchCount = 0;
+                    for (int i = 0; i < pendingCount; i++) {
+                        if (destinations[i] != batchDestination) {
+                            continue;
+                        }
+                        PendingUpload pending = this.pendingUploads.get(i);
+                        if (batchCount == maxBatchRegions) {
+                            copyRegions.position(0).limit(batchCount);
+                            vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
+                            batchCount = 0;
+                        }
+                        copyRegions.limit(maxBatchRegions);
+                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
+                                .dstOffset(pending.destinationOffset)
+                                .size(pending.size);
+                        batchCount++;
+                        copies++;
+                        recordedBytes += pending.size;
+                        uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                    }
+                    if (batchCount > 0) {
                         copyRegions.position(0).limit(batchCount);
                         vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                        batchCount = 0;
                     }
-                    batchDestination = destination;
-                    copyRegions.limit(maxBatchRegions);
-                    copyRegions.get(batchCount).srcOffset(pending.stagingOffset).dstOffset(pending.destinationOffset)
-                            .size(pending.size);
-                    batchCount++;
-                    copies++;
-                    recordedBytes += pending.size;
-                    uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
-                }
-                if (batchCount > 0) {
-                    copyRegions.position(0).limit(batchCount);
-                    vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
                 }
                 // The copies are transfer writes; making them available to every later stage here means the caller's
                 // submission needs no barrier of its own. One barrier per batch, not per copy.
@@ -6728,8 +6879,9 @@ public final class VulkanContext {
      * the slab cap (plus one dedicated slab per live oversized &gt;64 MiB request), not by the buffer count.
      */
     public SlabAllocator facet$hostVisibleSlabs(int memoryTypeBits) {
-        int type = memoryTypeIndex(memoryTypeBits,
+        int type = memoryTypeIndexPreferring(memoryTypeBits,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
                 "the host-visible slab pool");
         SlabAllocator allocator = this.hostVisibleSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {

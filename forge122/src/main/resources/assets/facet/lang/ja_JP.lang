@@ -76,6 +76,11 @@ facet.options.greedy_meshing.name=グリーディーメッシング
 facet.options.greedy_meshing.tooltip=有効にすると、チャンク構築時に同じ素材で同一平面上にある面が大きな四角形にマージされ、GPU が処理する頂点数が減ります。無効にするとすべての面が個別に出力されます。遅くなりますが、ブロック本来の形状がそのまま表示されます。
 facet.options.animate_only_visible_textures.name=表示中のテクスチャのみアニメーション
 facet.options.animate_only_visible_textures.tooltip=有効にすると、シーンに現在表示されているアニメーションテクスチャのみが毎ティック更新されます。
+facet.options.hud_cache.name=HUDキャッシュ
+facet.options.hud_cache.tooltip=有効にすると、静的なHUDレイヤをキャッシュし、バニラ状態の変化時か下のリフレッシュ周期でのみ再描画します。照準・ビネット等のライブ要素は毎フレーム描画されます。既定はオフです。
+facet.options.hud_cache_refresh.name=HUDキャッシュのリフレッシュ周期
+facet.options.hud_cache_refresh.tooltip=指紋で追えないmodオーバーレイ向けに、キャッシュ済みHUDレイヤを再構築する周期（Hz）です。バニラ状態の変化は常時即時反映されます。
+facet.options.hud_cache_refresh.value=%s Hz
 
 facet.options.pace_to_refresh.name=リフレッシュに同期
 facet.options.pace_to_refresh.tooltip=有効にすると、V-Sync で提示している間、CPU のフレーム送信がディスプレイのリフレッシュ間隔に合わせて調整され、フレーム時間が均一になります。無効にすると CPU が先行できるようになり、ペーシングが不均一になる代わりに、遅延がわずかに下がることがあります。
@@ -171,3 +176,11 @@ facet.options.zoom_smooth.name=スムーズズーム
 facet.options.zoom_smooth.tooltip=ズームの開始・解除時に FOV を滑らかに補間します。
 facet.options.zoom_cinematic.name=シネマティックカメラ
 facet.options.zoom_cinematic.tooltip=ズームキー押下中のみ滑らかなカメラ移動を有効にします。
+
+facet.options.groups.distant_lod=遠景 LOD（Lane 4）
+facet.options.lod_enabled.name=遠景 LOD 地形
+facet.options.lod_enabled.tooltip=Facet ネイティブの Lane 4 Vulkan 経路で近景描画距離より遠くの地形を簡略描画します。
+facet.options.lod_distance.name=LOD 描画距離
+facet.options.lod_distance.tooltip=Lane 4 遠景 LOD の最大描画距離（32 / 64 / 128 チャンク）。
+facet.options.lod_cache_limit.name=LOD メモリキャッシュ上限
+facet.options.lod_cache_limit.tooltip=CPU 側の柱状 LOD キャッシュの上限（MiB）。

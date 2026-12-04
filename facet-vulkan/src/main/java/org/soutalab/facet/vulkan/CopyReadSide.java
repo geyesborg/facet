@@ -201,6 +201,8 @@ final class CopyReadSide {
         int sourceFrom = target.sharedDepthLayout(sourceKey);
         int destFrom = target.sharedDepthLayout(destKey);
         org.lwjgl.vulkan.VkCommandBuffer commands = frame.context.beginCommands();
+        int depthAspect = GllessFrameTarget.facet$depthAspectMask(
+                VulkanDepthFormat.chosen(frame.context.physicalDevice()));
         try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barriers =
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(2, stack);
@@ -211,7 +213,7 @@ final class CopyReadSide {
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .srcAccessMask(depthLayoutAccess(sourceFrom))
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_READ_BIT);
-            sourceBarrier.subresourceRange().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+            sourceBarrier.subresourceRange().set(depthAspect, 0, 1, 0, 1);
             org.lwjgl.vulkan.VkImageMemoryBarrier destBarrier = barriers.get(1);
             destBarrier.sType$Default().image(destImage)
                     .oldLayout(destFrom).newLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
@@ -219,16 +221,16 @@ final class CopyReadSide {
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .srcAccessMask(depthLayoutAccess(destFrom))
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_WRITE_BIT);
-            destBarrier.subresourceRange().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+            destBarrier.subresourceRange().set(depthAspect, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    depthLayoutStage(sourceFrom) | depthLayoutStage(destFrom),
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barriers);
 
             org.lwjgl.vulkan.VkImageCopy.Buffer region = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            region.get(0).srcSubresource().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1);
+            region.get(0).srcSubresource().set(depthAspect, 0, 0, 1);
             region.get(0).srcOffset().set(x, y, 0);
-            region.get(0).dstSubresource().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1);
+            region.get(0).dstSubresource().set(depthAspect, 0, 0, 1);
             region.get(0).dstOffset().set(xoffset, yoffset, 0);
             region.get(0).extent().set(width, height, 1);
             org.lwjgl.vulkan.VK10.vkCmdCopyImage(commands, sourceImage,
@@ -248,7 +250,7 @@ final class CopyReadSide {
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                             | org.lwjgl.vulkan.VK10.VK_ACCESS_SHADER_READ_BIT);
-            sourceBack.subresourceRange().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+            sourceBack.subresourceRange().set(depthAspect, 0, 1, 0, 1);
             org.lwjgl.vulkan.VkImageMemoryBarrier destBack = back.get(1);
             destBack.sType$Default().image(destImage)
                     .oldLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
@@ -257,11 +259,11 @@ final class CopyReadSide {
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .srcAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(org.lwjgl.vulkan.VK10.VK_ACCESS_SHADER_READ_BIT);
-            destBack.subresourceRange().set(org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1);
+            destBack.subresourceRange().set(depthAspect, 0, 1, 0, 1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, back);
+                    DEPTH_COPY_HAND_BACK_STAGES, 0, null, null, back);
 
             int sourceFinalLayout = sourceFrom == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED
                     ? GllessFrameTarget.DEPTH_RENDER_LAYOUT : sourceFrom;
@@ -308,6 +310,8 @@ final class CopyReadSide {
                 return "UNDEFINED";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL:
                 return "GENERAL";
+            case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+                return "COLOR_ATTACHMENT_OPTIMAL";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
                 return "SHADER_READ_ONLY";
             case org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -319,6 +323,47 @@ final class CopyReadSide {
             default:
                 return "layout-" + layout;
         }
+    }
+
+    /**
+     * The destination stages of the depth copy's hand-back barrier: the accesses it publishes to
+     * are depth-stencil attachment reads/writes and shader reads, which happen in the
+     * fragment-tests and shader stages. {@code ALL_COMMANDS} there ordered every stage of the
+     * following work against the copy for no access the barrier declares (DS-12).
+     */
+    private static final int DEPTH_COPY_HAND_BACK_STAGES =
+            org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+    /**
+     * {@return the pipeline stages a depth image in {@code layout} may have pending accesses in}:
+     * the stage half of {@link #depthLayoutAccess(int)}, for the depth copy's first barrier. A
+     * layout pins the usage (an attachment-layout image is only ever touched by the fragment-tests
+     * stages, a transfer-layout one only by TRANSFER, a shader-read-only one only by shader
+     * stages), so the source scope names those stages instead of {@code ALL_COMMANDS}. Layouts
+     * that pin nothing (GENERAL above all) keep {@code ALL_COMMANDS} (DS-12).
+     */
+    static int depthLayoutStage(int layout) {
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL
+                || layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        }
+        if (layout == org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL) {
+            return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                    | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        }
+        return org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     }
 
     /** {@return the access mask a depth image in {@code layout} may have pending}, for the copy's barriers. */
@@ -649,9 +694,10 @@ final class CopyReadSide {
     /**
      * {@return rectangle {@code width x height} at {@code x,y} of an owned colour image as ARGB texels}, or null.
      * <p>
-     * The image is a colour attachment in {@code VK_IMAGE_LAYOUT_GENERAL} (both the off-target pairs and the frame image
-     * are), and GENERAL is a legal transfer source - but the next frame attaches the image again, so the barrier pair
-     * below is GENERAL to TRANSFER_SRC and back to GENERAL and the target's own layout bookkeeping stays true. The copy
+     * An off-target pair image is a colour attachment in {@code VK_IMAGE_LAYOUT_GENERAL}, and GENERAL is a legal
+     * transfer source - but the next frame attaches the image again, so the barrier pair
+     * below is GENERAL to TRANSFER_SRC and back to GENERAL and the target's own layout bookkeeping stays true.
+     * The frame image rests in its render layout instead; its readers use the layout-naming form below. The copy
      * goes through {@code VulkanContext.beginCommands}/{@code endCommands}, which waits for the queue before allocating
      * and after submitting: that is the same route the swapchain's own presented-image readback takes.
      */
@@ -659,6 +705,11 @@ final class CopyReadSide {
         // Thin delegate, kept because the chain-time dump (facet$dumpOwnedImage) reads through this name; the
         // implementation moved to TextureCopyService with the rest of the copy path.
         return this.textureCopyService.readImageRectangle(image, x, y, width, height);
+    }
+
+    /** Same read for an image resting in a caller-named layout (the frame image's render layout). */
+    int[] facet$readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return this.textureCopyService.readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
     /** {@return whether a requested presented-image dump has been written}. */

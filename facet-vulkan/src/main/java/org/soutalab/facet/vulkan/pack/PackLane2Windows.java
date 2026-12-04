@@ -252,6 +252,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
     }
 
+    @Override
+    public void skipShadowForCacheReuse() {
+        session.noteShadowGatheredBlockEntities(0);
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (input.shadowOnly() || input.castsShadow()) {
+                session.ledger().consumeSkippedShadow(input.id(),
+                        Lane2CaptureLedger.SkipReason.SHADOW_CACHE_REUSED);
+            }
+        }
+    }
+
     /**
      * Whether this frame's entity shadow distance culls the input: the gate
      * is installed (non-negative), the input is an entity caster, and its

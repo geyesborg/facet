@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.TreeSet;
 
 /**
  * A first-fit sub-allocator over one fixed byte range of a resident slab (design V040-FINAL-PLAN
@@ -17,12 +18,21 @@ import java.util.TreeMap;
  * order exactly as the run list before it, but insertion, removal and neighbour coalescing are
  * logarithmic instead of a linear scan plus an array shift per operation (earlyS7 rank 4).
  * <p>
+ * D-8 (q-facet-v040-0166): the offset-ordered scan re-examined every small head run for every
+ * allocation too large to fit it, so a slab whose head had accumulated H unusable fragments
+ * paid H fit checks per successful allocation even with a large run waiting at the tail. A
+ * size-ordered index (run size to the offsets holding that size) now prunes the scan: a run
+ * shorter than the request can never fit it (alignment padding only shrinks the usable part),
+ * so allocation consults only buckets at or above the request size and takes the lowest
+ * offset that fits - the identical placement first fit would have chosen.
+ * <p>
  * Pure ledger: no memory, no Vulkan. Thread confinement is the caller's (the store synchronizes).
  */
 public final class SlabRegion {
 
     private final long capacity;
     private final TreeMap<Long, Long> freeRuns = new TreeMap<>(); // offset -> size, ordered by offset
+    private final TreeMap<Long, TreeSet<Long>> runsBySize = new TreeMap<>(); // size -> offsets, both ordered
     private final List<long[]> pendingFrees = new ArrayList<>(); // [offset, size, timelineValue]
     private long usedBytes;
 
@@ -31,7 +41,7 @@ public final class SlabRegion {
             throw new IllegalArgumentException("capacity must be positive, was " + capacityBytes);
         }
         this.capacity = capacityBytes;
-        this.freeRuns.put(0L, capacityBytes);
+        insertRun(0L, capacityBytes);
     }
 
     public long capacity() {
@@ -62,31 +72,41 @@ public final class SlabRegion {
         if (alignment < 1L) {
             throw new IllegalArgumentException("alignment must be positive, was " + alignment);
         }
-        // First fit in offset order. The scan itself never mutates the map: the winning
-        // run is taken out only after the scan has settled on it, so no entry copy is
-        // needed to iterate safely.
+        // First fit in offset order, pruned by the size index: only runs at least
+        // sizeBytes long can fit (padding only shrinks them), so the buckets below
+        // the request are skipped in one tail-map step instead of being re-scanned
+        // per allocation (D-8). Within a bucket the offsets ascend, so the first
+        // fitting offset is that bucket's candidate; the winner is the lowest
+        // candidate offset overall - exactly the run the unpruned scan would take.
+        // The scan never mutates the maps: the winning run is taken out only after
+        // the scan has settled on it.
         long fitOffset = -1L;
         long fitStart = 0L;
         long fitEnd = 0L;
         long fitRunEnd = 0L;
-        for (Map.Entry<Long, Long> run : freeRuns.entrySet()) {
-            long runOffset = run.getKey().longValue();
-            long runEnd = runOffset + run.getValue().longValue();
-            long start = alignUp(runOffset, alignment);
-            long end = start + sizeBytes;
-            if (end > runEnd) {
-                continue;
+        for (Map.Entry<Long, TreeSet<Long>> bucket : runsBySize.tailMap(sizeBytes).entrySet()) {
+            long runSize = bucket.getKey().longValue();
+            for (Long offsetBoxed : bucket.getValue()) {
+                long runOffset = offsetBoxed.longValue();
+                if (fitOffset >= 0L && runOffset >= fitOffset) {
+                    break;
+                }
+                long start = alignUp(runOffset, alignment);
+                long end = start + sizeBytes;
+                if (end > runOffset + runSize) {
+                    continue;
+                }
+                fitOffset = runOffset;
+                fitStart = start;
+                fitEnd = end;
+                fitRunEnd = runOffset + runSize;
+                break;
             }
-            fitOffset = runOffset;
-            fitStart = start;
-            fitEnd = end;
-            fitRunEnd = runEnd;
-            break;
         }
         if (fitOffset < 0L) {
             return -1L;
         }
-        freeRuns.remove(fitOffset);
+        removeRun(fitOffset);
         if (fitStart > fitOffset) {
             insertRun(fitOffset, fitStart - fitOffset);
         }
@@ -132,16 +152,32 @@ public final class SlabRegion {
         Map.Entry<Long, Long> following = freeRuns.ceilingEntry(offset);
         if (following != null && offset + size == following.getKey().longValue()) {
             size += following.getValue().longValue();
-            freeRuns.remove(following.getKey());
+            removeRun(following.getKey().longValue());
         }
         // Coalesce with the preceding run.
         Map.Entry<Long, Long> preceding = freeRuns.lowerEntry(offset);
         if (preceding != null
                 && preceding.getKey().longValue() + preceding.getValue().longValue() == offset) {
-            freeRuns.put(preceding.getKey(), preceding.getValue().longValue() + size);
-            return;
+            offset = preceding.getKey().longValue();
+            size += preceding.getValue().longValue();
+            removeRun(offset);
         }
         freeRuns.put(offset, size);
+        runsBySize.computeIfAbsent(size, k -> new TreeSet<>()).add(offset);
+    }
+
+    private void removeRun(long offset) {
+        Long size = freeRuns.remove(offset);
+        if (size == null) {
+            return;
+        }
+        TreeSet<Long> bucket = runsBySize.get(size);
+        if (bucket != null) {
+            bucket.remove(offset);
+            if (bucket.isEmpty()) {
+                runsBySize.remove(size);
+            }
+        }
     }
 
     /** Rounds {@code value} up to a multiple of {@code alignment} (the division form: any positive alignment). */

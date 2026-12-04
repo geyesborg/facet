@@ -33,6 +33,7 @@ public final class FacetVideoSettingsPages {
     private static final Set<OptionFlag> NONE = Collections.emptySet();
     private static final Set<OptionFlag> RENDERER_RELOAD = EnumSet.of(OptionFlag.REQUIRES_RENDERER_RELOAD);
     private static final Set<OptionFlag> RENDERER_UPDATE = EnumSet.of(OptionFlag.REQUIRES_RENDERER_UPDATE);
+    private static final Set<OptionFlag> MESH_THREADS_UPDATE = EnumSet.of(OptionFlag.REQUIRES_MESH_THREADS_UPDATE);
     private static final Set<OptionFlag> ASSET_RELOAD = EnumSet.of(OptionFlag.REQUIRES_ASSET_RELOAD);
     private static final Set<OptionFlag> RESTART = EnumSet.of(OptionFlag.REQUIRES_RESTART);
 
@@ -204,7 +205,7 @@ public final class FacetVideoSettingsPages {
                         "facet.options.chunk_update_threads.name",
                         "facet.options.chunk_update_threads.tooltip",
                         ConfigTarget.FACET,
-                        RENDERER_UPDATE,
+                        MESH_THREADS_UPDATE,
                         0, maxThreads, 1,
                         v -> v == 0 ? I18n.format("facet.options.quality.default")
                                 : I18n.format("facet.options.chunk_update_threads.value", v),
@@ -258,10 +259,74 @@ public final class FacetVideoSettingsPages {
                         RENDERER_UPDATE,
                         () -> facetOpts.performance.animateOnlyVisibleTextures,
                         v -> facetOpts.performance.animateOnlyVisibleTextures = v
+                ),
+                new ToggleOption(
+                        "facet.options.hud_cache.name",
+                        "facet.options.hud_cache.tooltip",
+                        ConfigTarget.FACET,
+                        RENDERER_UPDATE,
+                        () -> facetOpts.performance.useHudCache,
+                        v -> {
+                            facetOpts.performance.useHudCache = v;
+                            EngineSettingsBridge.applyHudCache(facetOpts);
+                        }
+                ),
+                new SliderOption(
+                        "facet.options.hud_cache_refresh.name",
+                        "facet.options.hud_cache_refresh.tooltip",
+                        ConfigTarget.FACET,
+                        RENDERER_UPDATE,
+                        10, 60, 1,
+                        v -> I18n.format("facet.options.hud_cache_refresh.value", v),
+                        () -> facetOpts.performance.hudCacheRefreshHz,
+                        v -> {
+                            facetOpts.performance.hudCacheRefreshHz = v;
+                            EngineSettingsBridge.applyHudCache(facetOpts);
+                        }
                 )
         ));
 
-        return new OptionPage("terrain", "facet.options.pages.terrain", List.of(mesh, rendering));
+        OptionGroup distantLod = new OptionGroup("facet.options.groups.distant_lod", List.of(
+                new ToggleOption(
+                        "facet.options.lod_enabled.name",
+                        "facet.options.lod_enabled.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lod.lodEnabled,
+                        v -> {
+                            facetOpts.lod.lodEnabled = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                ),
+                new CycleOption<>(
+                        "facet.options.lod_distance.name",
+                        "facet.options.lod_distance.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        List.of(32, 64, 128),
+                        v -> I18n.format("options.chunks", v),
+                        () -> facetOpts.lod.lodDistanceChunks,
+                        v -> {
+                            facetOpts.lod.lodDistanceChunks = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                ),
+                new SliderOption(
+                        "facet.options.lod_cache_limit.name",
+                        "facet.options.lod_cache_limit.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        48, 256, 16,
+                        v -> v + " MiB",
+                        () -> facetOpts.lod.lodCacheLimitMiB,
+                        v -> {
+                            facetOpts.lod.lodCacheLimitMiB = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                )
+        ));
+
+        return new OptionPage("terrain", "facet.options.pages.terrain", List.of(mesh, rendering, distantLod));
     }
 
     // ---- Lighting --------------------------------------------------------------------------------

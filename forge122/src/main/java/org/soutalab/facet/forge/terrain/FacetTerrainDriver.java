@@ -8,8 +8,10 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
 import org.soutalab.facet.vulkan.LightmapIdSource;
@@ -41,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The Lane 1 terrain driver (S2-b): facet's own replacement for the retired Celeritas world
@@ -83,8 +86,16 @@ public final class FacetTerrainDriver {
      */
     private static final long SNAPSHOT_BUDGET_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
-    /** Finished builds uploaded per frame at most. */
-    private static final int MAX_UPLOADS_PER_FRAME = 160;
+    /**
+     * Finished builds uploaded per frame at most. This must stay below
+     * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
+     * contents, so the old value of 160 could never bind and a cold-load backlog
+     * of up to 96 finished builds landed in a single frame's upload work
+     * (D-3 / q-facet-v040-0163). 24 drains a full backlog over four frames while
+     * staying well above steady flight demand (~4/frame); unprocessed builds
+     * simply stay pending for the next frame.
+     */
+    private static final int MAX_UPLOADS_PER_FRAME = 24;
 
     /** The live driver, for the F3 panel and the validation fixture's renderer evidence reads. */
     private static volatile FacetTerrainDriver instance;
@@ -179,7 +190,10 @@ public final class FacetTerrainDriver {
     /** The thread count a scheduler created now would use. */
     private static int resolvedMeshThreads() {
         int configured = configuredMeshThreads;
-        return configured > 0 ? Math.max(2, configured)
+        // An explicit count is honoured as configured, including 1 (D-4 /
+        // q-facet-v040-0161): the old Math.max(2, configured) silently turned a
+        // user's "1" into 2 while the settings UI kept showing and saving 1.
+        return configured > 0 ? Math.max(1, configured)
                 : Math.max(2, Runtime.getRuntime().availableProcessors() - 2);
     }
 
@@ -308,6 +322,10 @@ public final class FacetTerrainDriver {
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
     private boolean tileEntityIndexBuilt;
+    /** The loaded-list size a render-side index rebuild was last attempted for (C-1). */
+    private int tileEntityIndexRebuildAttemptedFor = -1;
+    /** The frame's camera for build prioritisation (D-7); null when the caller has none. */
+    private net.minecraft.client.renderer.culling.ICamera buildCamera;
     /** setupTerrain calls so far; the refusal cooldown's clock. */
     private long frameCounter;
 
@@ -317,9 +335,11 @@ public final class FacetTerrainDriver {
     private long lastStatsWindow;
 
     /**
-     * FACET_TERRAIN_CENSUS instrument (permanent set; no switch): while a world is
-     * set, setupTerrain prints the driver census and the lane 1 diagnostics
-     * summary to stdout once a second, and setWorld prints one engagement line.
+     * FACET_TERRAIN_CENSUS instrument (gated since DS-9 / q-facet-v040-0172 by
+     * {@code -Dfacet.vulkan.terrainCensusLog=true}; see TERRAIN_CENSUS_ENABLED):
+     * while a world is set and the switch is on, setupTerrain prints the driver
+     * census and the lane 1 diagnostics summary to stdout once a second, and
+     * setWorld prints one engagement line.
      * The tag is exempt from the per-tag log limit (see FacetLogLimiter): the
      * line's own one-second throttle is its bound. It began as a one-run
      * diagnostic behind a dedicated -Dfacet.vulkan.terrainCensusLog switch, and
@@ -340,6 +360,23 @@ public final class FacetTerrainDriver {
      * presents nothing.
      */
     private long lastTerrainCensusPrintMillis;
+
+    /**
+     * Whether the terrain census prints (DS-9 / q-facet-v040-0172): the census line is
+     * built by string-concatenating full driver/lane-1 state on the render thread, so
+     * since DS-9 it is opt-in again through the census's original switch,
+     * {@code -Dfacet.vulkan.terrainCensusLog=true} - a leg that diagnoses the terrain
+     * setup path re-enables it with that one argument. Read once at class load; the
+     * switch is a launch argument, not a runtime toggle.
+     */
+    private static final boolean TERRAIN_CENSUS_ENABLED =
+            "true".equals(System.getProperty("facet.vulkan.terrainCensusLog"));
+
+    private static void printWorldSetCensus() {
+        if (TERRAIN_CENSUS_ENABLED) {
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        }
+    }
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -351,8 +388,18 @@ public final class FacetTerrainDriver {
     private final long[] buildPickKeys = new long[MAX_SNAPSHOTS_PER_FRAME];
     private final double[] buildPickDistances = new double[MAX_SNAPSHOTS_PER_FRAME];
 
+    /** Lane 4 distant LOD driver (lazily created only when enabled in FacetConfig.lod). */
+    private org.soutalab.facet.forge.lod.FacetLodDriver lodDriver;
+    private final LongOpenHashSet ingestedLodChunks = new LongOpenHashSet();
+
     public FacetTerrainDriver() {
         instance = this;
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the bake-shape store is the
+        // router's geometry source - it reports geometry only for block entities the
+        // producer actually harvested into a section snapshot, so a baked route can
+        // never suppress a TESR whose shape was never produced.
+        setStaticBlockEntityGeometrySource(
+                org.soutalab.facet.forge.terrain.StaticBeBaker.STORE);
         pendingBuildGenerations.defaultReturnValue(-1);
         // Absent reads as "not starved": pickNearestBuilds compares the primitive
         // value directly, with no boxed lookup on the per-frame walk (warmrise W1-3).
@@ -677,7 +724,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
-        System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        printWorldSetCensus();
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
@@ -696,6 +743,7 @@ public final class FacetTerrainDriver {
         mainDrivenEntities.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = false;
+        tileEntityIndexRebuildAttemptedFor = -1;
         dirty.clear();
         dirtySinceFrame.clear();
         tickGate.reset();
@@ -707,6 +755,10 @@ public final class FacetTerrainDriver {
         pendingSinceMillis.clear();
         pendingBuildGenerations.clear();
         littleTiles.reset();
+        ingestedLodChunks.clear();
+        if (lodDriver != null) {
+            lodDriver.onWorldUnload(backend);
+        }
         // A world switch can rebuild the backend's tables against a new numbering
         // while faceData (and its rebuild seat above) survives: re-arm the table
         // push here too (DS-AUDIT F-3).
@@ -714,11 +766,8 @@ public final class FacetTerrainDriver {
         this.world = world;
     }
 
-    /** Resource reload: the atlas changed, so every resident section is stale. */
-    public void reload() {
-        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
-            setupStats.noteTerrainUpdateAll();
-        }
+    /** Retires the build scheduler when the configured mesh thread count has moved. */
+    private void retireSchedulerIfThreadsChanged() {
         if (scheduler != null && scheduler.meshThreads() != resolvedMeshThreads()) {
             // The settings' thread count changed since this scheduler was built: retire
             // it (in-flight builds finish on the old pools) so the next build recreates
@@ -726,6 +775,24 @@ public final class FacetTerrainDriver {
             scheduler.close();
             scheduler = null;
         }
+    }
+
+    /**
+     * A mesh-thread-count-only settings change (D-4 / q-facet-v040-0161): the pool is
+     * resized, but already-built section meshes do not depend on how many threads built
+     * them, so the face-data discard and the all-resident dirtying of {@link #reload()}
+     * must not run for this change alone.
+     */
+    public void onMeshThreadsChanged() {
+        retireSchedulerIfThreadsChanged();
+    }
+
+    /** Resource reload: the atlas changed, so every resident section is stale. */
+    public void reload() {
+        if (org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+            setupStats.noteTerrainUpdateAll();
+        }
+        retireSchedulerIfThreadsChanged();
         faceData = null;
         dirty.addAll(resident);
         for (long k : resident) {
@@ -875,12 +942,29 @@ public final class FacetTerrainDriver {
      * upload what finished. Runs on the render thread before the layer draws.
      */
     public void setupTerrain(double cameraX, double cameraY, double cameraZ) {
+        setupTerrain(cameraX, cameraY, cameraZ, null);
+    }
+
+    /**
+     * The setupTerrain seat with the frame's camera. The camera is used for one thing
+     * only: build prioritisation (D-7, q-facet-v040-0152). {@link #scheduleBuilds}
+     * used to select purely by distance, so in flight the near sections behind the
+     * camera - or anywhere outside the frustum - took the frame's snapshot slots
+     * (steady-state 4 per frame under a 400 us budget) ahead of farther sections
+     * the player was actually looking at, and visible candidates could be issued
+     * zero slots in a frame. With the camera known, out-of-frustum sections are
+     * deprioritised behind every in-frustum one; they still build, nearest first,
+     * whenever the frame has slots the view does not need.
+     */
+    public void setupTerrain(double cameraX, double cameraY, double cameraZ,
+                             net.minecraft.client.renderer.culling.ICamera camera) {
+        this.buildCamera = camera;
         setupTerrainCalls++;
         if (world == null) {
             return;
         }
         long censusNow = System.currentTimeMillis();
-        if (censusNow - lastTerrainCensusPrintMillis >= 1000L) {
+        if (TERRAIN_CENSUS_ENABLED && censusNow - lastTerrainCensusPrintMillis >= 1000L) {
             lastTerrainCensusPrintMillis = censusNow;
             FacetBackend backend = FacetBackends.current();
             System.out.println("[Facet] FACET_TERRAIN_CENSUS " + censusLine()
@@ -918,6 +1002,22 @@ public final class FacetTerrainDriver {
         frameRefusals = 0;
         if (!ensureBuildSide()) {
             return;
+        }
+        // Lane 4 distant LOD per-frame update (zero overhead when disabled)
+        if (org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled()) {
+            if (lodDriver == null) {
+                java.nio.file.Path cacheRoot = Minecraft.getMinecraft().gameDir.toPath().resolve("facet-lod");
+                lodDriver = new org.soutalab.facet.forge.lod.FacetLodDriver(cacheRoot);
+            }
+            int nearRd = Minecraft.getMinecraft().gameSettings != null
+                    ? Minecraft.getMinecraft().gameSettings.renderDistanceChunks : 12;
+            lodDriver.updateFrame(world, cameraX, cameraY, cameraZ, nearRd, FacetBackends.current());
+        } else if (lodDriver != null) {
+            FacetBackend b = FacetBackends.current();
+            if (b != null) {
+                b.facet$lane4Configure(false,
+                        org.soutalab.facet.forge.lod.FacetLodDriver.configuredDistanceChunks(), 12);
+            }
         }
         // Per-tick bookkeeping: the loaded-set diff, the light promotion and the fingerprint
         // sweep only have new information when a client tick lands, so they run on tick
@@ -972,7 +1072,7 @@ public final class FacetTerrainDriver {
         if (scheduler == null) {
             int configured = configuredMeshThreads;
             scheduler = configured > 0
-                    ? new TerrainBuildScheduler(Math.max(2, configured))
+                    ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
         }
@@ -1253,14 +1353,21 @@ public final class FacetTerrainDriver {
         populatedChunks.clear();
         loadedChunkColumns.clear();
         ChunkProviderClient provider = world.getChunkProvider();
+        int lodIngestedThisTick = 0;
+        boolean lodActive = lodDriver != null && org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled();
         if (provider instanceof ChunkProviderClientAccessor accessor) {
             for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
                 if (chunk == null || chunk.isEmpty()) {
                     continue;
                 }
-                loadedChunkColumns.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
+                loadedChunkColumns.add(colKey);
+                if (lodActive && lodIngestedThisTick < 32 && ingestedLodChunks.add(colKey)) {
+                    lodDriver.onChunkLoaded(world, chunk);
+                    lodIngestedThisTick++;
+                }
                 if (chunk.isLightPopulated()) {
-                    populatedChunks.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                    populatedChunks.add(colKey);
                 }
                 ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
                 for (int y = 0; y < storages.length; y++) {
@@ -1339,6 +1446,35 @@ public final class FacetTerrainDriver {
                 setupStats.noteDirtyPurged(purgedGhosts);
             }
         }
+    }
+
+    /**
+     * Whether the block-entity index describes the loaded population right now.
+     * <p>
+     * C-1 (q-facet-v040-0154): the index was rebuilt only on the tick boundary, so a
+     * tile entity that arrived or left mid-tick left the population check failing for
+     * every remaining frame of that tick, and both consumers (the block-entity drive
+     * and the shadow supply sweep) silently fell back to the unsectioned full walk -
+     * the section culling vanished with no signal on exactly the frames where block
+     * entities were being placed or broken. The render side now rebuilds the index
+     * itself the first time it observes a new population value. The attempt is keyed
+     * by that value: a world whose loaded list persistently disagrees with the chunk
+     * maps pays one rebuild per population change and then walks exactly as before,
+     * never a rebuild per frame.
+     */
+    private boolean tileEntityIndexCurrent() {
+        if (world == null) {
+            return false;
+        }
+        int loaded = world.loadedTileEntityList.size();
+        if (tileEntityIndexBuilt && tileEntityPopulation == loaded) {
+            return true;
+        }
+        if (tileEntityIndexRebuildAttemptedFor != loaded) {
+            tileEntityIndexRebuildAttemptedFor = loaded;
+            rebuildTileEntityIndex(world.getChunkProvider());
+        }
+        return tileEntityIndexBuilt && tileEntityPopulation == loaded;
     }
 
     /**
@@ -1739,7 +1875,8 @@ public final class FacetTerrainDriver {
                 MAX_PENDING_BUILDS - pending.size());
         int picks = limit > 0
                 ? pickNearestBuilds(dirty, starvedUntil, pending.keySet(), frameCounter,
-                        cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances)
+                        cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances,
+                        buildCamera == null ? null : this::sectionInBuildFrustum)
                 : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
         long budgetStart = System.nanoTime();
@@ -1871,6 +2008,24 @@ public final class FacetTerrainDriver {
                                  double cameraX, double cameraY,
                                  double cameraZ, int limit, long[] outKeys,
                                  double[] outDistances) {
+        return pickNearestBuilds(dirty, starvedUntil, inFlight, frameCounter,
+                cameraX, cameraY, cameraZ, limit, outKeys, outDistances, null);
+    }
+
+    /**
+     * The distance window's off-frustum penalty (D-7): far above any real squared
+     * distance in a loaded world (a 32-chunk view spans ~1e3 blocks, ~3e6 squared),
+     * so every in-frustum candidate sorts ahead of every out-of-frustum one while
+     * both classes stay nearest-first among themselves.
+     */
+    private static final double OFF_FRUSTUM_DISTANCE_PENALTY = 1.0e15;
+
+    static int pickNearestBuilds(LongOpenHashSet dirty, Long2LongOpenHashMap starvedUntil,
+                                 LongSet inFlight, long frameCounter,
+                                 double cameraX, double cameraY,
+                                 double cameraZ, int limit, long[] outKeys,
+                                 double[] outDistances,
+                                 java.util.function.LongPredicate inFrustum) {
         if (limit <= 0) {
             return 0;
         }
@@ -1887,6 +2042,9 @@ public final class FacetTerrainDriver {
                 continue;
             }
             double d = distanceSq(k, cameraX, cameraY, cameraZ);
+            if (inFrustum != null && !inFrustum.test(k)) {
+                d += OFF_FRUSTUM_DISTANCE_PENALTY;
+            }
             if (picks < limit) {
                 int at = picks++;
                 while (at > 0 && outDistances[at - 1] > d) {
@@ -1908,6 +2066,18 @@ public final class FacetTerrainDriver {
             }
         }
         return picks;
+    }
+
+    /** D-7: whether the section's box intersects the frame camera's frustum. */
+    private boolean sectionInBuildFrustum(long k) {
+        net.minecraft.client.renderer.culling.ICamera camera = buildCamera;
+        if (camera == null) {
+            return true;
+        }
+        int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
+        return camera.isBoundingBoxInFrustum(new net.minecraft.util.math.AxisAlignedBB(
+                sx * 16.0, sy * 16.0, sz * 16.0,
+                sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0));
     }
 
     private static double distanceSq(long k, double cameraX, double cameraY, double cameraZ) {
@@ -2027,14 +2197,21 @@ public final class FacetTerrainDriver {
                     }
                     backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
                     if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
-                        resident.add(k);
+                        boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
                         // resident section's face-table generation is a reading, not a guess.
                         org.soutalab.facet.vulkan.SectionQuadCensus.noteBuildStamp(
                                 keyX(k), keyY(k), keyZ(k), faceDataGeneration,
                                 world == null ? -1L : world.getTotalWorldTime());
-                        sweepKeysDirty = true;
+                        // Only a residency change invalidates the sweep key array
+                        // (D-1 / q-facet-v040-0160): a re-upload of an already
+                        // resident section leaves the key set identical, so the
+                        // old unconditional mark rebuilt the whole array on the
+                        // next tick for nothing.
+                        if (newlyResident) {
+                            sweepKeysDirty = true;
+                        }
                         starvedUntil.remove(k);
                         uploads++;
                     } else {
@@ -2292,10 +2469,11 @@ public final class FacetTerrainDriver {
      * visible sections - plus the unsectioned ones, whose boxes escape their section -
      * pay the per-entity renderer and bounding-box calls the old full walk paid for every
      * loaded tile entity on both passes. When the index does not describe the loaded
-     * population (the first frames, a world change, or a tile entity that arrived since
-     * the tick's rebuild), the full walk below runs instead - over a snapshot, like the
-     * index path, because the walk calls arbitrary mod renderers (see
-     * {@link #walkLoadedTileEntities}).
+     * population, {@link #tileEntityIndexCurrent} first rebuilds it on the spot (C-1);
+     * only when it still does not describe the population (the first frames, a world
+     * change, a persistent list/map disagreement) does the full walk below run instead -
+     * over a snapshot, like the index path, because the walk calls arbitrary mod
+     * renderers (see {@link #walkLoadedTileEntities}).
      */
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
@@ -2312,8 +2490,7 @@ public final class FacetTerrainDriver {
             staticBeBakeCensus.reset();
         }
         TileEntityRendererDispatcher.instance.preDrawBatch();
-        if (!tileEntityIndexBuilt
-                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+        if (!tileEntityIndexCurrent()) {
             walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
@@ -2390,11 +2567,44 @@ public final class FacetTerrainDriver {
     }
 
     private boolean shouldInvokeStaticBeTesr(TileEntity te) {
+        net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer =
+                TileEntityRendererDispatcher.instance.getRenderer(te);
+        noteStaticBeFreshness(te, renderer);
         return StaticBlockEntityRouter.shouldInvokeTesr(
                 te,
-                TileEntityRendererDispatcher.instance.getRenderer(te),
+                renderer,
                 staticBeGeometrySource,
                 staticBeBakeCensus);
+    }
+
+    /**
+     * The producer's freshness wiring (#429 section 2, PERF-BUG-HUNT C-3): the
+     * producer's record of a block entity can go stale without a block change -
+     * the Christmas chest window opens and closes by the calendar, a dragon skull
+     * gains power, a lid finishes opening. The per-frame route walk already visits
+     * every rendered block entity, so it recomputes the cheap signature here and,
+     * when the store has not seen that signature, queues the section for a remesh.
+     * The router itself switches the route back to the TESR on the same frame (the
+     * stored entry no longer matches), so a stale bake is never drawn while the
+     * remesh is in flight.
+     */
+    private void noteStaticBeFreshness(TileEntity te,
+            net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer) {
+        if (renderer == null || te == null || te.getWorld() == null
+                || !StaticBlockEntityRouter.isVanillaRenderer(renderer.getClass())) {
+            return;
+        }
+        String signature = org.soutalab.facet.forge.terrain.StaticBeBaker.signature(
+                te, renderer.getClass());
+        if (signature == null) {
+            return;
+        }
+        net.minecraft.util.math.BlockPos pos = te.getPos();
+        if (org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.noteStale(
+                pos.getX(), pos.getY(), pos.getZ(),
+                renderer.getClass().getSimpleName(), signature)) {
+            markDirty(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        }
     }
 
     /**
@@ -2435,7 +2645,7 @@ public final class FacetTerrainDriver {
      * population), plus the mixin seat's extra candidates (RenderGlobal's
      * {@code setTileEntities}). A candidate counts as a frustum hit when it
      * passes the pass predicate and the renderer check and its render box
-     * intersects the shadow frustum; the census is noted into the capture
+     * reaches the supply distance and intersects the shadow frustum; the census is noted into the capture
      * session beside the outcome. A candidate supplied by two sources is
      * driven exactly once (the driven set is marked before the drive); the
      * census attributes a doubly-supplied hit to the main side, as the set
@@ -2446,7 +2656,7 @@ public final class FacetTerrainDriver {
      *                null to count only into the returned outcome
      */
     public ShadowSweepOutcome renderShadowSupplyBlockEntities(
-            ICamera shadowCamera, float partialTicks, int pass,
+            ShadowFrustumCamera shadowCamera, float partialTicks, int pass,
             Iterable<TileEntity> extraCandidates,
             org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
         boolean[] batchOpen = {false};
@@ -2465,16 +2675,16 @@ public final class FacetTerrainDriver {
     }
 
     /** The sweep over this driver's live index; the drive is injected so the contract tests can record it. */
-    ShadowSweepOutcome sweepShadowSupply(ICamera shadowCamera, int pass,
+    ShadowSweepOutcome sweepShadowSupply(ShadowFrustumCamera shadowCamera, int pass,
                                          Iterable<TileEntity> extraCandidates,
                                          org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
                                          BlockEntityDrive drive) {
         if (world == null) {
             return ShadowSweepOutcome.ZERO;
         }
-        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session, drive);
-        if (!tileEntityIndexBuilt
-                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session,
+                shadowCamera::isWithinSupplyDistance, drive);
+        if (!tileEntityIndexCurrent()) {
             sweep.considerWalked(world.loadedTileEntityList);
         } else {
             for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
@@ -2506,6 +2716,7 @@ public final class FacetTerrainDriver {
         private final int pass;
         private final Set<TileEntity> drivenSet;
         private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final Predicate<AxisAlignedBB> withinSupplyDistance;
         private final BlockEntityDrive drive;
         private long frustumHits;
         private long mainDriven;
@@ -2514,11 +2725,12 @@ public final class FacetTerrainDriver {
 
         ShadowSweep(ICamera shadowCamera, int pass, Set<TileEntity> drivenSet,
                     org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
-                    BlockEntityDrive drive) {
+                    Predicate<AxisAlignedBB> withinSupplyDistance, BlockEntityDrive drive) {
             this.shadowCamera = shadowCamera;
             this.pass = pass;
             this.drivenSet = drivenSet;
             this.session = session;
+            this.withinSupplyDistance = withinSupplyDistance;
             this.drive = drive;
         }
 
@@ -2571,7 +2783,8 @@ public final class FacetTerrainDriver {
                 noteFailure();
                 return;
             }
-            if (box == null || !shadowCamera.isBoundingBoxInFrustum(box)) {
+            if (box == null || !withinSupplyDistance.test(box)
+                    || !shadowCamera.isBoundingBoxInFrustum(box)) {
                 return;
             }
             frustumHits++;
