@@ -39,7 +39,7 @@ final class DirectGlProgramRelinkContractTest {
         executor.linkProgram(program);
         Assumptions.assumeTrue(executor.getProgrami(program, GL_LINK_STATUS) == 1,
                 "shader compiler unavailable in this JVM");
-        DirectGlRecords.Program rec = executor.programStore.programs.get(program);
+        DirectGlRecords.Program rec = executor.runtime.programStore.programs.get(program);
         long firstHandle = rec.sinkHandle;
         assertNotEquals(0L, firstHandle);
 

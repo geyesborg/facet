@@ -128,9 +128,11 @@ class DirectGlPerfConvContractTest {
         DirectGlDrawState state1 = new DirectGlDrawState(RenderStateKey.DEFAULT, 7L, PrimitiveTopology.TRIANGLES, 0);
         DirectGlDrawState state2 = new DirectGlDrawState(RenderStateKey.DEFAULT, 8L, PrimitiveTopology.TRIANGLES, 0);
         List<ActiveRenderTargets.RenderTargetView> colorsA = List.of(
-                new ActiveRenderTargets.RenderTargetView(1L, 37, 0));
+                new ActiveRenderTargets.RenderTargetView(1L, 37,
+                        ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE));
         List<ActiveRenderTargets.RenderTargetView> colorsB = List.of(
-                new ActiveRenderTargets.RenderTargetView(2L, 44, 0));
+                new ActiveRenderTargets.RenderTargetView(2L, 44,
+                        ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE));
 
         lookup.set(state1, 11L, 22L, colorsA, 126, false, 99L);
         PipelineKey stored = lookup.copy();
