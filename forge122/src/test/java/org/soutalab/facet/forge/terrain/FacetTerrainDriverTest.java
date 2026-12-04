@@ -704,7 +704,7 @@ class FacetTerrainDriverTest {
     }
 
     @Test
-    void toRawRePreparesTranslucentMetaAfterPostBuildAppend() {
+    void toRawRePreparesTranslucentMetaAfterPostBuildAppend() throws Exception {
         // q-facet-v041-0031: the build task prepares the translucent reduction on the
         // worker thread, but the drain may still append to the buffers afterwards
         // (LittleTiles appends on the render thread, before toRaw). A translucent-layer
