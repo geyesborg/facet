@@ -15,36 +15,32 @@ import java.util.List;
  * Host-side packer for {@link Lane1Shaders#SHADOW_CULL_COMPUTE}'s 256-byte {@code std140}
  * uniform block and 16-byte push constant.
  *
- * <p>Absorbs every {@code shadow.culling} mode ({@code DEFAULT}, {@code DISTANCE},
- * {@code SAFE_ZONE}, {@code ADVANCED}), the {@code frustum.culling} switch, and the
- * {@code shadowDistanceRenderMul} distance gate into the GPU compute cull pass so
- * shadow-pass opaque terrain never falls back to CPU section iteration. The
- * shadow-plane test itself is packed as always active: it is the render volume's
- * trivial reject (a section outside the shadow camera's frustum writes nothing
- * into the shadow map), which the pack's culling switch and mode do not govern;
- * they govern only the layers above it (the SAFE_ZONE keep is the reject's
- * exception, the ADVANCED sweep an additional cull).
+ * <p>Packs the one unified shadow-culling predicate (design ruling
+ * q-facet-v040-0119) into the GPU compute cull pass so shadow-pass opaque
+ * terrain never falls back to CPU section iteration: the
+ * {@code shadowDistanceRenderMul} distance gate, the safe-zone OR bypass (the
+ * pack's {@code voxelDistance}, armed only when its {@code shadow.culling}
+ * grammar asked for it), the shadow camera's frustum trivial reject, and the
+ * main frustum swept along the light direction. There are no modes and no
+ * flag bits: every layer runs on every frame.
  *
- * <p>For {@code ADVANCED} mode, the light-direction sweep offset per main-frustum plane
+ * <p>The light-direction sweep offset per main-frustum plane
  * ({@code max(0, shadowDistance * dot(mainPlane.xyz, lightDir))}) is independent of
  * section position, so it is folded into {@code sweptMainPlanes[i].w} once per frame in
  * double precision on the host. The compute shader then runs the exact same 6-plane
- * positive-vertex test in main-camera-relative space.
+ * positive-vertex test in main-camera-relative space. When a frame carries no
+ * main view (degenerate test inputs), the host packs permissive planes
+ * {@code (0, 0, 0, 1)} instead, so the shader degrades to the shadow-frustum
+ * test alone without a null branch.
  */
 final class ShadowCullGpuParams {
 
     static final int UBO_BYTES = 256;
     static final int PUSH_BYTES = 16;
 
-    static final int FLAG_FRUSTUM_ACTIVE = 1;
-    static final int FLAG_SAFE_ZONE = 1 << 1;
-    static final int FLAG_ADVANCED_SWEEP = 1 << 2;
-    static final int FLAG_DISTANCE_GATE = 1 << 3;
-    static final int FLAG_FACE_BUCKETS = 1 << 4;
-
-    record Packed(int flags, int faceKeepMask) {
+    record Packed(int faceKeepMask) {
         ByteBuffer writePushConstants(ByteBuffer push, int sectionCount, int regionStride) {
-            return push.putInt(sectionCount).putInt(regionStride).putInt(flags).putInt(faceKeepMask).flip();
+            return push.putInt(sectionCount).putInt(regionStride).putInt(faceKeepMask).putInt(0).flip();
         }
     }
 
@@ -62,7 +58,7 @@ final class ShadowCullGpuParams {
 
     /**
      * Packs the frame's shadow-cull uniform block into {@code ubo} (at least {@link #UBO_BYTES}
-     * bytes) and returns the flags and SOLID face keep mask for the compute shader's push constants.
+     * bytes) and returns the SOLID face keep mask for the compute shader's push constants.
      */
     static Packed pack(MemorySegment ubo,
                        ShadowCulling culling,
@@ -73,24 +69,6 @@ final class ShadowCullGpuParams {
                        float shadowDistance,
                        float gateDistance) {
         ShadowCulling effective = culling != null ? culling : ShadowCulling.DEFAULTS;
-        // The shadow-plane test is the render volume's trivial reject, not one of
-        // the pack's culling layers: a section missing the shadow camera's frustum
-        // writes no fragment into the shadow map, so the test runs in every mode
-        // (mirroring TerrainCullStage.shadowSectionVisible). The SAFE_ZONE keep is
-        // armed whenever the mode carries it; only the ADVANCED view sweep stays
-        // gated on the pack's culling being active.
-        int flags = FLAG_FRUSTUM_ACTIVE | FLAG_FACE_BUCKETS;
-        if (effective.mode() == ShadowCulling.Mode.SAFE_ZONE
-                && mainPose != null && effective.voxelDistance() > 0.0f) {
-            flags |= FLAG_SAFE_ZONE;
-        } else if (effective.cullingActive()
-                && effective.mode() == ShadowCulling.Mode.ADVANCED
-                && mainFrustum != null && mainPose != null) {
-            flags |= FLAG_ADVANCED_SWEEP;
-        }
-        if (gateDistance >= 0.0f) {
-            flags |= FLAG_DISTANCE_GATE;
-        }
 
         // Bytes 0..95: shadowPlanes[6]
         for (int p = 0; p < FrustumPlanes.PLANE_COUNT; p++) {
@@ -101,8 +79,9 @@ final class ShadowCullGpuParams {
             ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, shadowFrustum.coefficient(p, 3));
         }
 
-        // Bytes 96..191: sweptMainPlanes[6] (used when FLAG_ADVANCED_SWEEP is set)
-        if ((flags & FLAG_ADVANCED_SWEEP) != 0) {
+        // Bytes 96..191: sweptMainPlanes[6]; permissive planes when the frame
+        // carries no main view, so the sweep test passes for every section.
+        if (mainFrustum != null && mainPose != null) {
             double yaw = Math.toRadians(shadowPose.yawDegrees());
             double pitch = Math.toRadians(shadowPose.pitchDegrees());
             double dirX = -Math.sin(yaw) * Math.cos(pitch);
@@ -125,39 +104,43 @@ final class ShadowCullGpuParams {
                 ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, (float) w);
             }
         } else {
-            for (long off = OFFSET_SWEPT_MAIN_PLANES; off < OFFSET_SHADOW_CAM_SECTION; off += 4L) {
-                ubo.set(ValueLayout.JAVA_FLOAT, off, 0.0f);
+            for (int p = 0; p < FrustumPlanes.PLANE_COUNT; p++) {
+                long base = OFFSET_SWEPT_MAIN_PLANES + p * 16L;
+                ubo.set(ValueLayout.JAVA_FLOAT, base, 0.0f);
+                ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, 0.0f);
+                ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, 0.0f);
+                ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, 1.0f);
             }
         }
 
-        // Bytes 192..223: shadowCamSection + shadowCamFrac (w = gateDistanceSq)
+        // Bytes 192..223: shadowCamSection + shadowCamFrac (w = gateDistanceSq, -1 = gate off)
         CameraSection shadowOrigin = CameraSection.of(shadowPose);
         ubo.set(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION, shadowOrigin.x());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION + 4L, shadowOrigin.y());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION + 8L, shadowOrigin.z());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION + 12L, 0);
 
-        float gateDistSq = gateDistance >= 0.0f ? gateDistance * gateDistance : 0.0f;
+        float gateDistSq = gateDistance >= 0.0f ? gateDistance * gateDistance : -1.0f;
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC, shadowOrigin.fracX());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 4L, shadowOrigin.fracY());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 8L, shadowOrigin.fracZ());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 12L, gateDistSq);
 
-        // Bytes 224..255: mainCamSection + mainCamFrac (w = voxelDistanceSq)
+        // Bytes 224..255: mainCamSection + mainCamFrac (w = safeZoneRadiusSq, 0 = bypass off)
         CameraSection mainOrigin = mainPose != null ? CameraSection.of(mainPose) : shadowOrigin;
         ubo.set(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION, mainOrigin.x());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 4L, mainOrigin.y());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 8L, mainOrigin.z());
         ubo.set(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 12L, 0);
 
-        float voxelDist = effective.voxelDistance() > 0.0f ? effective.voxelDistance() : 0.0f;
-        float voxelDistSq = voxelDist * voxelDist;
+        float safeZoneSq = mainPose != null && effective.hasSafeZone()
+                ? effective.safeZoneRadius() * effective.safeZoneRadius() : 0.0f;
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC, mainOrigin.fracX());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 4L, mainOrigin.fracY());
         ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L, mainOrigin.fracZ());
-        ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L, voxelDistSq);
+        ubo.set(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L, safeZoneSq);
 
-        return new Packed(flags, faceKeepMask(shadowPose));
+        return new Packed(faceKeepMask(shadowPose));
     }
 
     /** Keeps faces whose outward normal opposes the shadow pose's forward direction. */
@@ -206,13 +189,14 @@ final class ShadowCullGpuParams {
      * Pure-Java float32 mirror of {@link Lane1Shaders#SHADOW_CULL_COMPUTE}'s visibility test
      * reading the packed {@code std140} UBO segment directly, for equivalence verification.
      */
-    static boolean evaluatePacked(MemorySegment ubo, int flags, SectionDesc desc) {
+    static boolean evaluatePacked(MemorySegment ubo, SectionDesc desc) {
         int sCamX = ubo.get(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION);
         int sCamY = ubo.get(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION + 4L);
         int sCamZ = ubo.get(ValueLayout.JAVA_INT, OFFSET_SHADOW_CAM_SECTION + 8L);
         float sFracX = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC);
         float sFracY = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 4L);
         float sFracZ = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 8L);
+        float gateDistSq = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 12L);
 
         float mnX = (desc.sectionX() - sCamX) * 16.0f - sFracX;
         float mnY = (desc.sectionY() - sCamY) * 16.0f - sFracY;
@@ -221,47 +205,8 @@ final class ShadowCullGpuParams {
         float mxY = mnY + 16.0f;
         float mxZ = mnZ + 16.0f;
 
-        if ((flags & FLAG_FRUSTUM_ACTIVE) != 0) {
-            if (!planesVisible(ubo, OFFSET_SHADOW_PLANES, mnX, mnY, mnZ, mxX, mxY, mxZ)) {
-                if ((flags & FLAG_SAFE_ZONE) == 0) {
-                    return false;
-                }
-                int mCamX = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION);
-                int mCamY = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 4L);
-                int mCamZ = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 8L);
-                float mFracX = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC);
-                float mFracY = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 4L);
-                float mFracZ = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L);
-                float voxelDistSq = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L);
-
-                float mMinX = (desc.sectionX() - mCamX) * 16.0f - mFracX;
-                float mMinY = (desc.sectionY() - mCamY) * 16.0f - mFracY;
-                float mMinZ = (desc.sectionZ() - mCamZ) * 16.0f - mFracZ;
-                float dvX = Math.max(0.0f, Math.max(mMinX, -(mMinX + 16.0f)));
-                float dvY = Math.max(0.0f, Math.max(mMinY, -(mMinY + 16.0f)));
-                float dvZ = Math.max(0.0f, Math.max(mMinZ, -(mMinZ + 16.0f)));
-                if (dvX * dvX + dvY * dvY + dvZ * dvZ > voxelDistSq) {
-                    return false;
-                }
-            } else if ((flags & FLAG_ADVANCED_SWEEP) != 0) {
-                int mCamX = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION);
-                int mCamY = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 4L);
-                int mCamZ = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 8L);
-                float mFracX = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC);
-                float mFracY = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 4L);
-                float mFracZ = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L);
-
-                float mMinX = (desc.sectionX() - mCamX) * 16.0f - mFracX;
-                float mMinY = (desc.sectionY() - mCamY) * 16.0f - mFracY;
-                float mMinZ = (desc.sectionZ() - mCamZ) * 16.0f - mFracZ;
-                if (!planesVisible(ubo, OFFSET_SWEPT_MAIN_PLANES,
-                        mMinX, mMinY, mMinZ, mMinX + 16.0f, mMinY + 16.0f, mMinZ + 16.0f)) {
-                    return false;
-                }
-            }
-        }
-        if ((flags & FLAG_DISTANCE_GATE) != 0) {
-            float gateDistSq = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_SHADOW_CAM_FRAC + 12L);
+        // The unified predicate: gate AND (safeZone OR (shadowPlanes AND sweptMainPlanes)).
+        if (gateDistSq >= 0.0f) {
             float cx = mnX + 8.0f;
             float cy = mnY + 8.0f;
             float cz = mnZ + 8.0f;
@@ -269,7 +214,31 @@ final class ShadowCullGpuParams {
                 return false;
             }
         }
-        return true;
+        int mCamX = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION);
+        int mCamY = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 4L);
+        int mCamZ = ubo.get(ValueLayout.JAVA_INT, OFFSET_MAIN_CAM_SECTION + 8L);
+        float mFracX = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC);
+        float mFracY = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 4L);
+        float mFracZ = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 8L);
+        float safeZoneSq = ubo.get(ValueLayout.JAVA_FLOAT, OFFSET_MAIN_CAM_FRAC + 12L);
+
+        float mMinX = (desc.sectionX() - mCamX) * 16.0f - mFracX;
+        float mMinY = (desc.sectionY() - mCamY) * 16.0f - mFracY;
+        float mMinZ = (desc.sectionZ() - mCamZ) * 16.0f - mFracZ;
+
+        if (safeZoneSq > 0.0f) {
+            float dvX = Math.max(0.0f, Math.max(mMinX, -(mMinX + 16.0f)));
+            float dvY = Math.max(0.0f, Math.max(mMinY, -(mMinY + 16.0f)));
+            float dvZ = Math.max(0.0f, Math.max(mMinZ, -(mMinZ + 16.0f)));
+            if (dvX * dvX + dvY * dvY + dvZ * dvZ <= safeZoneSq) {
+                return true;
+            }
+        }
+        if (!planesVisible(ubo, OFFSET_SHADOW_PLANES, mnX, mnY, mnZ, mxX, mxY, mxZ)) {
+            return false;
+        }
+        return planesVisible(ubo, OFFSET_SWEPT_MAIN_PLANES,
+                mMinX, mMinY, mMinZ, mMinX + 16.0f, mMinY + 16.0f, mMinZ + 16.0f);
     }
 
     private static boolean planesVisible(MemorySegment ubo, long planesOffset,
