@@ -115,6 +115,7 @@ public final class SectionMesher {
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
         emitGeneralQuads(snapshot, data, out);
+        emitBlockEntityQuads(snapshot, data, out);
         emitFluids(snapshot, data, out);
         endPathCensus(snapshot);
     }
@@ -1127,6 +1128,80 @@ public final class SectionMesher {
                     aux, midBlockFields);
             noteEmittedGeneral(state, texture, true);
             countPath(state, false);
+        }
+    }
+
+    /**
+     * Emits the static block-entity quads the scanner's producer captured into the
+     * snapshot (#429 section 2, PERF-BUG-HUNT C-3), through the general path's own
+     * write: the records carry the pool layout, take their own cell's light with the
+     * flat corner form (their records declare no facing, like an internal model
+     * quad), and ride the block state's own layer and mc_Entity id. Positions are
+     * block-local in the record and may leave the cell (a large chest spans two
+     * cells) - the cell origin offset below is the only translation, exactly as a
+     * general cell's quads are placed.
+     */
+    private void emitBlockEntityQuads(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                      MeshBuffers out) {
+        if (!snapshot.hasBeQuads()) {
+            return;
+        }
+        for (int t = 0; t < snapshot.beTouchedCount(); t++) {
+            int i = snapshot.beTouchedCell(t);
+            int x = i % WorldSectionSnapshot.SIZE;
+            int z = (i / WorldSectionSnapshot.SIZE) % WorldSectionSnapshot.SIZE;
+            int y = i / (WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE);
+            int state = snapshot.stateAt(i);
+            int count = snapshot.beQuadCount(i);
+            if (count == 0) {
+                continue;
+            }
+            int layer = data.layer(state);
+            int sky = snapshot.skyLightAt(i);
+            int block = snapshot.blockLightAt(i);
+            int lightWord = (sky * 17) | ((block * 17) << 8);
+            for (int q = 0; q < count; q++) {
+                snapshot.readBeQuad(i, q, quadView);
+                int texture = quadView.textureIndex;
+                for (int c = 0; c < 4; c++) {
+                    generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
+                    generalPositions[c * 3 + 1] = quadView.positions[c * 3 + 1] + (y - 1);
+                    generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
+                }
+                generalCornerFields(snapshot, data, i, -1,
+                        data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+                float midU = 0.0f;
+                float midV = 0.0f;
+                if (out.midEnabled()) {
+                    data.spriteRect(texture, spriteRect);
+                    float localU = 0.0f;
+                    float localV = 0.0f;
+                    for (int c = 0; c < 4; c++) {
+                        localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
+                        localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
+                    }
+                    midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                    midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+                }
+                short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
+                if (out.midBlockEnabled()) {
+                    int emission = data.lightValue(state);
+                    for (int c = 0; c < 4; c++) {
+                        midBlockFields[c] = packMidBlockLocal(
+                                quadView.positions[c * 3],
+                                quadView.positions[c * 3 + 1],
+                                quadView.positions[c * 3 + 2], emission);
+                    }
+                }
+                out.addGeneralQuad(layer, generalPositions, texture,
+                        lightWord, quadView.normalPacked, 0, quadView.uvPacked,
+                        quadView.shade, quadView.alpha,
+                        cornerFields[0] | (cornerFields[1] << 16),
+                        cornerFields[2] | (cornerFields[3] << 16), midU, midV,
+                        aux, midBlockFields);
+                noteEmittedGeneral(state, texture, true);
+                countPath(state, false);
+            }
         }
     }
 

@@ -394,6 +394,12 @@ public final class FacetTerrainDriver {
 
     public FacetTerrainDriver() {
         instance = this;
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the bake-shape store is the
+        // router's geometry source - it reports geometry only for block entities the
+        // producer actually harvested into a section snapshot, so a baked route can
+        // never suppress a TESR whose shape was never produced.
+        setStaticBlockEntityGeometrySource(
+                org.soutalab.facet.forge.terrain.StaticBeBaker.STORE);
         pendingBuildGenerations.defaultReturnValue(-1);
         // Absent reads as "not starved": pickNearestBuilds compares the primitive
         // value directly, with no boxed lookup on the per-frame walk (warmrise W1-3).
@@ -2561,11 +2567,44 @@ public final class FacetTerrainDriver {
     }
 
     private boolean shouldInvokeStaticBeTesr(TileEntity te) {
+        net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer =
+                TileEntityRendererDispatcher.instance.getRenderer(te);
+        noteStaticBeFreshness(te, renderer);
         return StaticBlockEntityRouter.shouldInvokeTesr(
                 te,
-                TileEntityRendererDispatcher.instance.getRenderer(te),
+                renderer,
                 staticBeGeometrySource,
                 staticBeBakeCensus);
+    }
+
+    /**
+     * The producer's freshness wiring (#429 section 2, PERF-BUG-HUNT C-3): the
+     * producer's record of a block entity can go stale without a block change -
+     * the Christmas chest window opens and closes by the calendar, a dragon skull
+     * gains power, a lid finishes opening. The per-frame route walk already visits
+     * every rendered block entity, so it recomputes the cheap signature here and,
+     * when the store has not seen that signature, queues the section for a remesh.
+     * The router itself switches the route back to the TESR on the same frame (the
+     * stored entry no longer matches), so a stale bake is never drawn while the
+     * remesh is in flight.
+     */
+    private void noteStaticBeFreshness(TileEntity te,
+            net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer) {
+        if (renderer == null || te == null || te.getWorld() == null
+                || !StaticBlockEntityRouter.isVanillaRenderer(renderer.getClass())) {
+            return;
+        }
+        String signature = org.soutalab.facet.forge.terrain.StaticBeBaker.signature(
+                te, renderer.getClass());
+        if (signature == null) {
+            return;
+        }
+        net.minecraft.util.math.BlockPos pos = te.getPos();
+        if (org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.noteStale(
+                pos.getX(), pos.getY(), pos.getZ(),
+                renderer.getClass().getSimpleName(), signature)) {
+            markDirty(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        }
     }
 
     /**
