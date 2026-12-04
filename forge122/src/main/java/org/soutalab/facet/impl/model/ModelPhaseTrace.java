@@ -89,6 +89,8 @@ public final class ModelPhaseTrace {
         modelOpen = false;
         pendingStitchMs = -1L;
         pendingStitchCalls = 0;
+        bakeNanos = 0L;
+        lastModelTotalNanos = 0L;
     }
 
     public static boolean isModelOpen() {
