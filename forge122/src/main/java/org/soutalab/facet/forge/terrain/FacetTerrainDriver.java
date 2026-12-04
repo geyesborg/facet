@@ -2138,14 +2138,18 @@ public final class FacetTerrainDriver {
      * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
+        if (buffers.translucentMeta() == null) {
+            // The build task prepares the reduction on the worker thread; a null here
+            // means a post-build append (LittleTiles, on this drain thread) invalidated
+            // it, so re-prepare against the final counts before the raw is built.
+            buffers.prepareTranslucentMeta();
+        }
         return new SectionGeometryRaw(
                 new int[][]{buffers.axisWords(0), buffers.axisWords(1), buffers.axisWords(2)},
                 new int[]{buffers.axisCount(0), buffers.axisCount(1), buffers.axisCount(2)},
                 new short[][]{buffers.axisAuxArray(0), buffers.axisAuxArray(1), buffers.axisAuxArray(2)},
                 buffers.auxEnabled(),
-                new float[][]{buffers.generalPositions(0), buffers.generalPositions(1),
-                        buffers.generalPositions(2)},
-                new int[][]{buffers.generalMeta(0), buffers.generalMeta(1), buffers.generalMeta(2)},
+                null, null,
                 new int[]{buffers.generalCount(0), buffers.generalCount(1), buffers.generalCount(2)},
                 new int[][]{buffers.axisLightArray(0), buffers.axisLightArray(1),
                         buffers.axisLightArray(2)},
@@ -2162,7 +2166,9 @@ public final class FacetTerrainDriver {
                         buffers.axisMidBlockArray(2)},
                 new int[][]{buffers.generalMidBlockArray(0), buffers.generalMidBlockArray(1),
                         buffers.generalMidBlockArray(2)},
-                buffers.midBlockEnabled());
+                buffers.midBlockEnabled(),
+                new int[][]{buffers.generalWords(0), buffers.generalWords(1), buffers.generalWords(2)},
+                buffers.translucentMeta());
     }
 
     // ------------------------------------------------------------------
