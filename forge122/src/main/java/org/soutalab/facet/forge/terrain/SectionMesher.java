@@ -969,6 +969,19 @@ public final class SectionMesher {
             // wrote out unconditionally (six 84 B quads per buried cell).
             // Same-material thinning (C-3) rides in the same test: liquid
             // interiors and same-state breakables, which occludes() never sees.
+            //
+            // #429 section 10 (SpecialFaceCullRules): the state's signed duplicate
+            // quads draw identical geometry twice in the same cell, so every
+            // occurrence after the first is dropped. Opaque records only -
+            // blending the same translucent quad twice is not the same as once -
+            // and the mask is never consulted for the per-cell dynamic records
+            // (their geometry is not a function of the state).
+            if (!dynamic && data.generalQuadDuplicate(state, q)
+                    && SpecialFaceCullRules.duplicateDroppable(
+                            data.isTranslucent(state), quadView.alpha)) {
+                noteEmittedGeneral(state, quadView.textureIndex, false);
+                continue;
+            }
             int cullFace = quadView.cullFace;
             if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
                     && generalQuadCulled(data, state,
