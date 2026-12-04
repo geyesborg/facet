@@ -27,6 +27,7 @@ import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.property.ExtendedBlockState;
+import net.minecraftforge.common.property.IExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
@@ -252,26 +253,42 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
-     * Whether the state's baked model can read the extended state: the block's state
-     * container is an {@link ExtendedBlockState} declaring at least one unlisted
-     * property AND the state renders through the block-model path. Both halves are
-     * load-bearing. The container half is the structural signal that per-cell values
-     * exist for the model to consume (Forge's {@code ExtendedBlockState} is the only
-     * 1.12.2 container carrying unlisted properties). The render-type half keeps
-     * TESR-only and invisible states on their own paths - their models are never
-     * consulted by the game either - and fluid states on the fluid path, whose
-     * surfaces Facet synthesises rather than bakes. A dynamic state is not thereby
-     * guaranteed to bake differently per cell (a block may declare unlisted
-     * properties its model ignores); it is guaranteed only that the pool cannot
-     * prove otherwise, so the per-cell capture is the conservative answer.
+     * Whether the state's baked model can read a per-cell extended state: the state
+     * renders through the block-model path AND either:
+     * <ul>
+     *   <li>the block's state container is an {@link ExtendedBlockState} declaring at
+     *   least one unlisted property (the structural Forge signal), or</li>
+     *   <li>defensively probing {@code Block.getExtendedState(state, STUB_ACCESS, BlockPos.ORIGIN)}
+     *   returns a distinct {@link IExtendedBlockState} instance (e.g. a wrapper injected
+     *   by a connected-textures mod such as CTM whose block uses a plain
+     *   {@link BlockStateContainer} with no unlisted properties).</li>
+     * </ul>
+     * The render-type gate keeps TESR-only and invisible states on their own paths -
+     * their models are never consulted by the game either - and fluid states on the
+     * fluid path, whose surfaces Facet synthesises rather than bakes. If the defensive
+     * probe throws against the stub access, it falls back to {@code false} (preserving
+     * the pre-existing static-pool behaviour).
      */
     static boolean isDynamicModelState(IBlockState state) {
         if (state.getRenderType() != EnumBlockRenderType.MODEL) {
             return false;
         }
         BlockStateContainer container = state.getBlock().getBlockState();
-        return container instanceof ExtendedBlockState
-                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty();
+        if (container instanceof ExtendedBlockState
+                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty()) {
+            return true;
+        }
+        return returnsDistinctExtendedState(state);
+    }
+
+    private static boolean returnsDistinctExtendedState(IBlockState state) {
+        try {
+            IBlockState extended = state.getBlock().getExtendedState(
+                    state, STUB_ACCESS, BlockPos.ORIGIN);
+            return extended != null && extended != state && extended instanceof IExtendedBlockState;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**
@@ -1345,7 +1362,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return false;
         }
         TextureAtlasSprite sprite = quads.get(0).getSprite();
-        if (!sprites.cellOutOfGrid(sprite)) {
+        if (sprites.fitsAxisCell(sprite)) {
             return true;
         }
         axisCellEscapeFaces++;
@@ -1362,10 +1379,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * {@link #CANONICAL_EPSILON}. The consumer side applies the matching per-face flip
      * as a pure function of (axis, negativeFacing) - the classification and the shader
      * are the two halves of one contract (Neon A-1 orientation ruling, 2026-11-29). A
-     * quad with no usable UV element counts as canonical (there is no partial UV to
-     * lose); a quad whose declared sprite is missing or degenerate does not (its UVs
-     * cannot be trusted to the cell path), and neither does a quad whose corner
-     * positions cannot be read (the correspondence cannot be verified).
+     * quad whose UV element cannot be read, whose declared sprite is missing or
+     * degenerate, or whose corner positions cannot be read does not qualify and escapes
+     * to the general pool (the correspondence cannot be verified).
      */
     static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
         TextureAtlasSprite sprite = quad.getSprite();
@@ -1379,7 +1395,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         float[] uv = new float[8];
         if (!extractAtlasUvs(quad, uv)) {
-            return true;
+            return false;
         }
         float[] pos = new float[12];
         if (!extractPositions(quad, pos)) {
