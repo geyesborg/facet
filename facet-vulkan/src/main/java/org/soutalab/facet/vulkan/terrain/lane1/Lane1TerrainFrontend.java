@@ -1239,7 +1239,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // dispatch into the slot and again whenever residency changes (the descriptor
         // order the commands' slot indices name is the current store's; in the static
         // residency the discriminator runs under, the two coincide).
-        if (cullRecorded[slot] && cullCommands[slot] != null && cullCounters[slot] != null
+        if (org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections()
+                && cullRecorded[slot] && cullCommands[slot] != null && cullCounters[slot] != null
                 && (!cullCaptured[slot] || cullCaptureGeneration[slot] != store.generation())) {
             cullCaptured[slot] = true;
             cullCaptureGeneration[slot] = store.generation();
