@@ -426,7 +426,7 @@ class EverythingCullingContractTest {
 
         String frontend = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
-        int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
+        int hiZStart = frontend.indexOf("public synchronized LongConsumer recordHiZBuild");
         assertTrue(hiZStart >= 0);
         String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 4200));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
@@ -472,7 +472,7 @@ class EverythingCullingContractTest {
     void bothHiZBuildersRequireTheGpuCullConsumer() throws IOException {
         String frontend = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
-        for (String builder : new String[]{"void recordHiZBuild(", "boolean recordPackHiZBuild("}) {
+        for (String builder : new String[]{"LongConsumer recordHiZBuild(", "boolean recordPackHiZBuild("}) {
             int start = frontend.indexOf(builder);
             assertTrue(start >= 0, builder);
             int body = frontend.indexOf('{', start);

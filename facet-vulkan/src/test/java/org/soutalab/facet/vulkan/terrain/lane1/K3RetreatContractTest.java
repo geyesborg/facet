@@ -115,7 +115,7 @@ class K3RetreatContractTest {
         String cull = window(frontend, "public synchronized void recordCullDispatch", 1000);
         assertTrue(cull.contains("drawStage.disarmIndirect();"),
                 "with the cull off, the dispatch seat still disarms to the CPU visible-set path");
-        String hiZ = window(frontend, "public synchronized void recordHiZBuild", 400);
+        String hiZ = window(frontend, "public synchronized LongConsumer recordHiZBuild", 400);
         assertTrue(hiZ.contains("if (!this.hiZ"),
                 "the Hi-Z build still early-returns on its switch, so the S3 span reads zero instead of vanishing");
         assertTrue(frontend.contains("recordTerrainPassIndirect") && frontend.contains("recordTerrainPass"),
