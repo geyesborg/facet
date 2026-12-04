@@ -79,6 +79,9 @@ final class PackAttachments implements AutoCloseable {
         long image;
         long view;
         long sampledView;
+        /** Per-level single-mip views and static Compute SPD descriptor sets (C-1b). */
+        long[] spdMipViews;
+        long[] spdPassSets;
         int layout = VK_IMAGE_LAYOUT_UNDEFINED;
         /**
          * The next write of this image clears it: armed at (re)creation for every
@@ -107,6 +110,7 @@ final class PackAttachments implements AutoCloseable {
         int width;
         int height;
         int mipLevels = 1;
+        boolean spdMipEligible;
 
         Target(PackExecutionPlan.RenderTargetSpec spec) {
             this.spec = spec;
@@ -133,6 +137,7 @@ final class PackAttachments implements AutoCloseable {
 
     private final VulkanContext context;
     private final TransientAttachmentSlab slab;
+    private final PackMipSpd mipSpd;
     private final Map<String, Target> targets = new LinkedHashMap<>();
     private final Set<String> storageTargets;
     private final int shadowExtent;
@@ -146,6 +151,11 @@ final class PackAttachments implements AutoCloseable {
 
     PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
                     Set<String> storageTargets) {
+        this(context, plan, shadowExtent, storageTargets, Set.of());
+    }
+
+    PackAttachments(VulkanContext context, PackExecutionPlan plan, int shadowExtent,
+                    Set<String> storageTargets, Set<String> boundTargetNames) {
         this.context = context;
         this.shadowExtent = shadowExtent;
         this.storageTargets = storageTargets;
@@ -156,8 +166,13 @@ final class PackAttachments implements AutoCloseable {
                 org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
                 "shader pack attachments");
         this.slab = new TransientAttachmentSlab(context.device(), memoryType);
+        this.mipSpd = new PackMipSpd(context);
+        Set<String> referencedTargets = referencedTargetsForAllocation(
+                plan, storageTargets, boundTargetNames);
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
-            targets.put(spec.name(), new Target(spec));
+            if (shouldAllocateTarget(spec, referencedTargets)) {
+                targets.put(spec.name(), new Target(spec));
+            }
         }
         // depthtex2 is depthtex1 under its second name (P0-2) whenever the pack
         // does not require both depthtex1 (with hand) and depthtex2 (no hand).
@@ -177,6 +192,51 @@ final class PackAttachments implements AutoCloseable {
 
     int aliasedTargetCount() {
         return aliasedTargetCount;
+    }
+
+    /**
+     * B-4: collects every render target name referenced by any pass input/output,
+     * storage binding, or shader descriptor binding so unreferenced
+     * {@code shadowcolor*} / {@code colortex*} targets skip VRAM allocation.
+     */
+    static Set<String> referencedTargetsForAllocation(
+            PackExecutionPlan plan, Set<String> storageTargets, Set<String> boundTargetNames) {
+        Set<String> referenced = new java.util.HashSet<>();
+        if (storageTargets != null) {
+            for (String s : storageTargets) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        if (boundTargetNames != null) {
+            for (String s : boundTargetNames) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(s));
+            }
+        }
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            for (String name : pass.inputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+            for (String name : pass.outputTargets()) {
+                referenced.add(org.soutalab.facet.core.shader.PackImageNames.canonical(name));
+            }
+        }
+        return referenced;
+    }
+
+    static boolean shouldAllocateTarget(
+            PackExecutionPlan.RenderTargetSpec spec, Set<String> referencedTargets) {
+        String name = spec.name();
+        if ("colortex0".equals(name)
+                || "depthtex0".equals(name)
+                || "shadowtex0".equals(name)
+                || "shadowcolor0".equals(name)) {
+            return true;
+        }
+        if (spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_COLOR
+                || spec.kind() == PackExecutionPlan.RenderTargetSpec.Kind.COLOR_TEXTURE) {
+            return referencedTargets.contains(name);
+        }
+        return true;
     }
 
     /**
@@ -508,7 +568,9 @@ final class PackAttachments implements AutoCloseable {
                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                          : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        if (!depth && storageTargets.contains(target.spec.name())) {
+        target.spdMipEligible = !depth && target.mipLevels > 1
+                && mipSpd.supportsFormat(target.spec.format());
+        if (!depth && (storageTargets.contains(target.spec.name()) || target.spdMipEligible)) {
             usage |= VK_IMAGE_USAGE_STORAGE_BIT;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -576,6 +638,21 @@ final class PackAttachments implements AutoCloseable {
                             + target.spec.name() + " failed: " + result);
                 }
                 out.sampledView = handle.get(0);
+                if (target.spdMipEligible) {
+                    long[] mipViews = new long[target.mipLevels];
+                    mipViews[0] = out.view;
+                    for (int level = 1; level < target.mipLevels; level++) {
+                        viewInfo.subresourceRange().baseMipLevel(level).levelCount(1);
+                        result = vkCreateImageView(device, viewInfo, null, handle);
+                        if (result != VK_SUCCESS) {
+                            throw new IllegalStateException("vkCreateImageView (spd mip " + level
+                                    + ") for pack target " + target.spec.name() + " failed: " + result);
+                        }
+                        mipViews[level] = handle.get(0);
+                    }
+                    out.spdMipViews = mipViews;
+                    out.spdPassSets = mipSpd.allocatePassSets(mipViews);
+                }
             } else {
                 out.sampledView = out.view;
             }
@@ -837,11 +914,21 @@ final class PackAttachments implements AutoCloseable {
      * depth-test against it.
      */
     ActiveRenderTargets discardColorClearLoads(ActiveRenderTargets targets) {
+        return discardColorLoads(targets, false);
+    }
+
+    /**
+     * C-3a / B-9: rewrites colour attachment {@code CLEAR} load ops (and {@code LOAD}
+     * load ops when {@code includeLoad} is true, i.e. the fragment shader has no
+     * {@code discard}/kill instruction) to {@code DONT_CARE}. Depth is never touched.
+     */
+    static ActiveRenderTargets discardColorLoads(ActiveRenderTargets targets, boolean includeLoad) {
         List<ActiveRenderTargets.RenderTargetView> colors =
                 new ArrayList<>(targets.colorAttachments().size());
         boolean changed = false;
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+            if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
+                    || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD)) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                         view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
                 changed = true;
@@ -887,6 +974,10 @@ final class PackAttachments implements AutoCloseable {
      * transition to carry the whole chain to its sampled layout.
      */
     private void generateMipmaps(VkCommandBuffer cmd, Target target, TargetImage image) {
+        if (target.spdMipEligible && image.spdPassSets != null) {
+            generateMipmapsSpd(cmd, target, image);
+            return;
+        }
         barrierLevel(cmd, target, image, 0, image.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
         int width = target.width;
         int height = target.height;
@@ -933,14 +1024,43 @@ final class PackAttachments implements AutoCloseable {
      * {@code cmd} parameter is retained for call-shape stability with the
      * other transition seats; recording happens in {@link #flushBarriers}.
      */
+    /**
+     * Generates the colour mip chain via Compute SPD (C-1b): 4 mip levels per LDS
+     * dispatch (2-3 dispatches + 2-3 barriers for 1280x720..3840x2160 instead of 10
+     * serial BLORP {@code vkCmdBlitImage} passes + 10 barriers). On exit every mip level
+     * sits uniformly in {@code VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}.
+     */
+    private void generateMipmapsSpd(VkCommandBuffer cmd, Target target, TargetImage image) {
+        barrierLevel(cmd, target, image, 0, image.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        barrierLevels(cmd, target, image, 1, target.mipLevels - 1,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+        flushBarriers(cmd);
+        for (int p = 0; p < image.spdPassSets.length; p++) {
+            int srcLevel = p * PackMipSpd.MIPS_PER_PASS;
+            int batch = Math.min(PackMipSpd.MIPS_PER_PASS, target.mipLevels - 1 - srcLevel);
+            int srcW = Math.max(1, target.width >> srcLevel);
+            int srcH = Math.max(1, target.height >> srcLevel);
+            mipSpd.recordPass(cmd, target.spec.format(), image.spdPassSets[p], srcW, srcH, batch);
+            barrierLevels(cmd, target, image, srcLevel + 1, batch,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            flushBarriers(cmd);
+        }
+        image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+
     private void barrierLevel(VkCommandBuffer cmd, Target target, TargetImage image,
                               int level, int oldLayout, int newLayout) {
-        if (oldLayout == newLayout) {
+        barrierLevels(cmd, target, image, level, 1, oldLayout, newLayout);
+    }
+
+    private void barrierLevels(VkCommandBuffer cmd, Target target, TargetImage image,
+                               int baseLevel, int levelCount, int oldLayout, int newLayout) {
+        if (oldLayout == newLayout || levelCount <= 0) {
             return;
         }
         pendingBarriers.add(new PendingBarrier(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
-                level, 1, oldLayout, newLayout,
+                baseLevel, levelCount, oldLayout, newLayout,
                 stageMaskForLayout(oldLayout), accessMaskFor(oldLayout),
                 stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
     }
@@ -1163,6 +1283,15 @@ final class PackAttachments implements AutoCloseable {
         org.lwjgl.vulkan.VkDevice device = context.device();
         for (Target target : distinctTargets()) {
             for (TargetImage image : target.images) {
+                if (image.spdMipViews != null) {
+                    for (int level = 1; level < image.spdMipViews.length; level++) {
+                        if (image.spdMipViews[level] != 0L) {
+                            vkDestroyImageView(device, image.spdMipViews[level], null);
+                        }
+                    }
+                    image.spdMipViews = null;
+                }
+                image.spdPassSets = null;
                 if (image.sampledView != 0L && image.sampledView != image.view) {
                     vkDestroyImageView(device, image.sampledView, null);
                 }
@@ -1183,11 +1312,13 @@ final class PackAttachments implements AutoCloseable {
             }
             target.readIndex = 0;
         }
+        mipSpd.resetDescriptorSets();
     }
 
     @Override
     public void close() {
         destroyImages();
+        mipSpd.close();
         slab.close();
     }
 }

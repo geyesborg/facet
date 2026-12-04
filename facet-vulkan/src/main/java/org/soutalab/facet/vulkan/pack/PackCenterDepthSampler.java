@@ -53,11 +53,22 @@ final class PackCenterDepthSampler implements AutoCloseable {
     private final PackGpuBuffer readback;
     private final boolean[] pending;
     private final CenterDepthSmoothing smoothing = new CenterDepthSmoothing();
+    private float halfLifeSeconds = HALF_LIFE_SECONDS;
 
     PackCenterDepthSampler(VulkanContext context, int framesInFlight) {
         this.readback = new PackGpuBuffer(context.physicalDevice(), context.device(),
                 SLOT_BYTES * framesInFlight, PackGpuBuffer.USAGE_TRANSFER_DST);
         this.pending = new boolean[Math.max(1, framesInFlight)];
+    }
+
+    void setHalfLifeSeconds(float seconds) {
+        if (Float.isFinite(seconds) && seconds > 0.0f) {
+            this.halfLifeSeconds = seconds;
+        }
+    }
+
+    float halfLifeSeconds() {
+        return halfLifeSeconds;
     }
 
     /**
@@ -82,7 +93,7 @@ final class PackCenterDepthSampler implements AutoCloseable {
         }
         pending[slot] = false;
         float sample = readback.mapped().get(ValueLayout.JAVA_FLOAT, slot * SLOT_BYTES);
-        applySample(smoothing, sample, state);
+        applySample(smoothing, sample, state, halfLifeSeconds);
     }
 
     /**
@@ -91,7 +102,12 @@ final class PackCenterDepthSampler implements AutoCloseable {
      * {@code sample} into the series and publish the smoothed value.
      */
     static void applySample(CenterDepthSmoothing smoothing, float sample, ShaderFrameState state) {
-        smoothing.update(sample, state.frameTime, HALF_LIFE_SECONDS);
+        applySample(smoothing, sample, state, HALF_LIFE_SECONDS);
+    }
+
+    static void applySample(CenterDepthSmoothing smoothing, float sample,
+                            ShaderFrameState state, float halfLifeSeconds) {
+        smoothing.update(sample, state.frameTime, halfLifeSeconds);
         if (smoothing.initialized()) {
             state.centerDepthSmooth = smoothing.value();
         }

@@ -8,8 +8,10 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
+import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.world.chunk.Chunk;
 import net.minecraft.world.chunk.storage.ExtendedBlockStorage;
+import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
 import org.soutalab.facet.vulkan.LightmapIdSource;
@@ -41,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 /**
  * The Lane 1 terrain driver (S2-b): facet's own replacement for the retired Celeritas world
@@ -1331,7 +1334,7 @@ public final class FacetTerrainDriver {
                 }
                 long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
                 loadedChunkColumns.add(colKey);
-                if (lodActive && lodIngestedThisTick < 8 && ingestedLodChunks.add(colKey)) {
+                if (lodActive && lodIngestedThisTick < 32 && ingestedLodChunks.add(colKey)) {
                     lodDriver.onChunkLoaded(world, chunk);
                     lodIngestedThisTick++;
                 }
@@ -2518,7 +2521,7 @@ public final class FacetTerrainDriver {
      * population), plus the mixin seat's extra candidates (RenderGlobal's
      * {@code setTileEntities}). A candidate counts as a frustum hit when it
      * passes the pass predicate and the renderer check and its render box
-     * intersects the shadow frustum; the census is noted into the capture
+     * reaches the supply distance and intersects the shadow frustum; the census is noted into the capture
      * session beside the outcome. A candidate supplied by two sources is
      * driven exactly once (the driven set is marked before the drive); the
      * census attributes a doubly-supplied hit to the main side, as the set
@@ -2529,7 +2532,7 @@ public final class FacetTerrainDriver {
      *                null to count only into the returned outcome
      */
     public ShadowSweepOutcome renderShadowSupplyBlockEntities(
-            ICamera shadowCamera, float partialTicks, int pass,
+            ShadowFrustumCamera shadowCamera, float partialTicks, int pass,
             Iterable<TileEntity> extraCandidates,
             org.soutalab.facet.vulkan.pack.Lane2CaptureSession session) {
         boolean[] batchOpen = {false};
@@ -2548,14 +2551,15 @@ public final class FacetTerrainDriver {
     }
 
     /** The sweep over this driver's live index; the drive is injected so the contract tests can record it. */
-    ShadowSweepOutcome sweepShadowSupply(ICamera shadowCamera, int pass,
+    ShadowSweepOutcome sweepShadowSupply(ShadowFrustumCamera shadowCamera, int pass,
                                          Iterable<TileEntity> extraCandidates,
                                          org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
                                          BlockEntityDrive drive) {
         if (world == null) {
             return ShadowSweepOutcome.ZERO;
         }
-        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session, drive);
+        ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session,
+                shadowCamera::isWithinSupplyDistance, drive);
         if (!tileEntityIndexBuilt
                 || tileEntityPopulation != world.loadedTileEntityList.size()) {
             sweep.considerWalked(world.loadedTileEntityList);
@@ -2589,6 +2593,7 @@ public final class FacetTerrainDriver {
         private final int pass;
         private final Set<TileEntity> drivenSet;
         private final org.soutalab.facet.vulkan.pack.Lane2CaptureSession session;
+        private final Predicate<AxisAlignedBB> withinSupplyDistance;
         private final BlockEntityDrive drive;
         private long frustumHits;
         private long mainDriven;
@@ -2597,11 +2602,12 @@ public final class FacetTerrainDriver {
 
         ShadowSweep(ICamera shadowCamera, int pass, Set<TileEntity> drivenSet,
                     org.soutalab.facet.vulkan.pack.Lane2CaptureSession session,
-                    BlockEntityDrive drive) {
+                    Predicate<AxisAlignedBB> withinSupplyDistance, BlockEntityDrive drive) {
             this.shadowCamera = shadowCamera;
             this.pass = pass;
             this.drivenSet = drivenSet;
             this.session = session;
+            this.withinSupplyDistance = withinSupplyDistance;
             this.drive = drive;
         }
 
@@ -2654,7 +2660,8 @@ public final class FacetTerrainDriver {
                 noteFailure();
                 return;
             }
-            if (box == null || !shadowCamera.isBoundingBoxInFrustum(box)) {
+            if (box == null || !withinSupplyDistance.test(box)
+                    || !shadowCamera.isBoundingBoxInFrustum(box)) {
                 return;
             }
             frustumHits++;

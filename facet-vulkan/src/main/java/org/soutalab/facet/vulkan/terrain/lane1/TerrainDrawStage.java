@@ -301,6 +301,18 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
     }
 
+    @Override
+    public long terrainResidencyGeneration() {
+        return world.store().generation();
+    }
+
+    @Override
+    public boolean hasTerrainChangeWithin(long sinceGeneration,
+                                          double camX, double camY, double camZ,
+                                          double radiusBlocks) {
+        return world.store().hasChangeWithin(sinceGeneration, camX, camY, camZ, radiusBlocks);
+    }
+
     float shadowGateDistance() {
         return shadowGateDistance;
     }

@@ -1,0 +1,383 @@
+/*
+ * Built-in shader pack engine for Facet (LGPL-3.0).
+ */
+package org.soutalab.facet.vulkan.pack;
+
+import org.joml.Matrix4f;
+import org.joml.Vector3d;
+import org.joml.Vector4f;
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.FacetDebugFlags;
+import org.soutalab.facet.core.frame.ActiveRenderTargets;
+import org.soutalab.facet.core.frame.BlockEntitySink;
+import org.soutalab.facet.core.frame.CameraPose;
+import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.shader.PackTerrainDriver;
+import org.soutalab.facet.core.shader.TerrainPassKind;
+import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.shader.uniforms.ShaderFrameState;
+import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.Decision;
+import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.InvalidationReason;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract tests for S-4 shadow map reuse ({@link ShadowMapReuseController}):
+ * sun angle quantization (<= 0.05 deg), camera move threshold (0.25 blocks),
+ * fly-mode maxReuseFrames=2 cadence, complete invalidation condition enumeration,
+ * A/B property switch (-Dfacet.vulkan.shadowCache=off), and presentation-identity
+ * shadow matrix rebasing.
+ */
+final class ShadowMapReuseControllerTest {
+
+    private static final class StubTerrainDriver implements PackTerrainDriver {
+        long generation = 1L;
+        boolean nearChange = false;
+
+        @Override
+        public void prepareMainView(CameraPose cam, FrustumPlanes frustum, long frameId) {
+        }
+
+        @Override
+        public void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum,
+                                      float shadowDistance, long frameId) {
+        }
+
+        @Override
+        public void recordTerrainPass(VulkanCommandStream cmd, TerrainPassKind kind,
+                                      TerrainStageProgram program, ActiveRenderTargets targets) {
+        }
+
+        @Override
+        public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
+                                              TerrainStageProgram program) {
+        }
+
+        @Override
+        public void gatherShadowBlockEntities(FrustumPlanes shadowFrustum, BlockEntitySink sink) {
+        }
+
+        @Override
+        public long terrainResidencyGeneration() {
+            return generation;
+        }
+
+        @Override
+        public boolean hasTerrainChangeWithin(long sinceGeneration,
+                                              double camX, double camY, double camZ,
+                                              double radiusBlocks) {
+            return generation != sinceGeneration && nearChange;
+        }
+
+        @Override
+        public String diagnosticsSummary() {
+            return "stub";
+        }
+    }
+
+    private static ShaderFrameState baseState() {
+        ShaderFrameState s = new ShaderFrameState();
+        s.dimensionId = 0;
+        s.worldDay = 1;
+        s.worldTime = 6000L;
+        s.celestialAngle = 0.0f; // noon
+        s.sunPathRotation = -40.0f;
+        s.rainStrength = 0.0f;
+        s.thunderStrength = 0.0f;
+        s.shadowDistance = 256.0f;
+        s.shadowIntervalSize = 2.0f;
+        s.shadowNearPlane = 0.05f;
+        s.shadowFarPlane = 256.0f;
+        s.shadowFov = null;
+        s.isFlying = false;
+        s.cameraPosition.set(100.0, 72.0, -50.0);
+        s.shadowModelView.identity()
+                .rotateX((float) Math.toRadians(55.0))
+                .rotateY((float) Math.toRadians(-35.0))
+                .translate(0.0f, 0.0f, -100.0f);
+        s.shadowModelViewInverse.set(s.shadowModelView).invert();
+        s.shadowProjection.identity().ortho(-256.0f, 256.0f, -256.0f, 256.0f, 0.05f, 256.0f);
+        s.shadowProjectionInverse.set(s.shadowProjection).invert();
+        return s;
+    }
+
+    private static ShadowMapReuseController primedController(ShaderFrameState state,
+                                                             StubTerrainDriver driver) {
+        ShadowMapReuseController controller = new ShadowMapReuseController(true);
+        Decision cold = controller.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(cold.reuse());
+        assertEquals(InvalidationReason.COLD_CACHE, cold.reason());
+        controller.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        return controller;
+    }
+
+    @Test
+    void staticSceneReusesWithinThresholdsAndRespectsMaxReuseCap() {
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController c = primedController(state, driver);
+
+        // Frame 1: slight sun advance (0.04 deg) and camera nudge (0.20 blocks) -> HIT
+        state.worldTime += 2L;
+        state.celestialAngle += (float) (0.04 / 360.0);
+        state.cameraPosition.add(0.20, 0.0, 0.0);
+        Decision f1 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertTrue(f1.reuse());
+        assertEquals(InvalidationReason.NONE, f1.reason());
+
+        // Frame 2: reaches maxReuseFrames = 2 -> forced redraw
+        Decision f2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(f2.reuse());
+        assertEquals(InvalidationReason.REUSE_CAP_REACHED, f2.reason());
+        assertEquals(1L, c.reuseHits());
+        assertEquals(2L, c.reuseMisses());
+    }
+
+    @Test
+    void sunAngleQuantizationAndTimeOfDayInvalidation() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+
+        // > 0.05 deg invalidates
+        ShaderFrameState s1 = baseState();
+        ShadowMapReuseController c1 = primedController(s1, driver);
+        s1.worldTime += 3L;
+        s1.celestialAngle += (float) (0.055 / 360.0);
+        Decision d1 = c1.evaluate(s1, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(d1.reuse());
+        assertEquals(InvalidationReason.TIME_OF_DAY, d1.reason());
+
+        // /time set jump (large delta) invalidates even if celestialAngle were identical
+        ShaderFrameState s2 = baseState();
+        ShadowMapReuseController c2 = primedController(s2, driver);
+        s2.worldTime += 100L;
+        Decision d2 = c2.evaluate(s2, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(d2.reuse());
+        assertEquals(InvalidationReason.TIME_OF_DAY, d2.reason());
+
+        // worldDay change invalidates
+        ShaderFrameState s3 = baseState();
+        ShadowMapReuseController c3 = primedController(s3, driver);
+        s3.worldDay += 1;
+        Decision d3 = c3.evaluate(s3, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(d3.reuse());
+        assertEquals(InvalidationReason.TIME_OF_DAY, d3.reason());
+
+        // Day/night caster flip across horizon invalidates
+        ShaderFrameState s4 = baseState();
+        s4.celestialAngle = 0.24999f;
+        ShadowMapReuseController c4 = primedController(s4, driver);
+        s4.celestialAngle = 0.25001f;
+        Decision d4 = c4.evaluate(s4, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(d4.reuse());
+        assertEquals(InvalidationReason.TIME_OF_DAY, d4.reason());
+    }
+
+    @Test
+    void cameraMoveThresholdNonFlyAndFlyModeMaxReuseFrames2() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+
+        // Non-fly: 0.26 blocks exceeds 0.25-block threshold -> CAMERA_MOVED
+        ShaderFrameState walk = baseState();
+        walk.isFlying = false;
+        ShadowMapReuseController cWalk = primedController(walk, driver);
+        walk.cameraPosition.add(0.26, 0.0, 0.0);
+        Decision dWalk = cWalk.evaluate(walk, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(dWalk.reuse());
+        assertEquals(InvalidationReason.CAMERA_MOVED, dWalk.reason());
+
+        // Fly: 0.33 blocks (20 blocks/s @ 60fps) -> HIT on frame 1, REUSE_CAP_REACHED on frame 2
+        ShaderFrameState fly = baseState();
+        fly.isFlying = true;
+        ShadowMapReuseController cFly = primedController(fly, driver);
+        fly.cameraPosition.add(0.33, 0.0, 0.0);
+        Decision f1 = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertTrue(f1.reuse());
+        fly.cameraPosition.add(0.33, 0.0, 0.0);
+        Decision f2 = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(f2.reuse());
+        assertEquals(InvalidationReason.REUSE_CAP_REACHED, f2.reason());
+
+        // Fly teleport (> 4.0 blocks) -> immediate CAMERA_MOVED
+        cFly.recordShadowRendered(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        fly.cameraPosition.add(5.0, 0.0, 0.0);
+        Decision tp = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(tp.reuse());
+        assertEquals(InvalidationReason.CAMERA_MOVED, tp.reason());
+    }
+
+    @Test
+    void blockChangeInvalidationNonFlyVsFlyNearAndFar() {
+        // Non-fly: any residency generation bump invalidates immediately
+        ShaderFrameState walk = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController cWalk = primedController(walk, driver);
+        driver.generation++;
+        driver.nearChange = false;
+        Decision dWalk = cWalk.evaluate(walk, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(dWalk.reuse());
+        assertEquals(InvalidationReason.BLOCK_CHANGE, dWalk.reason());
+
+        // Fly: distant horizon chunk arrival (> 64m) does not invalidate frame 1
+        ShaderFrameState fly = baseState();
+        fly.isFlying = true;
+        ShadowMapReuseController cFly = primedController(fly, driver);
+        driver.generation++;
+        driver.nearChange = false;
+        Decision dFar = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertTrue(dFar.reuse());
+
+        // Fly: near block edit (<= 64m) invalidates immediately
+        cFly.recordShadowRendered(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        driver.generation++;
+        driver.nearChange = true;
+        Decision dNear = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(dNear.reuse());
+        assertEquals(InvalidationReason.BLOCK_CHANGE, dNear.reason());
+    }
+
+    @Test
+    void weatherDimensionPackSwitchResizeAndCompatibilityInvalidations() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+
+        // Weather: rainStrength
+        ShaderFrameState sRain = baseState();
+        ShadowMapReuseController cRain = primedController(sRain, driver);
+        sRain.rainStrength = 0.05f;
+        assertEquals(InvalidationReason.WEATHER_CHANGE,
+                cRain.evaluate(sRain, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reason());
+
+        // Weather: lightning bolt
+        ShaderFrameState sBolt = baseState();
+        ShadowMapReuseController cBolt = primedController(sBolt, driver);
+        sBolt.lightningBoltPosition.set(10.0f, 0.0f, 10.0f, 1.0f);
+        assertEquals(InvalidationReason.WEATHER_CHANGE,
+                cBolt.evaluate(sBolt, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reason());
+
+        // Dimension id change (even when shaderpack folder name stays "overworld")
+        ShaderFrameState sDim = baseState();
+        ShadowMapReuseController cDim = primedController(sDim, driver);
+        sDim.dimensionId = -1;
+        assertEquals(InvalidationReason.DIMENSION_CHANGE,
+                cDim.evaluate(sDim, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reason());
+
+        // Pack switch
+        ShaderFrameState sPack = baseState();
+        ShadowMapReuseController cPack = primedController(sPack, driver);
+        assertEquals(InvalidationReason.PACK_SWITCH,
+                cPack.evaluate(sPack, "ComplementaryReimagined.zip", "overworld", 1L, driver, true).reason());
+
+        // Attachment resize
+        ShaderFrameState sResize = baseState();
+        ShadowMapReuseController cResize = primedController(sResize, driver);
+        assertEquals(InvalidationReason.ATTACHMENT_RESIZE,
+                cResize.evaluate(sResize, "BSL_v10.1.8.zip", "overworld", 2L, driver, true).reason());
+
+        // Shadow params change
+        ShaderFrameState sParam = baseState();
+        ShadowMapReuseController cParam = primedController(sParam, driver);
+        sParam.shadowDistance = 192.0f;
+        assertEquals(InvalidationReason.SHADOW_PARAMS_CHANGE,
+                cParam.evaluate(sParam, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reason());
+
+        // Pack incompatible (ShadowCompositePass / ComputeStage.SHADOW)
+        ShadowMapReuseController cIncompat = new ShadowMapReuseController(false);
+        assertEquals(InvalidationReason.PACK_INCOMPATIBLE,
+                cIncompat.evaluate(baseState(), "MCBL.zip", "overworld", 1L, driver, true).reason());
+
+        // Perspective shadowFov != null -> PACK_INCOMPATIBLE
+        ShaderFrameState sFov = baseState();
+        sFov.shadowFov = 90.0f;
+        assertEquals(InvalidationReason.PACK_INCOMPATIBLE,
+                new ShadowMapReuseController(true)
+                        .evaluate(sFov, "FovPack.zip", "overworld", 1L, driver, true).reason());
+    }
+
+    @Test
+    void abSwitchPropertyAndProbeParsing() {
+        assertTrue(ShadowMapReuseController.parseSwitch(null, true));
+        assertTrue(ShadowMapReuseController.parseSwitch("on", false));
+        assertTrue(ShadowMapReuseController.parseSwitch("true", false));
+        assertTrue(ShadowMapReuseController.parseSwitch("1", false));
+        assertFalse(ShadowMapReuseController.parseSwitch("off", true));
+        assertFalse(ShadowMapReuseController.parseSwitch("OFF", true));
+        assertFalse(ShadowMapReuseController.parseSwitch("false", true));
+        assertFalse(ShadowMapReuseController.parseSwitch("0", true));
+
+        String prevProp = System.getProperty(ShadowMapReuseController.PROPERTY_NAME);
+        String prevProbes = System.getProperty(FacetDebugFlags.PROBES_PROPERTY);
+        try {
+            System.clearProperty(FacetDebugFlags.PROBES_PROPERTY);
+            System.setProperty(ShadowMapReuseController.PROPERTY_NAME, "off");
+            assertFalse(ShadowMapReuseController.isCacheEnabled());
+
+            ShaderFrameState state = baseState();
+            StubTerrainDriver driver = new StubTerrainDriver();
+            ShadowMapReuseController c = new ShadowMapReuseController(true);
+            Decision d = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver);
+            assertFalse(d.reuse());
+            assertEquals(InvalidationReason.DISABLED_BY_PROPERTY, d.reason());
+
+            System.clearProperty(ShadowMapReuseController.PROPERTY_NAME);
+            System.setProperty(FacetDebugFlags.PROBES_PROPERTY, "facet.vulkan.shadowCache=off");
+            assertFalse(ShadowMapReuseController.isCacheEnabled());
+        } finally {
+            if (prevProp == null) {
+                System.clearProperty(ShadowMapReuseController.PROPERTY_NAME);
+            } else {
+                System.setProperty(ShadowMapReuseController.PROPERTY_NAME, prevProp);
+            }
+            if (prevProbes == null) {
+                System.clearProperty(FacetDebugFlags.PROBES_PROPERTY);
+            } else {
+                System.setProperty(FacetDebugFlags.PROBES_PROPERTY, prevProbes);
+            }
+        }
+    }
+
+    @Test
+    void rebasedShadowModelViewPreservesExactWorldSpacePresentationIdentity() {
+        ShaderFrameState state = baseState();
+        Vector3d cam0 = new Vector3d(100.25, 72.5, -50.75);
+        state.cameraPosition.set(cam0);
+        Matrix4f m0 = new Matrix4f(state.shadowModelView);
+
+        // Camera moves in fly mode by (+0.33, -0.12, +0.27)
+        Vector3d cam1 = new Vector3d(cam0).add(0.33, -0.12, 0.27);
+        Matrix4f mRebased = new Matrix4f();
+        Matrix4f mRebasedInv = new Matrix4f();
+        ShadowMapReuseController.rebaseShadowModelView(m0, cam0, cam1, mRebased, mRebasedInv);
+
+        // Any world point P reconstructed relative to cam1 must map to the exact same shadow-view
+        // coordinates as P reconstructed relative to cam0 under m0.
+        Vector3d worldP = new Vector3d(142.8, 65.1, -18.4);
+        Vector4f p0 = new Vector4f(
+                (float) (worldP.x - cam0.x),
+                (float) (worldP.y - cam0.y),
+                (float) (worldP.z - cam0.z), 1.0f);
+        Vector4f p1 = new Vector4f(
+                (float) (worldP.x - cam1.x),
+                (float) (worldP.y - cam1.y),
+                (float) (worldP.z - cam1.z), 1.0f);
+
+        Vector4f shadowAtT0 = m0.transform(new Vector4f(p0));
+        Vector4f shadowAtT1 = mRebased.transform(new Vector4f(p1));
+
+        assertEquals(shadowAtT0.x, shadowAtT1.x, 1.0e-4f);
+        assertEquals(shadowAtT0.y, shadowAtT1.y, 1.0e-4f);
+        assertEquals(shadowAtT0.z, shadowAtT1.z, 1.0e-4f);
+        assertEquals(shadowAtT0.w, shadowAtT1.w, 1.0e-4f);
+
+        // Inverse identity check
+        Matrix4f product = new Matrix4f(mRebased).mul(mRebasedInv);
+        assertEquals(1.0f, product.m00(), 1.0e-4f);
+        assertEquals(1.0f, product.m11(), 1.0e-4f);
+        assertEquals(1.0f, product.m22(), 1.0e-4f);
+        assertEquals(1.0f, product.m33(), 1.0e-4f);
+        assertEquals(0.0f, product.m30(), 1.0e-4f);
+        assertEquals(0.0f, product.m31(), 1.0e-4f);
+        assertEquals(0.0f, product.m32(), 1.0e-4f);
+    }
+}

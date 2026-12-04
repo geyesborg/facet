@@ -401,11 +401,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.computeQueue = (this.gpuCull || this.hiZ) && supportsCompute(context);
         boolean stagedDeviceLocal = context.memoryProfile()
                 == org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.DGPU_STAGED;
+        // D-5 (q-facet-v040-0157): axis/general ranges are always 4-byte aligned (16 B axis
+        // quads, 84 B general quads) and are written, optionally read back within the same
+        // upload, flushed and never read again, so they use transient per-segment staging
+        // instead of a persistent full-capacity CPU shadow mirror. The aux space keeps its
+        // mirror: its 2-byte aligned columns rely on flushRange's neighbour-byte expansion.
         this.axisSpace = stagedDeviceLocal
-                ? new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES)
+                ? new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, AXIS_SLAB_BYTES);
         this.generalSpace = stagedDeviceLocal
-                ? new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES)
+                ? new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, GENERAL_SLAB_BYTES);
         this.auxSpace = stagedDeviceLocal
                 ? new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES)
@@ -2015,6 +2020,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (pyramid.levels > 4) {
                 // C-2b: each continuation step samples the single-level view of the
                 // level below its write range and stores the next up-to-four levels.
+                // Clamp both the source level and destination levels to pyramid.levels - 1:
+                // at 1280x720 / 1920x1080 pyramid.levels is 11, so step 2 (firstLevel=12)
+                // is never dispatched but still populates a valid descriptor binding.
                 VkWriteDescriptorSet.Buffer continueWrites =
                         VkWriteDescriptorSet.calloc(HIZ_SPD_CONTINUE_STEPS * 5, stack);
                 for (int step = 0; step < HIZ_SPD_CONTINUE_STEPS; step++) {
@@ -2022,11 +2030,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     long set = hiZSpdContinueProgram.sets[
                             (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + step];
                     int base = step * 5;
+                    int sourceLevel = hiZContinueSourceLevel(firstLevel, pyramid.levels);
                     imageWrite(stack, continueWrites.get(base), set, 0,
                             VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                            pyramid.levelViews[Math.max(0, firstLevel - 1)], hiZSampler);
+                            pyramid.levelViews[sourceLevel], hiZSampler);
                     for (int m = 0; m < 4; m++) {
-                        int level = Math.min(firstLevel + m, pyramid.levels - 1);
+                        int level = hiZContinueDestLevel(firstLevel, m, pyramid.levels);
                         imageWrite(stack, continueWrites.get(base + 1 + m), set, 1 + m,
                                 VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyramid.levelViews[level],
                                 VK10.VK_NULL_HANDLE);
@@ -2040,6 +2049,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             bound.pyramid.release();
         }
         bound.pyramid = pyramid;
+    }
+
+    static int hiZContinueSourceLevel(int firstLevel, int pyramidLevels) {
+        return Math.min(Math.max(0, firstLevel - 1), pyramidLevels - 1);
+    }
+
+    static int hiZContinueDestLevel(int firstLevel, int offset, int pyramidLevels) {
+        return Math.min(firstLevel + offset, pyramidLevels - 1);
     }
 
     private static final class HiZSlot {

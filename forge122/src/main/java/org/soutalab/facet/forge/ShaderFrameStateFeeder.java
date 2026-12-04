@@ -176,6 +176,7 @@ public final class ShaderFrameStateFeeder {
         // field from a world that is not on screen, one frame of velocity
         // spike in every TAA / motion-blur derivation.
         int dimension = world.provider.getDimension();
+        state.dimensionId = dimension;
         boolean snapPrevious = !havePrevious || dimension != lastDimension;
         lastDimension = dimension;
         readGlMatrix(GL11.GL_MODELVIEW_MATRIX, RAW_MODEL_VIEW);
@@ -276,6 +277,9 @@ public final class ShaderFrameStateFeeder {
             state.isSneaking = mc.player.isSneaking();
             state.isSprinting = mc.player.isSprinting();
             state.isOnGround = mc.player.onGround;
+            state.isFlying = mc.player.capabilities.isFlying
+                    || mc.player.isElytraFlying()
+                    || mc.player.isSpectator();
             state.isSpectator = mc.player.isSpectator();
             state.isHurt = mc.player.hurtTime > 0;
             state.isInvisible = mc.player.isInvisible();
@@ -490,16 +494,16 @@ public final class ShaderFrameStateFeeder {
                 shadowRotation.m20() * dx + shadowRotation.m21() * dy);
     }
 
-    /** The shadow camera's pose: the frame camera displaced along the light direction. */
+    /** The shadow camera sits toward the light and looks along the incoming rays. */
     static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
                                        float distance) {
         return new CameraPose(
                 cameraPosition.x() + lightDir.x() * distance,
                 cameraPosition.y() + lightDir.y() * distance,
                 cameraPosition.z() + lightDir.z() * distance,
-                (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
+                (float) Math.toDegrees(Math.atan2(lightDir.x(), -lightDir.z())),
                 (float) Math.toDegrees(Math.asin(
-                        Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+                        Math.max(-1.0f, Math.min(1.0f, lightDir.y())))));
     }
 
     /**

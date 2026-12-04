@@ -96,6 +96,20 @@ public final class TerrainSectionStore {
     /** Bumped on every residency change; the frontend gates its descriptor rewrite on it. */
     private long generation;
     /**
+     * Fixed ring buffer of recent residency mutations (S-4 shadow map reuse): records the
+     * section coordinates of each upload/removal so callers can distinguish near-camera
+     * block edits from distant chunk arrivals during high-speed flight without allocating.
+     */
+    private static final int CHANGE_RING_SIZE = 256;
+    private static final int CHANGE_RING_MASK = CHANGE_RING_SIZE - 1;
+    /** Half-diagonal of a 16x16x16 section (8 * sqrt(3)), added to section-center distance checks. */
+    private static final double SECTION_HALF_DIAGONAL = 8.0 * Math.sqrt(3.0);
+    private final long[] changeRingGen = new long[CHANGE_RING_SIZE];
+    private final int[] changeRingX = new int[CHANGE_RING_SIZE];
+    private final int[] changeRingY = new int[CHANGE_RING_SIZE];
+    private final int[] changeRingZ = new int[CHANGE_RING_SIZE];
+    private int changeRingCursor;
+    /**
      * Bumped only when an upload or removal touches a section that carries translucent
      * quads before or after the change (W2): the draw stage's translucent re-sort keys
      * on it, so opaque-only churn no longer forces a re-sort.
@@ -659,6 +673,7 @@ public final class TerrainSectionStore {
                 midTexCoordBase, midBlockBase);
 
         generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 sampling instrument Part C: the store generation this residency was
             // established under, so the census can print it against the generation the
@@ -694,6 +709,7 @@ public final class TerrainSectionStore {
         // the residency whether or not this call found the section in the map.
         SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
         generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
         cachedDescriptors = null;
         cachedSnapshot = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
@@ -1095,6 +1111,51 @@ public final class TerrainSectionStore {
     /** The residency generation: unchanged while no section was uploaded or removed. */
     public synchronized long generation() {
         return generation;
+    }
+
+    private void recordSectionChange(int sectionX, int sectionY, int sectionZ) {
+        int slot = changeRingCursor & CHANGE_RING_MASK;
+        changeRingGen[slot] = generation;
+        changeRingX[slot] = sectionX;
+        changeRingY[slot] = sectionY;
+        changeRingZ[slot] = sectionZ;
+        changeRingCursor = (changeRingCursor + 1) & CHANGE_RING_MASK;
+    }
+
+    /**
+     * Whether any section uploaded or removed strictly after {@code sinceGeneration} has a
+     * bounding sphere intersecting the sphere of {@code radiusBlocks} around
+     * {@code (camX, camY, camZ)}. Conservatively returns {@code true} if more than
+     * {@link #CHANGE_RING_SIZE} mutations occurred since {@code sinceGeneration}.
+     */
+    public synchronized boolean hasChangeWithin(long sinceGeneration,
+                                                double camX, double camY, double camZ,
+                                                double radiusBlocks) {
+        if (generation == sinceGeneration) {
+            return false;
+        }
+        long delta = generation - sinceGeneration;
+        if (delta < 0L || delta > CHANGE_RING_SIZE) {
+            return true;
+        }
+        double limit = Math.max(0.0, radiusBlocks) + SECTION_HALF_DIAGONAL;
+        double limitSq = limit * limit;
+        for (int i = 1; i <= (int) delta; i++) {
+            int slot = (changeRingCursor - i) & CHANGE_RING_MASK;
+            if (changeRingGen[slot] <= sinceGeneration) {
+                continue;
+            }
+            double cx = changeRingX[slot] * 16.0 + 8.0;
+            double cy = changeRingY[slot] * 16.0 + 8.0;
+            double cz = changeRingZ[slot] * 16.0 + 8.0;
+            double dx = cx - camX;
+            double dy = cy - camY;
+            double dz = cz - camZ;
+            if (dx * dx + dy * dy + dz * dz <= limitSq) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
