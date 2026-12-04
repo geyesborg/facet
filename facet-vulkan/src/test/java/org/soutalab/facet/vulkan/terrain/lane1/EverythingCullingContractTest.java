@@ -428,7 +428,7 @@ class EverythingCullingContractTest {
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
         int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
         assertTrue(hiZStart >= 0);
-        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2800));
+        String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 4200));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
                 "recordHiZBuild must not stall ALL_COMMANDS");
         assertFalse(hiZBody.contains("VK_ACCESS_MEMORY_WRITE_BIT"),

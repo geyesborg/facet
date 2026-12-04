@@ -111,8 +111,8 @@ class Lane1FrontFaceContractTest {
                 {0, 0}, {1, 1}, {0, 1},
         };
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
-                        "const vec2 CORNERS_FLIP[6] = vec2[](vec2(0,0), vec2(1,0), vec2(1,1), vec2(0,0), vec2(1,1), vec2(0,1));"),
-                "the flipped-diagonal corner table matches the winding check");
+                        "corner = vec2(corner.y, 1.0 - corner.x);"),
+                "the flipped diagonal is the corner rotation that realizes the flip table's winding");
         for (double[][] table : new double[][][]{CORNERS, cornersFlip}) {
             for (int axis = 0; axis < 3; axis++) {
                 for (boolean negativeFacing : new boolean[]{false, true}) {

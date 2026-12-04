@@ -489,7 +489,6 @@ public final class Lane1Shaders {
             // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
             // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
             // instead of a second corner list.
-            const vec2 CORNERS[4] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(1,1));
             uint aoScore(uint f) {
                 return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
             }
@@ -497,7 +496,7 @@ public final class Lane1Shaders {
                 uint quadIndex = uint(gl_VertexIndex) / 4u;
                 uvec4 q = quads[quadIndex];
                 uint cornerIndex = uint(gl_VertexIndex) & 3u;
-                vec2 corner = CORNERS[cornerIndex];
+                vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
                 SectionDesc d = descs[gl_InstanceIndex];
                 vec3 minCorner = vec3(float(q.x & 63u), float((q.x >> 6) & 63u), float((q.x >> 12) & 63u));
                 uint axis = (q.x >> 18) & 3u;
@@ -525,7 +524,7 @@ public final class Lane1Shaders {
                 if (useDiag03 != mirrorU) {
                     corner = vec2(corner.y, 1.0 - corner.x);
                 }
-                if (mirrorU) {
+                if (negativeFacing == (axis == 2u)) {
                     corner.x = 1.0 - corner.x;
                 }
                 uint extentU = (q.y & 63u) + 1u;

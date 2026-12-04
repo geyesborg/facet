@@ -67,8 +67,13 @@ class TerrainCullStageContractTest {
         assertEquals(8, VkDrawIndexedIndirectCommand.FIRSTINDEX);
         assertEquals(12, VkDrawIndexedIndirectCommand.VERTEXOFFSET);
         assertEquals(16, VkDrawIndexedIndirectCommand.FIRSTINSTANCE);
+        assertTrue(Lane1Shaders.CULL_COMPUTE.contains("(region * pc.regionStride + index) * 5u"));
+        // The shadow cull's SOLID axis region carries up to three runs per section, so its
+        // command base goes through the regionBase offset instead of the plain region slot.
+        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains(
+                "uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;"));
+        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains("(regionBase + index) * 5u"));
         for (String shader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
-            assertTrue(shader.contains("(region * pc.regionStride + index) * 5u"));
             assertTrue(shader.contains("commands[base + 0u] = quadCount * 6u;"));
             assertTrue(shader.contains("commands[base + 1u] = 1u;"));
             assertTrue(shader.contains("commands[base + 2u] = 0u;"));
