@@ -3068,10 +3068,44 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, sourceAddress, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): a copy larger than one ring slot used to fall
+            // whole into the immediate path - one dedicated submission and a fence
+            // wait for a single terrain column (the DGPU_STAGED general column at
+            // 84 B/quad crosses the 1 MiB slot past 12,484 quads). The copy is now
+            // cut into slot-sized pieces, each staged and batched like any other
+            // upload; the pieces land in consecutive destination ranges, so their
+            // relative order carries no meaning. Only a piece the ring genuinely
+            // cannot take (after the reserve path's own flush/poll/wait) still
+            // takes the immediate path, and only that piece pays for it.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied,
+                        sourceAddress + copied, chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * Stages one slot-sized piece of an upload into the ring and enqueues it for
+     * {@link #flushUploads()}; a piece the ring cannot take goes through the settled
+     * immediate path instead (counted in {@link #uploadFallbackCopies}, so a workload
+     * that needs the blocking form says so instead of hiding inside the batch
+     * counters). The piece's padded length must not exceed {@link #UPLOAD_SLOT_BYTES}.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, long sourceAddress,
+            long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
         if (stagingOffset < 0L) {
-            // Larger than a ring slot: the settled path, which blocks until the copy has completed. Counted, so a
-            // workload that needs the blocking form says so instead of hiding inside the batch counters.
             this.uploadFallbackCopies++;
             facet$immediateStagingCopy(target.buffer(), destinationOffset, sourceAddress, length, paddedLength);
             return;
@@ -3080,11 +3114,6 @@ public final class VulkanContext {
         MemoryUtil.memCopy(sourceAddress, this.uploadRingMapped + stagingOffset, length);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += length;
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += length;
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -3108,22 +3137,49 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, source, 0L, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): the same slot-sized chunking as the
+            // native-address form; only a piece the ring cannot take pays for
+            // the immediate path.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied, source, copied,
+                        chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * The heap-buffer piece of the chunked upload: copies the
+     * {@code [sourceOffset, sourceOffset + length)} window of {@code source} (through
+     * a duplicate; the source's own position is left untouched) into a ring slot, or
+     * through the immediate path when the ring cannot take the piece.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, ByteBuffer source,
+            long sourceOffset, long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
+        ByteBuffer window = source.duplicate();
+        window.position((int) (source.position() + sourceOffset));
+        window.limit((int) (source.position() + sourceOffset + length));
         if (stagingOffset < 0L) {
             this.uploadFallbackCopies++;
-            facet$immediateStagingCopy(target.buffer(), destinationOffset, source, paddedLength);
+            facet$immediateStagingCopy(target.buffer(), destinationOffset, window, paddedLength);
             return;
         }
         ByteBuffer staging = MemoryUtil.memByteBuffer(this.uploadRingMapped + stagingOffset, (int) paddedLength);
         long copyStarted = System.nanoTime();
-        MemoryUtil.memCopy(source.duplicate(), staging);
+        MemoryUtil.memCopy(window, staging);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += source.remaining();
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += source.remaining();
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -6006,10 +6062,23 @@ public final class VulkanContext {
 
     /** {@return a ring slot with room for {@code bytes} that no in-flight batch owns, or -1 when there is none}. */
     private int facet$writableSlot(long bytes) {
-        for (int i = 0; i < UPLOAD_SLOT_COUNT; i++) {
-            int candidate = (this.uploadSlot + 1 + i) % UPLOAD_SLOT_COUNT;
-            if (this.uploadSlotFree[candidate]
-                    && this.uploadSlotCursor[candidate] + bytes <= UPLOAD_SLOT_BYTES) {
+        return facet$selectWritableSlot(this.uploadSlot, this.uploadSlotFree, this.uploadSlotCursor,
+                UPLOAD_SLOT_BYTES, bytes);
+    }
+
+    /**
+     * Packs consecutive copies of the same unsubmitted batch into the current slot before advancing
+     * to the next free slot. Advancing {@code uploadSlot + 1} on every copy spread 16 small copies
+     * across all 16 slots, marking every slot in-flight on a single {@code flushUploads()} and
+     * forcing synchronous {@code uploadRingPressureWaits} on the very next frame.
+     */
+    static int facet$selectWritableSlot(int currentSlot, boolean[] slotFree, long[] slotCursor,
+            long slotBytes, long bytes) {
+        int count = slotFree.length;
+        int start = currentSlot >= 0 && currentSlot < count ? currentSlot : 0;
+        for (int i = 0; i < count; i++) {
+            int candidate = (start + i) % count;
+            if (slotFree[candidate] && slotCursor[candidate] + bytes <= slotBytes) {
                 return candidate;
             }
         }
