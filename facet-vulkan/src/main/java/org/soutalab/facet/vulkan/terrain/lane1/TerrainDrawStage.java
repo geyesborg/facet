@@ -225,8 +225,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      */
     @FunctionalInterface
     public interface PackHiZBuilder {
-        void record(long cmdHandle, long depthImage, int width, int height,
-                    int depthFormat, int depthLayout, int frameSlot);
+        boolean record(long cmdHandle, long depthImage, int width, int height,
+                       int depthFormat, int depthLayout, int frameSlot);
     }
 
     private java.util.function.BiConsumer<Long, Integer> mainCullDispatcher;
@@ -270,13 +270,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     }
 
     @Override
-    public void recordPackHiZBuild(long commandBufferHandle, long depthImage,
-                                   int width, int height, int depthFormat,
-                                   int depthLayout, int frameSlot) {
-        if (packHiZBuilder != null) {
-            packHiZBuilder.record(commandBufferHandle, depthImage, width, height,
-                    depthFormat, depthLayout, frameSlot);
-        }
+    public boolean recordPackHiZBuild(long commandBufferHandle, long depthImage,
+                                      int width, int height, int depthFormat,
+                                      int depthLayout, int frameSlot) {
+        return packHiZBuilder != null
+                && packHiZBuilder.record(commandBufferHandle, depthImage, width, height,
+                        depthFormat, depthLayout, frameSlot);
     }
 
     @Override

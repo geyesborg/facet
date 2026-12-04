@@ -473,7 +473,7 @@ class EverythingCullingContractTest {
         assertTrue(frontend.contains("(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level")
                         && frontend.contains("hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot]"),
                 "descriptor writes and binds must index the caller's bank");
-        int packStart = frontend.indexOf("public synchronized void recordPackHiZBuild");
+        int packStart = frontend.indexOf("public synchronized boolean recordPackHiZBuild");
         assertTrue(packStart >= 0);
         String packBody = frontend.substring(packStart,
                 Math.min(frontend.length(), packStart + 900));

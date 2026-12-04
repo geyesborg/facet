@@ -1715,6 +1715,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                     int depthLayout, int frameSlot, boolean packSource) {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         int setBank = packSource ? 1 : 0;
+        // C-2a: the pack path only ever SAMPLES depthtex0 (the SPD/seed shaders read it
+        // with texelFetch), so it never needs the storage layout. GENERAL forced
+        // Gen9.5 to expand and resynchronise the depth image's Hi-Z/CCS state, and the
+        // composite programs sample the same image in SHADER_READ_ONLY_OPTIMAL right
+        // after - one round trip and one restore transition per frame for nothing.
+        int depthReadLayout = packSource
+                ? VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                : VK10.VK_IMAGE_LAYOUT_GENERAL;
         ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat, depthReadLayout);
         int depthAspect = depthAspectMask(depthFormat);
         int compute = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -1730,13 +1738,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int depthExitAccess = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | depthWrite | shaderRead
                 | (transferSrc ? VK10.VK_ACCESS_TRANSFER_READ_BIT : 0);
         int general = VK10.VK_IMAGE_LAYOUT_GENERAL;
-        // C-2a: the pack path only ever SAMPLES depthtex0 (the SPD/seed shaders read it
-        // with texelFetch), so it never needs the storage layout. GENERAL forced
-        // Gen9.5 to expand and resynchronise the depth image's Hi-Z/CCS state, and the
-        // composite programs sample the same image in SHADER_READ_ONLY_OPTIMAL right
-        // after - one round trip and one restore transition per frame for nothing.
-        int depthReadLayout = packSource
-                ? VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : general;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // Narrowed barriers (R-19): synchronize depth-test writes (and prior transfer reads on
             // pack depthtex0) -> compute reads, per-mip compute write -> compute read (including
