@@ -249,6 +249,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
     private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
+    private final boolean hasPlannedShadowPass;
+    private final boolean needsShadowUniformSlice;
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
                              PackTerrainDriver terrainDriver, PackSubmitter submitter,
@@ -259,6 +261,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.framesInFlight = Math.max(1, framesInFlight);
 
         PackExecutionPlan plan = pack.executionPlan();
+        this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
+        this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
         // Construction rolls back on failure (BH6-2): a constructor that throws
         // leaves the caller with no executor to retire - ShaderPackRuntime's
         // retireExecutor() is a no-op while its executor field is unassigned -
@@ -753,6 +757,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
         // before any pass records.
         for (PackStageSlice slice : PackStageSlice.values()) {
+            if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
+                continue;
+            }
             java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
             pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
             PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
@@ -778,7 +785,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // views outside any rendering scope so both stages execute via dual-buffer
         // vkCmdDrawIndexedIndirectCount.
         terrainDriver.recordMainCullDispatch(cmd.address(), slot);
-        boolean hasShadow = pack.terrainPrograms().hasShadowPass();
+        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
         if (hasShadow) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
@@ -3102,5 +3109,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             retired.ring().close();
         }
         retiredWindowDrawRings.clear();
+    }
+
+    static boolean hasPlannedShadowPass(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean needsShadowUniformSlice(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -258,8 +258,13 @@ public final class FacetPackCompiler {
         boolean reqMidTex = false;
         boolean reqMidBlock = false;
 
+        boolean shadowEnabled = directives.getShadowDirectives().isShadowEnabled().orElse(true);
+
         List<TerrainPatch> terrainPatches = new ArrayList<>();
         for (TerrainPassKind kind : TerrainPassKind.values()) {
+            if (!shadowEnabled && isShadowPass(kind)) {
+                continue;
+            }
             Optional<PatchedSources> patchedOpt = patchTerrainSource(
                     resolver, programSet, kind, directives, caps, enablement);
             if (patchedOpt.isEmpty()) {
@@ -288,13 +293,16 @@ public final class FacetPackCompiler {
         Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
         List<CatalogPatch> catalogPatches = new ArrayList<>();
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
+            boolean isShadow = id.getSourceName().startsWith("shadow");
+            if (!shadowEnabled && isShadow) {
+                continue;
+            }
             Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps, directives, enablement);
             if (patchedOpt.isEmpty()) {
                 continue;
             }
             PatchedSources patched = patchedOpt.get();
             ProgramSource src = patched.source();
-            boolean isShadow = id.getSourceName().startsWith("shadow");
             nonTerrainDrawTargets.put(id.getSourceName(), drawTargetNames(src.getDirectives(), isShadow));
             catalogPatches.add(new CatalogPatch(id, src, patched, isShadow));
         }
@@ -386,7 +394,6 @@ public final class FacetPackCompiler {
                 writeStainedGlassDepth);
 
         // 1. Render targets.
-        boolean shadowEnabled = directives.getShadowDirectives().isShadowEnabled().orElse(true);
         boolean hasShadow = shadowEnabled
                 && (programSet.getShadow().isPresent() || programSet.getShadowWater().isPresent());
         Set<Integer> mipmappedBuffers = collectMipmappedBuffers(programSet, resolver);
@@ -474,11 +481,7 @@ public final class FacetPackCompiler {
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
                 reqMcEntity, reqNormal, reqTangent, reqMidTex, reqMidBlock);
         if (!shadowEnabled) {
-            // The pack turned shadows off: its shadow terrain programs leave the
-            // set, so hasShadowPass() is false, no shadow pass is planned below
-            // and the executor never prepares a shadow view. The programs were
-            // still compiled above - the vertex requirements they contributed
-            // stay in combinedReqs, a harmless superset for the main fetch.
+            // Defensive guard: shadow terrain kinds were already skipped during patching/compilation.
             terrainPrograms.keySet().removeIf(FacetPackCompiler::isShadowPass);
         }
         CompiledTerrainProgramSet terrainProgramSet = new CompiledTerrainProgramSet(
