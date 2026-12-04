@@ -58,7 +58,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * handoff, texture mirrors and the batcher - lives here, reached from the frame coordinator
  * for frame state and from the thin backend adapter for the installed surface.
  */
-public final class Lane2ImmediateRecorder {
+public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.hud.HudCacheRuntime.CompositeSeat {
 
     final VulkanContext context;
     final FrameCoordinator frame;
@@ -3700,8 +3700,16 @@ public final class Lane2ImmediateRecorder {
         long[] bindCache = new long[6];
         try {
             if (this.frame.frameBufferOpen && this.frame.commandState.recording()) {
-                this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
+                int executed = this.owner.nativePassExecutor.executeStage(stage, this.frame.commandBuffer, this.targetWidth, this.targetHeight,
                         facet$frameSerial(), bindCache);
+                if (executed > 0) {
+                    // Each executed pass binds a FullscreenPassPipeline (VIEWPORT/SCISSOR
+                    // dynamic only) into this open frame buffer and issues its viewport
+                    // outside the trackers: the same foreign-bind invalidation as the HUD
+                    // composite seat (VUID-07841's mechanism), with the recorder's own
+                    // stages still to record into this buffer afterwards.
+                    facet$resetDynamicStateTrackers();
+                }
             } else if (this.owner.ensureFrameTarget()) {
                 this.frameTarget.beginFrame();
                 this.frame.beginFrame(false);
@@ -7555,6 +7563,150 @@ public final class Lane2ImmediateRecorder {
                 this.currentGroupBatches, vertices, vertexBytes);
     }
 
+
+    // The HUD cache runtime's recorder seat (ruling §2.2.1, item 0054): unlike the P0 census above
+    // this feed is not opt-in - it is the drive that makes the cache's scheduler run on the real
+    // drawing path. Every group closed inside the gui bracket is classified by the cache's own
+    // gate (HudGroupClass, the same rules the census counts) and the finished frame's group count
+    // becomes the next frame's scheduler hint, because a frame's group sequence is only known
+    // once it has been drawn. The runtime line prints at most once per 300 frames, and only while
+    // the cache is enabled, so an OFF session pays two field reads per closed gui group.
+    long hudCacheFrameId = -1L;
+    int hudCacheFrameGroups;
+    long hudCacheLineFrames;
+    boolean hudCacheRedirectActive;
+    private HudCacheCompositePass hudCacheCompositePass;
+
+    @Override
+    public void setHudCacheRedirect(boolean active) {
+        if (this.hudCacheRedirectActive == active) {
+            return;
+        }
+        if (!this.immediateWindowBusy) {
+            this.fontBatch.facet$flushPendingFontBatch("hud-cache-boundary");
+            flushPendingBeforeGlDraw();
+        }
+        this.hudCacheRedirectActive = active;
+        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+    }
+
+    @Override
+    public void compositeHudCacheFront(org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget, int frontFace) {
+        if (!this.immediateWindowBusy) {
+            this.fontBatch.facet$flushPendingFontBatch("hud-cache-composite");
+            flushPendingBeforeGlDraw();
+        }
+        if (this.frame.gpuStalled || this.immediateWindowBusy || this.frameTarget == null
+                || hudTarget == null || !hudTarget.allocated()) {
+            return;
+        }
+        if (hudTarget.faceImage(frontFace) == 0L || hudTarget.faceView(frontFace) == 0L
+                || hudTarget.faceLayout(frontFace) == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return;
+        }
+        if (this.frame.commandState.inRenderPass()
+                || (this.frame.commandState.recording() && !this.frame.frameBufferOpen)) {
+            return;
+        }
+        if (this.abandonedFrameId == this.frame.frameId && this.frame.frameId != 0L) {
+            return;
+        }
+        GllessFrameTarget gllessTarget = this.frameTarget instanceof GllessFrameTarget
+                ? (GllessFrameTarget) this.frameTarget : null;
+        this.immediateWindowBusy = true;
+        boolean opened = false;
+        try {
+            this.frame.frameSubmitReachedQueue = false;
+            this.frameTarget.beginFrame();
+            opened = true;
+            this.windowOpen = true;
+            this.frame.beginFrame(false);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                if (gllessTarget != null) {
+                    gllessTarget.recordAcquireBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordAcquireBarriers(this.frame.commandBuffer);
+                }
+                if (this.hudCacheCompositePass == null) {
+                    this.hudCacheCompositePass = new HudCacheCompositePass(this.context);
+                }
+                boolean composited = this.hudCacheCompositePass.record(
+                        this.frame.commandBuffer, stack, hudTarget, frontFace,
+                        this.frameTarget.colorView(), this.context.facet$frameColorFormat(),
+                        this.targetWidth, this.targetHeight);
+                if (composited) {
+                    // The composite binds a FullscreenPassPipeline into this frame's unified
+                    // command buffer (submitCommands only records while frameBufferOpen), and
+                    // that pipeline declares none of the immediate pipelines' dynamic states:
+                    // the bind invalidates the front face (measured: VUID-vkCmdDrawIndexed-
+                    // None-07841, invalidated by the fullscreen-pass pipeline, on the first
+                    // indexed draw after the first composite of a survival session) and its
+                    // unconditional viewport/scissor issue overwrites the tracked values -
+                    // while the dedup trackers below still believe their last issues stand.
+                    facet$resetDynamicStateTrackers();
+                }
+                if (gllessTarget != null) {
+                    gllessTarget.recordReleaseBarriers(this.frame.commandBuffer, true);
+                } else {
+                    this.frameTarget.recordReleaseBarriers(this.frame.commandBuffer);
+                }
+            }
+            org.soutalab.facet.vulkan.FrameCoordinator.Submission submission = this.frame.submitCommands();
+            if (facet$windowPollNeeded(submission)) {
+                this.frame.facet$pollCompletedSlots();
+            }
+            this.frameTarget.endFrame();
+            opened = false;
+        } finally {
+            this.windowOpen = false;
+            if (opened) {
+                try {
+                    this.frameTarget.endFrame();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup on abort.
+                }
+            }
+            this.immediateWindowBusy = false;
+        }
+    }
+
+    void facet$destroyHudCacheComposite() {
+        this.hudCacheRedirectActive = false;
+        org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        if (this.hudCacheCompositePass != null) {
+            this.hudCacheCompositePass.destroyIdle();
+            this.hudCacheCompositePass = null;
+        }
+    }
+
+    void facet$noteHudCacheGroup() {
+        if (!FramePassTimings.guiSectionActive()) {
+            return;
+        }
+        if (this.hudCacheFrameId != this.frame.frameId) {
+            if (this.hudCacheFrameId >= 0L) {
+                org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiFrameGroups(this.hudCacheFrameGroups);
+                this.hudCacheLineFrames++;
+                if (this.hudCacheLineFrames % 300L == 0L
+                        && org.soutalab.facet.vulkan.hud.HudCacheRuntime.snapshot().enabled()) {
+                    System.out.println("[Facet] "
+                            + org.soutalab.facet.vulkan.hud.HudCacheRuntime.hudCacheLine());
+                }
+            }
+            this.hudCacheFrameId = this.frame.frameId;
+            this.hudCacheFrameGroups = 0;
+        }
+        this.hudCacheFrameGroups++;
+        long identity = this.currentGroupTarget;
+        boolean isMain = this.targetRegistry.currentIsMain()
+                || identity == this.gameFramebufferIdentity
+                || identity == this.targetRegistry.mainIdentity();
+        boolean samplesTarget = this.currentGroupTexture != 0
+                && this.publishedTextures.identityForColorTexture(this.currentGroupTexture) != Long.MIN_VALUE;
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.noteGuiGroupClass(
+                org.soutalab.facet.vulkan.hud.HudGroupClass.classify(
+                        this.currentGroupState, isMain, samplesTarget));
+    }
 
     /** Prints the accumulated frame's census line and folds it into the running totals. */
     void facet$flushHudP0Frame() {
@@ -16134,6 +16286,51 @@ public final class Lane2ImmediateRecorder {
         this.passAttachedColorImage = this.frameTarget.colorImage();
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
+        boolean hudCacheClear = false;
+        if (offTarget == null && this.hudCacheRedirectActive) {
+            org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
+                    org.soutalab.facet.vulkan.hud.HudCacheRuntime.target();
+            if (hudTarget != null && hudTarget.allocated()
+                    && hudTarget.width() == this.targetWidth && hudTarget.height() == this.targetHeight
+                    && hudTarget.colorFormat() == passColorFormat && hudTarget.depthFormat() == passDepthFormat) {
+                int backFace = org.soutalab.facet.vulkan.hud.HudCacheRuntime.backFace();
+                long backImage = hudTarget.faceImage(backFace);
+                long backView = hudTarget.faceView(backFace);
+                long cacheDepthImage = hudTarget.depthImage();
+                long cacheDepthView = hudTarget.depthView();
+                if (backImage != 0L && backView != 0L && cacheDepthImage != 0L && cacheDepthView != 0L) {
+                    int backLayout = hudTarget.faceLayout(backFace);
+                    if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, backImage,
+                                VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
+                                VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                                VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                                        | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                        hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+                    }
+                    int depthLayout = hudTarget.depthLayout();
+                    if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+                        int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
+                                | (VulkanDepthFormat.hasStencil(passDepthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, cacheDepthImage,
+                                depthAspect, depthLayout,
+                                VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                                VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                                        | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                                VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                        | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                        hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
+                    }
+                    passColorViews.put(0, backView);
+                    passDepthView = cacheDepthView;
+                    this.passAttachedColorImage = backImage;
+                    this.passAttachedDepthImage = cacheDepthImage;
+                    hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
+                }
+            }
+        }
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsRouteNanos += now - this.wsMark;
@@ -16302,10 +16499,12 @@ public final class Lane2ImmediateRecorder {
                                             offTarget.sharedDepthClearedFrameSerial(windowDepthKey),
                                             facet$frameSerial())) {
                                 double depthVal = FramebufferClearState.current().depth();
+                                long maskedBeforeHandoff = offTarget.facet$maskedClearDraw().maskedDraws();
                                 if (offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         0x0100, new float[4], depthVal)) {
                                     offTarget.noteSharedDepthCleared(windowDepthKey, facet$frameSerial());
                                 }
+                                facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeHandoff);
                             }
                             this.targetRegistry.noteChainPairCleared(chainIdentityValue,
                                     facet$frameSerial(), chainIdentityValue);
@@ -16350,8 +16549,10 @@ public final class Lane2ImmediateRecorder {
                                 facet$noteClearApplied(chainIdentityValue,
                                         RenderTargetRegistry.ImageSlot.CHAIN_PAIR,
                                         (latchedMask & 0x4000) != 0, true);
+                                long maskedBeforeLatched = offTarget.facet$maskedClearDraw().maskedDraws();
                                 offTarget.applyGameClearToChainPair(chainIdentityValue, this.frame.commandBuffer,
                                         latchedMask, latchedColour, latchedDepth, latched.channelMask);
+                                facet$resetTrackersIfMaskedClearRecorded(offTarget, maskedBeforeLatched);
                             } else if (offTarget.deferChainPairClear(chainIdentityValue, this.frame.commandBuffer)) {
                                 // The clear is recorded inside the pass below, as one vkCmdClearAttachments: the two
                                 // barriers and the two vkCmdClear*Image calls it replaces are the window's largest named
@@ -16495,7 +16696,9 @@ public final class Lane2ImmediateRecorder {
                 // pair stays matched. Rare by construction (the off-target path is the one that just failed), so the
                 // barrier it costs is not on the measured path.
                 if (!this.frame.windowFrameImageAttached && this.frameTarget instanceof GllessFrameTarget gllessFallback) {
+                    long maskedBeforeFallback = gllessFallback.facet$maskedClearDraw().maskedDraws();
                     gllessFallback.recordAcquireBarriers(this.frame.commandBuffer, true);
+                    facet$resetTrackersIfMaskedClearRecorded(gllessFallback, maskedBeforeFallback);
                     this.frame.windowFrameImageAttached = true;
                 }
                 if (this.pendingChainPairClear != 0L) {
@@ -16504,7 +16707,9 @@ public final class Lane2ImmediateRecorder {
                     // deferral. The pair is cleared either way; only the command that performs it differs.
                     GllessFrameTarget deferredOwner = offTargetTarget();
                     if (deferredOwner != null) {
+                        long maskedBeforeChainClear = deferredOwner.facet$maskedClearDraw().maskedDraws();
                         deferredOwner.clearChainPair(this.pendingChainPairClear, this.frame.commandBuffer);
+                        facet$resetTrackersIfMaskedClearRecorded(deferredOwner, maskedBeforeChainClear);
                     }
                     this.pendingChainPairClear = 0L;
                     this.pendingChainPairClearColors = 1;
@@ -16543,7 +16748,7 @@ public final class Lane2ImmediateRecorder {
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
-                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth);
+                passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -16678,9 +16883,13 @@ public final class Lane2ImmediateRecorder {
                         this.openPassColorCount, this.openPassDepthFormat, masked);
                 if (masked.maskedDraws() != maskedBefore) {
                     // The masked form set the dynamic viewport and scissor to the clear rect,
-                    // which the trackers do not describe: invalidate them so the window's own
-                    // setViewportAndScissor below re-emits instead of matching a stale record.
-                    this.passVpW = this.passVpH = this.passScW = this.passScH = -1;
+                    // which the trackers do not describe - and its pipeline declares neither
+                    // FRONT_FACE nor DEPTH_BIAS dynamic, so the bind invalidated both as a
+                    // previous pass of this buffer issued them. Reset every tracker so the
+                    // window's own setViewportAndScissor below re-emits and the pass's first
+                    // bind seat re-issues the front face and depth bias (VUID-07841/07834's
+                    // mechanism), instead of each deduping against a stale record.
+                    facet$resetDynamicStateTrackers();
                 }
             }
         }
@@ -17091,6 +17300,7 @@ public final class Lane2ImmediateRecorder {
             }
             facet$reportHudGroup(projection);
             facet$noteHudP0Group();
+            facet$noteHudCacheGroup();
             ImmediateGroup group = ImmediateGroup.obtain(this.currentImmediateMesh, projection, modelView,
                     this.currentGroupFormatId, this.currentGroupTexture,
                     this.currentGroupStateKey, this.currentGroupState, this.currentGroupTarget);
@@ -17768,8 +17978,10 @@ public final class Lane2ImmediateRecorder {
                 // rule (this clear is Facet's own once-per-frame form, not an issued clear).
                 channelMask = NativeRasterState.current().colorMask();
             }
+            long maskedBeforePairClear = owner.facet$maskedClearDraw().maskedDraws();
             applied = owner.applyGameClearToChainPair(identity, this.frame.commandBuffer, mask, colour, depth,
                     channelMask);
+            facet$resetTrackersIfMaskedClearRecorded(owner, maskedBeforePairClear);
         }
         if (!applied) {
             // The pair went away between the decision and the clear; nothing was recorded and nothing is recorded as
@@ -18374,19 +18586,30 @@ public final class Lane2ImmediateRecorder {
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth) {
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height, discardDepth, false);
+    }
+
+    static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
+            long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
         int colorCount = colorViews.remaining();
         facet$requireWindowViews(colorViews, colorCount, depthView);
         VkRenderingAttachmentInfo.Buffer colors = VkRenderingAttachmentInfo.calloc(colorCount, stack);
         for (int slot = 0; slot < colorCount; slot++) {
-            colors.get(slot).sType$Default().imageView(colorViews.get(colorViews.position() + slot))
+            VkRenderingAttachmentInfo color = colors.get(slot).sType$Default()
+                    .imageView(colorViews.get(colorViews.position() + slot))
                     .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
-                    .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD).storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+                    .loadOp(clearTarget ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
+            if (clearTarget) {
+                color.clearValue().color().float32(0, 0.0f).float32(1, 0.0f).float32(2, 0.0f).float32(3, 0.0f);
+            }
         }
+        boolean clearDepth = discardDepth || clearTarget;
         VkRenderingAttachmentInfo depth = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
                 .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
-                .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
+                .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD)
                 .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
-        if (discardDepth) {
+        if (clearDepth) {
             depth.clearValue().depthStencil().set(1.0f, 0);
         }
         VkRenderingInfo info = VkRenderingInfo.calloc(stack).sType$Default()
@@ -18396,7 +18619,7 @@ public final class Lane2ImmediateRecorder {
         if (VulkanDepthFormat.hasStencil(depthFormat)) {
             VkRenderingAttachmentInfo stencil = VkRenderingAttachmentInfo.calloc(stack).sType$Default()
                     .imageView(depthView).imageLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT)
-                    .loadOp(discardDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
+                    .loadOp(clearDepth ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD)
                     .storeOp(discardDepth ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE);
             info.pStencilAttachment(stencil);
         }
@@ -18439,6 +18662,14 @@ public final class Lane2ImmediateRecorder {
                             this.openPassColorFormat, this.openPassColorCount, this.openPassDepthFormat, 0,
                             clear.channelMask, clear.rgba, 0, 0, w, h);
                     facet$restorePassViewportScissor(stack);
+                    // The restore re-issues only the viewport/scissor the masked draw
+                    // overwrote. Its pipeline declares neither FRONT_FACE nor DEPTH_BIAS
+                    // dynamic, so the bind also invalidated both states as this pass's
+                    // earlier groups issued them (VUID-07841/07834's mechanism, mid-pass):
+                    // the two remaining trackers go to their sentinels so the next group
+                    // re-issues both instead of deduping against a stale record.
+                    this.passFrontFace = -1;
+                    this.passBiasC = this.passBiasS = Float.NaN;
                     if (depthBit) {
                         facet$recordNativeQueuedClear(stack, clear, false, true, w, h);
                     }
@@ -21252,6 +21483,40 @@ public final class Lane2ImmediateRecorder {
         if (effective != this.passFrontFace) {
             org.lwjgl.vulkan.VK13.vkCmdSetFrontFace(this.frame.commandBuffer, effective);
             this.passFrontFace = effective;
+        }
+    }
+
+
+    /**
+     * Resets every dynamic-state dedup tracker to its never-matching sentinel, exactly as
+     * {@code FrameCoordinator.beginFrame} does for a fresh buffer. A foreign pipeline bind
+     * into this frame's unified command buffer - one that declares none of the immediate
+     * pipelines' dynamic states, or that issues viewport/scissor outside the trackers -
+     * invalidates the states the trackers believe stand (VUID-07841's mechanism, measured
+     * at the HUD composite seat), so every seat that records such a bind into the open
+     * frame buffer calls this before the recorder's own draws resume: the next bind seat
+     * then re-issues every dynamic state its draw reads.
+     */
+    void facet$resetDynamicStateTrackers() {
+        this.passFrontFace = -1;
+        this.passVpX = this.passVpY = this.passVpW = this.passVpH = -1;
+        this.passScX = this.passScY = this.passScW = this.passScH = -1;
+        this.passBiasC = this.passBiasS = Float.NaN;
+    }
+
+
+    /**
+     * The {@link MaskedClearDraw} counterpart of {@link #facet$resetDynamicStateTrackers()}:
+     * a Glless target's clear routes bind the masked form's pipeline (VIEWPORT/SCISSOR
+     * dynamic only) into this frame buffer when a partial channel mask asks for it, which
+     * is the same foreign-bind invalidation - but only on the calls that actually record
+     * one. Callers snapshot the target's masked-draw count before the route and pass it
+     * here; a route that recorded no masked draw changed no dynamic state and costs no
+     * re-issue.
+     */
+    void facet$resetTrackersIfMaskedClearRecorded(GllessFrameTarget target, long maskedDrawsBefore) {
+        if (target.facet$maskedClearDraw().maskedDraws() != maskedDrawsBefore) {
+            facet$resetDynamicStateTrackers();
         }
     }
 

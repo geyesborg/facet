@@ -54,6 +54,7 @@ public class FacetMod {
         FacetCompetitors.check(loader);
         VERSION = Loader.instance().getIndexedModList().get(MODID).getVersion();
         MinecraftForge.EVENT_BUS.register(new FacetF3Overlay());
+        MinecraftForge.EVENT_BUS.register(org.soutalab.facet.forge.hud.HudCacheController.INSTANCE);
     }
 
     @EventHandler

@@ -170,6 +170,108 @@ class DynamicStateIssuanceContractTest {
                         + " bind and the set bind (VUID-07841)");
     }
 
+    // VUID-vkCmdDrawIndexed-None-07841 (HUD cache survival leg, q-facet-v041-0065): the HUD
+    // composite binds a FullscreenPassPipeline - which declares no FRONT_FACE dynamic state -
+    // into the frame's unified command buffer, invalidating the front face the immediate
+    // seats last issued. The recorder's dedup tracker still believes its issue stands, so the
+    // composite seat must reset the trackers to their never-matching sentinels after a
+    // recorded composite, or the next indexed draw reads an invalidated state.
+    @Test
+    void hudCompositeBindResetsTheDynamicStateTrackers() throws IOException {
+        String source = read(VULKAN + "Lane2ImmediateRecorder.java");
+        String body = methodBody(source, "void compositeHudCacheFront(");
+        int record = body.indexOf("hudCacheCompositePass.record(");
+        assertTrue(record >= 0, "the composite seat records the HUD composite pass");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()", record);
+        assertTrue(reset > record,
+                "compositeHudCacheFront must reset the dynamic-state trackers after the"
+                        + " composite bind - the bind invalidates the issued front face while"
+                        + " the tracker would dedup the re-issue (VUID-07841)");
+        // The generalized reset itself: every tracker to its never-matching sentinel.
+        String helper = methodBody(source, "void facet$resetDynamicStateTrackers(");
+        assertTrue(helper.contains("this.passFrontFace = -1"),
+                "the tracker reset must send passFrontFace to the -1 sentinel");
+        assertTrue(helper.contains("this.passBiasC = this.passBiasS = Float.NaN"),
+                "the tracker reset must also reset the depth-bias tracker (the fullscreen"
+                        + " pipeline declares no depth bias)");
+        assertTrue(helper.contains("this.passVpX = this.passVpY"),
+                "the tracker reset must also reset the viewport tracker"
+                        + " (FullscreenPassPipeline.viewport issues unconditionally)");
+        assertTrue(helper.contains("this.passScX = this.passScY"),
+                "the tracker reset must also reset the scissor tracker");
+    }
+
+    // The foreign-bind audit's other FullscreenPassPipeline seats (q-facet-v041-0068): the
+    // native post chain (PassExecutor) records into the open frame buffer from
+    // facet$executeNativePasses, and the vanilla post chain records into the same buffer
+    // from FrameCoordinator.runVanillaPostChain. Both binds carry the HUD seat's
+    // invalidation mechanism, so both seats reset the trackers after executing.
+    @Test
+    void nativePassStageResetsTrackersAfterExecutingIntoTheOpenFrame() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void facet$executeNativePasses(");
+        int execute = body.indexOf("nativePassExecutor.executeStage(");
+        assertTrue(execute >= 0, "the native pass stage executes into a command buffer");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()", execute);
+        assertTrue(reset > execute,
+                "facet$executeNativePasses must reset the dynamic-state trackers after a"
+                        + " stage executed into the open frame buffer - the fullscreen-pass"
+                        + " bind invalidates the issued front face/depth bias while the"
+                        + " trackers would dedup the re-issue (VUID-07841)");
+    }
+
+    @Test
+    void vanillaPostChainResetsTheFunnelsTrackersAfterExecuting() throws IOException {
+        String body = methodBody(read(VULKAN + "FrameCoordinator.java"),
+                "runVanillaPostChain(");
+        int run = body.indexOf("executor.run(");
+        assertTrue(run >= 0, "the vanilla post chain runs its executor");
+        int reset = body.indexOf("facet$resetDynamicStateTrackers()", run);
+        assertTrue(reset > run,
+                "runVanillaPostChain must reset the funnel's dynamic-state trackers after"
+                        + " an executed chain - its fullscreen-pass binds record into the"
+                        + " unified frame buffer mid-frame (VUID-07841's mechanism)");
+    }
+
+    // MaskedClearDraw's pipelines share the fullscreen profile (VIEWPORT/SCISSOR dynamic
+    // only, static front face, no depth bias). The in-pass queued-clear seat restores the
+    // viewport/scissor it overwrote but must also reset the front-face and depth-bias
+    // trackers its bind invalidated, mid-pass.
+    @Test
+    void queuedMaskedClearResetsFrontFaceAndBiasTrackers() throws IOException {
+        String body = methodBody(read(VULKAN + "Lane2ImmediateRecorder.java"),
+                "void facet$recordQueuedClearsInPass(");
+        int record = body.indexOf("recordInPassDynamic(");
+        assertTrue(record >= 0, "the queued-clear seat records the masked form in-pass");
+        int frontFaceReset = body.indexOf("this.passFrontFace = -1", record);
+        assertTrue(frontFaceReset > record,
+                "the queued masked clear must reset passFrontFace after its bind - the"
+                        + " masked pipeline declares no FRONT_FACE dynamic state, so the"
+                        + " bind invalidates the pass's issued front face (VUID-07841)");
+        int biasReset = body.indexOf("this.passBiasC = this.passBiasS = Float.NaN", record);
+        assertTrue(biasReset > record,
+                "the queued masked clear must also reset the depth-bias tracker after its"
+                        + " bind (VUID-07834's mechanism)");
+    }
+
+    // The remaining masked-clear routes (chain-pair game clears, the fallback acquire,
+    // the deferred pair clear) reach the recorder through GllessFrameTarget calls whose
+    // masked form is conditional, so their seats snapshot the target's masked-draw count
+    // and reset through the conditional helper only when a masked draw was recorded.
+    @Test
+    void maskedClearRoutesResetTrackersThroughTheConditionalHelper() throws IOException {
+        String source = read(VULKAN + "Lane2ImmediateRecorder.java");
+        String helper = methodBody(source, "void facet$resetTrackersIfMaskedClearRecorded(");
+        assertTrue(helper.contains("maskedDraws()") && helper.contains("facet$resetDynamicStateTrackers()"),
+                "the conditional helper must compare the masked-draw count and reset on a"
+                        + " recorded masked draw");
+        int calls = source.split("facet\\$resetTrackersIfMaskedClearRecorded\\(", -1).length - 1;
+        assertTrue(calls >= 5,
+                "every masked-clear route seat (chain-pair clears x3, fallback acquire,"
+                        + " deferred chain clear) must reset through the conditional helper;"
+                        + " found " + calls + " mentions including the definition");
+    }
+
     // The pairing census: for every pipeline-creation seat that declares the front face
     // dynamic, the file named here must carry the issuance seat its draws run under. A new
     // declaring seat fails this test until its issuance seat is named - the audit that
