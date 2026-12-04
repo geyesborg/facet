@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import org.soutalab.facet.harness.HarnessConfig;
 import org.soutalab.facet.vulkan.DynamicLightService;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
@@ -795,6 +796,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    if (kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID
+                            && this.lane4Enabled && this.lane4 != null && !ShaderPackRuntime.builtInPackActive()) {
+                        // Sky has already flushed. Lane 4 borrows this scope and clears
+                        // its depth inline before Lane 1 writes the near geometry.
+                        float[] fogColor = this.funnel.fog.getFogColor();
+                        this.lane4.recordOptionAPrePass(this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                                this.frameCoordinator.frameSlot, targets.width(), targets.height(),
+                                this.funnel.lightmapTexture.view(), projection, modelView,
+                                cameraX, cameraY, cameraZ, this.lane4NearRenderDistanceChunks,
+                                fogColor[0], fogColor[1], fogColor[2],
+                                this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
+                                this.funnel.fog.getFogDensity(), terrainFogMode(this.funnel.fog.enabled()),
+                                this.funnel.facet$currentTargetFlipped(), this.frameCoordinator.frameId);
+                    }
                     // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
                     // The frontend derives atlasCellsU from this width and atlasCellsV
                     // from this height, and each packed cell component is produced and
@@ -917,23 +932,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         boolean fogEnabled = this.funnel.fog.enabled();
         // R-105 census: the value this latch read, once per prepared frame, beside the mixin's feed counts.
         this.funnel.fog.noteLatchRead(fogEnabled);
-        if (fogEnabled) {
-            fogMode = switch (this.funnel.fog.glMode()) {
-                case 0x2600 -> 1;
-                case 0x0800 -> 2;
-                case 0x0801 -> 3;
-                default -> 1;
-            };
-        }
         frontend.prepareFrame(frameView, lights,
                 this.funnel.fog.getFogColor(), this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
-                this.funnel.fog.getFogDensity(), fogMode, this.frameCoordinator.frameId);
+                this.funnel.fog.getFogDensity(), terrainFogMode(fogEnabled), this.frameCoordinator.frameId);
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
         if (this.lane4 != null) {
             this.lane4.collectCompleted(
                     this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
         }
+    }
+
+    private int terrainFogMode(boolean fogEnabled) {
+        if (!fogEnabled) {
+            return 0;
+        }
+        return switch (this.funnel.fog.glMode()) {
+            case 0x0800 -> 2;
+            case 0x0801 -> 3;
+            default -> 1;
+        };
     }
 
     public List<String> diagnostics() {

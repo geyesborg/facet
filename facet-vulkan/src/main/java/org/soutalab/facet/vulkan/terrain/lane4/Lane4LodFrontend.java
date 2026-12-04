@@ -53,6 +53,7 @@ import org.soutalab.facet.vulkan.PresentFlip;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.VulkanHostBuffer;
 import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 import org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend;
 import org.soutalab.facet.vulkan.terrain.lane1.VulkanSlabSpace;
@@ -102,7 +103,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final long fragVanillaModule;
     private final long fragPackModule;
 
-    private record VanillaPipelineKey(long renderPass, boolean translucent) {}
+    private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent) {}
     private record PackPipelineKey(int colorFormat, boolean translucent) {}
     private final Map<VanillaPipelineKey, Long> vanillaPipelines = new HashMap<>();
     private final Map<PackPipelineKey, Long> packPipelines = new HashMap<>();
@@ -217,14 +218,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     }
 
     /**
-     * Option A (Pack OFF, D-L4-4): records Lane 4 Opaque + Translucent directly inside the active
-     * main {@code VkRenderPass} after Sky and before Lane 1 SOLID, followed by an inline
-     * {@code vkCmdClearAttachments(VK_IMAGE_ASPECT_DEPTH_BIT = 1.0f)} so near geometry renders
-     * cleanly on top with 0 MB extra VRAM and 0 cave/water poke-through.
+     * Option A (Pack OFF, D-L4-4). The caller owns an already-active dynamic rendering scope
+     * over the main color and depth attachments and has set the viewport and scissor.
+     * The formats and extent must match that scope. After Sky and before Lane 1 SOLID, this
+     * records Lane 4 Opaque and Translucent and clears the shared depth to 1.0 inline.
      */
     public boolean recordOptionAPrePass(
             VkCommandBuffer cmd,
-            long renderPass,
+            int colorTargetFormat,
+            int depthTargetFormat,
             int frameSlot,
             int width,
             int height,
@@ -251,7 +253,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         syncSlotDescriptors(slot, lightmapView, lightmapView, lightmapSampler);
-        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, lastFrustum, visibleSet);
+        // The pack view's frustum may outlive a pack toggle and clip away far terrain.
+        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, null, visibleSet);
         this.lastVisibleTiles = visibleSet.visibleTiles;
         this.lastVisibleQuads = (long) visibleSet.opaqueQuads + visibleSet.translucentQuads;
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
@@ -279,19 +282,19 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             VK13.vkCmdSetFrontFace(cmd, frontFace);
 
             if (visibleSet.opaqueCount > 0) {
-                long pipe = vanillaPipelineFor(renderPass, false);
+                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, false);
                 VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 cmdCursor += LodDrawStage.recordPass(cmd, indirectBuffers[slot], cmdCursor,
                         MAX_INDIRECT_COMMANDS, cpuDescs, visibleSet, LodPassKind.OPAQUE);
             }
             if (visibleSet.translucentCount > 0) {
-                long pipe = vanillaPipelineFor(renderPass, true);
+                long pipe = vanillaPipelineFor(colorTargetFormat, depthTargetFormat, true);
                 VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 LodDrawStage.recordPass(cmd, indirectBuffers[slot], cmdCursor,
                         MAX_INDIRECT_COMMANDS, cpuDescs, visibleSet, LodPassKind.TRANSLUCENT);
             }
 
-            // Inline depth clear inside the same render pass (Option A core mechanism)
+            // Clear the depth used by both Lane 4 and Lane 1 inside their shared rendering scope.
             VkClearAttachment.Buffer clearAtt = VkClearAttachment.calloc(1, stack);
             clearAtt.aspectMask(VK10.VK_IMAGE_ASPECT_DEPTH_BIT);
             clearAtt.clearValue().depthStencil().depth(1.0f).stencil(0);
@@ -614,17 +617,18 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         lodDepthHeight = 0;
     }
 
-    private long vanillaPipelineFor(long renderPass, boolean translucent) {
-        return vanillaPipelines.computeIfAbsent(new VanillaPipelineKey(renderPass, translucent),
-                k -> createGraphicsPipeline(k.renderPass(), 0, fragVanillaModule, k.translucent(), false));
+    private long vanillaPipelineFor(int colorFormat, int depthFormat, boolean translucent) {
+        return vanillaPipelines.computeIfAbsent(new VanillaPipelineKey(colorFormat, depthFormat, translucent),
+                k -> createGraphicsPipeline(k.colorFormat(), k.depthFormat(), fragVanillaModule, k.translucent(), false));
     }
 
     private long packPipelineFor(int colorFormat, boolean translucent) {
         return packPipelines.computeIfAbsent(new PackPipelineKey(colorFormat, translucent),
-                k -> createGraphicsPipeline(VK10.VK_NULL_HANDLE, k.colorFormat(), fragPackModule, k.translucent(), true));
+                k -> createGraphicsPipeline(k.colorFormat(), VK10.VK_FORMAT_D32_SFLOAT,
+                        fragPackModule, k.translucent(), true));
     }
 
-    private long createGraphicsPipeline(long renderPass, int dynamicColorFormat,
+    private long createGraphicsPipeline(int colorFormat, int depthFormat,
                                         long fragMod, boolean translucent, boolean packCompose) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ByteBuffer entryName = stack.UTF8("main");
@@ -676,8 +680,11 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             VkPipelineDynamicStateCreateInfo dynamic = VkPipelineDynamicStateCreateInfo.calloc(stack)
                     .sType$Default().pDynamicStates(dynStates);
 
+            VkPipelineRenderingCreateInfo rendering =
+                    VulkanDynamicRendering.pipelineRenderingInfo(stack, colorFormat, 1, depthFormat);
             VkGraphicsPipelineCreateInfo.Buffer info = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             info.sType$Default()
+                    .pNext(rendering.address())
                     .pStages(stages)
                     .pVertexInputState(vertexInput)
                     .pInputAssemblyState(inputAssembly)
@@ -687,17 +694,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                     .pDepthStencilState(depth)
                     .pColorBlendState(blend)
                     .pDynamicState(dynamic)
-                    .layout(pipelineLayout)
-                    .renderPass(renderPass);
-
-            if (renderPass == VK10.VK_NULL_HANDLE) {
-                IntBuffer fmt = stack.ints(dynamicColorFormat);
-                VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
-                        .sType$Default()
-                        .pColorAttachmentFormats(fmt)
-                        .depthAttachmentFormat(VK10.VK_FORMAT_D32_SFLOAT);
-                info.pNext(rendering);
-            }
+                    .layout(pipelineLayout);
 
             LongBuffer pPipe = stack.longs(0L);
             check(VK10.vkCreateGraphicsPipelines(context.device(), VK10.VK_NULL_HANDLE, info, null, pPipe),
