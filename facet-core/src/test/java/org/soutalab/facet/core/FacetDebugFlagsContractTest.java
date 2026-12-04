@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Matcher;
@@ -13,6 +15,7 @@ import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -26,12 +29,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       {@link FacetDebugFlags#MAX_DIRECT_PROPERTIES} and every key is registered in
  *       {@link FacetDebugFlags#REGISTERED_PROPERTIES}.</li>
  * </ol>
+ * The source scan covers literal arguments and simple constant references. Bare names
+ * resolve within the same file and class-qualified names resolve by Java source file name.
+ * The scan excludes {@code FacetDebugFlags.java}, whose probes accessor is counted by the registry.
+ * The {@code facet-core:test} task tracks Java sources from all three scanned trees as inputs.
  */
 final class FacetDebugFlagsContractTest {
 
-    private static final Pattern DIRECT_PROPERTY_READ = Pattern.compile(
+    private static final String PROPERTY_READER =
             "\\b(?:System\\.getProperty|Boolean\\.getBoolean|Integer\\.getInteger|Long\\.getLong"
-                    + "|(?:org\\.soutalab\\.facet\\.core\\.)?DebugProps\\.bool)\\s*\\(\\s*\"((?:facet|celtium)\\.[^\"]+)\"");
+                    + "|(?:org\\.soutalab\\.facet\\.core\\.)?DebugProps\\.bool)\\s*\\(\\s*";
+    private static final Pattern DIRECT_PROPERTY_READ = Pattern.compile(
+            PROPERTY_READER + "\"((?:facet|celtium)\\.[^\"]+)\"");
+    private static final Pattern CONSTANT_PROPERTY_READ = Pattern.compile(
+            PROPERTY_READER + "((?:[A-Za-z_]\\w*\\.)?[A-Z][A-Z0-9_]*)\\b(?=\\s*[,\\)])");
+    private static final Pattern PROPERTY_CONSTANT = Pattern.compile(
+            "\\bstatic\\s+final\\s+String\\s+([A-Z][A-Z0-9_]*)\\s*=\\s*\"((?:facet|celtium)\\.[^\"]+)\"\\s*;");
 
     @Test
     void probeTokenParsingSupportsBareFlagsAndTypedValues() {
@@ -71,7 +84,7 @@ final class FacetDebugFlagsContractTest {
                         + ") must stay <= " + FacetDebugFlags.MAX_DIRECT_PROPERTIES);
 
         Path repoRoot = Path.of("..").toAbsolutePath().normalize();
-        Set<String> discovered = new TreeSet<>();
+        Map<Path, String> sources = new HashMap<>();
         for (String module : new String[]{"facet-core", "facet-vulkan", "forge122"}) {
             Path srcMain = repoRoot.resolve(module).resolve("src/main");
             if (!Files.isDirectory(srcMain)) {
@@ -79,15 +92,48 @@ final class FacetDebugFlagsContractTest {
             }
             try (Stream<Path> walk = Files.walk(srcMain)) {
                 for (Path file : (Iterable<Path>) walk.filter(p -> p.toString().endsWith(".java"))::iterator) {
-                    if (file.getFileName().toString().equals("FacetDebugFlags.java")) {
-                        continue;
-                    }
-                    String text = Files.readString(file);
-                    Matcher m = DIRECT_PROPERTY_READ.matcher(text);
-                    while (m.find()) {
-                        discovered.add(m.group(1));
-                    }
+                    sources.put(file, Files.readString(file));
                 }
+            }
+        }
+
+        Map<Path, Map<String, String>> constantsByFile = new HashMap<>();
+        Map<String, String> qualifiedConstants = new HashMap<>();
+        for (var source : sources.entrySet()) {
+            Path file = source.getKey();
+            String className = file.getFileName().toString().replaceFirst("\\.java$", "");
+            Map<String, String> constants = new HashMap<>();
+            constantsByFile.put(file, constants);
+            Matcher declaration = PROPERTY_CONSTANT.matcher(source.getValue());
+            while (declaration.find()) {
+                String name = declaration.group(1);
+                String key = declaration.group(2);
+                constants.put(name, key);
+                String qualifiedName = className + "." + name;
+                assertNull(qualifiedConstants.putIfAbsent(qualifiedName, key),
+                        () -> "ambiguous property constant " + qualifiedName + " in " + repoRoot.relativize(file));
+            }
+        }
+
+        Set<String> discovered = new TreeSet<>();
+        for (var source : sources.entrySet()) {
+            Path file = source.getKey();
+            if (file.getFileName().toString().equals("FacetDebugFlags.java")) {
+                continue;
+            }
+            Matcher literal = DIRECT_PROPERTY_READ.matcher(source.getValue());
+            while (literal.find()) {
+                discovered.add(literal.group(1));
+            }
+            Matcher constant = CONSTANT_PROPERTY_READ.matcher(source.getValue());
+            while (constant.find()) {
+                String argument = constant.group(1);
+                String key = argument.contains(".")
+                        ? qualifiedConstants.get(argument)
+                        : constantsByFile.get(file).get(argument);
+                assertNotNull(key, () -> "unresolved property constant " + argument + " in "
+                        + repoRoot.relativize(file));
+                discovered.add(key);
             }
         }
 
