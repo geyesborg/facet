@@ -2011,12 +2011,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     static boolean isMipRequested(Map<String, List<String>> mipmappedInputsByProgram,
-                                  String programKey, String name) {
-        if (name != null && name.startsWith("shadow")) {
+                                  String programKey, String targetName) {
+        if (targetName != null
+                && (targetName.startsWith("shadowtex") || targetName.startsWith("shadowcolor"))) {
             return true;
         }
         List<String> needed = mipmappedInputsByProgram.get(programKey);
-        return needed == null || needed.contains(name);
+        return needed == null || needed.contains(targetName);
     }
 
     private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
