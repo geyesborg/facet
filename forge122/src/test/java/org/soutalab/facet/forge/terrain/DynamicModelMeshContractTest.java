@@ -269,6 +269,81 @@ class DynamicModelMeshContractTest {
         assertEquals(captured.sprites.indexFor(casing), captured.meta.getInt(0));
     }
 
+    /** A model that ignores the side argument entirely, like IE's ModelConveyor. */
+    private static IBakedModel sideIgnoringModel(List<BakedQuad> unculled,
+                                                 List<BakedQuad> upList) {
+        return new IBakedModel() {
+            @Override
+            public List<BakedQuad> getQuads(IBlockState state, EnumFacing side, long rand) {
+                return side == EnumFacing.UP ? upList : unculled;
+            }
+
+            @Override
+            public boolean isAmbientOcclusion() {
+                return true;
+            }
+
+            @Override
+            public boolean isGui3d() {
+                return false;
+            }
+
+            @Override
+            public boolean isBuiltInRenderer() {
+                return false;
+            }
+
+            @Override
+            public TextureAtlasSprite getParticleTexture() {
+                return null;
+            }
+
+            @Override
+            public ItemOverrideList getOverrides() {
+                return null;
+            }
+        };
+    }
+
+    @Test
+    void sideIgnoringModelRecordsEachQuadOnceAtItsUnculledOccurrence() {
+        // DIAG-AO-BELT3-2026-12-04 section 6 item 3: a model that ignores the
+        // getQuads side argument answers the same quad in the unculled list
+        // and in every facing list. The scan must record each quad once -
+        // 1 quad = 1 record - and the surviving copy is the unculled one
+        // (cull face -1, the null-priority form): it is the copy whose
+        // layerFace the lighter form computes, and the copy vanilla never
+        // culls. Before the dedup, the belt top quad was recorded seven
+        // times and the depth test (LESS_OR_EQUAL, later copies win) let a
+        // cull-tagged copy decide the pixel, so PR #492's corrected layer
+        // record never reached the screen.
+        TextureAtlasSprite belt = sprite("immersiveengineering:blocks/conveyor", 256, 512);
+        TextureAtlasSprite casing = sprite("immersiveengineering:blocks/metal_device", 0, 0);
+        BakedQuad beltTop = quad(belt, -1, EnumFacing.UP, 127 << 8);
+        BakedQuad casingQuad = quad(casing, 3, EnumFacing.DOWN, 129 << 8);
+        // A distinct instance with identical data, as a model that re-bakes
+        // per call would answer in the UP list: data equality dedups it too.
+        BakedQuad beltTopRebake = quad(belt, -1, EnumFacing.UP, 127 << 8);
+        IBlockState anyState = net.minecraft.init.Blocks.AIR.getDefaultState();
+
+        Records captured = new Records();
+        int written = ForgeBlockFaceData.appendModelQuads(
+                sideIgnoringModel(List.of(beltTop, casingQuad), List.of(beltTopRebake)),
+                anyState, captured.sprites, captured.positions, captured.meta,
+                captured.uvs, captured.atlasUvs, captured.needsCorrection,
+                captured.cullFaces, captured.layerFaces);
+        assertEquals(2, written,
+                "the record count equals the real quad count, not the seven-list total");
+        assertArrayEquals(new byte[]{-1, -1}, captured.cullFaces.toByteArray(),
+                "both survivors are the unculled copies");
+        assertArrayEquals(new byte[]{(byte) EnumFacing.UP.getIndex(),
+                        (byte) EnumFacing.DOWN.getIndex()},
+                captured.layerFaces.toByteArray(),
+                "each survivor keeps its declared face's layer");
+        assertEquals(captured.sprites.indexFor(belt), captured.meta.getInt(0));
+        assertEquals(captured.sprites.indexFor(casing), captured.meta.getInt(4));
+    }
+
     @Test
     void beltShapedQuadAtInteriorHeightTakesDeclaredFaceLayer() {
         // The real IE conveyor belt top quad (DIAG-AO-BELT-2026-12-04):
