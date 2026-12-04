@@ -85,7 +85,13 @@ public final class StaticBeBaker {
      * after every rebuild. A null plan means the kind is not the bake table's
      * business. */
     public record Plan(String kind, String signature, String reason,
-                       List<StaticBeModelHarvest.Quad> quads, TextureAtlasSprite sprite) {
+                       List<StaticBeModelHarvest.Quad> quads, TextureAtlasSprite sprite,
+                       boolean cutout) {
+        Plan(String kind, String signature, String reason, List<StaticBeModelHarvest.Quad> quads,
+             TextureAtlasSprite sprite) {
+            this(kind, signature, reason, quads, sprite, false);
+        }
+
         public boolean baked() {
             return quads != null && !quads.isEmpty();
         }
@@ -461,11 +467,13 @@ public final class StaticBeBaker {
         mat.translate(f1, 0.5625, f2);
         mat.rotateX(Math.toRadians(90.0));
         mat.rotateZ(Math.toRadians(f));
-        List<ModelRenderer> parts = new ArrayList<>();
-        parts.add(model.headPiece);
-        parts.add(model.footPiece);
-        parts.addAll(List.of(model.legs));
-        return StaticBeModelHarvest.harvest(parts, mat, MODEL_SCALE);
+        List<StaticBeModelHarvest.Quad> quads = StaticBeModelHarvest.harvest(
+                List.of(head ? model.headPiece : model.footPiece), mat, MODEL_SCALE);
+        // The atlas leaves the joining face transparent. Preserve the inside of
+        // the slab that can be seen through that face in the TESR draw.
+        quads.addAll(quads.stream().map(StaticBeModelHarvest.Quad::backFace).toList());
+        quads.addAll(StaticBeModelHarvest.harvest(List.of(model.legs), mat, MODEL_SCALE));
+        return quads;
     }
 
     // ------------------------------------------------------------------
@@ -567,7 +575,8 @@ public final class StaticBeBaker {
         if (quads == null) {
             return Plan.decline(kind, signature, "dragon-shape");
         }
-        return new Plan(kind, signature, null, quads, sprite);
+        // The zombie and player humanoid heads have a cutout layer over the base.
+        return new Plan(kind, signature, null, quads, sprite, type == 2 || type == 3);
     }
 
     /** One skull's shape under the TESR's placement: floor skulls sit on the cell

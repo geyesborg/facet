@@ -95,9 +95,9 @@ class StaticBeBakerTest {
                 StaticBeBaker.harvestBedShape(EnumFacing.SOUTH, true);
         List<StaticBeModelHarvest.Quad> foot =
                 StaticBeBaker.harvestBedShape(EnumFacing.SOUTH, false);
-        // The visible piece plus its two legs: three boxes each.
-        assertEquals(18, head.size());
-        assertEquals(18, foot.size());
+        // The two-sided slab plus its two single-sided legs.
+        assertEquals(24, head.size());
+        assertEquals(24, foot.size());
         float[] b = bounds(head);
         assertTrue(b[3] - b[0] > 0.99f && b[3] - b[0] < 1.01f,
                 "bed piece spans the cell width: " + (b[3] - b[0]));

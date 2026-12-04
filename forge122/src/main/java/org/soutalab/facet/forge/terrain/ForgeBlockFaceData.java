@@ -2431,7 +2431,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int written = beCullFaces.size();
         if (written > 0) {
             snapshot.setBeCellQuads(cellIndex, bePositions, beMeta, beUvs,
-                    beCullFaces, beLayerFaces);
+                    beCullFaces, beLayerFaces, plan.cutout());
             StaticBeBaker.STORE.putBaked(pos.getX(), pos.getY(), pos.getZ(),
                     plan.kind(), written, plan.signature());
         } else {
