@@ -1468,6 +1468,9 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     int failImmediateSubmits;
 
+    /** Frame-boundary flush failures so far; the first few records carry the stack (see the catch). */
+    int frameBoundaryFlushFailures;
+
 
     /** Restricted to the small validation scene, so retry is exercised after a real batch was accepted. */
     public void injectImmediateSubmitFailure(int count) {
@@ -2031,7 +2034,17 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
         } catch (RuntimeException | LinkageError error) {
             // A failed flush must not stop the frame: the queued work keeps its owner and the next boundary retries.
-            this.reports.record("frame-boundary flush failed: " + error);
+            // The first three failures record the full stack: a message-only record left the PR #502
+            // regression's seat unreadable from its log (an AIOOBE naming no array, every frame from
+            // frame 1), and an unbounded stack per frame would exhaust the bounded report log instead.
+            this.frameBoundaryFlushFailures++;
+            if (this.frameBoundaryFlushFailures <= 3) {
+                java.io.StringWriter trace = new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                this.reports.record("frame-boundary flush failed: " + error + "\n" + trace);
+            } else {
+                this.reports.record("frame-boundary flush failed: " + error);
+            }
         } finally {
             this.presentSwapchain.swapPointFlushNanos += System.nanoTime() - flushStartedNanos;
         }

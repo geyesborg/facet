@@ -2383,6 +2383,20 @@ public final class VulkanContext {
     static long coalescedCommandBuffers;
     static long savedSubmitInfos;
 
+    /**
+     * The wait stage for wait {@code w} of an entry: the caller's stage when one was supplied for that
+     * index, {@code VK_PIPELINE_STAGE_ALL_COMMANDS_BIT} otherwise. {@code facet$submitDeferredFrame}
+     * takes the caller's arrays unchecked, so a stage array that is null or shorter than the semaphore
+     * array must degrade to the conservative stage here rather than throw out of the batch flush
+     * (the frame-boundary AIOOBE this guards was invisible for a full day because the catching seats
+     * recorded only the exception message, with no stack).
+     */
+    private static int waitStageAt(DeferredSubmit entry, int w) {
+        return entry.waitStages != null && w < entry.waitStages.length
+                ? entry.waitStages[w]
+                : org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
+
     /** Scratch for {@link #submitChunk}: rebuilt at the head of each call, never retained. */
     private boolean[] submitChunkBarriers = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
@@ -2432,7 +2446,7 @@ public final class VulkanContext {
                     IntBuffer waitStageBuf = stack.mallocInt(binaryWaits + 1);
                     for (int w = 0; w < binaryWaits; w++) {
                         waitHandles.put(w, entry.waitSemaphores[w]);
-                        waitStageBuf.put(w, entry.waitStages[w]);
+                        waitStageBuf.put(w, waitStageAt(entry, w));
                     }
                     waitHandles.put(binaryWaits, waitTimelineSemaphore);
                     waitStageBuf.put(binaryWaits, waitTimelineStageMask);
@@ -2440,9 +2454,13 @@ public final class VulkanContext {
                     submit.pWaitSemaphores(waitHandles);
                     submit.pWaitDstStageMask(waitStageBuf);
                 } else if (binaryWaits > 0) {
+                    IntBuffer waitStageBuf = stack.mallocInt(binaryWaits);
+                    for (int w = 0; w < binaryWaits; w++) {
+                        waitStageBuf.put(w, waitStageAt(entry, w));
+                    }
                     submit.waitSemaphoreCount(binaryWaits);
                     submit.pWaitSemaphores(stack.longs(entry.waitSemaphores));
-                    submit.pWaitDstStageMask(stack.ints(entry.waitStages));
+                    submit.pWaitDstStageMask(waitStageBuf);
                 }
 
                 if (attachSignalTimeline) {
