@@ -39,8 +39,10 @@ class LuxColoredLightSeatContractTest {
                 "the frame preparation reads the seat");
         assertTrue(source.contains("colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]"),
                 "the merge maps record offsets 4..7 to the PointLight colour and intensity");
-        assertTrue(source.contains("new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(\n                        colored[base], colored[base + 1], colored[base + 2], radius,"),
-                "the merge builds grid PointLights in world space, radius at offset 3");
+        assertTrue(source.contains("lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight("),
+                "the merge builds grid PointLights");
+        assertTrue(source.contains("colored[base], colored[base + 1], colored[base + 2], radius,"),
+                "the merge passes world position and radius (offset 3) to the PointLight");
     }
 
     private static Path findRepoFile(String repoRelative) {
