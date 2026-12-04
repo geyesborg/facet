@@ -526,10 +526,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         long quads = 0L;
         int emissionCount = translucent ? translucentCount : cacheCount;
         // Only SOLID (layer 0) uses backface culling; CUTOUT (grass/vines) is double-sided.
-        boolean faceCullActive = faceBucketCulling
-                && layer == TerrainSectionStore.LAYER_SOLID
-                && !kind.isShadow()
-                && pose != null;
+        boolean shadowSolid = kind == TerrainPassKind.SHADOW_SOLID;
+        boolean faceCullActive = layer == TerrainSectionStore.LAYER_SOLID
+                && pose != null && (shadowSolid || faceBucketCulling);
+        int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         for (int e = 0; e < emissionCount; e++) {
             int i = translucent ? translucentOrder[e] : e;
             SectionDesc desc = cacheDescs[i];
@@ -565,15 +565,18 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
                 if (fc != null) {
                     int fcBase = layer * 6;
-                    double sx0 = desc.sectionX() * 16.0;
-                    double sy0 = desc.sectionY() * 16.0;
-                    double sz0 = desc.sectionZ() * 16.0;
-                    int visMask = (pose.x() > sx0 ? 1 : 0)
-                            | (pose.x() < sx0 + 16.0 ? 2 : 0)
-                            | (pose.y() > sy0 ? 4 : 0)
-                            | (pose.y() < sy0 + 16.0 ? 8 : 0)
-                            | (pose.z() > sz0 ? 16 : 0)
-                            | (pose.z() < sz0 + 16.0 ? 32 : 0);
+                    int visMask = shadowFaceKeepMask;
+                    if (!shadowSolid) {
+                        double sx0 = desc.sectionX() * 16.0;
+                        double sy0 = desc.sectionY() * 16.0;
+                        double sz0 = desc.sectionZ() * 16.0;
+                        visMask = (pose.x() > sx0 ? 1 : 0)
+                                | (pose.x() < sx0 + 16.0 ? 2 : 0)
+                                | (pose.y() > sy0 ? 4 : 0)
+                                | (pose.y() < sy0 + 16.0 ? 8 : 0)
+                                | (pose.z() > sz0 ? 16 : 0)
+                                | (pose.z() < sz0 + 16.0 ? 32 : 0);
+                    }
                     int runStart = -1;
                     int runQuads = 0;
                     int cursor = baseQuad;

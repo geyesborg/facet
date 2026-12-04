@@ -205,16 +205,18 @@ public final class Lane1Shaders {
                 vec4 mainCamFrac;
             } u;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
+            layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
                 uint flags;
-                uint reserved;
+                uint faceKeepMask;
             } pc;
             const uint FLAG_FRUSTUM_ACTIVE = 1u;
             const uint FLAG_SAFE_ZONE = 2u;
             const uint FLAG_ADVANCED_SWEEP = 4u;
             const uint FLAG_DISTANCE_GATE = 8u;
+            const uint FLAG_FACE_BUCKETS = 16u;
             bool planesVisible(vec3 mn, vec3 mx, vec4 planes[6]) {
                 for (int i = 0; i < 6; i++) {
                     vec3 p = vec3(planes[i].x >= 0.0 ? mx.x : mn.x,
@@ -227,11 +229,31 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                uint base = (region * pc.regionStride + index) * 4u;
+                // SOLID axis can emit three runs per section. Other regions have one slot per section.
+                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                uint base = (regionBase + index) * 4u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
                 commands[base + 2u] = firstQuad * 6u;
                 commands[base + 3u] = slot;
+            }
+            void emitSolidAxisRuns(uint slot, uint axisBase) {
+                uint cursor = axisBase;
+                uint runStart = axisBase;
+                uint runQuads = 0u;
+                for (uint face = 0u; face < 6u; face++) {
+                    uint quads = faceCounts[slot * 12u + face];
+                    if (quads == 0u) continue;
+                    if ((pc.faceKeepMask & (1u << face)) != 0u) {
+                        if (runQuads == 0u) runStart = cursor;
+                        runQuads += quads;
+                    } else if (runQuads > 0u) {
+                        emitCommand(0u, runQuads, runStart, slot);
+                        runQuads = 0u;
+                    }
+                    cursor += quads;
+                }
+                emitCommand(0u, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
@@ -259,8 +281,13 @@ public final class Lane1Shaders {
                 atomicAdd(counts[6], 1u);
                 for (uint layer = 0u; layer < 3u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    emitCommand(layer * 2u, ranges[range + 1u],
-                            uint(d.axisOffset / 16u) + ranges[range], slot);
+                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisCount = ranges[range + 1u];
+                    if (layer == 0u && (pc.flags & FLAG_FACE_BUCKETS) != 0u) {
+                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase);
+                    } else {
+                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
                 }

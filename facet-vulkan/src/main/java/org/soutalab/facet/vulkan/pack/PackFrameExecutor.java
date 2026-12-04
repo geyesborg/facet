@@ -187,6 +187,7 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
     private static final int MAX_STAGE_QUERIES = 32;
+    private static final String COMPOSITE_TIMING_PREFIX = "composite:";
     private long timestampPool;
     private double timestampPeriodNanos = 1.0;
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
@@ -911,7 +912,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
-            recordStageSpan(stage, stageStartQuery, stageEndQuery);
+            if (stageStartQuery >= 0 && stageEndQuery >= 0) {
+                recordStageSpan(timingLabel(pass), stageStartQuery, stageEndQuery);
+            }
         }
         // Nothing pending may outlive the pass list (P0-1): the probes and
         // the Lane 2 tail below record their own commands, and a barrier
@@ -2794,9 +2797,19 @@ public final class PackFrameExecutor implements AutoCloseable {
         return index;
     }
 
-    private void recordStageSpan(String stage, int startQuery, int endQuery) {
-        if (startQuery >= 0 && endQuery >= 0) {
-            stageQueryNames.add(stage + "\n" + startQuery + "\n" + endQuery);
+    static String timingLabel(PackExecutionPlan.OrderedPass pass) {
+        String stage = stageNameOf(pass);
+        return stage.equals("composite") ? COMPOSITE_TIMING_PREFIX + pass.name() : stage;
+    }
+
+    private void recordStageSpan(String label, int startQuery, int endQuery) {
+        stageQueryNames.add(label + "\n" + startQuery + "\n" + endQuery);
+    }
+
+    static void mergeStageTiming(Map<String, Long> sums, String label, long delta) {
+        sums.merge(label, delta, Long::sum);
+        if (label.startsWith(COMPOSITE_TIMING_PREFIX)) {
+            sums.merge("composite", delta, Long::sum);
         }
     }
 
@@ -2848,15 +2861,19 @@ public final class PackFrameExecutor implements AutoCloseable {
                 long delta = (long) ((results.get(end * 2) - results.get(start * 2))
                         * timestampPeriodNanos);
                 if (delta > 0L) {
-                    sums.merge(parts[0], delta, Long::sum);
+                    mergeStageTiming(sums, parts[0], delta);
                 }
+            }
+            if (sums.containsKey("composite")) {
+                // Keep the total and all visible sub-spans from the same harvest.
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(COMPOSITE_TIMING_PREFIX));
             }
             stageTimingsNanos.putAll(sums);
             pendingSpansBySlot.remove(slot);
         }
     }
 
-    /** Stage timings in nanoseconds, keyed by stage (shadow/gbuffers/deferred/composite/final/begin). */
+    /** Stage totals and individual composite pass timings, in nanoseconds. */
     public Map<String, Long> stageTimingsNanos() {
         return Map.copyOf(stageTimingsNanos);
     }
