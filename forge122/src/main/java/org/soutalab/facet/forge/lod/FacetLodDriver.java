@@ -192,7 +192,7 @@ public final class FacetLodDriver implements AutoCloseable {
         // Drain completed background meshes within per-frame upload budget
         scheduler.drainCompleted(budget, backend::facet$lane4UploadTile);
 
-        // Process debounced L1 dirty tiles
+        // Process debounced L1 dirty tiles (only those currently tracked in the active ring)
         long now = System.currentTimeMillis();
         if (!dirtyL1Debounce.isEmpty()) {
             long[] keys = dirtyL1Debounce.keySet().toLongArray();
@@ -200,9 +200,11 @@ public final class FacetLodDriver implements AutoCloseable {
                 long due = dirtyL1Debounce.get(key);
                 if (due >= 0L && now >= due) {
                     dirtyL1Debounce.remove(key);
-                    int tx = unpackTileX(key);
-                    int tz = unpackTileZ(key);
-                    scheduleTileBuild(dim, 1, tx, tz, camX, camZ, backend);
+                    if (residentOrQueuedTiles.contains(key)) {
+                        int tx = unpackTileX(key);
+                        int tz = unpackTileZ(key);
+                        scheduleTileBuild(dim, 1, tx, tz, camX, camZ, backend);
+                    }
                 }
             }
         }
@@ -275,7 +277,7 @@ public final class FacetLodDriver implements AutoCloseable {
                 long key = LodTileGeometryRaw.tileKey(level, tx, tz);
                 if (level == 1 && residentOrQueuedTiles.contains(key)) {
                     // Refresh nearOverlapMask16 for resident L1 tiles
-                    int mask = computeNearOverlapMask16(tx, tz, backend);
+                    int mask = computeNearOverlapMask16(dim, tx, tz, backend);
                     backend.facet$lane4UpdateNearOverlapMask(1, tx, tz, mask);
                     continue;
                 }
@@ -299,7 +301,10 @@ public final class FacetLodDriver implements AutoCloseable {
             if (lvl != level) continue;
             int tx = unpackTileX(key);
             int tz = unpackTileZ(key);
-            if (Math.abs(tx - cx) > evictRadius || Math.abs(tz - cz) > evictRadius) {
+            int dx = tx - cx;
+            int dz = tz - cz;
+            if (Math.abs(dx) > evictRadius || Math.abs(dz) > evictRadius
+                    || (level >= 2 && isCoveredByInnerRing(level, dx, dz))) {
                 residentOrQueuedTiles.remove(key);
                 backend.facet$lane4RemoveTile(level, tx, tz);
             }
@@ -314,7 +319,7 @@ public final class FacetLodDriver implements AutoCloseable {
         int distTiles = (int) Math.hypot(
                 (originX + tileWidthBlocks * 0.5 - camX) / tileWidthBlocks,
                 (originZ + tileWidthBlocks * 0.5 - camZ) / tileWidthBlocks);
-        int overlapMask = level == 1 ? computeNearOverlapMask16(tx, tz, backend) : 0;
+        int overlapMask = level == 1 ? computeNearOverlapMask16(dim, tx, tz, backend) : 0;
 
         scheduler.submitMesh(level, tx, tz, originX, originZ, overlapMask, true, distTiles, palette,
                 () -> assembleTileGrid(dim, level, tx, tz));
@@ -392,7 +397,31 @@ public final class FacetLodDriver implements AutoCloseable {
         return new ColumnarSpan.ColumnGrid(tileW, spans, offsets, lengths);
     }
 
-    private int computeNearOverlapMask16(int l1TileX, int l1TileZ, FacetBackend backend) {
+    // Mask census (LANE4-RESIDUAL-FIX §5 item 2): lets a leg count how many L1 sub-chunks
+    // the near-overlap mask discards, so candidate A's contribution is measured, not guessed.
+    private static long maskCensusEvaluatedSubChunks;
+    private static long maskCensusDiscardedSubChunks;
+    private static long maskCensusLastPrintAt;
+
+    static long maskCensusEvaluatedSubChunks() {
+        return maskCensusEvaluatedSubChunks;
+    }
+
+    static long maskCensusDiscardedSubChunks() {
+        return maskCensusDiscardedSubChunks;
+    }
+
+    /**
+     * Near-overlap mask, strict form (LANE4-RESIDUAL-FIX §5 item 1): a sub-chunk bit is set
+     * only when Lane 1 actually covers that chunk's terrain surface — for a majority of the
+     * chunk's non-empty columns, the section containing the column's topmost span must be
+     * resident in Lane 1. The previous form set the bit when ANY section (including purely
+     * underground / cave sections) was resident, which discarded the whole chunk's LOD
+     * surface and produced the mid-band dark-slab holes on look-back after fly-through.
+     * When no columnar grid exists for the chunk the LOD tile has no geometry there either,
+     * so the legacy any-section fallback is harmless and kept for that case only.
+     */
+    int computeNearOverlapMask16(int dim, int l1TileX, int l1TileZ, FacetBackend backend) {
         int baseCx = l1TileX * 4;
         int baseCz = l1TileZ * 4;
         int mask = 0;
@@ -400,20 +429,60 @@ public final class FacetLodDriver implements AutoCloseable {
             for (int dx = 0; dx < 4; dx++) {
                 int cx = baseCx + dx;
                 int cz = baseCz + dz;
-                // Check if any vertical section in this chunk is resident in Lane 1
-                boolean resident = false;
-                for (int sy = 0; sy < 16; sy++) {
-                    if (backend.facet$lane1HasSection(cx, sy, cz)) {
-                        resident = true;
-                        break;
-                    }
-                }
-                if (resident) {
+                if (chunkSurfaceCoveredByNear(dim, cx, cz, backend)) {
                     mask |= (1 << (dz * 4 + dx));
                 }
             }
         }
+        maskCensusEvaluatedSubChunks += 16;
+        maskCensusDiscardedSubChunks += Integer.bitCount(mask);
+        if (maskCensusEvaluatedSubChunks - maskCensusLastPrintAt >= 16384) {
+            maskCensusLastPrintAt = maskCensusEvaluatedSubChunks;
+            System.out.println("[Facet] FACET_LANE4_MASK_CENSUS evaluatedSubChunks="
+                    + maskCensusEvaluatedSubChunks
+                    + " discardedSubChunks=" + maskCensusDiscardedSubChunks);
+        }
         return mask;
+    }
+
+    private boolean chunkSurfaceCoveredByNear(int dim, int cx, int cz, FacetBackend backend) {
+        ColumnarSpan.ColumnGrid grid = getOrLoadChunk(dim, cx, cz);
+        if (grid == null) {
+            for (int sy = 0; sy < 16; sy++) {
+                if (backend.facet$lane1HasSection(cx, sy, cz)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        int coveredColumns = 0;
+        int surfaceColumns = 0;
+        int w = grid.width;
+        for (int z = 0; z < w; z++) {
+            for (int x = 0; x < w; x++) {
+                int idx = grid.columnIndex(x, z);
+                int len = grid.lengths[idx];
+                if (len <= 0) {
+                    continue;
+                }
+                int topY = Integer.MIN_VALUE;
+                int off = grid.offsets[idx];
+                for (int i = 0; i < len; i++) {
+                    int y = ColumnarSpan.yMax(grid.spans[off + i]);
+                    if (y > topY) {
+                        topY = y;
+                    }
+                }
+                if (topY == Integer.MIN_VALUE) {
+                    continue;
+                }
+                surfaceColumns++;
+                if (backend.facet$lane1HasSection(cx, topY >> 4, cz)) {
+                    coveredColumns++;
+                }
+            }
+        }
+        return surfaceColumns > 0 && coveredColumns * 2 >= surfaceColumns;
     }
 
     /**
