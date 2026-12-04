@@ -255,6 +255,113 @@ public final class HudCacheTarget implements AutoCloseable {
     }
 
     /**
+     * The production {@link Backing}: plain LWJGL image/view creation on one device. Memory itself
+     * never comes from here - {@link #claim} binds every image into the shared slab, so a running cache
+     * performs zero {@code vkAllocateMemory} calls of its own (the ruling's §2.4 discipline). Memory
+     * requirements are read once per image and kept, because {@link Backing#memorySize} is asked before
+     * the bind and the requirements do not change over an image's life.
+     */
+    public static final class VulkanImages implements Backing {
+        private final org.lwjgl.vulkan.VkDevice device;
+        private final java.util.Map<Long, long[]> requirements = new java.util.HashMap<>();
+
+        public VulkanImages(org.lwjgl.vulkan.VkDevice device) {
+            this.device = device;
+        }
+
+        @Override
+        public long createImage(int format, int width, int height, boolean depth) {
+            try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                org.lwjgl.vulkan.VkImageCreateInfo info = org.lwjgl.vulkan.VkImageCreateInfo.calloc(stack)
+                        .sType$Default()
+                        .imageType(org.lwjgl.vulkan.VK10.VK_IMAGE_TYPE_2D)
+                        .format(format)
+                        .mipLevels(1)
+                        .arrayLayers(1)
+                        .samples(org.lwjgl.vulkan.VK10.VK_SAMPLE_COUNT_1_BIT)
+                        .tiling(org.lwjgl.vulkan.VK10.VK_IMAGE_TILING_OPTIMAL)
+                        .usage(depth ? depthUsage() : colorUsage())
+                        .sharingMode(org.lwjgl.vulkan.VK10.VK_SHARING_MODE_EXCLUSIVE)
+                        .initialLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED);
+                info.extent().set(width, height, 1);
+                java.nio.LongBuffer handle = stack.longs(0L);
+                int result = org.lwjgl.vulkan.VK10.vkCreateImage(this.device, info, null, handle);
+                if (result != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+                    throw new IllegalStateException("vkCreateImage(HUD cache " + (depth ? "depth" : "colour")
+                            + ") failed with " + result);
+                }
+                long image = handle.get(0);
+                org.lwjgl.vulkan.VkMemoryRequirements req =
+                        org.lwjgl.vulkan.VkMemoryRequirements.malloc(stack);
+                org.lwjgl.vulkan.VK10.vkGetImageMemoryRequirements(this.device, image, req);
+                this.requirements.put(image, new long[]{req.size(), req.alignment()});
+                return image;
+            }
+        }
+
+        @Override
+        public long createView(long image, int format, boolean depth) {
+            try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
+                int aspect = depth
+                        ? org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_DEPTH_BIT
+                                | (org.soutalab.facet.vulkan.VulkanDepthFormat.hasStencil(format)
+                                        ? org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_STENCIL_BIT : 0)
+                        : org.lwjgl.vulkan.VK10.VK_IMAGE_ASPECT_COLOR_BIT;
+                org.lwjgl.vulkan.VkImageViewCreateInfo info = org.lwjgl.vulkan.VkImageViewCreateInfo
+                        .calloc(stack)
+                        .sType$Default()
+                        .image(image)
+                        .viewType(org.lwjgl.vulkan.VK10.VK_IMAGE_VIEW_TYPE_2D)
+                        .format(format);
+                info.subresourceRange().set(aspect, 0, 1, 0, 1);
+                java.nio.LongBuffer handle = stack.longs(0L);
+                int result = org.lwjgl.vulkan.VK10.vkCreateImageView(this.device, info, null, handle);
+                if (result != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+                    throw new IllegalStateException("vkCreateImageView(HUD cache) failed with " + result);
+                }
+                return handle.get(0);
+            }
+        }
+
+        @Override
+        public void destroyView(long view) {
+            org.lwjgl.vulkan.VK10.vkDestroyImageView(this.device, view, null);
+        }
+
+        @Override
+        public void destroyImage(long image) {
+            this.requirements.remove(image);
+            org.lwjgl.vulkan.VK10.vkDestroyImage(this.device, image, null);
+        }
+
+        @Override
+        public long memorySize(long image) {
+            long[] req = this.requirements.get(image);
+            if (req == null) {
+                throw new IllegalStateException("HUD cache image " + image + " has no recorded requirements");
+            }
+            return req[0];
+        }
+
+        @Override
+        public int memoryAlignment(long image) {
+            long[] req = this.requirements.get(image);
+            if (req == null) {
+                throw new IllegalStateException("HUD cache image " + image + " has no recorded requirements");
+            }
+            return (int) req[1];
+        }
+
+        @Override
+        public void bindImage(long image, long memory, long offset) {
+            int result = org.lwjgl.vulkan.VK10.vkBindImageMemory(this.device, image, memory, offset);
+            if (result != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+                throw new IllegalStateException("vkBindImageMemory(HUD cache) failed with " + result);
+            }
+        }
+    }
+
+    /**
      * The design's memory estimate for one cache: colour faces at 4 bytes per pixel {,} depth at 4 bytes,
      * summed over {@link #FACE_COUNT}. Reported so a leg can compare the real allocation with the design's
      * {@code [理論値からの演繹]} figure (1280x720 ≈ 7.4 MB, 1920x1080 ≈ 16.6 MB) instead of asserting it.
