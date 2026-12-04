@@ -43,14 +43,15 @@ class HudCacheRuntimeContractTest {
     @Test
     void enabledCyclesFlipOnlyAtCycleEnd() {
         HudCacheRuntime.configure(true, 20);
-        // 12 groups at a fitted 1us each against a 10us budget: more than one pass per cycle.
-        HudPassPartition.Range first = HudCacheRuntime.onFrameHead(854, 480, 12);
+        // 2000 groups at the scheduler's 1us fallback cost against the runtime's 1.5ms budget:
+        // the partition needs two passes, so the first pass end must not flip the faces.
+        HudPassPartition.Range first = HudCacheRuntime.onFrameHead(854, 480, 2000);
         assertNotNull(first);
         int frontBefore = HudCacheRuntime.snapshot().frontFace();
         HudCacheRuntime.onFrameEnd(9_000L);
         assertEquals(0L, HudCacheRuntime.snapshot().cyclesCompleted(),
                 "a multi-pass cycle must not flip before its last pass");
-        HudPassPartition.Range second = HudCacheRuntime.onFrameHead(854, 480, 12);
+        HudPassPartition.Range second = HudCacheRuntime.onFrameHead(854, 480, 2000);
         assertNotNull(second);
         HudCacheRuntime.onFrameEnd(9_000L);
         HudCacheRuntime.Snapshot done = HudCacheRuntime.snapshot();
