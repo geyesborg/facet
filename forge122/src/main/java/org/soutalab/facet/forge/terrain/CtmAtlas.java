@@ -56,7 +56,7 @@ public final class CtmAtlas {
                     var source = Files.isDirectory(file)
                             ? PackResourceSource.ofDirectory(file) : PackResourceSource.ofZip(file);
                     paths.addAll(source.paths());
-                } catch (IOException | UncheckedIOException e) {
+                } catch (UncheckedIOException e) {
                     LOGGER.warn("Unable to enumerate CTM in {}", file, e);
                 }
             }
