@@ -249,6 +249,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             .m22(0.5f).m32(0.5f);
     private final org.joml.Matrix4f packViewProjScratch = new org.joml.Matrix4f();
     private final float[] packViewProjArr = new float[16];
+    /** S-4 shadow map reuse controller and scratch buffers for matrix save/restore on reuse frames. */
+    private final ShadowMapReuseController shadowReuse;
+    private String activePackIdentity;
+    private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowProjection = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowProjectionInverse = new org.joml.Matrix4f();
     private boolean setupDispatched;
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
@@ -266,6 +273,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.framesInFlight = Math.max(1, framesInFlight);
 
         PackExecutionPlan plan = pack.executionPlan();
+        this.shadowReuse = new ShadowMapReuseController(plan);
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
         this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
@@ -780,18 +788,49 @@ public final class PackFrameExecutor implements AutoCloseable {
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
 
+        // S-4: evaluate whether the previous shadow map can be reused this frame.
+        // When reusing, downstream passes must sample with the cached shadow matrices
+        // rebased to the current camera origin so world-space shadow alignment stays exact.
+        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
+        boolean reuseShadowThisFrame = false;
+        long terrainGenAtShadowDecision = hasShadow ? terrainDriver.terrainResidencyGeneration() : -1L;
+        if (hasShadow) {
+            ShadowMapReuseController.Decision shadowDecision = shadowReuse.evaluate(
+                    pack.frameState(), activePackIdentity, pack.dimensionName(),
+                    currentResizeGen, terrainDriver);
+            reuseShadowThisFrame = shadowDecision.reuse();
+        }
+
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
         // One write per stage slice: the matrix aliases are stage-relative (diagnosis
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
         // before any pass records.
-        for (PackStageSlice slice : PackStageSlice.values()) {
-            if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
-                continue;
+        if (reuseShadowThisFrame) {
+            var frameState = pack.frameState();
+            savedShadowModelView.set(frameState.shadowModelView);
+            savedShadowModelViewInverse.set(frameState.shadowModelViewInverse);
+            savedShadowProjection.set(frameState.shadowProjection);
+            savedShadowProjectionInverse.set(frameState.shadowProjectionInverse);
+            shadowReuse.applyRebasedShadowMatrices(frameState);
+        }
+        try {
+            for (PackStageSlice slice : PackStageSlice.values()) {
+                if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
+                    continue;
+                }
+                java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
+                pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
+                PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
+                        env.weather());
             }
-            java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
-            pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
-            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
-                    env.weather());
+        } finally {
+            if (reuseShadowThisFrame) {
+                var frameState = pack.frameState();
+                frameState.shadowModelView.set(savedShadowModelView);
+                frameState.shadowModelViewInverse.set(savedShadowModelViewInverse);
+                frameState.shadowProjection.set(savedShadowProjection);
+                frameState.shadowProjectionInverse.set(savedShadowProjectionInverse);
+            }
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
@@ -813,8 +852,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // views outside any rendering scope so both stages execute via dual-buffer
         // vkCmdDrawIndexedIndirectCount.
         terrainDriver.recordMainCullDispatch(cmd.address(), slot);
-        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
-        if (hasShadow) {
+        if (hasShadow && !reuseShadowThisFrame) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
             for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
@@ -860,6 +898,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
                     && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
                     && !setupDue) {
+                continue;
+            }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass && reuseShadowThisFrame) {
+                // S-4: reuse the cached shadowtex0/shadowtex1/shadowcolor* from T_0;
+                // account for Lane 2 shadow-eligible capture inputs so the ledger stays balanced.
+                env.lane2().skipShadowForCacheReuse();
                 continue;
             }
             // Lane 4 Tier 1 pack compose (DESIGN-LANE4 §3.2, D-L4-5):
@@ -914,6 +958,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
+                        pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                 runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
@@ -3114,6 +3160,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // Keep the total and all visible sub-spans from the same harvest.
                 stageTimingsNanos.keySet().removeIf(label -> label.startsWith(COMPOSITE_TIMING_PREFIX));
             }
+            if (pack.terrainPrograms().hasShadowPass() && !sums.containsKey("shadow")) {
+                // S-4 reuse frames omit the shadow pass; report 0 ns rather than carrying over
+                // the previous rendered shadow frame's duration.
+                sums.put("shadow", 0L);
+            }
             stageTimingsNanos.putAll(sums);
             pendingSpansBySlot.remove(slot);
         }
@@ -3132,6 +3183,10 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     /** Notes the active pack's name for the pipeline creation record (Q9-5). */
     public void notePackIdentity(String packName) {
+        if (!java.util.Objects.equals(this.activePackIdentity, packName)) {
+            this.activePackIdentity = packName;
+            shadowReuse.invalidate();
+        }
         pipelines.notePack(packName);
     }
 
@@ -3149,6 +3204,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 + " skippedFinal=" + skippedFinalPasses
                 + " openRenderingDepth=" + renderingDepth
                 + " stageTimings=" + stageTimingsNanos.keySet()
+                + " shadowCache=[" + shadowReuse.diagnosticsSummary() + "]"
                 + " correspondence=[" + PackFrameCorrespondence.summary() + "]";
     }
 

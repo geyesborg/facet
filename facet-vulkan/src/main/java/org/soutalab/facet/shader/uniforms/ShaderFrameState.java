@@ -38,6 +38,12 @@ public final class ShaderFrameState {
     public long worldTime = 6000L;
     public int worldDay = 0;
     public int moonPhase = 0;
+    /**
+     * Numeric Minecraft dimension id of the live world (0 = overworld, -1 = nether, 1 = end,
+     * modded ids). Not a pack uniform; carried so frame-level caches (e.g. S-4 shadow map
+     * reuse) invalidate even across dimensions that share the same shaderpack folder.
+     */
+    public int dimensionId = 0;
     public float sunAngle = 0.25f;
     public float shadowAngle = 0.25f;
     public float skyAngle = 0.0f;
@@ -257,6 +263,12 @@ public final class ShaderFrameState {
     public boolean isSneaking = false;
     public boolean isSprinting = false;
     public boolean isOnGround = true;
+    /**
+     * Whether the player is actively flying (creative flight, elytra flight, or spectator).
+     * Not a pack uniform; carried so the S-4 shadow map reuse controller can apply the
+     * fly-mode reuse policy ({@code maxReuseFrames = 2}).
+     */
+    public boolean isFlying = false;
     public boolean isSpectator = false;
     public boolean isHurt = false;
     public boolean isInvisible = false;
