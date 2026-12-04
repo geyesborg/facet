@@ -83,8 +83,16 @@ public final class FacetTerrainDriver {
      */
     private static final long SNAPSHOT_BUDGET_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
-    /** Finished builds uploaded per frame at most. */
-    private static final int MAX_UPLOADS_PER_FRAME = 160;
+    /**
+     * Finished builds uploaded per frame at most. This must stay below
+     * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
+     * contents, so the old value of 160 could never bind and a cold-load backlog
+     * of up to 96 finished builds landed in a single frame's upload work
+     * (D-3 / q-facet-v040-0163). 24 drains a full backlog over four frames while
+     * staying well above steady flight demand (~4/frame); unprocessed builds
+     * simply stay pending for the next frame.
+     */
+    private static final int MAX_UPLOADS_PER_FRAME = 24;
 
     /** The live driver, for the F3 panel and the validation fixture's renderer evidence reads. */
     private static volatile FacetTerrainDriver instance;
