@@ -426,7 +426,7 @@ class EverythingCullingContractTest {
 
         String frontend = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
-        int hiZStart = frontend.indexOf("public synchronized void recordHiZBuild");
+        int hiZStart = frontend.indexOf("recordHiZBuild(VkCommandBuffer");
         assertTrue(hiZStart >= 0);
         String hiZBody = frontend.substring(hiZStart, Math.min(frontend.length(), hiZStart + 2800));
         assertFalse(hiZBody.contains("VK_PIPELINE_STAGE_ALL_COMMANDS_BIT"),
