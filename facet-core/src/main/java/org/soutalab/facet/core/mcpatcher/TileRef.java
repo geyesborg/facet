@@ -1,0 +1,102 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * One expanded {@code tiles=} slot of a CTM rule, resolved to a
+ * pack-relative texture path.
+ *
+ * <p>The grammar core ({@link TileRange}) expands {@code tiles=} into
+ * plain integers, which loses named tiles. The consumer seat needs the
+ * names: in this grammar each tile is a separate image, and the order of
+ * the {@code tiles=} list after expansion <em>is</em> the tile index.
+ * Expansion rules (per the grammar's public documentation):</p>
+ *
+ * <ul>
+ *   <li>{@code name} → {@code <properties dir>/name.png}</li>
+ *   <li>{@code name.png} → {@code <properties dir>/name.png}</li>
+ *   <li>{@code 8-11} → {@code 8.png, 9.png, 10.png, 11.png} in the
+ *       properties directory</li>
+ *   <li>a token containing {@code /} is a path relative to the
+ *       namespace's {@code assets/<namespace>/} root</li>
+ *   <li>{@code <skip>} keeps its slot but selects nothing (the resolver
+ *       falls through to the next matching rule)</li>
+ *   <li>{@code <default>} keeps its slot and selects the face's original
+ *       texture</li>
+ * </ul>
+ */
+public record TileRef(Kind kind, String path) {
+
+    public enum Kind { SPRITE, SKIP, DEFAULT }
+
+    public static final TileRef SKIP_REF = new TileRef(Kind.SKIP, null);
+    public static final TileRef DEFAULT_REF = new TileRef(Kind.DEFAULT, null);
+
+    public static TileRef sprite(String path) {
+        return new TileRef(Kind.SPRITE, path);
+    }
+
+    /**
+     * Expands the raw {@code tiles=} tokens into slot-ordered refs.
+     *
+     * @param tokens       whitespace-split tokens of the {@code tiles=} value
+     * @param propertiesDir pack-relative directory holding the .properties
+     *                      file (for example
+     *                      {@code assets/minecraft/optifine/ctm/glass})
+     * @param assetsRoot   pack-relative namespace root the full-path form
+     *                     is relative to (for example
+     *                     {@code assets/minecraft})
+     */
+    public static List<TileRef> expand(List<String> tokens, String propertiesDir, String assetsRoot) {
+        List<TileRef> out = new ArrayList<>();
+        for (String raw : tokens) {
+            String t = raw.trim();
+            if (t.isEmpty()) {
+                continue;
+            }
+            if (t.equals("<skip>") || t.equals("skip")) {
+                out.add(SKIP_REF);
+                continue;
+            }
+            if (t.equals("<default>") || t.equals("default")) {
+                out.add(DEFAULT_REF);
+                continue;
+            }
+            int[] range = numericRange(t);
+            if (range != null) {
+                int step = range[1] >= range[0] ? 1 : -1;
+                for (int n = range[0]; ; n += step) {
+                    out.add(sprite(propertiesDir + "/" + n + ".png"));
+                    if (n == range[1]) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            out.add(sprite(resolveName(t, propertiesDir, assetsRoot)));
+        }
+        return List.copyOf(out);
+    }
+
+    private static String resolveName(String token, String propertiesDir, String assetsRoot) {
+        if (token.contains("/")) {
+            return assetsRoot + "/" + token;
+        }
+        return propertiesDir + "/" + (token.endsWith(".png") ? token : token + ".png");
+    }
+
+    /** {@code a} or {@code a-b} with both sides numeric; null otherwise. */
+    private static int[] numericRange(String t) {
+        int dash = t.indexOf('-', 1);
+        try {
+            if (dash > 0) {
+                return new int[]{Integer.parseInt(t.substring(0, dash).trim()),
+                        Integer.parseInt(t.substring(dash + 1).trim())};
+            }
+            return new int[]{Integer.parseInt(t), Integer.parseInt(t)};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+}

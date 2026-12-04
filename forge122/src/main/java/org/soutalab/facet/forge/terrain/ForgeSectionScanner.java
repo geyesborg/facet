@@ -118,6 +118,11 @@ public final class ForgeSectionScanner {
                             ForgeBlockFaceData table, FluidloggedProbe fluids,
                             int sectionX, int sectionY, int sectionZ) {
         snapshot.fill(sectionX, sectionY, sectionZ);
+        TerrainCtm ctm = table.terrainCtm();
+        boolean captureBiomes = ctm != null && ctm.usesBiomes;
+        if (captureBiomes) {
+            snapshot.enableCtmBiomes();
+        }
         // R-112 safety valve (ruling Q11-3): pick up colour handlers registered
         // after the table was built, including replacements that preserve map size.
         table.refreshColumnTintCacheable();
@@ -295,6 +300,11 @@ public final class ForgeSectionScanner {
                                 }
                             }
                         }
+                    }
+                    if (captureBiomes && WorldSectionSnapshot.isInner(x, y, z) && !table.isAir(id)) {
+                        pos.setPos(wx, wy, wz);
+                        var biome = world.getBiome(pos).getRegistryName();
+                        snapshot.setCtmBiome(index, biome == null ? null : biome.toString());
                     }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
