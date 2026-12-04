@@ -45,19 +45,19 @@ class StaticBeBakerTest {
         // GL rotateY(+90) takes +X to -Z (right-handed, Y up).
         StaticBeModelHarvest.Mat mat = new StaticBeModelHarvest.Mat();
         mat.rotateY(Math.toRadians(90.0));
-        double[] out = new double[3];
-        mat.apply(1.0, 0.0, 0.0, out);
-        assertEquals(0.0, out[0], 1e-9);
-        assertEquals(0.0, out[1], 1e-9);
-        assertEquals(-1.0, out[2], 1e-9);
+        float[] out = new float[3];
+        mat.apply(1.0, 0.0, 0.0, out, 0);
+        assertEquals(0.0f, out[0], 1e-6f);
+        assertEquals(0.0f, out[1], 1e-6f);
+        assertEquals(-1.0f, out[2], 1e-6f);
         // A later call applies inside the earlier one: translate then rotate moves
         // the origin along the rotated frame.
         StaticBeModelHarvest.Mat chain = new StaticBeModelHarvest.Mat();
         chain.rotateY(Math.toRadians(90.0));
         chain.translate(1.0, 0.0, 0.0);
-        chain.apply(0.0, 0.0, 0.0, out);
-        assertEquals(0.0, out[0], 1e-9);
-        assertEquals(-1.0, out[2], 1e-9);
+        chain.apply(0.0, 0.0, 0.0, out, 0);
+        assertEquals(0.0f, out[0], 1e-6f);
+        assertEquals(-1.0f, out[2], 1e-6f);
     }
 
     @Test
