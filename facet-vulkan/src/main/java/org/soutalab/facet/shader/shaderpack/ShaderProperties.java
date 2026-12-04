@@ -87,7 +87,7 @@ public class ShaderProperties {
 	@Getter private OptionalBoolean separateEntityDraws = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean frustumCulling = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean occlusionCulling = OptionalBoolean.DEFAULT;
-	@Getter private ShadowCullState shadowCulling = ShadowCullState.DEFAULT;
+	@Getter private boolean shadowSafeZoneRequested = false;
 	@Getter private OptionalBoolean shadowEnabled = OptionalBoolean.DEFAULT;
 	@Getter private OptionalBoolean dhShadowEnabled = OptionalBoolean.DEFAULT;
 	private Optional<ParticleRenderingSettings> particleRenderingSettings = Optional.empty();
@@ -187,11 +187,11 @@ public class ShaderProperties {
 
 			if ("shadow.culling".equals(key)) {
 				if ("false".equals(value)) {
-					shadowCulling = ShadowCullState.DISTANCE;
+					shadowSafeZoneRequested = true;
 				} else if ("true".equals(value)) {
-					shadowCulling = ShadowCullState.ADVANCED;
+					shadowSafeZoneRequested = false;
 				} else if ("reversed".equals(value) || "safe_zone".equals(value)) {
-					shadowCulling = ShadowCullState.SAFE_ZONE;
+					shadowSafeZoneRequested = true;
 				} else {
 					ShaderLogger.LOGGER.error("Unrecognized shadow culling setting: " + value);
 				}

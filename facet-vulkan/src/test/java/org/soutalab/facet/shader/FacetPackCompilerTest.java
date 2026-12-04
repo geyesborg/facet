@@ -924,8 +924,10 @@ class FacetPackCompilerTest {
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
             assertTrue(shadow.renderPlayer());
-            assertEquals(new ShadowCulling(ShadowCulling.Mode.SAFE_ZONE, false, 0.0f),
-                    shadow.culling());
+            // reversed requests the safe zone, but this pack declares no
+            // voxelDistance, so the unified radius is 0 (frustum.culling no
+            // longer reaches the culling parameter at all).
+            assertEquals(new ShadowCulling(0.0f), shadow.culling());
         }
     }
 
@@ -943,8 +945,37 @@ class FacetPackCompilerTest {
             OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
             assertFalse(shadow.renderPlayer(),
                     "shadowPlayer undeclared keeps the grammar's default: the player does not cast");
-            assertEquals(new ShadowCulling(ShadowCulling.Mode.DISTANCE, true, 0.0f),
-                    shadow.culling());
+            // false also requests the safe zone; without a voxelDistance
+            // declaration the unified radius stays 0.
+            assertEquals(new ShadowCulling(0.0f), shadow.culling());
+        }
+    }
+
+    @Test
+    void safeZoneRadiusComesFromVoxelDistanceOnlyWhenRequested(@TempDir Path tempDir)
+            throws IOException {
+        // I-4: an undeclared shadow.culling (the default BSL / Complementary
+        // shape) leaves the radius at 0 even when the pack declares a
+        // voxelDistance; reversed arms the radius with that distance.
+        String shadowFsh = TERRAIN_FSH + "\nconst float voxelDistance = 32.0;\n";
+
+        Path undeclared = writeShadowPack(tempDir.resolve("undeclared"), shadowFsh);
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                undeclared, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertEquals(0.0f, shadowPassOf(compiled).culling().safeZoneRadius(),
+                    "undeclared shadow.culling must not arm the safe zone");
+        }
+
+        Path reversed = writeShadowPack(tempDir.resolve("reversed"), shadowFsh);
+        Files.writeString(reversed.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                shadow.culling = reversed
+                """, StandardCharsets.UTF_8);
+        try (CompiledShaderPack compiled = compiler.compile(
+                reversed, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            assertEquals(32.0f, shadowPassOf(compiled).culling().safeZoneRadius(),
+                    "reversed arms the safe zone with the pack's voxelDistance");
         }
     }
 

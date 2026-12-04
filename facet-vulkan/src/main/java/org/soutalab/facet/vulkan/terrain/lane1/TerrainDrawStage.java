@@ -85,8 +85,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // frame that prepares a shadow view without the executor's install - the
     // built-in path - never inherits a stale gate.
     private float shadowGateDistance = -1.0f;
-    // The shadow modes read more than the shadow view: the culling directives
-    // themselves, and (for the SAFE_ZONE radius and the ADVANCED view sweep) the
+    // The unified shadow culling reads more than the shadow view: the culling
+    // parameter itself, and (for the safe-zone radius and the view sweep) the
     // main view. All three join the cache key for shadow passes.
     private org.soutalab.facet.core.shader.ShadowCulling cachedCulling;
     private FrustumPlanes cachedMainFrustum;
@@ -439,8 +439,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             double shadowLightDirX = 0.0;
             double shadowLightDirY = 0.0;
             double shadowLightDirZ = 0.0;
-            if (shadowPass && culling.cullingActive()
-                    && culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.ADVANCED) {
+            if (shadowPass) {
                 double yaw = Math.toRadians(pose.yawDegrees());
                 double pitch = Math.toRadians(pose.pitchDegrees());
                 double cosPitch = Math.cos(pitch);

@@ -33,11 +33,12 @@ public enum FeatureFlags {
     // ProgramSource but no compile path consumes them, whatever the hardware
     // reports. Re-enable only with the tessellation pipeline.
     TESSELLATION_SHADERS(false, PackCompilerCapabilities::supportsTesselation),
-    // Engine-supported: the reversed-culling execution form is the shadow
-    // culling seat's SAFE_ZONE mode (TerrainCullStage.shadowSectionVisible) -
-    // sections within the pack's voxelDistance of the player are never culled,
-    // culling is retained outside it - wired with the shadow.culling
-    // consumption (PACK-TOGGLES-WIRE-FIX-2026-12-01). The INT-06 hold this
+    // Engine-supported: the reversed-culling execution form is the unified
+    // shadow culling pass's safe-zone OR bypass (TerrainCullStage.shadowSectionVisible) -
+    // sections within the pack's voxelDistance of the player bypass both
+    // frustum tests and are never culled, the unified culling is retained
+    // outside it - wired with the shadow.culling consumption
+    // (PACK-TOGGLES-WIRE-FIX-2026-12-01). The INT-06 hold this
     // flag sat under named exactly this missing form.
     REVERSED_CULLING(true, caps -> true),
     CAN_DISABLE_WEATHER(true, caps -> true),
