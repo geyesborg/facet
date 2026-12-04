@@ -76,7 +76,20 @@ public final class TerrainSectionStore {
 
     private static final long AXIS_ALIGNMENT = PackedAxisQuad.BYTE_SIZE;
     private static final long GENERAL_ALIGNMENT = GeneralQuad.BYTE_SIZE;
-    private static final long AUX_ALIGNMENT = 2L;
+    // D-5 aux residual (q-facet-v040-0189): the mc_Entity column is allocated
+    // 4-byte aligned with its size rounded up to a 4-byte multiple, like every
+    // other aux column already is (light 8 B/quad @4, mid 8 B/quad @8,
+    // mid-block 16 B/quad @4). That puts every aux range inside the
+    // DeviceLocalSlabSpace transient-staging discipline, so the aux slab no
+    // longer needs a persistent CPU shadow mirror; the at-most-one padding
+    // short at the tail of an odd quad count is never read (the shaders read
+    // exactly totalQuadCount ids) and uploads as the fallback entity id 0.
+    private static final long AUX_ALIGNMENT = 4L;
+
+    /** The slab allocation size for an mc_Entity column of {@code rawBytes} (see AUX_ALIGNMENT). */
+    private static long auxAllocBytes(long rawBytes) {
+        return (rawBytes + 3L) & ~3L;
+    }
     private static final long LIGHT_ALIGNMENT = 4L;
     private static final long MID_ALIGNMENT = 8L;
     private static final long MID_BLOCK_ALIGNMENT = 4L;
@@ -479,6 +492,7 @@ public final class TerrainSectionStore {
         boolean wantsAux = requirements.needsAuxiliaryColumn() && mcEntityIds.length == quadTotal
                 && quadTotal > 0;
         long auxBytes = wantsAux ? quadTotal * 2L : 0L;
+        long auxAllocBytes = auxAllocBytes(auxBytes);
         long lightBytes = (long) quadTotal * LIGHT_BYTES_PER_QUAD;
         boolean wantsMid = requirements.needsMidTexCoordColumn()
                 && midTexCoords.length == quadTotal * 2
@@ -499,7 +513,7 @@ public final class TerrainSectionStore {
         try {
             axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
             generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
-            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxAllocBytes, AUX_ALIGNMENT);
             lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
             midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
             midBlockOffset = midBlockBytes == 0L ? -1L
@@ -536,7 +550,7 @@ public final class TerrainSectionStore {
                 generalRegion.releaseDeferred(generalOffset, generalBytes, timelineValue);
             }
             if (auxBytes > 0L && auxOffset >= 0L) {
-                auxRegion.releaseDeferred(auxOffset, auxBytes, timelineValue);
+                auxRegion.releaseDeferred(auxOffset, auxAllocBytes, timelineValue);
             }
             if (lightBytes > 0L && lightOffset >= 0L) {
                 auxRegion.releaseDeferred(lightOffset, lightBytes, timelineValue);
@@ -556,7 +570,7 @@ public final class TerrainSectionStore {
         Resident resident = new Resident(key);
         resident.axisBytes = axisBytes;
         resident.generalBytes = generalBytes;
-        resident.auxBytes = auxBytes;
+        resident.auxBytes = auxAllocBytes;
         resident.lightBytes = lightBytes;
         resident.midBytes = midBytes;
         resident.midBlockBytes = midBlockBytes;
@@ -644,10 +658,10 @@ public final class TerrainSectionStore {
         }
         int mcEntityBase = SectionDesc.NO_AUXILIARY;
         if (auxOffset >= 0L) {
-            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
+            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
             MemorySegment.copy(resident.mcEntityIds, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
                     resident.mcEntityIds.length);
-            auxSpace.flushRange(auxOffset, auxBytes);
+            auxSpace.flushRange(auxOffset, auxAllocBytes);
             mcEntityBase = (int) (auxOffset / 2L);
         }
 
@@ -756,13 +770,14 @@ public final class TerrainSectionStore {
                     short[] ids = resident.mcEntityIds;
                     if (ids != null && ids.length != 0 && ids.length == resident.desc.totalQuadCount()) {
                         long auxBytes = ids.length * 2L;
-                        long auxOffset = auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+                        long auxAllocBytes = auxAllocBytes(auxBytes);
+                        long auxOffset = auxRegion.allocate(auxAllocBytes, AUX_ALIGNMENT);
                         if (auxOffset >= 0L) {
-                            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
+                            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
                             MemorySegment.copy(ids, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
                                     ids.length);
-                            auxSpace.flushRange(auxOffset, auxBytes);
-                            resident.auxBytes = auxBytes;
+                            auxSpace.flushRange(auxOffset, auxAllocBytes);
+                            resident.auxBytes = auxAllocBytes;
                             resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
                             sortedPut(resident);
                         }

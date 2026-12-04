@@ -412,8 +412,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // D-5 (q-facet-v040-0157): axis/general ranges are always 4-byte aligned (16 B axis
         // quads, 84 B general quads) and are written, optionally read back within the same
         // upload, flushed and never read again, so they use transient per-segment staging
-        // instead of a persistent full-capacity CPU shadow mirror. The aux space keeps its
-        // mirror: its 2-byte aligned columns rely on flushRange's neighbour-byte expansion.
+        // instead of a persistent full-capacity CPU shadow mirror. The aux space joins
+        // them since q-facet-v040-0189: TerrainSectionStore now allocates every aux
+        // column 4-byte aligned with 4-byte-multiple sizes (the mc_Entity column was the
+        // last 2-byte holdout), so no aux range needs flushRange's neighbour-byte
+        // expansion either and the aux mirror is gone too.
         this.axisSpace = stagedDeviceLocal
                 ? new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, AXIS_SLAB_BYTES);
@@ -421,7 +424,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 ? new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, GENERAL_SLAB_BYTES);
         this.auxSpace = stagedDeviceLocal
-                ? new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES)
+                ? new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES, true)
                 : new VulkanSlabSpace(context, AUX_SLAB_BYTES);
         this.axisIndices = new Lane1QuadIndices(context, false);
         this.generalIndices = new Lane1QuadIndices(context, true);
