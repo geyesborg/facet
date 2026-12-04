@@ -17,8 +17,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class TerrainBuildSchedulerTest {
 
     @Test
-    void poolKeepsAtLeastTwoThreads() {
-        assertThrows(IllegalArgumentException.class, () -> new TerrainBuildScheduler(1));
+    void poolKeepsAtLeastOneThread() {
+        // D-4 (q-facet-v040-0161): an explicit user count of 1 is honoured, so the
+        // pool minimum is 1; only 0 (and below) is rejected.
+        assertThrows(IllegalArgumentException.class, () -> new TerrainBuildScheduler(0));
+        try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(1)) {
+            assertEquals(1, scheduler.meshThreads());
+        }
         try (TerrainBuildScheduler scheduler = new TerrainBuildScheduler(2)) {
             assertEquals(2, scheduler.meshThreads());
         }

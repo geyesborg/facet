@@ -364,6 +364,12 @@ public final class FacetTerrainDriver {
      */
     private static final boolean TERRAIN_CENSUS_ENABLED =
             "true".equals(System.getProperty("facet.vulkan.terrainCensusLog"));
+
+    private static void printWorldSetCensus() {
+        if (TERRAIN_CENSUS_ENABLED) {
+            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
+        }
+    }
     /** Whether the current frame's setup work feeds {@link #setupStats}. */
     private boolean statsActive;
     /** This frame's snapshot / upload / refusal counts, filled by the sub-steps. */
@@ -705,9 +711,7 @@ public final class FacetTerrainDriver {
         if (this.world == world) {
             return;
         }
-        if (TERRAIN_CENSUS_ENABLED) {
-            System.out.println("[Facet] FACET_TERRAIN_CENSUS world set (terrain driver engaged)");
-        }
+        printWorldSetCensus();
         FacetBackend backend = FacetBackends.current();
         if (backend != null) {
             for (long k : resident) {
