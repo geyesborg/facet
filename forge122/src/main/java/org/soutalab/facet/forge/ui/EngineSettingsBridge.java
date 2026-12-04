@@ -35,6 +35,7 @@ public final class EngineSettingsBridge {
         applyRecordsRing(config);
         applyPacing(config);
         applyTerrain(config);
+        applyLod(config);
         applyDebug(config);
     }
 
@@ -88,5 +89,13 @@ public final class EngineSettingsBridge {
         FacetTerrainDriver.setMeshBuilderSettings(
                 config.performance.chunkBuilderThreads,
                 MesherOptions.packOff(leafMode, config.terrain.greedyMeshing));
+    }
+
+    /** Lane 4 distant LOD settings: enable switch, LOD distance, CPU cache limit. */
+    public static void applyLod(FacetConfig config) {
+        org.soutalab.facet.forge.lod.FacetLodDriver.configure(
+                config.lod.lodEnabled,
+                config.lod.lodDistanceChunks,
+                config.lod.lodCacheLimitMiB);
     }
 }

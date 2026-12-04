@@ -261,7 +261,47 @@ public final class FacetVideoSettingsPages {
                 )
         ));
 
-        return new OptionPage("terrain", "facet.options.pages.terrain", List.of(mesh, rendering));
+        OptionGroup distantLod = new OptionGroup("facet.options.groups.distant_lod", List.of(
+                new ToggleOption(
+                        "facet.options.lod_enabled.name",
+                        "facet.options.lod_enabled.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        () -> facetOpts.lod.lodEnabled,
+                        v -> {
+                            facetOpts.lod.lodEnabled = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                ),
+                new CycleOption<>(
+                        "facet.options.lod_distance.name",
+                        "facet.options.lod_distance.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        List.of(32, 64, 128),
+                        v -> I18n.format("options.chunks", v),
+                        () -> facetOpts.lod.lodDistanceChunks,
+                        v -> {
+                            facetOpts.lod.lodDistanceChunks = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                ),
+                new SliderOption(
+                        "facet.options.lod_cache_limit.name",
+                        "facet.options.lod_cache_limit.tooltip",
+                        ConfigTarget.FACET,
+                        NONE,
+                        48, 256, 16,
+                        v -> v + " MiB",
+                        () -> facetOpts.lod.lodCacheLimitMiB,
+                        v -> {
+                            facetOpts.lod.lodCacheLimitMiB = v;
+                            EngineSettingsBridge.applyLod(facetOpts);
+                        }
+                )
+        ));
+
+        return new OptionPage("terrain", "facet.options.pages.terrain", List.of(mesh, rendering, distantLod));
     }
 
     // ---- Lighting --------------------------------------------------------------------------------

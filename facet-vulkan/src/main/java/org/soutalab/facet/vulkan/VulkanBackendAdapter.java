@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import org.soutalab.facet.harness.HarnessConfig;
 import org.soutalab.facet.vulkan.DynamicLightService;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
@@ -302,6 +303,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.lane1 != null) {
             this.lane1.clearWorld();
         }
+        if (this.lane4 != null) {
+            this.lane4.clearWorld(this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence());
+        }
         this.lane1PreparedFrame = -1L;
         this.windowBackend = false;
         if (this.framePresentedFromVulkan != 0) {
@@ -318,6 +323,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     // ------------------------------------------------------------------
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend lane1;
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend lane4;
+    private volatile boolean lane4Enabled;
+    private volatile int lane4LodDistanceChunks = 32;
+    private volatile int lane4NearRenderDistanceChunks = 12;
 
     long lane1PreparedFrame = -1L;
 
@@ -425,6 +434,81 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.lane1 = new org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend(this.context);
         }
         return this.lane1;
+    }
+
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend facet$lane4Lazy() {
+        if (this.lane4 == null) {
+            this.lane4 = new org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend(
+                    this.context, this.lane4LodDistanceChunks);
+            this.lane4.setEnabled(this.lane4Enabled);
+        }
+        return this.lane4;
+    }
+
+    @Override
+    public void facet$lane4Configure(boolean enabled, int lodDistanceChunks, int nearRenderDistanceChunks) {
+        this.lane4Enabled = enabled;
+        this.lane4LodDistanceChunks = Math.max(16, Math.min(256, lodDistanceChunks));
+        this.lane4NearRenderDistanceChunks = Math.max(2, nearRenderDistanceChunks);
+        if (this.lane4 != null) {
+            this.lane4.setEnabled(enabled);
+            this.lane4.setLodDistanceChunks(this.lane4LodDistanceChunks);
+        } else if (enabled && this.context != null && this.context.device() != null) {
+            facet$lane4Lazy();
+        }
+    }
+
+    @Override
+    public void facet$lane4SetUndergroundOccluded(boolean occluded) {
+        if (this.lane4 != null) {
+            this.lane4.setUndergroundOccluded(occluded);
+        }
+    }
+
+    @Override
+    public boolean facet$lane4UploadTile(
+            org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw raw) {
+        if (!this.lane4Enabled || this.context == null || this.context.device() == null) {
+            return false;
+        }
+        long seq = this.frameCoordinator.scheduler == null ? 0L
+                : this.frameCoordinator.scheduler.submitSequence();
+        return facet$lane4Lazy().uploadTile(raw, seq);
+    }
+
+    @Override
+    public void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+        if (this.lane4 != null) {
+            this.lane4.updateNearOverlapMask(lodLevel, tileX, tileZ, mask16);
+        }
+    }
+
+    @Override
+    public void facet$lane4RemoveTile(int lodLevel, int tileX, int tileZ) {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.removeTile(lodLevel, tileX, tileZ, seq);
+        }
+    }
+
+    @Override
+    public void facet$lane4ClearWorld() {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.clearWorld(seq);
+        }
+    }
+
+    @Override
+    public org.soutalab.facet.core.lod.PackLodDriver facet$lane4PackDriver() {
+        return this.lane4;
+    }
+
+    @Override
+    public String facet$lane4DiagnosticsSummary() {
+        return this.lane4 == null ? "" : this.lane4.diagnosticsSummary();
     }
 
     @Override
@@ -712,6 +796,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    if (kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID
+                            && this.lane4Enabled && this.lane4 != null && !ShaderPackRuntime.builtInPackActive()) {
+                        // Sky has already flushed. Lane 4 borrows this scope and clears
+                        // its depth inline before Lane 1 writes the near geometry.
+                        float[] fogColor = this.funnel.fog.getFogColor();
+                        this.lane4.recordOptionAPrePass(this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                                this.frameCoordinator.frameSlot, targets.width(), targets.height(),
+                                this.funnel.lightmapTexture.view(), projection, modelView,
+                                cameraX, cameraY, cameraZ, this.lane4NearRenderDistanceChunks,
+                                fogColor[0], fogColor[1], fogColor[2],
+                                this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
+                                this.funnel.fog.getFogDensity(), terrainFogMode(this.funnel.fog.enabled()),
+                                this.funnel.facet$currentTargetFlipped(), this.frameCoordinator.frameId);
+                    }
                     // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
                     // The frontend derives atlasCellsU from this width and atlasCellsV
                     // from this height, and each packed cell component is produced and
@@ -834,19 +932,26 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         boolean fogEnabled = this.funnel.fog.enabled();
         // R-105 census: the value this latch read, once per prepared frame, beside the mixin's feed counts.
         this.funnel.fog.noteLatchRead(fogEnabled);
-        if (fogEnabled) {
-            fogMode = switch (this.funnel.fog.glMode()) {
-                case 0x2600 -> 1;
-                case 0x0800 -> 2;
-                case 0x0801 -> 3;
-                default -> 1;
-            };
-        }
         frontend.prepareFrame(frameView, lights,
                 this.funnel.fog.getFogColor(), this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
-                this.funnel.fog.getFogDensity(), fogMode, this.frameCoordinator.frameId);
+                this.funnel.fog.getFogDensity(), terrainFogMode(fogEnabled), this.frameCoordinator.frameId);
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        if (this.lane4 != null) {
+            this.lane4.collectCompleted(
+                    this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        }
+    }
+
+    private int terrainFogMode(boolean fogEnabled) {
+        if (!fogEnabled) {
+            return 0;
+        }
+        return switch (this.funnel.fog.glMode()) {
+            case 0x0800 -> 2;
+            case 0x0801 -> 3;
+            default -> 1;
+        };
     }
 
     public List<String> diagnostics() {
@@ -1401,6 +1506,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.lane1 != null) {
             this.lane1.delete();
             this.lane1 = null;
+        }
+        if (this.lane4 != null) {
+            this.lane4.close();
+            this.lane4 = null;
         }
         if (this.atlasTexture != null) {
             this.atlasTexture.delete();
