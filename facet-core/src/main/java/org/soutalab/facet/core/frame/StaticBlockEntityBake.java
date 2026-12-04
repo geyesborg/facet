@@ -64,6 +64,21 @@ public final class StaticBlockEntityBake {
         TESR_NO_GEOMETRY
     }
 
+    /**
+     * What a state change on a block entity triggers under #429 section 2's invalidation rule:
+     * structural state changes (banner pattern, skull skin, chest single/double neighbour change)
+     * schedule a section remesh, whereas a two-layer animation transition (lid/shulker opening or
+     * closing) switches the draw route without remeshing the section.
+     */
+    public enum InvalidationAction {
+        /** Schedule a remesh of the owning terrain section. */
+        REMESH_SECTION,
+        /** Switch draw route between baked geometry and TESR without remeshing. */
+        SWITCH_TO_TESR,
+        /** Not a baked kind; no bake invalidation needed. */
+        NONE
+    }
+
     /** One row of the 1.12.2 table. */
     public record Entry(String vanillaRenderer, Mode mode, String reason) {
     }
@@ -147,6 +162,21 @@ public final class StaticBlockEntityBake {
             return Route.TESR_ANIMATING;
         }
         return geometryAvailable ? Route.BAKE : Route.TESR_NO_GEOMETRY;
+    }
+
+    /**
+     * The invalidation rule of #429 section 2: animation transitions on a {@link Mode#TWO_LAYER}
+     * block entity switch draw routes without remeshing, while structural state changes on any
+     * bakeable mode schedule a section remesh.
+     */
+    public static InvalidationAction invalidationAction(Mode mode, boolean animationTransition) {
+        if (mode == null || mode == Mode.NOT_BAKED || mode == Mode.NOT_ELIGIBLE) {
+            return InvalidationAction.NONE;
+        }
+        if (mode == Mode.TWO_LAYER && animationTransition) {
+            return InvalidationAction.SWITCH_TO_TESR;
+        }
+        return InvalidationAction.REMESH_SECTION;
     }
 
     /**
