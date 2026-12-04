@@ -120,15 +120,16 @@ class EverythingCullingContractTest {
         mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
         mgr.drainBoxVisibility(bits, slotKeys, 1);
 
-        // The subject's speed (1.0) is in the fast band, so even while occluded it retests
-        // every frame (issue #429 section 1: fast subjects are exempt from the cadence).
+        // The subject keeps moving at speed 1.0 - the fast band - so even while occluded
+        // it retests every frame (issue #429 section 1: fast subjects are exempt from
+        // the cadence).
         mgr.onFrameBegin(2L, true, false, 0.0, 64.0, 0.0);
-        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 1.0, 0.0, 0.0));
         assertEquals(1, mgr.pendingBoxCount());
         mgr.stageBoxQueries(dstBoxes, slotKeys, 0.0, 64.0, 0.0);
 
         mgr.onFrameBegin(3L, true, false, 0.0, 64.0, 0.0);
-        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 0.0, 0.0, 0.0));
+        assertFalse(mgr.queryBoxVisible(entityKey, 20.0, 64.0, 0.0, 21.0, 66.0, 1.0, 1.0, 0.0, 0.0));
         assertEquals(1, mgr.pendingBoxCount(), "a fast-band subject retests every frame, cadence or not");
 
         // Camera guard (hiZGuarded = true) immediately resets all occlusion state.
