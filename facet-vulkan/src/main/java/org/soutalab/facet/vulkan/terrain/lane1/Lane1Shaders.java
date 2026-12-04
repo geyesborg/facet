@@ -143,7 +143,8 @@ public final class Lane1Shaders {
                     return;
                 }
                 atomicAdd(counts[6], 1u);
-                for (uint layer = 0u; layer < 3u; layer++) {
+                // Translucent draws use the CPU back-to-front order.
+                for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
                     emitCommand(layer * 2u, ranges[range + 1u],
                             uint(d.axisOffset / 16u) + ranges[range], slot);
@@ -274,7 +275,8 @@ public final class Lane1Shaders {
                     if (!planesVisible(mMin, mMin + 16.0, u.sweptMainPlanes)) return;
                 }
                 atomicAdd(counts[6], 1u);
-                for (uint layer = 0u; layer < 3u; layer++) {
+                // Translucent draws use the CPU back-to-front order.
+                for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
                     uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
                     uint axisCount = ranges[range + 1u];

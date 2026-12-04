@@ -35,7 +35,7 @@ import static org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConv
 class TerrainCullStageContractTest {
 
     @Test
-    void computeCullEmitsPackedDrawsInSixLayerStreamRegions() {
+    void computeCullEmitsPackedDrawsForOpaqueLayers() {
         String shader = Lane1Shaders.CULL_COMPUTE;
         assertTrue(shader.contains("layout(local_size_x = 64) in;"));
         assertTrue(shader.contains("vec4 planes[6];"));
@@ -51,7 +51,8 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("uint index = atomicAdd(counts[region], 1u);"));
         assertTrue(shader.contains("if (!frustumVisible(mn, mx)) return;"));
         assertTrue(shader.contains("atomicAdd(counts[6], 1u);"));
-        assertTrue(shader.contains("layer < 3u"));
+        assertTrue(shader.contains("layer < 2u"));
+        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains("layer < 2u"));
         assertTrue(shader.contains("slot * 12u + layer * 4u"));
         assertTrue(shader.contains("emitCommand(layer * 2u, ranges[range + 1u],"));
         assertTrue(shader.contains("uint(d.axisOffset / 16u) + ranges[range], slot);"));
