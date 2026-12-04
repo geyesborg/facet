@@ -85,6 +85,9 @@ class R176Slice3SeatContractTest {
         int spanEnd = mixin.indexOf("alwaysHaveBuilders", sweepSeat);
         assertTrue(spanEnd > sweepSeat, "the sweep seat's span was not bounded");
         String sweep = mixin.substring(sweepSeat, spanEnd);
+        int distance = sweep.indexOf("shadowCamera.isEntityWithinSupplyDistance(entity, partialTicks)");
+        assertTrue(distance >= 0 && distance < sweep.indexOf("renderEntityStatic(entity, partialTicks, false)"),
+                "the supply verdict checks distance before invoking the entity renderer");
         assertTrue(sweep.contains("shouldRender(entity, shadowCamera"),
                 "the main-frustum visibility walk is replaced by shouldRender"
                         + " against the shadow camera (ruling (f) difference 1)");

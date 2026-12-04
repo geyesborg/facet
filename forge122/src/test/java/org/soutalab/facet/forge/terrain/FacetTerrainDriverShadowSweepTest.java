@@ -105,7 +105,7 @@ class FacetTerrainDriverShadowSweepTest {
         List<TileEntity> drives = new ArrayList<>();
         Lane2CaptureSession session = new Lane2CaptureSession(1L);
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, driven, session, drives::add);
+                new RegionCamera(SHADOW_REGION), 0, driven, session, box -> true, drives::add);
 
         sweep.considerIndexed(List.of(te));
 
@@ -121,6 +121,21 @@ class FacetTerrainDriverShadowSweepTest {
     }
 
     @Test
+    void distanceRejectedCasterIsNeverMarkedOrDriven() {
+        StubTileEntity te = new StubTileEntity(INSIDE, true);
+        Set<TileEntity> driven = drivenSet();
+        List<TileEntity> drives = new ArrayList<>();
+        FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
+                new RegionCamera(SHADOW_REGION), 0, driven, null, box -> false, drives::add);
+
+        sweep.considerIndexed(List.of(te));
+
+        assertTrue(driven.isEmpty());
+        assertTrue(drives.isEmpty());
+        assertEquals(0L, sweep.outcome().frustumHits());
+    }
+
+    @Test
     void undrivenHitOutsideTheMainFrustumIsDrivenExactlyOnceAcrossSources() {
         // The sweep's whole reason to exist: this block entity sits outside
         // the main camera's frustum (the main pass never drove it - the
@@ -130,7 +145,7 @@ class FacetTerrainDriverShadowSweepTest {
         List<TileEntity> drives = new ArrayList<>();
         Lane2CaptureSession session = new Lane2CaptureSession(2L);
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, driven, session, drives::add);
+                new RegionCamera(SHADOW_REGION), 0, driven, session, box -> true, drives::add);
 
         sweep.considerIndexed(List.of(te));
         sweep.considerIndexed(List.of(te));
@@ -152,7 +167,7 @@ class FacetTerrainDriverShadowSweepTest {
         List<TileEntity> drives = new ArrayList<>();
         Lane2CaptureSession session = new Lane2CaptureSession(3L);
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, drivenSet(), session, te -> {
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), session, box -> true, te -> {
                     if (te == bad) {
                         throw new IllegalStateException("renderer blew up");
                     }
@@ -176,7 +191,7 @@ class FacetTerrainDriverShadowSweepTest {
         StubTileEntity good = new StubTileEntity(INSIDE, true);
         List<TileEntity> drives = new ArrayList<>();
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, drives::add);
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, box -> true, drives::add);
 
         sweep.considerIndexed(List.of(bad, good));
 
@@ -194,7 +209,7 @@ class FacetTerrainDriverShadowSweepTest {
         List<TileEntity> drives = new ArrayList<>();
         Lane2CaptureSession session = new Lane2CaptureSession(4L);
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, drivenSet(), session, drives::add);
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), session, box -> true, drives::add);
 
         sweep.considerIndexed(List.of(outside, wrongPass));
         sweep.considerIndexed(List.of());
@@ -255,7 +270,7 @@ class FacetTerrainDriverShadowSweepTest {
             source.add(addedMidWalk);
         });
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, te -> {
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, box -> true, te -> {
                 });
 
         assertDoesNotThrow(() -> sweep.considerWalked(source));
@@ -294,7 +309,7 @@ class FacetTerrainDriverShadowSweepTest {
         List<TileEntity> source = new ArrayList<>(List.of(first, second, third));
         List<TileEntity> drives = new ArrayList<>();
         FacetTerrainDriver.ShadowSweep sweep = new FacetTerrainDriver.ShadowSweep(
-                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, te -> {
+                new RegionCamera(SHADOW_REGION), 0, drivenSet(), null, box -> true, te -> {
                     drives.add(te);
                     if (drives.size() == 1) {
                         source.remove(third);
