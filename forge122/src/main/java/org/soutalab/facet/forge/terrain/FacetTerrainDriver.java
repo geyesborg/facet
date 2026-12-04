@@ -346,6 +346,10 @@ public final class FacetTerrainDriver {
     private final long[] buildPickKeys = new long[MAX_SNAPSHOTS_PER_FRAME];
     private final double[] buildPickDistances = new double[MAX_SNAPSHOTS_PER_FRAME];
 
+    /** Lane 4 distant LOD driver (lazily created only when enabled in FacetConfig.lod). */
+    private org.soutalab.facet.forge.lod.FacetLodDriver lodDriver;
+    private final LongOpenHashSet ingestedLodChunks = new LongOpenHashSet();
+
     public FacetTerrainDriver() {
         instance = this;
         pendingBuildGenerations.defaultReturnValue(-1);
@@ -694,6 +698,10 @@ public final class FacetTerrainDriver {
         pendingSinceMillis.clear();
         pendingBuildGenerations.clear();
         littleTiles.reset();
+        ingestedLodChunks.clear();
+        if (lodDriver != null) {
+            lodDriver.onWorldUnload(backend);
+        }
         // A world switch can rebuild the backend's tables against a new numbering
         // while faceData (and its rebuild seat above) survives: re-arm the table
         // push here too (DS-AUDIT F-3).
@@ -869,6 +877,22 @@ public final class FacetTerrainDriver {
         frameRefusals = 0;
         if (!ensureBuildSide()) {
             return;
+        }
+        // Lane 4 distant LOD per-frame update (zero overhead when disabled)
+        if (org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled()) {
+            if (lodDriver == null) {
+                java.nio.file.Path cacheRoot = Minecraft.getMinecraft().gameDir.toPath().resolve("facet-lod");
+                lodDriver = new org.soutalab.facet.forge.lod.FacetLodDriver(cacheRoot);
+            }
+            int nearRd = Minecraft.getMinecraft().gameSettings != null
+                    ? Minecraft.getMinecraft().gameSettings.renderDistanceChunks : 12;
+            lodDriver.updateFrame(world, cameraX, cameraY, cameraZ, nearRd, FacetBackends.current());
+        } else if (lodDriver != null) {
+            FacetBackend b = FacetBackends.current();
+            if (b != null) {
+                b.facet$lane4Configure(false,
+                        org.soutalab.facet.forge.lod.FacetLodDriver.configuredDistanceChunks(), 12);
+            }
         }
         // Per-tick bookkeeping: the loaded-set diff, the light promotion and the fingerprint
         // sweep only have new information when a client tick lands, so they run on tick
@@ -1204,14 +1228,21 @@ public final class FacetTerrainDriver {
         populatedChunks.clear();
         loadedChunkColumns.clear();
         ChunkProviderClient provider = world.getChunkProvider();
+        int lodIngestedThisTick = 0;
+        boolean lodActive = lodDriver != null && org.soutalab.facet.forge.lod.FacetLodDriver.isConfiguredEnabled();
         if (provider instanceof ChunkProviderClientAccessor accessor) {
             for (Chunk chunk : accessor.celeritas$getLoadedChunks().values()) {
                 if (chunk == null || chunk.isEmpty()) {
                     continue;
                 }
-                loadedChunkColumns.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                long colKey = net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z);
+                loadedChunkColumns.add(colKey);
+                if (lodActive && lodIngestedThisTick < 8 && ingestedLodChunks.add(colKey)) {
+                    lodDriver.onChunkLoaded(world, chunk);
+                    lodIngestedThisTick++;
+                }
                 if (chunk.isLightPopulated()) {
-                    populatedChunks.add(net.minecraft.util.math.ChunkPos.asLong(chunk.x, chunk.z));
+                    populatedChunks.add(colKey);
                 }
                 ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
                 for (int y = 0; y < storages.length; y++) {

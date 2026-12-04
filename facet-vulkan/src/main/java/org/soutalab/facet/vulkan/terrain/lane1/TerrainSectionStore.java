@@ -793,9 +793,14 @@ public final class TerrainSectionStore {
         return sortedCount;
     }
 
-    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot). */
-    public synchronized void writeLayerRanges(MemorySegment segment) {
+    record LayerRangeCapacity(int axisQuads, int generalQuads) {}
+
+    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot)
+     * and returns the largest draw in each stream. */
+    public synchronized LayerRangeCapacity writeLayerRanges(MemorySegment segment) {
         long offset = 0L;
+        int axisQuads = 0;
+        int generalQuads = 0;
         for (int i = 0; i < sortedCount; i++) {
             LayerRange[] ranges = sortedResidents[i].layers;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
@@ -808,8 +813,11 @@ public final class TerrainSectionStore {
                 segment.set(ValueLayout.JAVA_INT, offset + 8, range.generalQuadOffset());
                 segment.set(ValueLayout.JAVA_INT, offset + 12, range.generalQuadCount());
                 offset += 16;
+                axisQuads = Math.max(axisQuads, range.axisQuadCount());
+                generalQuads = Math.max(generalQuads, range.generalQuadCount());
             }
         }
+        return new LayerRangeCapacity(axisQuads, generalQuads);
     }
 
     /** Snapshot of the resident descriptors, in key order - the cull stage's CPU-side input. */
