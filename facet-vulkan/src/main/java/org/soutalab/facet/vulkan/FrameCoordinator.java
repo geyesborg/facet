@@ -127,8 +127,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 this.vanillaPostContext = null;
             });
         }
-        return executor.run(context, this.commandBuffer, this.frameSlot, this.funnel.frameTarget,
+        VanillaPostOutcome outcome = executor.run(context, this.commandBuffer, this.frameSlot, this.funnel.frameTarget,
                 this.funnel.targetRegistry, this.vanillaPostPublications, specs);
+        if (outcome == VanillaPostOutcome.EXECUTED && this.funnel != null) {
+            // Each executed pass binds a FullscreenPassPipeline (VIEWPORT/SCISSOR dynamic
+            // only) into this frame's unified command buffer and issues its viewport
+            // outside the funnel's trackers, mid-frame: the same foreign-bind invalidation
+            // as the HUD composite seat (VUID-07841's mechanism). The funnel's own draws
+            // resume in this buffer after the chain, so its dedup trackers reset here
+            // before they can dedup a re-issue against a stale record.
+            this.funnel.facet$resetDynamicStateTrackers();
+        }
+        return outcome;
     }
 
     public static boolean isBundledVanillaPostChain(java.util.List<VanillaPostPassSpec> specs) {

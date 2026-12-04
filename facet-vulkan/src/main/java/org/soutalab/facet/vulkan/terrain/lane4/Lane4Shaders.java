@@ -80,8 +80,11 @@ public final class Lane4Shaders {
 
                 float cu = float(CORNER_U[corner]);
                 float cv = float(CORNER_V[corner]);
-                // Mirror U on negative faces to preserve outward CCW winding (Vulkan CW frontFace)
-                if (negFace) {
+                // Mirror U exactly when Lane 1 does (Lane1Shaders winding contract): the fixed
+                // (U, V) basis winds CCW seen from -X / -Y / +Z, so only the opposite outward
+                // faces need the mirror. Mirroring on negFace alone flipped +X/+Y faces into
+                // back-face culling (Lane 4 hole fix, DIAG-LANE4 seat #1).
+                if (negFace == (axis == 2u)) {
                     cu = 1.0 - cu;
                 }
 

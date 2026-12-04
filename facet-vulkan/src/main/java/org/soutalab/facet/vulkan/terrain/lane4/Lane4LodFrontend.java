@@ -5,6 +5,7 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkClearAttachment;
+import org.lwjgl.vulkan.VkClearColorValue;
 import org.lwjgl.vulkan.VkClearRect;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -18,7 +19,9 @@ import org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier;
+import org.lwjgl.vulkan.VkImageSubresourceRange;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
+import org.lwjgl.vulkan.VkMemoryAllocateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.lwjgl.vulkan.VkPipelineColorBlendAttachmentState;
 import org.lwjgl.vulkan.VkPipelineColorBlendStateCreateInfo;
@@ -99,6 +102,14 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final long[] boundLightmapViews = new long[FRAME_SLOTS];
     private final long[] boundDepthViews = new long[FRAME_SLOTS];
 
+    // Seat #4 fallback: 1x1 white dummy lightmap, used only until a real Minecraft lightmap
+    // view is supplied through the Option A path. Cleared white and transitioned to
+    // SHADER_READ_ONLY_OPTIMAL inside the first pack compose pass that binds it.
+    private long dummyLightmapImage;
+    private long dummyLightmapMemory;
+    private long dummyLightmapView;
+    private boolean dummyLightmapReady;
+
     private final long vertModule;
     private final long fragVanillaModule;
     private final long fragPackModule;
@@ -127,6 +138,14 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private long framesDrawn;
     private long lastVisibleTiles;
     private long lastVisibleQuads;
+    private long lastTestedTiles;
+    private long lastCulledByFarPlane;
+    private long lastVisibleTilesL1;
+    private long lastVisibleTilesL2;
+    private long lastVisibleTilesL3;
+    private long lastOpaqueQuads;
+    private long lastTranslucentQuads;
+    private boolean lastBoundLightmapIsReal;
 
     private final Matrix4f tmpProj = new Matrix4f();
     private final Matrix4f tmpMv = new Matrix4f();
@@ -153,6 +172,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         }
 
         this.lightmapSampler = createLinearClampSampler();
+        createDummyLightmap();
         this.setLayout = createDescriptorSetLayout();
         this.pipelineLayout = createPipelineLayout(setLayout);
         this.descriptorPool = createDescriptorPool();
@@ -253,10 +273,10 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         syncSlotDescriptors(slot, lightmapView, lightmapView, lightmapSampler);
+        this.lastBoundLightmapIsReal = true;
         // The pack view's frustum may outlive a pack toggle and clip away far terrain.
         LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, null, visibleSet);
-        this.lastVisibleTiles = visibleSet.visibleTiles;
-        this.lastVisibleQuads = (long) visibleSet.opaqueQuads + visibleSet.translucentQuads;
+        noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return false;
         }
@@ -337,13 +357,18 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         }
         VkCommandBuffer cmd = new VkCommandBuffer(cmdStream.nativeCommandBuffer(), context.device());
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
-        long lmView = boundLightmapViews[slot] != 0L ? boundLightmapViews[slot] : depthtex1View;
+        // Seat #4: the lightmap binding must never fall back to depthtex1View (a depth image
+        // sampled as light). Until a real lightmap view arrives via the Option A path, bind
+        // the 1x1 white dummy instead.
+        long boundLm = boundLightmapViews[slot];
+        boolean realLm = boundLm != 0L && boundLm != dummyLightmapView;
+        long lmView = realLm ? boundLm : dummyLightmapView;
+        this.lastBoundLightmapIsReal = realLm;
         long dSampler = depthtex1Sampler != 0L ? depthtex1Sampler : lightmapSampler;
 
         syncSlotDescriptors(slot, lmView, depthtex1View, dSampler);
         LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, lastFrustum, visibleSet);
-        this.lastVisibleTiles = visibleSet.visibleTiles;
-        this.lastVisibleQuads = (long) visibleSet.opaqueQuads + visibleSet.translucentQuads;
+        noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return;
         }
@@ -356,6 +381,9 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         float effFogEnd = Math.max(fogEnd, farEnd);
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            if (lmView == dummyLightmapView) {
+                prepareDummyLightmap(cmd, stack);
+            }
             // Transition transient lodDepth to DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
             barrier.sType$Default()
@@ -480,12 +508,26 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         outMvp[12] = proj.m30(); outMvp[13] = proj.m31(); outMvp[14] = proj.m32(); outMvp[15] = proj.m33();
     }
 
+    private void noteVisibleSet() {
+        this.lastVisibleTiles = visibleSet.visibleTiles;
+        this.lastVisibleQuads = (long) visibleSet.opaqueQuads + visibleSet.translucentQuads;
+        this.lastTestedTiles = visibleSet.testedTiles;
+        this.lastCulledByFarPlane = visibleSet.culledByFarPlane;
+        this.lastVisibleTilesL1 = visibleSet.visibleTilesL1;
+        this.lastVisibleTilesL2 = visibleSet.visibleTilesL2;
+        this.lastVisibleTilesL3 = visibleSet.visibleTilesL3;
+        this.lastOpaqueQuads = visibleSet.opaqueQuads;
+        this.lastTranslucentQuads = visibleSet.translucentQuads;
+    }
+
     @Override
     public String diagnosticsSummary() {
         double usedMiB = store.usedBytes() / (1024.0 * 1024.0);
         double capMiB = store.capacityBytes() / (1024.0 * 1024.0);
         return String.format(java.util.Locale.ROOT,
-                "Lane 4: %s RD=%d tiles=%d (vis=%d) quads=%dk slab=%.1f/%.0fMiB (1BO) frames=%d",
+                "Lane 4: %s RD=%d tiles=%d (vis=%d) quads=%dk slab=%.1f/%.0fMiB (1BO) frames=%d"
+                        + " testedTiles=%d culledByFarPlane=%d visibleTilesL1=%d visibleTilesL2=%d"
+                        + " visibleTilesL3=%d opaqueQuads=%d translucentQuads=%d boundLightmapIsReal=%b",
                 enabled ? "ON" : "OFF",
                 lodDistanceChunks,
                 store.tileCount(),
@@ -493,7 +535,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 lastVisibleQuads / 1000L,
                 usedMiB,
                 capMiB,
-                framesDrawn);
+                framesDrawn,
+                lastTestedTiles,
+                lastCulledByFarPlane,
+                lastVisibleTilesL1,
+                lastVisibleTilesL2,
+                lastVisibleTilesL3,
+                lastOpaqueQuads,
+                lastTranslucentQuads,
+                lastBoundLightmapIsReal);
     }
 
     private void syncSlotDescriptors(int slot, long lightmapView, long depthView, long depthSampler) {
@@ -790,6 +840,120 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         }
     }
 
+    private void createDummyLightmap() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageCreateInfo imgInfo = VkImageCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .imageType(VK10.VK_IMAGE_TYPE_2D)
+                    .format(VK10.VK_FORMAT_R8G8B8A8_UNORM)
+                    .mipLevels(1)
+                    .arrayLayers(1)
+                    .samples(VK10.VK_SAMPLE_COUNT_1_BIT)
+                    .tiling(VK10.VK_IMAGE_TILING_OPTIMAL)
+                    .usage(VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+                    .sharingMode(VK10.VK_SHARING_MODE_EXCLUSIVE)
+                    .initialLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED);
+            imgInfo.extent().set(1, 1, 1);
+            LongBuffer pImg = stack.longs(0L);
+            check(VK10.vkCreateImage(context.device(), imgInfo, null, pImg), "vkCreateImage(dummyLightmap)");
+            dummyLightmapImage = pImg.get(0);
+
+            VkMemoryRequirements req = VkMemoryRequirements.calloc(stack);
+            VK10.vkGetImageMemoryRequirements(context.device(), dummyLightmapImage, req);
+            int memType = context.memoryTypeIndex(req.memoryTypeBits(),
+                    VK10.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "lane4 dummyLightmap");
+            VkMemoryAllocateInfo allocInfo = VkMemoryAllocateInfo.calloc(stack)
+                    .sType$Default()
+                    .allocationSize(req.size())
+                    .memoryTypeIndex(memType);
+            LongBuffer pMem = stack.longs(0L);
+            check(VK10.vkAllocateMemory(context.device(), allocInfo, null, pMem),
+                    "vkAllocateMemory(dummyLightmap)");
+            dummyLightmapMemory = pMem.get(0);
+            check(VK10.vkBindImageMemory(context.device(), dummyLightmapImage, dummyLightmapMemory, 0L),
+                    "vkBindImageMemory(dummyLightmap)");
+
+            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
+                    .sType$Default()
+                    .image(dummyLightmapImage)
+                    .viewType(VK10.VK_IMAGE_VIEW_TYPE_2D)
+                    .format(VK10.VK_FORMAT_R8G8B8A8_UNORM);
+            viewInfo.subresourceRange()
+                    .aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1)
+                    .baseArrayLayer(0).layerCount(1);
+            LongBuffer pView = stack.longs(0L);
+            check(VK10.vkCreateImageView(context.device(), viewInfo, null, pView),
+                    "vkCreateImageView(dummyLightmap)");
+            dummyLightmapView = pView.get(0);
+        }
+    }
+
+    /** First-use fill: clear the dummy to white and move it to SHADER_READ_ONLY_OPTIMAL. */
+    private void prepareDummyLightmap(VkCommandBuffer cmd, MemoryStack stack) {
+        if (dummyLightmapReady || dummyLightmapImage == 0L) {
+            return;
+        }
+        VkImageSubresourceRange.Buffer range = VkImageSubresourceRange.calloc(1, stack);
+        range.aspectMask(VK10.VK_IMAGE_ASPECT_COLOR_BIT)
+                .baseMipLevel(0).levelCount(1)
+                .baseArrayLayer(0).layerCount(1);
+
+        VkImageMemoryBarrier.Buffer toTransfer = VkImageMemoryBarrier.calloc(1, stack);
+        toTransfer.sType$Default()
+                .srcAccessMask(0)
+                .dstAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+                .oldLayout(VK10.VK_IMAGE_LAYOUT_UNDEFINED)
+                .newLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .image(dummyLightmapImage)
+                .subresourceRange(range.get(0));
+        VK10.vkCmdPipelineBarrier(cmd,
+                VK10.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, null, null, toTransfer);
+        org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+
+        VkClearColorValue white = VkClearColorValue.calloc(stack);
+        white.float32(0, 1.0f).float32(1, 1.0f).float32(2, 1.0f).float32(3, 1.0f);
+        VK10.vkCmdClearColorImage(cmd, dummyLightmapImage,
+                VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, white, range);
+
+        VkImageMemoryBarrier.Buffer toSampled = VkImageMemoryBarrier.calloc(1, stack);
+        toSampled.sType$Default()
+                .srcAccessMask(VK10.VK_ACCESS_TRANSFER_WRITE_BIT)
+                .dstAccessMask(VK10.VK_ACCESS_SHADER_READ_BIT)
+                .oldLayout(VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+                .newLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
+                .image(dummyLightmapImage)
+                .subresourceRange(range.get(0));
+        VK10.vkCmdPipelineBarrier(cmd,
+                VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                0, null, null, toSampled);
+        org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+        dummyLightmapReady = true;
+    }
+
+    private void destroyDummyLightmap() {
+        if (dummyLightmapView != 0L) {
+            VK10.vkDestroyImageView(context.device(), dummyLightmapView, null);
+            dummyLightmapView = 0L;
+        }
+        if (dummyLightmapImage != 0L) {
+            VK10.vkDestroyImage(context.device(), dummyLightmapImage, null);
+            dummyLightmapImage = 0L;
+        }
+        if (dummyLightmapMemory != 0L) {
+            VK10.vkFreeMemory(context.device(), dummyLightmapMemory, null);
+            dummyLightmapMemory = 0L;
+        }
+        dummyLightmapReady = false;
+    }
+
     private long createLinearClampSampler() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo info = VkSamplerCreateInfo.calloc(stack)
@@ -828,6 +992,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
     @Override
     public void close() {
+        destroyDummyLightmap();
         destroyTransientLodDepth();
         if (lodDepthSlab != null) {
             lodDepthSlab.close();

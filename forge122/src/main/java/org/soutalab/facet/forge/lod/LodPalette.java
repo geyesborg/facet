@@ -87,6 +87,34 @@ public final class LodPalette {
         return entries[materialId];
     }
 
+    /** A copy of entries {@code 1..size()-1} in registration order (for .flod persistence). */
+    public synchronized java.util.List<Entry> snapshotEntries() {
+        java.util.List<Entry> out = new java.util.ArrayList<>(Math.max(0, count - 1));
+        for (int i = 1; i < count; i++) {
+            out.add(entries[i]);
+        }
+        return out;
+    }
+
+    /**
+     * Returns the existing entry with identical attributes, or registers it as a new entry.
+     * Used when restoring a persisted palette snapshot into a palette whose registration
+     * order differs (DIAG-LANE4 seat #5): identity is the attribute tuple, never the raw id.
+     */
+    public synchronized int findOrRegisterSynthetic(int rgb24, int alpha6, int spanFlags,
+                                                    int materialClass, boolean usesBiomeTint) {
+        int rgb = rgb24 & 0xFFFFFF;
+        int alpha = Math.max(0, Math.min(LodQuad.MAX_ALPHA_6, alpha6));
+        for (int i = 1; i < count; i++) {
+            Entry e = entries[i];
+            if (e.rgb24() == rgb && e.alpha6() == alpha && e.spanFlags() == spanFlags
+                    && e.materialClass() == materialClass && e.usesBiomeTint() == usesBiomeTint) {
+                return e.materialId();
+            }
+        }
+        return registerSynthetic(rgb, alpha, spanFlags, materialClass, usesBiomeTint);
+    }
+
     public int size() {
         return count;
     }

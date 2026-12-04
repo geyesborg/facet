@@ -24,13 +24,22 @@ import java.util.zip.InflaterInputStream;
  *   <li>Appended LZ4-compressed {@link ColumnarSpan.ColumnGrid} payloads (8-byte magic + uncompressed
  *       size + LZ4 block bytes).</li>
  * </ul>
+ * <p>
+ * Payload format v2 (magic {@code FLOE}, DIAG-LANE4 seat #5): the uncompressed payload starts
+ * with a {@link LodPalette} snapshot — entry count, then per entry
+ * {@code materialId(i32) rgb24(i32) alpha6(i32) spanFlags(i32) materialClass(i32) usesBiomeTint(u8)} —
+ * followed by the v1 grid body. Material ids are run-local registration order, so a reader with
+ * a target palette remaps every span id through the snapshot's attribute tuples; raw ids are
+ * never trusted across runs. Payloads with the v1 magic ({@code FLOD}) are ignored (read as
+ * absent) so stale caches regenerate safely.
  */
 public final class LodDiskStore {
 
     public static final int REGION_CHUNKS = 32;
     public static final int HEADER_ENTRIES = REGION_CHUNKS * REGION_CHUNKS; // 1024
     public static final int HEADER_BYTES = HEADER_ENTRIES * 8;              // 8192 (exact 8 KiB)
-    private static final int PAYLOAD_MAGIC = 0x464C4F44; // "FLOD"
+    private static final int PAYLOAD_MAGIC_V1 = 0x464C4F44; // "FLOD" (pre-palette-snapshot; ignored)
+    private static final int PAYLOAD_MAGIC = 0x464C4F45;    // "FLOE" (v2: palette snapshot + grid)
 
     private final Path baseDir;
     private final ConcurrentHashMap<Long, Object> regionLocks = new ConcurrentHashMap<>();
@@ -51,6 +60,16 @@ public final class LodDiskStore {
 
     /** Writes one 8×8 L1 chunk {@link ColumnarSpan.ColumnGrid} into its {@code .flod} region file. */
     public void writeChunk(int dimensionId, int chunkX, int chunkZ, ColumnarSpan.ColumnGrid grid) throws IOException {
+        writeChunk(dimensionId, chunkX, chunkZ, grid, null);
+    }
+
+    /**
+     * Writes one chunk together with a snapshot of {@code palette} (v2 payload). When
+     * {@code palette} is null the payload carries an empty snapshot and can only be read back
+     * without a target palette (raw ids preserved).
+     */
+    public void writeChunk(int dimensionId, int chunkX, int chunkZ, ColumnarSpan.ColumnGrid grid,
+                           LodPalette palette) throws IOException {
         if (grid == null || grid.width != LodColumnIngester.L1_CHUNK_COLS) {
             return;
         }
@@ -60,7 +79,7 @@ public final class LodDiskStore {
         int lz = chunkZ & 31;
         int slot = lz * REGION_CHUNKS + lx;
 
-        byte[] raw = encodeGrid(grid);
+        byte[] raw = encodeGrid(grid, palette);
         byte[] compressed = lz4Compress(raw);
         if (compressed.length > 65535) {
             return; // Exceeds 16-bit compressedLen slot; skip
@@ -100,6 +119,17 @@ public final class LodDiskStore {
 
     /** Reads one 8×8 L1 chunk {@link ColumnarSpan.ColumnGrid} from {@code .flod}, or {@code null} if absent. */
     public ColumnarSpan.ColumnGrid readChunk(int dimensionId, int chunkX, int chunkZ) throws IOException {
+        return readChunk(dimensionId, chunkX, chunkZ, null);
+    }
+
+    /**
+     * Reads one chunk, remapping span material ids into {@code targetPalette} through the
+     * persisted palette snapshot when a target palette is given. Returns {@code null} for
+     * absent chunks, legacy v1 payloads, and payloads whose snapshot cannot cover the grid's
+     * material ids (the caller then regenerates the chunk from the world).
+     */
+    public ColumnarSpan.ColumnGrid readChunk(int dimensionId, int chunkX, int chunkZ,
+                                             LodPalette targetPalette) throws IOException {
         int rx = chunkX >> 5;
         int rz = chunkZ >> 5;
         int lx = chunkX & 31;
@@ -138,9 +168,62 @@ public final class LodDiskStore {
                     return null;
                 }
                 byte[] raw = lz4Decompress(frame, 8, compLen, rawLen);
-                return decodeGrid(raw);
+                return decodeGrid(raw, targetPalette);
             }
         }
+    }
+
+    /**
+     * Lightweight existence check over the chunk range
+     * {@code [minChunkX..maxChunkX] × [minChunkZ..maxChunkZ]} (inclusive): reads only the
+     * fixed 8 KiB headers of the covering region files, never a payload (DIAG-LANE4 seat #3b).
+     * Returns true when at least one slot in range holds a payload entry.
+     */
+    public boolean hasAnyChunkInRegionRange(int dimensionId, int minChunkX, int minChunkZ,
+                                            int maxChunkX, int maxChunkZ) {
+        if (minChunkX > maxChunkX || minChunkZ > maxChunkZ) {
+            return false;
+        }
+        int minRx = minChunkX >> 5;
+        int maxRx = maxChunkX >> 5;
+        int minRz = minChunkZ >> 5;
+        int maxRz = maxChunkZ >> 5;
+        byte[] header = new byte[HEADER_BYTES];
+        for (int rz = minRz; rz <= maxRz; rz++) {
+            for (int rx = minRx; rx <= maxRx; rx++) {
+                Path file = baseDir.resolve("dim" + dimensionId).resolve("r." + rx + "." + rz + ".flod");
+                if (!Files.exists(file)) {
+                    continue;
+                }
+                Object lock = regionLocks.computeIfAbsent(regionKey(dimensionId, rx, rz), k -> new Object());
+                synchronized (lock) {
+                    try (RandomAccessFile raf = new RandomAccessFile(file.toFile(), "r")) {
+                        if (raf.length() < HEADER_BYTES) {
+                            continue;
+                        }
+                        raf.readFully(header);
+                    } catch (IOException e) {
+                        continue;
+                    }
+                }
+                ByteBuffer hb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+                int lx0 = Math.max(0, minChunkX - (rx << 5));
+                int lx1 = Math.min(REGION_CHUNKS - 1, maxChunkX - (rx << 5));
+                int lz0 = Math.max(0, minChunkZ - (rz << 5));
+                int lz1 = Math.min(REGION_CHUNKS - 1, maxChunkZ - (rz << 5));
+                for (int lz = lz0; lz <= lz1; lz++) {
+                    for (int lx = lx0; lx <= lx1; lx++) {
+                        int slot = lz * REGION_CHUNKS + lx;
+                        int offset = hb.getInt(slot * 8);
+                        int compLen = hb.getShort(slot * 8 + 4) & 0xFFFF;
+                        if (offset >= HEADER_BYTES && compLen > 0) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** Deletes all cached {@code .flod} files under {@link #baseDir}. */
@@ -224,10 +307,27 @@ public final class LodDiskStore {
 
     // --- Grid binary serialization ---
 
+    private static final int PALETTE_ENTRY_BYTES = 21; // 5 x i32 + 1 x u8
+
     static byte[] encodeGrid(ColumnarSpan.ColumnGrid grid) {
+        return encodeGrid(grid, null);
+    }
+
+    static byte[] encodeGrid(ColumnarSpan.ColumnGrid grid, LodPalette palette) {
+        java.util.List<LodPalette.Entry> snapshot = palette != null
+                ? palette.snapshotEntries() : java.util.List.of();
         int cols = grid.width * grid.width;
-        int bytes = 8 + cols + grid.spans.length * 8;
+        int bytes = 4 + snapshot.size() * PALETTE_ENTRY_BYTES + 8 + cols + grid.spans.length * 8;
         ByteBuffer buf = ByteBuffer.allocate(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        buf.putInt(snapshot.size());
+        for (LodPalette.Entry e : snapshot) {
+            buf.putInt(e.materialId());
+            buf.putInt(e.rgb24());
+            buf.putInt(e.alpha6());
+            buf.putInt(e.spanFlags());
+            buf.putInt(e.materialClass());
+            buf.put((byte) (e.usesBiomeTint() ? 1 : 0));
+        }
         buf.putInt(grid.width);
         buf.putInt(grid.spans.length);
         for (int i = 0; i < cols; i++) {
@@ -240,7 +340,39 @@ public final class LodDiskStore {
     }
 
     static ColumnarSpan.ColumnGrid decodeGrid(byte[] data) {
+        return decodeGrid(data, null);
+    }
+
+    static ColumnarSpan.ColumnGrid decodeGrid(byte[] data, LodPalette targetPalette) {
         ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        int snapshotCount = buf.getInt();
+        if (snapshotCount < 0 || snapshotCount > LodPalette.MAX_MATERIALS) {
+            return null;
+        }
+        // Remap table indexed by persisted materialId; -1 = snapshot does not cover the id.
+        int[] remap = null;
+        if (targetPalette != null) {
+            remap = new int[Math.max(1, snapshotCount + 1)];
+            Arrays.fill(remap, -1);
+            remap[0] = LodPalette.AIR_ID;
+        }
+        for (int i = 0; i < snapshotCount; i++) {
+            int id = buf.getInt();
+            int rgb24 = buf.getInt();
+            int alpha6 = buf.getInt();
+            int spanFlags = buf.getInt();
+            int materialClass = buf.getInt();
+            boolean usesBiomeTint = buf.get() != 0;
+            if (remap != null && id > 0) {
+                if (id >= remap.length) {
+                    int oldLength = remap.length;
+                    remap = Arrays.copyOf(remap, id + 1);
+                    Arrays.fill(remap, oldLength, remap.length, -1);
+                }
+                remap[id] = targetPalette.findOrRegisterSynthetic(
+                        rgb24, alpha6, spanFlags, materialClass, usesBiomeTint);
+            }
+        }
         int width = buf.getInt();
         int spanCount = buf.getInt();
         int cols = width * width;
@@ -256,6 +388,22 @@ public final class LodDiskStore {
         long[] spans = new long[spanCount];
         for (int i = 0; i < spanCount; i++) {
             spans[i] = buf.getLong();
+        }
+        if (remap != null) {
+            for (int i = 0; i < spanCount; i++) {
+                int matId = ColumnarSpan.materialId(spans[i]);
+                if (matId == 0) {
+                    continue;
+                }
+                if (matId >= remap.length || remap[matId] < 0) {
+                    // The snapshot cannot vouch for this id: refuse the whole chunk so the
+                    // caller regenerates it instead of rendering a wrong material.
+                    return null;
+                }
+                if (remap[matId] != matId) {
+                    spans[i] = (spans[i] & ~(0xFFFFL << 16)) | (((long) remap[matId]) << 16);
+                }
+            }
         }
         return new ColumnarSpan.ColumnGrid(width, spans, offsets, lengths);
     }
