@@ -93,32 +93,31 @@ public final class TerrainCullStage {
     }
 
     /**
-     * The pack's shadow-pass culling decision for one section: the consumption seat of
-     * the {@code shadow.culling} mode and the {@code frustum.culling} switch, over the
-     * same descriptors the plain test reads. Culling is an optimisation only - the
-     * shadow camera's clip volume bounds what reaches the shadow map either way - so
-     * every mode is a conservative keep-test: a mode may keep a section that casts
-     * nothing, but must never drop one that can cast into the rendered shadow.
+     * The pack's shadow-pass culling decision for one section: the one unified
+     * predicate (design ruling q-facet-v040-0119), over the same descriptors
+     * the plain test reads. Culling is an optimisation only - the shadow
+     * camera's clip volume bounds what reaches the shadow map either way - so
+     * the predicate is a conservative keep-test: it may keep a section that
+     * casts nothing, but must never drop one that can cast into the rendered
+     * shadow. (The shadow-distance gate is not part of this predicate; callers
+     * apply it separately through {@link #sectionWithinDistance}.)
      *
      * <ul>
-     *   <li>Every mode: the shadow volume's own trivial reject runs first. A section
-     *       whose AABB misses the shadow camera's frustum writes no fragment into the
-     *       shadow map, so dropping it cannot change the rendered shadow; it is not
-     *       one of the pack's culling layers and neither the {@code frustum.culling}
-     *       switch nor the DISTANCE mode disables it. The SAFE_ZONE keep below stands
-     *       as its one exception.
-     *   <li>Culling inactive (the {@code frustum.culling} switch off, or the DISTANCE
-     *       mode): no further culling - every section inside the shadow volume is kept.
-     *   <li>DEFAULT: the plain shadow-frustum test.
-     *   <li>SAFE_ZONE (reversed): the shadow-frustum test, or the section lies within
-     *       {@code voxelDistance} of the main pose (the player) - culling is disabled
-     *       inside that radius and retained outside it.
-     *   <li>ADVANCED: the shadow-frustum test, and the section can cast into the main
-     *       view: its AABB swept along the light direction (the shadow pose's forward,
-     *       which the feeder builds as exactly the light direction) by the shadow
-     *       distance still intersects the main frustum. A section failing the sweep
-     *       cannot put a visible shadow anywhere, so it is culled even though the
-     *       light's own frustum contains it.
+     *   <li>Safe-zone OR bypass: when the pack armed a safe zone
+     *       ({@code shadow.culling} reversed / safe_zone / false) and the
+     *       section lies within {@code safeZoneRadius} of the main pose (the
+     *       player), it is kept unconditionally - both frustum tests below are
+     *       bypassed.
+     *   <li>The shadow volume's own trivial reject: a section whose AABB
+     *       misses the shadow camera's frustum writes no fragment into the
+     *       shadow map, so it is dropped.
+     *   <li>The swept main-frustum test: the section can cast into the main
+     *       view - its AABB swept along the light direction (the shadow pose's
+     *       forward, which the feeder builds as exactly the light direction)
+     *       by the shadow distance still intersects the main frustum. A section
+     *       failing the sweep cannot put a visible shadow anywhere, so it is
+     *       culled even though the light's own frustum contains it. With no
+     *       main view to test against, the section is kept.
      * </ul>
      */
     public static boolean shadowSectionVisible(
@@ -126,24 +125,12 @@ public final class TerrainCullStage {
             FrustumPlanes shadowFrustum, CameraPose shadowPose,
             FrustumPlanes mainFrustum, CameraPose mainPose,
             float shadowDistance, SectionDesc desc) {
-        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
-            return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
-                    && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
-        }
-        if (!culling.cullingActive()) {
-            return true;
-        }
-        return switch (culling.mode()) {
-            case DEFAULT, DISTANCE, SAFE_ZONE -> true;
-            case ADVANCED -> {
-                double yaw = Math.toRadians(shadowPose.yawDegrees());
-                double pitch = Math.toRadians(shadowPose.pitchDegrees());
-                double cosPitch = Math.cos(pitch);
-                yield canCastIntoView(mainFrustum, mainPose,
-                        -Math.sin(yaw) * cosPitch, -Math.sin(pitch), Math.cos(yaw) * cosPitch,
-                        shadowDistance, desc);
-            }
-        };
+        double yaw = Math.toRadians(shadowPose.yawDegrees());
+        double pitch = Math.toRadians(shadowPose.pitchDegrees());
+        double cosPitch = Math.cos(pitch);
+        return shadowSectionVisible(culling, shadowFrustum, shadowPose, mainFrustum, mainPose,
+                -Math.sin(yaw) * cosPitch, -Math.sin(pitch), Math.cos(yaw) * cosPitch,
+                shadowDistance, desc);
     }
 
     /**
@@ -156,18 +143,17 @@ public final class TerrainCullStage {
             FrustumPlanes mainFrustum, CameraPose mainPose,
             double lightDirX, double lightDirY, double lightDirZ,
             float shadowDistance, SectionDesc desc) {
-        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
-            return culling.mode() == org.soutalab.facet.core.shader.ShadowCulling.Mode.SAFE_ZONE
-                    && withinDistanceOfPose(mainPose, culling.voxelDistance(), desc);
-        }
-        if (!culling.cullingActive()) {
+        org.soutalab.facet.core.shader.ShadowCulling effective =
+                culling != null ? culling : org.soutalab.facet.core.shader.ShadowCulling.DEFAULTS;
+        if (effective.hasSafeZone()
+                && withinDistanceOfPose(mainPose, effective.safeZoneRadius(), desc)) {
             return true;
         }
-        return switch (culling.mode()) {
-            case DEFAULT, DISTANCE, SAFE_ZONE -> true;
-            case ADVANCED -> canCastIntoView(mainFrustum, mainPose,
-                    lightDirX, lightDirY, lightDirZ, shadowDistance, desc);
-        };
+        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
+            return false;
+        }
+        return canCastIntoView(mainFrustum, mainPose,
+                lightDirX, lightDirY, lightDirZ, shadowDistance, desc);
     }
 
     /** Whether the section's AABB comes within {@code distance} of the pose's position. */
@@ -186,7 +172,7 @@ public final class TerrainCullStage {
     }
 
     /**
-     * The ADVANCED mode's view test: the section's AABB, swept along the light
+     * The unified predicate's view test: the section's AABB, swept along the light
      * direction by the shadow distance, still intersects the main frustum. Per plane,
      * the swept set's largest plane value is the AABB's p-vertex value plus the sweep's
      * reach along the plane normal; if even that is negative the swept volume lies

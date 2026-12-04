@@ -185,9 +185,10 @@ public final class Lane1Shaders {
             """;
 
     /**
-     * Shadow-view GPU compute cull absorbing all {@code shadow.culling} modes
-     * ({@code DEFAULT}, {@code DISTANCE}, {@code SAFE_ZONE}, {@code ADVANCED}),
-     * {@code frustum.culling}, and {@code shadowDistanceRenderMul} distance gating.
+     * Shadow-view GPU compute cull: the one unified, mode-free predicate
+     * (design ruling q-facet-v040-0119) - the {@code shadowDistanceRenderMul}
+     * distance gate, the safe-zone OR bypass, the shadow frustum's trivial
+     * reject, and the light-direction-swept main frustum, on every frame.
      */
     public static final String SHADOW_CULL_COMPUTE = "#version 450\n"
             + "#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require\n"
@@ -209,14 +210,9 @@ public final class Lane1Shaders {
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
-                uint flags;
                 uint faceKeepMask;
+                uint reserved;
             } pc;
-            const uint FLAG_FRUSTUM_ACTIVE = 1u;
-            const uint FLAG_SAFE_ZONE = 2u;
-            const uint FLAG_ADVANCED_SWEEP = 4u;
-            const uint FLAG_DISTANCE_GATE = 8u;
-            const uint FLAG_FACE_BUCKETS = 16u;
             bool planesVisible(vec3 mn, vec3 mx, vec4 planes[6]) {
                 for (int i = 0; i < 6; i++) {
                     vec3 p = vec3(planes[i].x >= 0.0 ? mx.x : mn.x,
@@ -261,29 +257,26 @@ public final class Lane1Shaders {
                 SectionDesc d = descs[slot];
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;
-                if ((pc.flags & FLAG_FRUSTUM_ACTIVE) != 0u) {
-                    if (!planesVisible(mn, mx, u.shadowPlanes)) {
-                        if ((pc.flags & FLAG_SAFE_ZONE) == 0u) return;
-                        vec3 mMin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
-                        vec3 mMax = mMin + 16.0;
-                        vec3 dv = max(vec3(0.0), max(mMin, -mMax));
-                        if (dot(dv, dv) > u.mainCamFrac.w) return;
-                    } else if ((pc.flags & FLAG_ADVANCED_SWEEP) != 0u) {
-                        vec3 mMin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
-                        vec3 mMax = mMin + 16.0;
-                        if (!planesVisible(mMin, mMax, u.sweptMainPlanes)) return;
-                    }
-                }
-                if ((pc.flags & FLAG_DISTANCE_GATE) != 0u) {
+                if (u.shadowCamFrac.w >= 0.0) {
                     vec3 center = mn + 8.0;
                     if (dot(center, center) > u.shadowCamFrac.w) return;
+                }
+                vec3 mMin = relativeSectionOrigin(d.section, u.mainCamSection.xyz, u.mainCamFrac.xyz);
+                bool keep = false;
+                if (u.mainCamFrac.w > 0.0) {
+                    vec3 dv = max(vec3(0.0), max(mMin, -(mMin + 16.0)));
+                    keep = dot(dv, dv) <= u.mainCamFrac.w;
+                }
+                if (!keep) {
+                    if (!planesVisible(mn, mx, u.shadowPlanes)) return;
+                    if (!planesVisible(mMin, mMin + 16.0, u.sweptMainPlanes)) return;
                 }
                 atomicAdd(counts[6], 1u);
                 for (uint layer = 0u; layer < 3u; layer++) {
                     uint range = slot * 12u + layer * 4u;
                     uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
-                    if (layer == 0u && (pc.flags & FLAG_FACE_BUCKETS) != 0u) {
+                    if (layer == 0u) {
                         if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase);
                     } else {
                         emitCommand(layer * 2u, axisCount, axisBase, slot);
