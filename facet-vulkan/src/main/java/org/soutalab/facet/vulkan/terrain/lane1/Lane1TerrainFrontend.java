@@ -1600,8 +1600,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 image.toGeneral(commandBuffer, stack);
             }
             recordHiZLevels(commandBuffer, stack, image, slot, 0, split ? 1 : image.levels);
+            // The async seed publishes the depth image back to every later consumer, so the
+            // exit barrier stays at the broad ALL_COMMANDS / MEMORY masks (dev contract);
+            // the narrowed depth/fragment masks govern the entry side above.
+            int allCommands = VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            int memoryReadWrite = VK10.VK_ACCESS_MEMORY_READ_BIT | VK10.VK_ACCESS_MEMORY_WRITE_BIT;
             imageBarrier(commandBuffer, stack, target.depthImage(), depthAspect, 1,
-                    general, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
+                    general, depthLayout, compute, allCommands, shaderRead, memoryReadWrite);
         }
         if (split) {
             long seedFrame = frameId;
