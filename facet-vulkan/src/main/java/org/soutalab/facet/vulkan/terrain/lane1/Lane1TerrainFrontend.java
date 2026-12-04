@@ -928,6 +928,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
+    // This frontend owns one device. Keep only the last generic stream handle.
+    private VkCommandBuffer foreignCommandBuffer;
+
+    VkCommandBuffer commandBufferFor(VulkanCommandStream stream) {
+        if (stream instanceof ShellStream shell) {
+            return shell.commandBuffer();
+        }
+        if (stream instanceof Lane1CommandStream lane && lane.commandBuffer().getDevice() == context.device()) {
+            return lane.commandBuffer();
+        }
+        long handle = stream.nativeCommandBuffer();
+        VkCommandBuffer cached = foreignCommandBuffer;
+        if (cached != null && cached.address() == handle) {
+            return cached;
+        }
+        foreignCommandBuffer = new VkCommandBuffer(handle, context.device());
+        return foreignCommandBuffer;
+    }
+
     /**
      * The draw stage's sink: one indirect draw per same-stream run. The per-section
      * draw call per section cost more CPU than the rest of the pass combined at
@@ -947,9 +966,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private void sinkDraw(VulkanCommandStream stream, TerrainPassKind kind,
                           int[] packed, int offset, int commandCount) {
         ShellStream shell = stream instanceof ShellStream s ? s : null;
-        VkCommandBuffer cmd = shell != null
-                ? shell.commandBuffer()
-                : new VkCommandBuffer(stream.nativeCommandBuffer(), context.device());
+        VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
         if (stream.frameId() != sinkFrameId) {
             java.util.Arrays.fill(indirectCursor, 0);
@@ -1653,9 +1670,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         ShellStream shell = stream instanceof ShellStream s ? s : null;
-        VkCommandBuffer cmd = shell != null
-                ? shell.commandBuffer()
-                : new VkCommandBuffer(stream.nativeCommandBuffer(), context.device());
+        VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
         VulkanHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
         VulkanHostBuffer ctrs = kind.isShadow() ? shadowCullCounters[slot] : cullCounters[slot];
