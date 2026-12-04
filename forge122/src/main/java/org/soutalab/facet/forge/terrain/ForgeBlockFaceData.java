@@ -30,6 +30,7 @@ import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1090,6 +1091,14 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         if (t.fullCube[id]) {
             t.generalOffset[id] = meta.size() / 4;
             int written = 0;
+            // Faces that escape into the general pool follow the same
+            // 1 quad = 1 record invariant (QuadDedup): this path fetches no
+            // unculled list, so a side-ignoring model's quad would otherwise
+            // be recorded once per facing it escapes under. The first
+            // escaping facing keeps the record; the later facings still mark
+            // faceGeneral, which only states the face is not on the axis
+            // board.
+            QuadDedup dedup = new QuadDedup();
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 List<BakedQuad> quads = safeQuads(model, state, EnumFacing.VALUES[dir]);
                 if (quads.isEmpty()) {
@@ -1110,7 +1119,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // escapes by the same door (BH14-1, see faceRoutesToAxisInGrid).
                     t.faceGeneral[id * 6 + dir] = true;
                     for (BakedQuad quad : quads) {
-                        if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                        if (dedup.firstOccurrence(quad)
+                                && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
                                 cullFaces, dir, layerFaces)) {
                             written++;
                         }
@@ -1129,9 +1139,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // mesher can drop a quad the neighbour in that direction fully hides.
         List<BakedQuad> all = new ArrayList<>();
         List<Integer> allCull = new ArrayList<>();
+        // The same 1 quad = 1 record invariant as the dynamic capture
+        // (QuadDedup): a non-dynamic model may ignore the getQuads side
+        // argument just as the conveyor does, and pooled copies would race
+        // in depth exactly like the captured ones did. The per-facing face
+        // textures below are recorded from each list regardless - they are
+        // per-facing table entries, not quad records.
+        QuadDedup dedup = new QuadDedup();
         for (BakedQuad quad : safeQuads(model, state, null)) {
-            all.add(quad);
-            allCull.add(-1);
+            if (dedup.firstOccurrence(quad)) {
+                all.add(quad);
+                allCull.add(-1);
+            }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
             List<BakedQuad> quads = safeQuads(model, state, facing);
@@ -1149,8 +1168,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
             }
             for (BakedQuad quad : quads) {
-                all.add(quad);
-                allCull.add(facing.getIndex());
+                if (dedup.firstOccurrence(quad)) {
+                    all.add(quad);
+                    allCull.add(facing.getIndex());
+                }
             }
         }
         t.generalOffset[id] = meta.size() / 4;
@@ -1652,6 +1673,61 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
     }
 
+    /**
+     * Tracks the quads one model scan (the unculled list plus the six facing
+     * lists of one state) has already taken, so each quad is recorded exactly
+     * once - the "1 quad = 1 record" invariant of DIAG-AO-BELT3-2026-12-04
+     * section 6. A well-behaved model files each quad under exactly one list,
+     * but a model that ignores the {@code getQuads} side argument (the IE
+     * {@code ModelConveyor} is the measured case) answers the same quad in
+     * every list, and the scan used to record it seven times, once per list,
+     * each copy tagged with its fetching list's cull face. The copies are the
+     * same geometry at the same depth, so the terrain depth test
+     * (LESS_OR_EQUAL, later copies win) let the last surviving copy decide
+     * the pixel, while the copy carrying the quad's true layer - the unculled
+     * one, whose layerFace the lighter form computes - sat first in record
+     * order and could never survive: PR #492 corrected its record and no
+     * pixel moved. The first occurrence wins (the null-priority form, 案A of
+     * the diagnosis): the unculled copy is also the one vanilla never culls,
+     * so keeping it preserves vanilla's guarantee that the quad is drawn,
+     * where keeping the declared-face list's copy instead would subject the
+     * quad to this table's per-face culling, which vanilla applies only to
+     * the facing lists' own draws, never to the unculled draw.
+     * <p>
+     * Two quads are the same quad when they are the same instance, or when
+     * every field {@link #appendQuad} reads agrees: vertex data, format,
+     * sprite, declared face, tint index and the diffuse-lighting flag. The
+     * scan of one state holds few quads, so the distinct list is scanned
+     * linearly; the tracker lives for one scan only.
+     */
+    static final class QuadDedup {
+        private final IdentityHashMap<BakedQuad, Boolean> instances = new IdentityHashMap<>();
+        private final ArrayList<BakedQuad> distinct = new ArrayList<>();
+
+        /** True the first time a quad is seen in this scan, false for every repeat. */
+        boolean firstOccurrence(BakedQuad quad) {
+            if (instances.put(quad, Boolean.TRUE) != null) {
+                return false;
+            }
+            for (BakedQuad seen : distinct) {
+                if (sameQuadData(seen, quad)) {
+                    return false;
+                }
+            }
+            distinct.add(quad);
+            return true;
+        }
+
+        private static boolean sameQuadData(BakedQuad a, BakedQuad b) {
+            return a.getFace() == b.getFace()
+                    && a.getSprite() == b.getSprite()
+                    && a.getTintIndex() == b.getTintIndex()
+                    && a.shouldApplyDiffuseLighting() == b.shouldApplyDiffuseLighting()
+                    && a.getFormat() == b.getFormat()
+                    && Arrays.equals(a.getVertexData(), b.getVertexData());
+        }
+    }
+
     /** The centroid tolerance of ruling section 5.2-4, in atlas UV space. */
     private static final float CENTROID_EPSILON = 1e-3f;
 
@@ -2125,22 +2201,27 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * with cull face -1, then each facing's list tagged with that facing's index.
      * The per-quad conversion is {@link #appendQuad} itself - the same conversion
      * the pool build runs - so a captured record is indistinguishable from a
-     * pooled one. Package-private for the contract test.
+     * pooled one. A quad a side-ignoring model answers in several lists is
+     * recorded once, at its first (unculled) occurrence - see {@link QuadDedup}.
+     * Package-private for the contract test.
      */
     static int appendModelQuads(IBakedModel model, IBlockState state, AtlasSpriteIndex sprites,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
                                 ByteList cullFaces, ByteList layerFaces) {
         int written = 0;
+        QuadDedup dedup = new QuadDedup();
         for (BakedQuad quad : safeQuads(model, state, null)) {
-            if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+            if (dedup.firstOccurrence(quad)
+                    && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
                     cullFaces, -1, layerFaces)) {
                 written++;
             }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
             for (BakedQuad quad : safeQuads(model, state, facing)) {
-                if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                if (dedup.firstOccurrence(quad)
+                        && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
                         cullFaces, facing.getIndex(), layerFaces)) {
                     written++;
                 }
