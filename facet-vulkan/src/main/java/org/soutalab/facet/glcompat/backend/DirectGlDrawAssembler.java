@@ -1107,17 +1107,8 @@ final class DirectGlDrawAssembler {
         // block buffers are resolved against the bindings as they stand for this
         // dispatch, so a rebind since the last dispatch is what the sink sees.
         if (program.samplerUnits.length > 0) {
-            long[] samplerTextures = new long[program.samplerUnits.length];
-            for (int i = 0; i < samplerTextures.length; i++) {
-                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
-                if (target == 0) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-                if (name != null) {
-                    long texture = this.shell.framebufferController.sinkTextureId(name);
-                    samplerTextures[i] = texture == 0 ? name : texture;
-                }
-            }
-            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle, samplerTextures);
+            this.shell.sink().shaderOps().setProgramSamplerTextures(program.sinkHandle,
+                    resolveSamplerTextures(program));
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             this.shell.sink().shaderOps().setProgramBlockBuffers(program.sinkHandle,
@@ -1382,10 +1373,10 @@ final class DirectGlDrawAssembler {
                 // the streaming index buffer as a strip with the first index repeated
                 // at the end. The bare LINE_STRIP mapping used to drop the closing
                 // segment silently (state census A-7).
-                int[] closed = new int[count + 1];
+                int[] closed = ensureExpandedIndexScratch(count + 1);
                 System.arraycopy(indexValues, 0, closed, 0, count);
                 closed[count] = indexValues[0];
-                indexSpan = streamIndices(closed, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
+                indexSpan = streamIndices(closed, count + 1, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
                 if (indexSpan == null) {
                     noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
                     return;
@@ -1445,11 +1436,7 @@ final class DirectGlDrawAssembler {
             command = DrawCommand.drawIndexedInstanced(count, 0, drawVertexOffset,
                     instanceCount, firstInstance);
         } else if (mode == GL_QUADS) {
-            int[] sequential = new int[count];
-            for (int i = 0; i < count; i++) {
-                sequential[i] = rangeStart + i;
-            }
-            indexSpan = quadIndices(sequential, sequential.length, canonical ? 0 : rangeStart);
+            indexSpan = sequentialQuadIndices(rangeStart, count, canonical ? 0 : rangeStart);
             if (indexSpan == null) {
                 noteDrop(DirectGlDropCensus.Reason.QUAD_INDICES_FAILED);
                 return;
@@ -1461,12 +1448,12 @@ final class DirectGlDrawAssembler {
         } else if (mode == GL_LINE_LOOP) {
             // The non-indexed twin of the closing above: sequential indices with the
             // first vertex repeated at the end, streamed as a strip.
-            int[] closed = new int[count + 1];
+            int[] closed = ensureExpandedIndexScratch(count + 1);
             for (int i = 0; i < count; i++) {
                 closed[i] = rangeStart + i;
             }
             closed[count] = rangeStart;
-            indexSpan = streamIndices(closed, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
+            indexSpan = streamIndices(closed, count + 1, canonical ? 0 : rangeStart, GL_UNSIGNED_INT);
             if (indexSpan == null) {
                 noteDrop(DirectGlDropCensus.Reason.INDEX_SPAN_FAILED);
                 return;
@@ -1489,6 +1476,29 @@ final class DirectGlDrawAssembler {
             command = DrawCommand.drawInstanced(count, drawFirstVertex, instanceCount, firstInstance);
         }
         submit(program, topologyOf(mode), span, indexSpan, command);
+    }
+
+    private long[] resolveSamplerTextures(DirectGlRecords.Program program) {
+        int count = program.samplerUnits.length;
+        long[] samplerTextures = program.samplerTexturesScratch;
+        if (samplerTextures == null || samplerTextures.length != count) {
+            samplerTextures = new long[count];
+            program.samplerTexturesScratch = samplerTextures;
+        }
+        for (int i = 0; i < count; i++) {
+            long resolved = 0L;
+            int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
+            if (target != 0) {
+                Integer name = this.shell.resourceStore.boundTextures.get(
+                        DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
+                if (name != null) {
+                    long texture = this.shell.framebufferController.sinkTextureId(name);
+                    resolved = texture == 0 ? name : texture;
+                }
+            }
+            samplerTextures[i] = resolved;
+        }
+        return samplerTextures;
     }
 
     private void submit(DirectGlRecords.Program program, PrimitiveTopology topology,
@@ -1535,17 +1545,8 @@ final class DirectGlDrawAssembler {
             return;
         }
         if (program.samplerUnits.length > 0) {
-            long[] samplerTextures = new long[program.samplerUnits.length];
-            for (int i = 0; i < samplerTextures.length; i++) {
-                int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
-                if (target == 0) continue;
-                Integer name = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-                if (name != null) {
-                    long texture = this.shell.framebufferController.sinkTextureId(name);
-                    samplerTextures[i] = texture == 0 ? name : texture;
-                }
-            }
-            this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle, samplerTextures);
+            this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle,
+                    resolveSamplerTextures(program));
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             // The block seat beside the sampler push: the guest buffers feeding the
@@ -2317,7 +2318,8 @@ final class DirectGlDrawAssembler {
         if (quads == 0) {
             return null;
         }
-        int[] triangles = new int[quads * 6];
+        int triCount = quads * 6;
+        int[] triangles = ensureExpandedIndexScratch(triCount);
         for (int q = 0; q < quads; q++) {
             int a = quadVertices[q * 4], b = quadVertices[q * 4 + 1];
             int c = quadVertices[q * 4 + 2], d = quadVertices[q * 4 + 3];
@@ -2328,7 +2330,41 @@ final class DirectGlDrawAssembler {
             triangles[q * 6 + 4] = b;
             triangles[q * 6 + 5] = c;
         }
-        return streamIndices(triangles, triangles.length, subtract, GL_UNSIGNED_INT);
+        return streamIndices(triangles, triCount, subtract, GL_UNSIGNED_INT);
+    }
+
+    private IndexSpan sequentialQuadIndices(int rangeStart, int count, int subtract) {
+        int quads = count / 4;
+        if (quads == 0) {
+            return null;
+        }
+        int triCount = quads * 6;
+        int[] triangles = ensureExpandedIndexScratch(triCount);
+        for (int q = 0; q < quads; q++) {
+            int a = rangeStart + q * 4;
+            int b = a + 1;
+            int c = a + 2;
+            int d = a + 3;
+            triangles[q * 6] = d;
+            triangles[q * 6 + 1] = a;
+            triangles[q * 6 + 2] = b;
+            triangles[q * 6 + 3] = d;
+            triangles[q * 6 + 4] = b;
+            triangles[q * 6 + 5] = c;
+        }
+        return streamIndices(triangles, triCount, subtract, GL_UNSIGNED_INT);
+    }
+
+    // Reusable scratch for topology-expanded indices (GL_QUADS -> triangles, GL_LINE_LOOP ->
+    // closed strip), kept separate from indexScratch so indexed draws can read from indexScratch
+    // while writing expanded output here without per-draw array allocations (DS-6 / q-0174).
+    private int[] expandedIndexScratch = new int[0];
+
+    private int[] ensureExpandedIndexScratch(int needed) {
+        if (this.expandedIndexScratch.length < needed) {
+            this.expandedIndexScratch = new int[needed];
+        }
+        return this.expandedIndexScratch;
     }
 
     // The decoded-index scratch: one indexed draw's values, reused across draws (the

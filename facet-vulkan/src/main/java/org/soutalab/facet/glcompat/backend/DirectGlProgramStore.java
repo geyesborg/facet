@@ -12,6 +12,7 @@ import java.nio.ShortBuffer;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
@@ -417,6 +418,7 @@ final class DirectGlProgramStore {
         if (rec == null) {
             return;
         }
+        boolean wasLinked = rec.linked;
         rec.linked = false;
         rec.failed = false;
         rec.validateStatus = -1;
@@ -441,6 +443,40 @@ final class DirectGlProgramStore {
         }
         boolean linkZeroToOne = org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
                 == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+        // Identical-source relink fast path (DS-4 / q-0173): when the attached shader sources
+        // and clip-control depth mode match the previous successful link and the sink handle is
+        // still live, reuse the compiled SPIR-V and sink program while still resetting GL
+        // link-time state (validateStatus, uniform values, sampler units, pre-link attrib binds).
+        if (wasLinked
+                && unsupportedStage == 0
+                && rec.compiled != null
+                && rec.compiled.ok()
+                && rec.linkedZeroToOne == linkZeroToOne
+                && (this.shell.sink() == null || rec.sinkHandle != 0L)
+                && Objects.equals(vertexSource, rec.linkedVertexSource)
+                && Objects.equals(fragmentSource, rec.linkedFragmentSource)
+                && Objects.equals(geometrySource, rec.linkedGeometrySource)
+                && Objects.equals(computeSource, rec.linkedComputeSource)) {
+            rec.linked = true;
+            var samplers = rec.compiled.samplers();
+            for (int i = 0; i < rec.samplerUnits.length && i < samplers.size(); i++) {
+                rec.samplerUnits[i] = samplers.get(i).initialUnit();
+            }
+            rec.attribLocations.clear();
+            for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                    : rec.compiled.attributes()) {
+                Integer override = rec.preLinkAttribLocations.get(attribute.name());
+                rec.attribLocations.put(attribute.name(),
+                        override != null ? override : attribute.location());
+            }
+            if (rec.uniformBlock != null) {
+                for (int i = 0, n = rec.uniformBlock.capacity(); i < n; i++) {
+                    rec.uniformBlock.put(i, (byte) 0);
+                }
+            }
+            rec.uniformsDirty = true;
+            return;
+        }
         DirectGlShaderCompiler.CompiledProgram compiled;
         if (unsupportedStage != 0) {
             compiled = DirectGlShaderCompiler.refuse(UNSUPPORTED_STAGE,
@@ -518,6 +554,7 @@ final class DirectGlProgramStore {
             rec.linkedVertexSource = vertexSource;
             rec.linkedFragmentSource = fragmentSource;
             rec.linkedGeometrySource = geometrySource;
+            rec.linkedComputeSource = computeSource;
             rec.altCompileFailed = false;
         }
         if (compiled.ok()) {

@@ -43,11 +43,13 @@ class DirectGlDynamicStateContractTest {
     @Test
     void bothSettleOutcomesPassTheDrawSnapshotToTheSharedDynamicStateWriter() throws IOException {
         String source = sinkSource();
-        String held = source.substring(source.indexOf("FrameCoordinator.holdEntryAny("),
-                source.indexOf("if (held)"));
+        String heldEntry = source.substring(source.indexOf("private static final class HeldMainDrawEntry"),
+                source.indexOf("private void emitHeldMainDraw("));
         assertTrue(source.contains("ExtendedFixedState drawState = this.extendedState;"));
         assertTrue(source.contains("pipelineFor(state, drawState,"));
-        assertEquals(2, held.lines().filter(line -> line.contains("vertices, indices, draw, drawState);")).count());
+        assertTrue(source.contains("acquireHeldMainDrawEntry(pipeline, uniforms, programSet,"));
+        assertEquals(2, heldEntry.lines().filter(line -> line.trim().equals("settle();")).count());
+        assertTrue(heldEntry.contains("this.vertices, this.indices, this.draw, this.drawState);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState, layout, true);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);"));
         String dynamic = source.substring(source.indexOf("private static void applyDynamicState("),
