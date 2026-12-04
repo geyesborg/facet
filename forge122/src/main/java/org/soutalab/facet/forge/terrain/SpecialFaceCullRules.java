@@ -137,22 +137,35 @@ public final class SpecialFaceCullRules {
     /**
      * Marks, in {@code duplicate}, every quad that repeats an earlier quad of the same state
      * identically: the same four corner positions (as an unordered multiset, so a rotated
-     * corner order still matches), the same packed normal, the same bindless sprite index and
-     * the same tint index. Two such quads produce the same record in the same cell, so
-     * dropping the later one cannot change a pixel - it only removes a duplicate submission.
+     * corner order still matches) with matching per-corner packed UVs when supplied, the same
+     * packed normal, the same bindless sprite index, the same tint index, the same shade/alpha
+     * word, and the same cull/layer facings when supplied. Two such quads produce the exact same
+     * record in the same cell under the same occlusion and lighting rules, so dropping the later
+     * one cannot change a pixel or open a hole - it only removes a duplicate submission.
      *
      * <p>A quad whose {@code duplicate} byte is already non-zero is left alone (the first
      * occurrence stays clear), and an {@code alpha} below 255 or a {@code translucent} cell is
-     * still deduplicated: identical geometry blended twice is not the same as once, so the
-     * caller must not treat translucent states' duplicates as free - {@link SectionMesher}
-     * applies this mask to opaque states only.
+     * still checked by the caller: identical geometry blended twice is not the same as once, so
+     * {@link SectionMesher} applies this mask to opaque records only.
      *
-     * <p>Pool layout: {@code positions[poolIndex * 12 ..]} and
-     * {@code meta[poolIndex * 4 ..]} are the record of one quad, {@code basePoolIndex} is the
+     * <p>Pool layout: {@code positions[poolIndex * 12 ..]}, {@code meta[poolIndex * 4 ..]},
+     * {@code uvs[poolIndex * 4 ..]}, {@code cullFaces[poolIndex]} and
+     * {@code layerFaces[poolIndex]} are the record of one quad; {@code basePoolIndex} is the
      * state's first quad in the pool.
      */
     public static void markDuplicateQuads(float[] positions, int[] meta, int basePoolIndex,
                                           int quadCount, byte[] duplicate) {
+        markDuplicateQuads(positions, meta, null, null, null, basePoolIndex, quadCount, duplicate);
+    }
+
+    /**
+     * Full-record overload of {@link #markDuplicateQuads(float[], int[], int, int, byte[])} that
+     * also requires matching per-corner packed UVs, cull facing and AO layer facing before a quad
+     * is marked duplicate.
+     */
+    public static void markDuplicateQuads(float[] positions, int[] meta, int[] uvs,
+                                          byte[] cullFaces, byte[] layerFaces,
+                                          int basePoolIndex, int quadCount, byte[] duplicate) {
         // Build-time only, per state. A pathological model with hundreds of quads would make the
         // pairwise walk quadratic; past this bound the whole pass is skipped for that state (the
         // rule is an optimisation, never a correctness requirement).
@@ -166,7 +179,7 @@ public final class SpecialFaceCullRules {
                 if (duplicate[qi] != 0) {
                     break;
                 }
-                if (sameQuad(positions, meta, qi, pi)) {
+                if (sameQuad(positions, meta, uvs, cullFaces, layerFaces, qi, pi)) {
                     duplicate[qi] = 1;
                 }
             }
@@ -179,17 +192,29 @@ public final class SpecialFaceCullRules {
     /** Corner-coordinate equality tolerance, in block-local units (1/16 of a texel is 3.9e-3). */
     private static final float CORNER_EPSILON = 1e-4f;
 
-    private static boolean sameQuad(float[] positions, int[] meta, int a, int b) {
+    private static boolean sameQuad(float[] positions, int[] meta, int[] uvs,
+                                    byte[] cullFaces, byte[] layerFaces, int a, int b) {
         if (meta[a * 4] != meta[b * 4] || meta[a * 4 + 1] != meta[b * 4 + 1]
-                || meta[a * 4 + 2] != meta[b * 4 + 2]) {
+                || meta[a * 4 + 2] != meta[b * 4 + 2]
+                || meta[a * 4 + 3] != meta[b * 4 + 3]) {
             return false;
         }
-        // Unordered corner match: every corner of a must find a distinct equal corner of b.
+        if (cullFaces != null && cullFaces[a] != cullFaces[b]) {
+            return false;
+        }
+        if (layerFaces != null && layerFaces[a] != layerFaces[b]) {
+            return false;
+        }
+        // Unordered corner match: every corner of a must find a distinct equal corner of b
+        // (with the same packed UV word when UVs are supplied).
         int used = 0;
         for (int ca = 0; ca < 4; ca++) {
             int match = -1;
             for (int cb = 0; cb < 4; cb++) {
                 if ((used & (1 << cb)) != 0) {
+                    continue;
+                }
+                if (uvs != null && uvs[a * 4 + ca] != uvs[b * 4 + cb]) {
                     continue;
                 }
                 if (sameCorner(positions, a, ca, b, cb)) {

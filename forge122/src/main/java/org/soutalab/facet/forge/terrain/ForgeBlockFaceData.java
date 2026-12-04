@@ -441,6 +441,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 continue;
             }
             SpecialFaceCullRules.markDuplicateQuads(tables.quadPositions, tables.quadMeta,
+                    tables.quadUvs, tables.quadCullFaces, tables.quadLayerFaces,
                     tables.generalOffset[id], count, duplicate);
         }
         return duplicate;
