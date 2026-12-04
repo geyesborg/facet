@@ -307,6 +307,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private ComputeProgram shadowCullProgram;
     private ComputeProgram hiZProgram;
     private ComputeProgram hiZSpdProgram;
+    /**
+     * C-2b: the continuation SPD program. One set per (bank, slot, step): a step
+     * reduces four pyramid levels out of the single-level view of the step's source
+     * level, so the deep tail of the chain costs 1-3 dispatches instead of one
+     * barriered dispatch per level.
+     */
+    private ComputeProgram hiZSpdContinueProgram;
+    /** Continuation steps per pyramid (mip 4..7, 8..11, 12..15 at the largest extents). */
+    private static final int HIZ_SPD_CONTINUE_STEPS = 3;
     private final VulkanHostBuffer[] cullCommands = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullCounters = new VulkanHostBuffer[FRAME_SLOTS];
     /** Everything Culling (R-19 / R-173): shared Hi-Z UBO, section visibility bitset, and Lane 2 box cull buffers. */
@@ -1663,16 +1672,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 false);
     }
 
-    /** Pack-path Hi-Z build from finalized {@code depthtex0} (Everything Culling in shader packs). */
-    public synchronized void recordPackHiZBuild(long cmdHandle, long depthImage,
+    /**
+     * Pack-path Hi-Z build from finalized {@code depthtex0} (Everything Culling in shader
+     * packs). {@return whether the build was recorded} - the caller publishes the
+     * depth image's post-build layout (SHADER_READ_ONLY_OPTIMAL, C-2a) to its tracker
+     * only when this returns true.
+     */
+    public synchronized boolean recordPackHiZBuild(long cmdHandle, long depthImage,
                                                 int width, int height, int depthFormat,
                                                 int depthLayout, int frameSlot) {
         if (!this.hiZ || !computeQueue || cmdHandle == VK10.VK_NULL_HANDLE
                 || depthImage == VK10.VK_NULL_HANDLE || width <= 0 || height <= 0) {
-            return;
+            return false;
         }
         recordHiZBuildCore(new VkCommandBuffer(cmdHandle, context.device()), null, depthImage,
                 width, height, depthFormat, depthLayout, frameSlot, true);
+        return true;
     }
 
     private void recordHiZBuildCore(VkCommandBuffer commandBuffer, FrameImageTarget target,
@@ -1680,7 +1695,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                                     int depthLayout, int frameSlot, boolean packSource) {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         int setBank = packSource ? 1 : 0;
-        ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat);
+        ensureHiZResources(slot, setBank, target, depthImage, width, height, depthFormat, depthReadLayout);
         int depthAspect = depthAspectMask(depthFormat);
         int compute = VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
         int depthStages = VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
@@ -1695,12 +1710,19 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int depthExitAccess = VK10.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | depthWrite | shaderRead
                 | (transferSrc ? VK10.VK_ACCESS_TRANSFER_READ_BIT : 0);
         int general = VK10.VK_IMAGE_LAYOUT_GENERAL;
+        // C-2a: the pack path only ever SAMPLES depthtex0 (the SPD/seed shaders read it
+        // with texelFetch), so it never needs the storage layout. GENERAL forced
+        // Gen9.5 to expand and resynchronise the depth image's Hi-Z/CCS state, and the
+        // composite programs sample the same image in SHADER_READ_ONLY_OPTIMAL right
+        // after - one round trip and one restore transition per frame for nothing.
+        int depthReadLayout = packSource
+                ? VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : general;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // Narrowed barriers (R-19): synchronize depth-test writes (and prior transfer reads on
             // pack depthtex0) -> compute reads, per-mip compute write -> compute read (including
             // final mip for next frame's cull), and compute read -> subsequent depth/fragment/transfer reads.
             imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
-                    depthLayout, general, entryStages, compute, depthWrite, shaderRead);
+                    depthLayout, depthReadLayout, entryStages, compute, depthWrite, shaderRead);
             if (pyramid.inGeneral) {
                 imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, 0, pyramid.levels,
                         general, general, compute, compute, shaderRead | shaderWrite, shaderWrite);
@@ -1719,8 +1741,31 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         general, general, compute, compute, shaderWrite, shaderRead);
                 startLevel = 4;
             }
+            // C-2b: the levels past the first SPD pass ride continuation SPD dispatches,
+            // four levels per dispatch and one barrier per dispatch, instead of one
+            // barriered dispatch per level (7 serial dispatches + 7 barriers -> 2).
+            int level = startLevel;
+            int continueStep = 0;
+            while (hiZSpdContinueProgram != null && level >= 4 && level < pyramid.levels
+                    && continueStep < HIZ_SPD_CONTINUE_STEPS) {
+                int sourceLevel = level - 1;
+                int stepLevels = Math.min(4, pyramid.levels - level);
+                int baseW = Math.max(1, width >> sourceLevel);
+                int baseH = Math.max(1, height >> sourceLevel);
+                hiZSpdContinueProgram.bind(commandBuffer,
+                        (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + continueStep, stack);
+                ByteBuffer continuePush = stack.malloc(3 * Integer.BYTES);
+                continuePush.putInt(0, baseW).putInt(4, baseH).putInt(8, stepLevels);
+                VK10.vkCmdPushConstants(commandBuffer, hiZSpdContinueProgram.layout,
+                        VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, continuePush);
+                VK10.vkCmdDispatch(commandBuffer, (baseW + 15) / 16, (baseH + 15) / 16, 1);
+                imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
+                        level, stepLevels, general, general, compute, compute, shaderWrite, shaderRead);
+                level += stepLevels;
+                continueStep++;
+            }
             ByteBuffer push = stack.malloc(Integer.BYTES);
-            for (int level = startLevel; level < pyramid.levels; level++) {
+            for (; level < pyramid.levels; level++) {
                 hiZProgram.bind(commandBuffer,
                         (setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level, stack);
                 push.putInt(0, level);
@@ -1731,8 +1776,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, level, 1,
                         general, general, compute, compute, shaderWrite, shaderRead);
             }
-            imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
-                    general, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
+            if (depthReadLayout != depthLayout) {
+                // Non-pack path: the depth image is restored so the caller's tracked
+                // layout still holds. The pack path stays in SHADER_READ_ONLY_OPTIMAL
+                // and tells its attachment tracker (C-2a).
+                imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
+                        depthReadLayout, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
+            }
         }
         pyramid.built = true;
         hiZValid = !hiZGuarded;
@@ -1866,7 +1916,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void ensureHiZResources(int slot, int setBank, FrameImageTarget target, long depthImage,
-                                    int width, int height, int depthFormat) {
+                                    int width, int height, int depthFormat, int depthSamplerLayout) {
         ensureHiZSampler();
         if (hiZProgram == null) {
             hiZProgram = new ComputeProgram(Lane1Shaders.HIZ_COMPUTE, Integer.BYTES,
@@ -1877,6 +1927,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
             hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 2 * Integer.BYTES,
                     2 * FRAME_SLOTS,
+                    VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
+        }
+        if (hiZSpdContinueProgram == null) {
+            int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            hiZSpdContinueProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_CONTINUE, 3 * Integer.BYTES,
+                    2 * FRAME_SLOTS * HIZ_SPD_CONTINUE_STEPS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
         }
         if (pyramid == null || width != pyramid.width || height != pyramid.height) {
@@ -1918,7 +1974,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             for (int level = 0; level < pyramid.levels; level++) {
                 long set = hiZProgram.sets[(setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level];
                 imageWrite(stack, writes.get(level * 2), set, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        level == 0 ? bound.depthView : pyramid.fullView, hiZSampler);
+                        level == 0 ? bound.depthView : pyramid.fullView, hiZSampler,
+                        level == 0 ? depthSamplerLayout : VK10.VK_IMAGE_LAYOUT_GENERAL);
                 imageWrite(stack, writes.get(level * 2 + 1), set, 1, VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                         pyramid.levelViews[level], VK10.VK_NULL_HANDLE);
             }
@@ -1927,12 +1984,34 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 long spdSet = hiZSpdProgram.sets[setBank * FRAME_SLOTS + slot];
                 VkWriteDescriptorSet.Buffer spdWrites = VkWriteDescriptorSet.calloc(5, stack);
                 imageWrite(stack, spdWrites.get(0), spdSet, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                        bound.depthView, hiZSampler);
+                        bound.depthView, hiZSampler, depthSamplerLayout);
                 for (int m = 0; m < 4; m++) {
                     imageWrite(stack, spdWrites.get(1 + m), spdSet, 1 + m,
                             VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyramid.levelViews[m], VK10.VK_NULL_HANDLE);
                 }
                 VK10.vkUpdateDescriptorSets(context.device(), spdWrites, null);
+            }
+            if (pyramid.levels > 4) {
+                // C-2b: each continuation step samples the single-level view of the
+                // level below its write range and stores the next up-to-four levels.
+                VkWriteDescriptorSet.Buffer continueWrites =
+                        VkWriteDescriptorSet.calloc(HIZ_SPD_CONTINUE_STEPS * 5, stack);
+                for (int step = 0; step < HIZ_SPD_CONTINUE_STEPS; step++) {
+                    int firstLevel = 4 + step * 4;
+                    long set = hiZSpdContinueProgram.sets[
+                            (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + step];
+                    int base = step * 5;
+                    imageWrite(stack, continueWrites.get(base), set, 0,
+                            VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            pyramid.levelViews[Math.max(0, firstLevel - 1)], hiZSampler);
+                    for (int m = 0; m < 4; m++) {
+                        int level = Math.min(firstLevel + m, pyramid.levels - 1);
+                        imageWrite(stack, continueWrites.get(base + 1 + m), set, 1 + m,
+                                VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, pyramid.levelViews[level],
+                                VK10.VK_NULL_HANDLE);
+                    }
+                }
+                VK10.vkUpdateDescriptorSets(context.device(), continueWrites, null);
             }
         }
         pyramid.retain();
@@ -1951,8 +2030,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private static void imageWrite(MemoryStack stack, VkWriteDescriptorSet write, long set, int binding,
                                    int type, long view, long sampler) {
+        imageWrite(stack, write, set, binding, type, view, sampler, VK10.VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    /** The layout-explicit form: a sampled image's descriptor must name the layout it is in. */
+    private static void imageWrite(MemoryStack stack, VkWriteDescriptorSet write, long set, int binding,
+                                   int type, long view, long sampler, int layout) {
         VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
-        info.get(0).imageLayout(VK10.VK_IMAGE_LAYOUT_GENERAL).imageView(view).sampler(sampler);
+        info.get(0).imageLayout(layout).imageView(view).sampler(sampler);
         write.sType$Default().dstSet(set).dstBinding(binding).descriptorType(type)
                 .descriptorCount(1).pImageInfo(info);
     }
@@ -2898,6 +2983,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (hiZProgram != null) {
             hiZProgram.delete();
+        }
+        if (hiZSpdContinueProgram != null) {
+            hiZSpdContinueProgram.delete();
+            hiZSpdContinueProgram = null;
         }
         if (hiZSpdProgram != null) {
             hiZSpdProgram.delete();

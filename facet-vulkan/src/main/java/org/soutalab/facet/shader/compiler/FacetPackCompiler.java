@@ -670,6 +670,27 @@ public final class FacetPackCompiler {
     }
 
     /**
+     * One pass program's own mipmapped inputs, as target names (C-1a): the
+     * program's {@code colortexNMipmapEnabled} declarations, mapped to the
+     * {@code colortex<N>} targets the plan actually allocates. The union in
+     * {@link #collectMipmappedBuffers} stays the allocation's sizing input; this
+     * list is the per-pass read contract the executor generates chains for.
+     */
+    private static List<String> mipmappedInputNames(
+            ProgramSource source, java.util.Collection<String> renderTargetNames) {
+        java.util.TreeSet<Integer> indices =
+                new java.util.TreeSet<>(source.getDirectives().getMipmappedBuffers());
+        List<String> names = new ArrayList<>(indices.size());
+        for (int index : indices) {
+            String name = "colortex" + index;
+            if (renderTargetNames.contains(name)) {
+                names.add(name);
+            }
+        }
+        return List.copyOf(names);
+    }
+
+    /**
      * The union of every program's declared mipmapped colour buffers
      * ({@code colortexNMipmapEnabled} const directives, gathered per program at
      * load): a buffer is mipmapped when any program of the pack asks for it.
@@ -1353,7 +1374,8 @@ public final class FacetPackCompiler {
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames)));
             });
             if (i < deferredCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{deferredCompute[i]},
@@ -1406,7 +1428,8 @@ public final class FacetPackCompiler {
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames)));
             });
             if (i < compositeCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{compositeCompute[i]},
@@ -1436,7 +1459,8 @@ public final class FacetPackCompiler {
                         unionInputs(List.of("colortex0"), compiled.get().namedBindings(), renderTargetNames),
                         BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames)));
                 finalPlanned = true;
             }
         }

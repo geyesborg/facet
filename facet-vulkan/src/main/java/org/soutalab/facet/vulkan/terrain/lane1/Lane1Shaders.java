@@ -372,6 +372,68 @@ public final class Lane1Shaders {
             }
             """;
 
+    /**
+     * The Hi-Z chain's continuation Single-Pass Downsampler (C-2b): one dispatch
+     * reduces the four levels below {@code sourceLevel} out of a single-level view of
+     * the pyramid into four more levels through the same on-chip LDS reduction the
+     * first SPD pass uses, so the deep tail of the chain costs 1-2 dispatches and a
+     * barrier per four levels instead of one barriered dispatch per level.
+     */
+    public static final String HIZ_SPD_CONTINUE = "#version 450\n"
+            + """
+            layout(local_size_x = 16, local_size_y = 16) in;
+            layout(set = 0, binding = 0) uniform sampler2D sourceLevel;
+            layout(r32f, set = 0, binding = 1) writeonly uniform image2D outMip0;
+            layout(r32f, set = 0, binding = 2) writeonly uniform image2D outMip1;
+            layout(r32f, set = 0, binding = 3) writeonly uniform image2D outMip2;
+            layout(r32f, set = 0, binding = 4) writeonly uniform image2D outMip3;
+            layout(push_constant) uniform HiZSpdContinuePush {
+                int baseWidth;
+                int baseHeight;
+                int mipCount;
+            } pc;
+            shared float s_d[16][16];
+            void main() {
+                uvec2 lid = gl_LocalInvocationID.xy;
+                ivec2 p0 = ivec2(gl_GlobalInvocationID.xy);
+                float d0 = 0.0;
+                if (p0.x < pc.baseWidth && p0.y < pc.baseHeight) {
+                    d0 = texelFetch(sourceLevel, p0, 0).r;
+                    imageStore(outMip0, p0, vec4(d0));
+                }
+                s_d[lid.y][lid.x] = d0;
+                barrier();
+                if (pc.mipCount > 1 && (lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
+                    float d1 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 1u]),
+                                   max(s_d[lid.y + 1u][lid.x], s_d[lid.y + 1u][lid.x + 1u]));
+                    ivec2 p1 = p0 >> 1;
+                    if (p1.x < max(1, pc.baseWidth >> 1) && p1.y < max(1, pc.baseHeight >> 1)) {
+                        imageStore(outMip1, p1, vec4(d1));
+                    }
+                    s_d[lid.y][lid.x] = d1;
+                }
+                barrier();
+                if (pc.mipCount > 2 && (lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
+                    float d2 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 2u]),
+                                   max(s_d[lid.y + 2u][lid.x], s_d[lid.y + 2u][lid.x + 2u]));
+                    ivec2 p2 = p0 >> 2;
+                    if (p2.x < max(1, pc.baseWidth >> 2) && p2.y < max(1, pc.baseHeight >> 2)) {
+                        imageStore(outMip2, p2, vec4(d2));
+                    }
+                    s_d[lid.y][lid.x] = d2;
+                }
+                barrier();
+                if (pc.mipCount > 3 && (lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
+                    float d3 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 4u]),
+                                   max(s_d[lid.y + 4u][lid.x], s_d[lid.y + 4u][lid.x + 4u]));
+                    ivec2 p3 = p0 >> 3;
+                    if (p3.x < max(1, pc.baseWidth >> 3) && p3.y < max(1, pc.baseHeight >> 3)) {
+                        imageStore(outMip3, p3, vec4(d3));
+                    }
+                }
+            }
+            """;
+
     /** Shared draw push layout and LightGrid sampling for the built-in terrain vertex stages. */
     private static final String DRAW_LIGHTING = """
             struct LightRecord {
