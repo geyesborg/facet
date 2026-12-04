@@ -343,7 +343,8 @@ class DynamicModelMeshContractTest {
         assertEquals(records.meta.getInt(0), view.textureIndex);
         assertEquals(3, view.tintIndex);
         assertEquals(-1, view.cullFace);
-        assertEquals(-1, view.layerFace);
+        // The Forge lighter form gives the planar quad its declared DOWN layer.
+        assertEquals(EnumFacing.DOWN.getIndex(), view.layerFace);
         assertArrayEquals(
                 new int[]{records.uvs.getInt(0), records.uvs.getInt(1),
                         records.uvs.getInt(2), records.uvs.getInt(3)},
