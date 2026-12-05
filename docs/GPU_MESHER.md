@@ -537,6 +537,67 @@ no longer the limit; synchronous handoff and readback are. Next: asynchronous
 completion so workers stop blocking (larger batches, several in flight) and
 direct terrain-arena output to remove the readback.
 
+### Client render settings (2026-12-04, verified)
+
+The shader previously ignored three client-side inputs that JavaMesher honours:
+
+- Smooth lighting off (`Minecraft.isAmbientOcclusionEnabled()`): captured per
+  section in `GpuMeshInput.ambientOcclusion`. Job bit 2 set means every cell
+  takes the flat lighter. Live validation with `ao:0` gave 637/639,
+  `mismatches=0`.
+- Anaglyph 3D colour mixing and the debug world type are not modelled; they
+  set `renderIneligibility` and the section stays on the CPU mesher.
+
+### Design: asynchronous completion and direct arena output (proposed, not built)
+
+Vanilla lifecycle (verified in the 1.12.2 sources): a `ChunkRenderWorker`
+takes a `RegionRenderCacheBuilder` from a small pool
+(`countRenderBuilders`, at most 10 by default), runs `rebuildChunk`
+synchronously, then calls `ChunkRenderDispatcher.uploadChunk` for every
+started layer. Off the main thread that queues a `ListenableFutureTask` that
+the main thread runs in `runChunkUploads`. Only when all upload futures succeed
+does the worker's callback free the builder, call `setCompiledChunk` and
+mark the task DONE. `updateChunkNow` compiles near chunks synchronously on the
+main thread, and `stopChunkUpdates`/reload drains uploads until every builder
+has been returned.
+
+Plan:
+
+1. Scope: only with JavaTerrain active (the arena is the renderer), only for
+   chunk-worker compiles (main-thread `updateChunkNow` compiles stay on the
+   CPU mesher, about 1 ms, so the main thread never waits on the GPU), and
+   only for dispatchable sections. Validation keeps today's synchronous path.
+2. The GPU path returns from `rebuildChunk` right after capture
+   (about 0.5 ms of resolve, tint and gating) with a pending GPU handle on the
+   task. Layers that can produce geometry (state layer masks) are marked
+   started; `setLayerUsed` is decided when the result arrives.
+3. A mixin on `uploadChunk` returns, for GPU-pending layers, a future that
+   completes when the batch result is in: layers 0-2 are copied GPU-to-GPU
+   from the dense slot into a `TerrainPipeline` allocation keyed by that
+   layer's `VertexBuffer` GL id (same device and queue as the arena). No
+   readback and no `BufferBuilder` bytes. The translucent layer still reads back,
+   because `CompiledChunk.setState` needs CPU vertex data for vanilla's later
+   `resortTransparency`. Upload futures complete on the main thread, so the
+   arena stays main-thread-owned as it is now.
+4. The compute thread pipelines: batch N+1 is submitted while batch N's
+   header (vertex counts, needed to size the arena allocation) is read back.
+   With workers no longer blocking, batches can grow (MAX_BATCH 16, 59 MB of
+   dense slots) and several can be in flight.
+5. Builder pool: GPU-pending tasks hold a builder until completion, capping
+   in-flight sections at the pool size. If that becomes the limit, free the
+   builder at capture time for GPU tasks (their opaque layers no longer need
+   it) via a `ChunkRenderWorker` mixin.
+6. Cancellation: `generator.finish()` cancels the upload future. A late GPU
+   result for a cancelled task frees its arena allocation and is dropped.
+   Reload and world unload must complete or cancel every pending GPU task
+   before vanilla's builder-drain loop, or it deadlocks.
+7. Failure: an overflowed batch section, or any GPU error, re-queues that
+   section as a CPU compile (`markForRerender`), never a hole.
+
+Acceptance: use-mode `compileAvgMs` (worker time per compile) clearly below the
+CPU mesher's ~1 ms, terrain visually identical, no holes during fast flight,
+clean F3+A reloads and world switches, validation still 0 mismatches.
+
 `gpumesher.residentHalo=true` is an A/B debug aid: it also fills the halo
 arrays and re-dispatches each validated section through the halo path,
 logging `residentXdiff` differences.

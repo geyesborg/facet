@@ -58,6 +58,11 @@ public final class GpuMeshInput {
      * dispatch time, so capture skips the 18^3 halo export, SEC_ABOVE and the
      * shader-side biome inputs. */
     public boolean resident;
+    /** Minecraft.isAmbientOcclusionEnabled() at capture; the shader uses flat
+     * lighting for every cell when it is off, as JavaMesher does. */
+    public boolean ambientOcclusion;
+    /** Client render settings the shader does not model (whole section on CPU). */
+    public String renderIneligibility;
     /** Resident mode: the Chunk objects the compile's ChunkCache held for the
      * 3x3 columns around the section at capture, indexed [dx+1][dz+1]. At
      * dispatch the store verifies the live columns are the same objects —
@@ -85,7 +90,7 @@ public final class GpuMeshInput {
     }
 
     public boolean dispatchable() {
-        return haloLightIneligibility == null && renderableCells == eligibleCells;
+        return renderIneligibility == null && haloLightIneligibility == null && renderableCells == eligibleCells;
     }
 
     /** Packs one section. {@code resolvedModelIds[x + 16*(z + 16*y)] is the
@@ -94,6 +99,12 @@ public final class GpuMeshInput {
     public static GpuMeshInput capture(SectionWorld world, BlockPos origin,
             GpuMeshTable table, int[] resolvedModelIds, boolean resident) {
         GpuMeshInput out = new GpuMeshInput(origin, resident);
+        out.ambientOcclusion = net.minecraft.client.Minecraft.isAmbientOcclusionEnabled();
+        if (net.minecraft.client.renderer.EntityRenderer.anaglyphEnable) {
+            out.renderIneligibility = "anaglyph 3D colour mixing";
+        } else if (world.getWorldType() == net.minecraft.world.WorldType.DEBUG_ALL_BLOCK_STATES) {
+            out.renderIneligibility = "debug world type";
+        }
         // Debug aid for resident-mode mismatch diagnostics: also fill the halo
         // arrays so the host-side mirrors read real data. The shader ignores
         // them while the resident bit is set.
@@ -263,6 +274,9 @@ public final class GpuMeshInput {
                             && az >= 0 && az < cache[ax].length ? cache[ax][az] : null;
                 }
             }
+        }
+        if (out.renderIneligibility != null) {
+            out.firstIneligibility = out.renderIneligibility;
         }
         out.gateNs = System.nanoTime() - copyEndNs;
         return out;

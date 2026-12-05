@@ -788,7 +788,9 @@ public final class GpuMeshCompute implements AutoCloseable {
         jobStaging.set(ValueLayout.JAVA_INT, 24, Float.floatToRawIntBits(relativeCameraZ));
         // Bit 0: SEC_TINT carries host-resolved biome colours for grass/foliage/water.
         // Bit 1: resident mode — halo states/light read from the section store.
-        jobStaging.set(ValueLayout.JAVA_INT, 28, request.input.resident ? 3 : 1);
+        // Bit 2: smooth lighting disabled — every cell uses the flat lighter.
+        jobStaging.set(ValueLayout.JAVA_INT, 28, (request.input.resident ? 3 : 1)
+                | (request.input.ambientOcclusion ? 0 : 4));
         WebGPU.wgpuQueueWriteBuffer(queue, jobsBuffer, slot * JOB_WORDS * 4L, jobStaging, JOB_WORDS * 4L);
     }
 

@@ -1795,7 +1795,8 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
     let ay = job.origin_y + cy;
     let az = job.origin_z + cz;
     let resolved_id = sec_word(SEC_RES + cell);
-    let use_smooth = facts.b.x == 0u && gmodels[resolved_id].info.x != 0u;
+    // Job bit 2: the client's smooth-lighting option is off.
+    let use_smooth = (job.reserved & 4u) == 0u && facts.b.x == 0u && gmodels[resolved_id].info.x != 0u;
     let model_id = select_model(resolved_id, ax, ay, az);
     let shift = block_shift(facts.b.z, ax, az);
     var cl: CellLight;
