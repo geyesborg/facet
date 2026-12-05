@@ -92,6 +92,14 @@ public final class PackFrameExecutor implements AutoCloseable {
          * diff) entirely and only records the bind.
          */
         long[] resolvedStampBySlotSlice;
+        /**
+         * The fallback-census notes the snapshot's resolution recorded, per
+         * (slot, slice) (K-13): a U-2 cache hit skips the resolution, so it
+         * replays these notes instead - the census counts one fall per bind
+         * resolution, exactly as it did before the cache existed, and its
+         * readings do not shrink just because the cache is working.
+         */
+        java.util.List<PackTextures.FallbackReason>[] fallbackNotesBySlotSlice;
         /** Whether any storage binding of this program is a terrain fetch binding. */
         boolean hasFetchBindings;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
@@ -204,6 +212,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     private TerrainBindMode terrainBindMode = TerrainBindMode.NORMAL;
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
+    /**
+     * The fallback notes of the frame-set resolution in flight (K-13):
+     * {@link #resolveWrites} arms the capture, {@link #noteImageFallback}
+     * appends to it, and {@code bindSet} stores a copy beside the snapshot
+     * it came from. Material resolution disarms it - its notes are live on
+     * every call and are never replayed.
+     */
+    private final java.util.List<PackTextures.FallbackReason> fallbackCaptureScratch =
+            new java.util.ArrayList<>();
+    private boolean capturingFallbacks;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
             new HashMap<>();
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> terrainPipelines =
@@ -395,6 +413,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 java.util.Arrays.fill(info.writtenResizeGenBySlotSlice, -1L);
                 info.lastWritesBySlotSlice = new PackDescriptorManager.Write[count][];
                 info.resolvedStampBySlotSlice = new long[count];
+                info.fallbackNotesBySlotSlice = new java.util.List[count];
                 for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
                             && org.soutalab.facet.shader.transform.FacetTerrainFetch
@@ -2670,6 +2689,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (info.writtenBySlotSlice[flag]
                     && info.lastWritesBySlotSlice[flag] != null
                     && info.resolvedStampBySlotSlice[flag] == stamp) {
+                // K-13: the skipped resolution would have re-noted every
+                // fallback its writes fell to; replay the stored notes so
+                // the census keeps its per-resolution counting.
+                java.util.List<PackTextures.FallbackReason> notes =
+                        info.fallbackNotesBySlotSlice[flag];
+                if (notes != null) {
+                    for (PackTextures.FallbackReason reason : notes) {
+                        PackTextures.noteFallback(reason, currentFrameId);
+                    }
+                }
                 try (MemoryStack stack = MemoryStack.stackPush()) {
                     vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
                             0, stack.longs(set), null);
@@ -2678,6 +2707,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
+        capturingFallbacks = false;
+        if (cacheable) {
+            // K-13: keep the resolution's fallback notes beside its snapshot.
+            info.fallbackNotesBySlotSlice[flag] = fallbackCaptureScratch.isEmpty()
+                    ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+        }
         if (!cacheable) {
             descriptors.writeSet(set, resolved);
         } else {
@@ -2805,6 +2840,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
         resolvingProgramKey = programKey;
+        fallbackCaptureScratch.clear();
+        capturingFallbacks = true;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
@@ -2906,6 +2943,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveMaterialWrites(
             String programKey, PackFrameEnvironment env,
             PackFrameEnvironment.ResolvedTexture drawTexture) {
+        // K-12: material resolution reads resolvingProgramKey at the
+        // imageWriteInto sampler LOD seat, so it must name its own program -
+        // never whatever program resolved last. Before U-2 the bindSet call
+        // ahead of this seat always re-ran resolveWrites for this program;
+        // a U-2 cache hit skips that, so the ambient key could otherwise be
+        // a different program's. (Today's material split is atlas-only and
+        // atlas spellings name no attachment, so the LOD seat is not
+        // reached from here - but that is an invariant of the split, not of
+        // this seat, and this line is what enforces it here.)
+        resolvingProgramKey = programKey;
+        capturingFallbacks = false;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = materialWritesScratch;
         writes.clear();
@@ -3156,6 +3204,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             reason = PackTextures.FallbackReason.NAME_UNRESOLVED;
         }
         PackTextures.noteFallback(reason, currentFrameId);
+        if (capturingFallbacks) {
+            fallbackCaptureScratch.add(reason);
+        }
     }
 
     /** The executor's dummy storage buffer: the always-written SSBO fallback. */
