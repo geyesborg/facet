@@ -568,7 +568,8 @@ final class PackAttachments implements AutoCloseable {
                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                          : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        target.spdMipEligible = !depth && target.mipLevels > 1
+        target.spdMipEligible = shouldUseComputeSpdMip(context.deviceType())
+                && !depth && target.mipLevels > 1
                 && mipSpd.supportsFormat(target.spec.format());
         if (!depth && (storageTargets.contains(target.spec.name()) || target.spdMipEligible)) {
             usage |= VK_IMAGE_USAGE_STORAGE_BIT;
@@ -658,6 +659,21 @@ final class PackAttachments implements AutoCloseable {
             }
             out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
+    }
+
+    /**
+     * Whether Compute SPD mipmap generation should be enabled for the active GPU.
+     * <p>
+     * Compute SPD requires {@code VK_IMAGE_USAGE_STORAGE_BIT} on mipmapped colour
+     * render targets. On Intel Gen9.5 integrated GPUs (e.g. UHD 630 under Mesa ANV),
+     * adding {@code VK_IMAGE_USAGE_STORAGE_BIT} forces the driver to disable CCS_E
+     * lossless colour compression ({@code ISL_AUX_USAGE_NONE}) on those primary
+     * render targets across every stage (gbuffers, deferred, composite, final),
+     * severely amplifying shared-DDR bandwidth pressure. Integrated GPUs therefore
+     * keep CCS_E enabled and fall back to {@code vkCmdBlitImage} for mip chains.
+     */
+    static boolean shouldUseComputeSpdMip(int deviceType) {
+        return deviceType != org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     }
 
     /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
@@ -797,10 +813,26 @@ final class PackAttachments implements AutoCloseable {
      *              windows load, so what earlier kinds drew survives
      */
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear) {
-        return activeTargets(outputNames, clear, outputNames);
+        return activeTargets(outputNames, clear, outputNames, null);
     }
 
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear, Collection<String> alternateOutputs) {
+        return activeTargets(outputNames, clear, alternateOutputs, null);
+    }
+
+    /**
+     * Builds the dynamic-rendering attachment list for a pass. When {@code activeColorNames}
+     * is non-null, any colour target not in {@code activeColorNames} is emitted with
+     * {@code VK_NULL_HANDLE} ({@code imageView = 0L}) and {@code DONT_CARE} load/store ops:
+     * Vulkan 1.3 dynamic rendering skips all load, clear, and store memory traffic for
+     * null-view attachments while keeping {@code colorAttachmentCount} and pipeline format
+     * compatibility unchanged. Skipped targets keep their {@code clearArmed} and
+     * {@code mipDirty} state untouched so the first stage that actually writes them clears
+     * them normally.
+     */
+    ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,
+                                      Collection<String> alternateOutputs,
+                                      Collection<String> activeColorNames) {
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>();
         ActiveRenderTargets.RenderTargetView depth = null;
         String depthName = null;
@@ -809,6 +841,17 @@ final class PackAttachments implements AutoCloseable {
         for (String name : outputNames) {
             Target target = targets.get(name);
             if (target == null) {
+                continue;
+            }
+            boolean depthTarget = isDepth(target.spec);
+            if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
+                colors.add(new ActiveRenderTargets.RenderTargetView(
+                        0L,
+                        target.spec.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE));
+                width = Math.max(width, target.width);
+                height = Math.max(height, target.height);
                 continue;
             }
             TargetImage writeImage = alternateOutputs.contains(name) ? target.write() : target.read();
@@ -828,7 +871,7 @@ final class PackAttachments implements AutoCloseable {
                     target.spec.format(),
                     clearThis ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
                     ActiveRenderTargets.StoreOp.STORE);
-            if (isDepth(target.spec)) {
+            if (depthTarget) {
                 if (depth != null) {
                     throw new IllegalStateException("pack pass outputs " + outputNames
                             + " name two depth targets (" + depthName + ", " + name
@@ -1177,6 +1220,7 @@ final class PackAttachments implements AutoCloseable {
             vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                     write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
         }
+        write.clearArmed = false;
         write.mipDirty = true;
         transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
