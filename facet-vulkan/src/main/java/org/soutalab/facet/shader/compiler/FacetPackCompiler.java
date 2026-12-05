@@ -759,16 +759,208 @@ public final class FacetPackCompiler {
      */
     private static List<String> mipmappedInputNames(
             ProgramSource source, java.util.Collection<String> renderTargetNames) {
+        return mipmappedInputNames(source, renderTargetNames, null);
+    }
+
+    /**
+     * Resolves the subset of declared {@code colortexNMipmapEnabled} targets that
+     * this pass's compiled SPIR-V can actually sample beyond mip level 0.
+     * <p>
+     * Packs routinely carry pack-wide {@code const bool colortexNMipmapEnabled = true}
+     * declarations into passes that only read level 0 (e.g. BSL {@code composite6}/
+     * {@code composite7} calling {@code texture2DLod(colortex1, uv, 0.0)}, or
+     * Complementary {@code deferred1}/{@code composite6} calling
+     * {@code texelFetch(colortex0/3, coord, 0)}). Skipping mip regeneration when the
+     * SPIR-V binary provably never reads level &gt; 0 eliminates wasted mip-chain
+     * passes with zero visual change.
+     */
+    private static List<String> mipmappedInputNames(
+            ProgramSource source, java.util.Collection<String> renderTargetNames,
+            PackSpirvCompiler.CompiledProgram compiled) {
         java.util.TreeSet<Integer> indices =
                 new java.util.TreeSet<>(source.getDirectives().getMipmappedBuffers());
+        if (indices.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<Integer> spirvMipBindings = null;
+        java.util.Map<String, Integer> targetToBinding = null;
+        if (compiled != null && compiled.spirv() != null && compiled.spirv().fragmentWords() != null) {
+            spirvMipBindings = spirvBindingsNeedingMips(compiled.spirv().fragmentWords());
+            if (compiled.spirv().vertexWords() != null) {
+                spirvMipBindings.addAll(spirvBindingsNeedingMips(compiled.spirv().vertexWords()));
+            }
+            targetToBinding = new java.util.HashMap<>();
+            for (NamedDescriptorBinding b : compiled.namedBindings()) {
+                if (b != null) {
+                    String canon = org.soutalab.facet.core.shader.PackImageNames.canonical(b.name());
+                    targetToBinding.put(canon, b.binding());
+                }
+            }
+        }
         List<String> names = new ArrayList<>(indices.size());
         for (int index : indices) {
             String name = "colortex" + index;
-            if (renderTargetNames.contains(name)) {
-                names.add(name);
+            if (!renderTargetNames.contains(name)) {
+                continue;
             }
+            if (targetToBinding != null) {
+                Integer binding = targetToBinding.get(name);
+                if (binding == null || !spirvMipBindings.contains(binding)) {
+                    continue;
+                }
+            }
+            names.add(name);
         }
         return List.copyOf(names);
+    }
+
+    /**
+     * Conservatively collects descriptor binding numbers in a SPIR-V module that
+     * may sample mip level &gt; 0. Returns all bindings on malformed modules.
+     */
+    public static java.util.Set<Integer> spirvBindingsNeedingMips(int[] words) {
+        java.util.Set<Integer> needed = new java.util.HashSet<>();
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return needed;
+        }
+        java.util.Map<Integer, Integer> idToBinding = new java.util.HashMap<>();
+        java.util.Set<Integer> zeroConsts = new java.util.HashSet<>();
+        // Pass 1: collect Binding decorations, zero constants, and pointer/image propagation.
+        int i = 5;
+        while (i < words.length) {
+            int wc = words[i] >>> 16;
+            int op = words[i] & 0xFFFF;
+            if (wc <= 0 || i + wc > words.length) {
+                return needed;
+            }
+            if (op == 71 && wc >= 4 && words[i + 2] == 33) {
+                // OpDecorate <target> Binding <binding>
+                idToBinding.put(words[i + 1], words[i + 3]);
+            } else if (op == 43 && wc == 4) {
+                // OpConstant <type> <id> <val>: 0 (int 0 or +0.0f / -0.0f)
+                if ((words[i + 3] & 0x7FFFFFFF) == 0) {
+                    zeroConsts.add(words[i + 2]);
+                }
+            } else if (op == 46 && wc >= 3) {
+                // OpConstantNull <type> <id>
+                zeroConsts.add(words[i + 2]);
+            } else if ((op == 61 || op == 65 || op == 66 || op == 100) && wc >= 4) {
+                // OpLoad / OpAccessChain / OpInBoundsAccessChain / OpImage
+                Integer b = idToBinding.get(words[i + 3]);
+                if (b != null) {
+                    idToBinding.put(words[i + 2], b);
+                }
+            } else if (op == 86 && wc >= 5) {
+                // OpSampledImage <type> <id> <image> <sampler>
+                Integer b = idToBinding.get(words[i + 3]);
+                if (b == null) {
+                    b = idToBinding.get(words[i + 4]);
+                }
+                if (b != null) {
+                    idToBinding.put(words[i + 2], b);
+                }
+            }
+            i += wc;
+        }
+        if (idToBinding.isEmpty()) {
+            return needed;
+        }
+        // Pass 2: inspect all uses of image/sampler IDs.
+        i = 5;
+        while (i < words.length) {
+            int wc = words[i] >>> 16;
+            int op = words[i] & 0xFFFF;
+            switch (op) {
+                case 87, 89, 91, 93, 305, 307 -> {
+                    // Implicit-LOD sample ops: may always read mip > 0.
+                    if (wc >= 4) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 88, 92, 306 -> {
+                    // Explicit-LOD sample (no dref): imageOperands at i+5.
+                    if (wc >= 6) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isExplicitZeroLodOnly(words, i + 5, wc - 5, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 90, 94, 308 -> {
+                    // Explicit-LOD sample (with dref): imageOperands at i+6.
+                    if (wc >= 7) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isExplicitZeroLodOnly(words, i + 6, wc - 6, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 95, 313 -> {
+                    // OpImageFetch / OpImageSparseFetch: imageOperands optional at i+5.
+                    if (wc >= 6) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isFetchZeroLodOnly(words, i + 5, wc - 5, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 57 -> {
+                    // OpFunctionCall: conservatively mark any sampler/image passed as an argument.
+                    for (int a = 4; a < wc; a++) {
+                        Integer b = idToBinding.get(words[i + a]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 105, 106 -> {
+                    // OpImageQueryLod / OpImageQueryLevels
+                    if (wc >= 4) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                default -> {
+                    // Non-sampling ops (decorations, loads, queries of size/samples, etc.)
+                }
+            }
+            i += wc;
+        }
+        return needed;
+    }
+
+    private static boolean isExplicitZeroLodOnly(
+            int[] words, int operandsIdx, int remaining, java.util.Set<Integer> zeroConsts) {
+        if (remaining < 2) {
+            return false;
+        }
+        int mask = words[operandsIdx];
+        // Require Lod (0x02), forbid Bias (0x01) and Grad (0x04) and MinLod (0x80).
+        if ((mask & 0x02) == 0 || (mask & (0x01 | 0x04 | 0x80)) != 0) {
+            return false;
+        }
+        // Lod is the first operand when Bias (0x01) is absent.
+        return zeroConsts.contains(words[operandsIdx + 1]);
+    }
+
+    private static boolean isFetchZeroLodOnly(
+            int[] words, int operandsIdx, int remaining, java.util.Set<Integer> zeroConsts) {
+        if (remaining < 1) {
+            return true;
+        }
+        int mask = words[operandsIdx];
+        if ((mask & (0x01 | 0x04 | 0x80)) != 0) {
+            return false;
+        }
+        if ((mask & 0x02) == 0) {
+            return true;
+        }
+        return remaining >= 2 && zeroConsts.contains(words[operandsIdx + 1]);
     }
 
     /**
@@ -1478,7 +1670,7 @@ public final class FacetPackCompiler {
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src),
-                        mipmappedInputNames(src, renderTargetNames)));
+                        mipmappedInputNames(src, renderTargetNames, compiled)));
             });
             if (i < deferredCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{deferredCompute[i]},
@@ -1538,7 +1730,7 @@ public final class FacetPackCompiler {
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src),
-                        mipmappedInputNames(src, renderTargetNames)));
+                        mipmappedInputNames(src, renderTargetNames, compiled)));
             });
             if (i < compositeCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{compositeCompute[i]},
@@ -1571,7 +1763,7 @@ public final class FacetPackCompiler {
                         finalBarrier,
                         viewportOf(src),
                         fullscreenBlendSpec(src),
-                        mipmappedInputNames(src, renderTargetNames)));
+                        mipmappedInputNames(src, renderTargetNames, compiled.get())));
                 finalPlanned = true;
             }
         }
