@@ -958,6 +958,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // buffer could elide its push and be drawn with whatever the previous recording left, which is the shape
             // of a draw that is issued, counted and leaves no pixels. The sky plane is exactly that first draw.
             VulkanPushCache.SHARED.invalidate();
+            // K-7: the converter sink's dynamic-state ledger has the same shape - it is
+            // keyed by the buffer's address, which this reused buffer keeps across the
+            // reset - so the recording-begin seat invalidates it explicitly too, rather
+            // than leaving the elision's safety to the bracket-reopen discipline alone.
+            DirectGlFrameBridge.invalidateConverterDynamicState();
             this.commandState.begin();
             // A fresh recording begins: a new recording epoch (INV-2c).
             this.funnel.recordingEpoch++;
@@ -1607,12 +1612,8 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     final int[] statisticsSlotConsumed = new int[FRAME_SLOTS];
 
-    /** Per-slot, per-query snapshots taken at record time: the pass, its logical draws, sections and charge. */
+    /** Per-slot, per-query snapshots taken at record time: the pass and its charge. */
     final String[][] statisticsSlotPasses = new String[FRAME_SLOTS][STATS_PER_SLOT];
-
-    final long[][] statisticsSlotDraws = new long[FRAME_SLOTS][STATS_PER_SLOT];
-
-    final long[][] statisticsSlotSections = new long[FRAME_SLOTS][STATS_PER_SLOT];
 
     final long[][] statisticsSlotCharges = new long[FRAME_SLOTS][STATS_PER_SLOT];
 
@@ -2376,17 +2377,17 @@ public void setLastFrameReachedQueue(boolean reached) {
 
 
     /**
-     * Closes the pass's statistics query and snapshots the CPU-side counts the report reads beside the GPU
-     * counters: the pass's logical draws and sections (the existing per-pass counters, reset at the head of
-     * every pass) and its accumulated unsorted budget charge.
+     * Closes the pass's statistics query and snapshots the CPU-side count the report reads beside the GPU
+     * counters: the pass's accumulated unsorted budget charge. (The pass's logical draws and sections are
+     * not snapshotted: the current draw path issues them GPU-side through the indirect sink, so no honest
+     * CPU-side count exists - the dead per-pass counters that once pretended to hold them were removed
+     * with their always-zero columns, q-facet-v040-0340.)
      */
     void endTerrainStatistics(int query, String pass) {
         if (query < 0) {
             return;
         }
         vkCmdEndQuery(this.commandBuffer, this.statisticsPool, (this.frameSlot * STATS_PER_SLOT) + query);
-        this.statisticsSlotDraws[this.frameSlot][query] = this.funnel.terrainStatistics.lastDrawCommands();
-        this.statisticsSlotSections[this.frameSlot][query] = this.funnel.terrainStatistics.lastSectionsDrawn();
         this.statisticsSlotCharges[this.frameSlot][query] = pass != null && pass.contains("translucent") ? 0L : this.statisticsChargeAccum;
         this.statisticsSlotCounts[this.frameSlot] = query + 1;
     }
@@ -2452,10 +2453,6 @@ public void setLastFrameReachedQueue(boolean reached) {
             window[i] += values[i];
             totals[i] += values[i];
         }
-        window[TerrainStatisticsReport.DRAWS] += this.statisticsSlotDraws[slot][query];
-        totals[TerrainStatisticsReport.DRAWS] += this.statisticsSlotDraws[slot][query];
-        window[TerrainStatisticsReport.SECTIONS] += this.statisticsSlotSections[slot][query];
-        totals[TerrainStatisticsReport.SECTIONS] += this.statisticsSlotSections[slot][query];
         window[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
         totals[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
         this.statisticsSamples++;
