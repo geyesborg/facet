@@ -269,6 +269,12 @@ public abstract class RenderGlobalMixin {
     @Inject(method = "renderSky(FI)V", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$captureSkyFog(float partialTicks, int pass, CallbackInfo ci) {
         FogCapture.capture(true);
+        if (Minecraft.getMinecraft().world.provider.isSurfaceWorld()
+                && Minecraft.getMinecraft().world.provider.getSkyRenderer() == null
+                && com.rustvulkan.JavaTerrain.replaceSky(partialTicks, pass)) {
+            ci.cancel();
+            return;
+        }
         if (EntityCapture.vanillaOff("sky")
                 && Minecraft.getMinecraft().world.provider.isSurfaceWorld()
                 && Minecraft.getMinecraft().world.provider.getSkyRenderer() == null) {

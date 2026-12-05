@@ -42,6 +42,11 @@ public final class JavaTextures {
     private static ItemPipeline itemPipeline;
     private static MeshPipeline meshPipeline;
     private static TerrainPipeline terrainPipeline;
+    private static SkyPipeline skyPipeline;
+
+    public static void attachSky(SkyPipeline sky) {
+        skyPipeline = sky;
+    }
 
     private static final class Entry {
         MemorySegment texture;
@@ -379,6 +384,9 @@ public final class JavaTextures {
         }
         if (terrainPipeline != null) {
             terrainPipeline.forgetTextures();
+        }
+        if (skyPipeline != null) {
+            skyPipeline.forgetTextures();
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);

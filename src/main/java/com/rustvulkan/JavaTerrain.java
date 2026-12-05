@@ -26,6 +26,16 @@ import net.minecraft.util.math.BlockPos;
  * meshing, no feed records, no per-frame vertex traffic. */
 public final class JavaTerrain {
     private static TerrainPipeline pipeline;
+    private static com.rustvulkan.javagpu.SkyPipeline sky;
+
+    public static void attachSky(com.rustvulkan.javagpu.SkyPipeline target) {
+        sky = target;
+    }
+
+    /** RenderGlobal.renderSky HEAD: true when the Java sky replaces vanilla's. */
+    public static boolean replaceSky(float partialTicks, int pass) {
+        return sky != null && pipeline != null && enabled() && JavaSky.replace(partialTicks, pass);
+    }
     private static double viewX;
     private static double viewY;
     private static double viewZ;
@@ -189,6 +199,11 @@ public final class JavaTerrain {
         TerrainPipeline target = pipeline;
         if (target == null || !frameOpen) {
             return;
+        }
+        com.rustvulkan.javagpu.SkyPipeline skyTarget = sky;
+        if (skyTarget != null) {
+            skyTarget.draw(pass, JavaSky.frame(), JavaSky.MVP, JavaSky.MV, JavaSky.FOG,
+                    JavaTextures.viewFor(JavaSky.sunTexture), JavaTextures.viewFor(JavaSky.moonTexture));
         }
         target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
         long now = System.nanoTime();

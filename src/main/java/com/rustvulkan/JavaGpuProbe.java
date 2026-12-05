@@ -71,6 +71,7 @@ public final class JavaGpuProbe {
     private MemorySegment surface = MemorySegment.NULL;
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment queue = MemorySegment.NULL;
+    private com.rustvulkan.javagpu.SkyPipeline skyPipeline;
     private MemorySegment depthTexture = MemorySegment.NULL;
     private MemorySegment depthView = MemorySegment.NULL;
     private TextPipeline textPipeline;
@@ -176,6 +177,8 @@ public final class JavaGpuProbe {
         terrainPipeline = new com.rustvulkan.javagpu.TerrainPipeline(device, queue, arena, format,
                 gpu.capabilities());
         JavaTerrain.attach(terrainPipeline);
+        skyPipeline = new com.rustvulkan.javagpu.SkyPipeline(device, queue, arena, format);
+        JavaTerrain.attachSky(skyPipeline);
         rectPipeline = new RectPipeline(device, queue, arena, format);
         texRectPipeline = new TexturedRectPipeline(device, queue, arena, format);
         itemPipeline = new ItemPipeline(device, queue, arena, format);
@@ -187,6 +190,7 @@ public final class JavaGpuProbe {
         JavaTextures.attachItems(itemPipeline);
         JavaTextures.attachMeshes(meshPipeline);
         JavaTextures.attachTerrain(terrainPipeline);
+        JavaTextures.attachSky(skyPipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
     }
 
