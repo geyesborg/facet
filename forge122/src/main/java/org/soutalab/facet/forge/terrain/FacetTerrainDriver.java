@@ -2171,16 +2171,21 @@ public final class FacetTerrainDriver {
         return picks;
     }
 
-    /** D-7: whether the section's box intersects the frame camera's frustum. */
+    /** D-7: whether the section's box intersects the frame camera's frustum (zero-alloc on Frustum). */
     private boolean sectionInBuildFrustum(long k) {
         net.minecraft.client.renderer.culling.ICamera camera = buildCamera;
         if (camera == null) {
             return true;
         }
         int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
+        double minX = sx * 16.0;
+        double minY = sy * 16.0;
+        double minZ = sz * 16.0;
+        if (camera instanceof net.minecraft.client.renderer.culling.Frustum frustum) {
+            return frustum.isBoxInFrustum(minX, minY, minZ, minX + 16.0, minY + 16.0, minZ + 16.0);
+        }
         return camera.isBoundingBoxInFrustum(new net.minecraft.util.math.AxisAlignedBB(
-                sx * 16.0, sy * 16.0, sz * 16.0,
-                sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0));
+                minX, minY, minZ, minX + 16.0, minY + 16.0, minZ + 16.0));
     }
 
     private static double distanceSq(long k, double cameraX, double cameraY, double cameraZ) {
@@ -2236,15 +2241,21 @@ public final class FacetTerrainDriver {
         }
     }
 
+    private static final long UPLOAD_BUDGET_NANOS = 400_000L;
+
     private void drainFinishedBuilds() {
         FacetBackend backend = FacetBackends.current();
         if (backend == null) {
             return;
         }
         int uploads = 0;
+        long budgetStart = System.nanoTime();
         ObjectIterator<Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>>> it =
                 pending.long2ObjectEntrySet().iterator();
         while (it.hasNext() && uploads < MAX_UPLOADS_PER_FRAME) {
+            if (uploads > 0 && (System.nanoTime() - budgetStart) >= UPLOAD_BUDGET_NANOS) {
+                break;
+            }
             Long2ObjectMap.Entry<CompletableFuture<MeshBuffers>> entry = it.next();
             CompletableFuture<MeshBuffers> future = entry.getValue();
             if (!future.isDone()) {
@@ -2418,6 +2429,9 @@ public final class FacetTerrainDriver {
      * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
+        if (!buffers.faceBucketsPrepared()) {
+            buffers.prepareFaceBuckets();
+        }
         if (buffers.translucentMeta() == null) {
             // The build task prepares the reduction on the worker thread; a null here
             // means a post-build append (LittleTiles, on this drain thread) invalidated
@@ -2448,7 +2462,8 @@ public final class FacetTerrainDriver {
                         buffers.generalMidBlockArray(2)},
                 buffers.midBlockEnabled(),
                 new int[][]{buffers.generalWords(0), buffers.generalWords(1), buffers.generalWords(2)},
-                buffers.translucentMeta());
+                buffers.translucentMeta(),
+                buffers.preparedFaceCounts());
     }
 
     // ------------------------------------------------------------------

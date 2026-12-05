@@ -237,6 +237,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final GpuOrHostBuffer textureRectBuffer;
     private final VulkanHostBuffer[] indirectBuffers = new VulkanHostBuffer[FRAME_SLOTS];
     private final int[] indirectCursor = new int[FRAME_SLOTS];
+    private int[] indirectStageScratch = new int[256 * 5];
     private long indirectFrame = -1L;
     /** The sink's own cursor-reset key: the frame id presented by the stream being consumed.
      *  recordPass's reset keys on the frontend's frameId field; in the shell flow both keys
@@ -1121,20 +1122,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             int count = useIndirect && maxDrawCount != 0
                     ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
             if (count > 0) {
-                MemorySegment segment = MemorySegment.ofAddress(indirectBuffers[slot].mappedAddress())
-                        .reinterpret(INDIRECT_BYTES);
+                int wordsNeeded = count * 5;
+                if (indirectStageScratch.length < wordsNeeded) {
+                    indirectStageScratch = new int[Math.max(wordsNeeded, indirectStageScratch.length * 2)];
+                }
+                int[] scratch = indirectStageScratch;
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
-                    long byteOffset = (long) (base + i) * COMMAND_STRIDE;
-                    segment.set(ValueLayout.JAVA_INT,
-                            byteOffset + VkDrawIndexedIndirectCommand.INDEXCOUNT, packed[command]);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.INSTANCECOUNT, 1);
-                    segment.set(ValueLayout.JAVA_INT, byteOffset + VkDrawIndexedIndirectCommand.FIRSTINDEX, 0);
-                    segment.set(ValueLayout.JAVA_INT,
-                            byteOffset + VkDrawIndexedIndirectCommand.VERTEXOFFSET, packed[command + 1] * 4);
-                    segment.set(ValueLayout.JAVA_INT,
-                            byteOffset + VkDrawIndexedIndirectCommand.FIRSTINSTANCE, packed[command + 2]);
+                    int dst = i * 5;
+                    scratch[dst] = packed[command];
+                    scratch[dst + 1] = 1;
+                    scratch[dst + 2] = 0;
+                    scratch[dst + 3] = packed[command + 1] * 4;
+                    scratch[dst + 4] = packed[command + 2];
                 }
+                MemorySegment segment = MemorySegment.ofAddress(indirectBuffers[slot].mappedAddress())
+                        .reinterpret(INDIRECT_BYTES);
+                MemorySegment.copy(scratch, 0, segment, ValueLayout.JAVA_INT,
+                        (long) base * COMMAND_STRIDE, wordsNeeded);
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
                     stagedTotal += count;
