@@ -833,8 +833,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         StringBuilder builder = new StringBuilder("vulkan");
         builder.append(" [").append(this.context.deviceName()).append(']');
         builder.append(" regions=").append(this.owner.lane1 == null ? 0 : this.owner.lane1.sectionCount());
-        builder.append(" draws=").append(this.terrainStatistics.lastDrawCommands());
-        builder.append(" sections=").append(this.terrainStatistics.lastSectionsDrawn());
         if (this.frameTarget != null) {
             builder.append(" target=").append(this.targetWidth).append('x').append(this.targetHeight);
         }
@@ -18230,13 +18228,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The routed terrain pass' hand-back and draw census, at the end of the pass (item 332).
+     * The routed terrain pass' hand-back, at the end of the pass (item 332).
      * <p>
      * No command is recorded here - the frame pass' {@code finalLayout} is the attachment layout the store now names -
      * but the store's record is what makes the depth copy's {@code oldLayout} readable later in the frame, and a copy
-     * whose record says {@code UNDEFINED} discards the depth it is meant to serve (design review §2.4, R4). The draw
-     * counts are the pass' own: {@code setLastDrawCommands(0)} ran before its draw loop, so a routed pass that reported
-     * zero is a real "routed but empty" and not a stale count from the previous pass (acceptance A2).
+     * whose record says {@code UNDEFINED} discards the depth it is meant to serve (design review §2.4, R4).
      * <p>
      * A no-op for every pass of the default build and for every refused pass: {@code identity} is 0 there.
      */
@@ -18253,9 +18249,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.terrainDepthTargetDrawLogs++;
             System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET_DRAW pass=" + passName
                     + " identity=0x" + Long.toHexString(identity)
-                    + " commands=" + this.terrainStatistics.lastDrawCommands()
-                    + " sections=" + this.terrainStatistics.lastSectionsDrawn()
-                    + " merged=" + this.terrainStatistics.lastDrawCommandsMerged()
                     + " area=" + areaWidth + "x" + areaHeight);
         }
     }
