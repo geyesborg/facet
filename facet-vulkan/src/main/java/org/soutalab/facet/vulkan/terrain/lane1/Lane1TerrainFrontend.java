@@ -1949,10 +1949,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             general, general, compute, compute, shaderWrite, shaderRead);
                 }
             }
-            if (depthReadLayout != depthLayout) {
-                // Non-pack path: the depth image is restored so the caller's tracked
-                // layout still holds. The pack path stays in SHADER_READ_ONLY_OPTIMAL
-                // and tells its attachment tracker (C-2a).
+            if (!packSource && depthReadLayout != depthLayout) {
+                // Non-pack path only: the depth image is restored so the caller's
+                // tracked layout still holds. The pack path stays in
+                // SHADER_READ_ONLY_OPTIMAL and tells its attachment tracker
+                // (C-2a): restoring there too used to put depthtex0 back into
+                // its entry layout (DEPTH_STENCIL_ATTACHMENT_OPTIMAL after the
+                // hand stage) while the tracker was told SRO, so the composite
+                // passes sampled a depth image still in the attachment layout
+                // (VUID 00344/09600, q-facet-v040-0228).
                 imageBarrier(commandBuffer, stack, depthImage, depthAspect, 0, 1,
                         depthReadLayout, depthLayout, compute, exitStages, shaderRead, depthExitAccess);
             }

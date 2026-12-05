@@ -1123,6 +1123,15 @@ public final class FacetPackCompiler {
      * feedback-isolated (both sampled and written by a GBuffer/Hand stage)
      * allocate a ping-pong pair; all other color targets allocate a single
      * image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     *
+     * <p>Depth targets are in scope for the same reason (q-facet-v040-0224,
+     * the VUID 00344/09600 seat): the G-buffer stage's output list always
+     * carries {@code depthtex0} as its depth attachment, and a stage whose
+     * programs also sample {@code depthtex0} (the translucent half's soft
+     * particles / water, the hand) would otherwise sample the very image the
+     * scope attaches - a same-scope feedback loop no barrier folding can
+     * legalise. {@code depthtex1}/{@code depthtex2} are never stage outputs,
+     * so only {@code depthtex0} can enter the flipped set as a depth target.
      */
     private static void refineColorPingPong(
             List<RenderTargetSpec> renderTargets, List<OrderedPass> passes) {
@@ -1155,7 +1164,8 @@ public final class FacetPackCompiler {
         for (int i = 0; i < renderTargets.size(); i++) {
             RenderTargetSpec spec = renderTargets.get(i);
             if ((spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
-                    || spec.kind() == RenderTargetSpec.Kind.SHADOW_COLOR)
+                    || spec.kind() == RenderTargetSpec.Kind.SHADOW_COLOR
+                    || spec.kind() == RenderTargetSpec.Kind.DEPTH_TEXTURE)
                     && spec.pingPong() != flipped.contains(spec.name())) {
                 renderTargets.set(i, new RenderTargetSpec(
                         spec.name(),

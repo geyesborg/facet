@@ -1426,6 +1426,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets());
+        // The hand never clears and depth-tests against the scene the
+        // translucent half produced: when depthtex0 is feedback-isolated
+        // onto its alternate image (q-facet-v040-0224), the write side must
+        // start as a snapshot of the current depth, not its stale content
+        // from two frames ago - the G-buffer stage's translucent half gets
+        // the same snapshot from its own seat. Colour feedback targets keep
+        // their existing hand behaviour.
+        if (alternateOutputs.contains("depthtex0")) {
+            attachments.copyReadToOwnWrite(cmd, "depthtex0");
+        }
         for (String output : pass.outputTargets()) {
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
@@ -1470,6 +1480,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * The returned list is the executor's scratch, refilled per call; both
      * stage seats consume it within their own recording, never across stages.
      */
+
     private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
         List<String> alternate = alternateOutputsScratch;
         alternate.clear();
