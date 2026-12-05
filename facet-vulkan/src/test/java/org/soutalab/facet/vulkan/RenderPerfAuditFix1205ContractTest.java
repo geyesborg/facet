@@ -74,7 +74,8 @@ final class RenderPerfAuditFix1205ContractTest {
     @Test
     void packAttachmentsBlitMipmapFlushesBeforeWholeChainTransition() throws Exception {
         String src = Files.readString(Path.of(
-                "src/main/java/org/soutalab/facet/vulkan/pack/PackAttachments.java"));
+                "src/main/java/org/soutalab/facet/vulkan/pack/PackAttachments.java"))
+                .replace("\r\n", "\n");
         int genIdx = src.indexOf("private void generateMipmaps(");
         int spdIdx = src.indexOf("private void generateMipmapsSpd(");
         assertTrue(genIdx > 0 && spdIdx > genIdx);
