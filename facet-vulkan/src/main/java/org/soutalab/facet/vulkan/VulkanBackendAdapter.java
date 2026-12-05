@@ -1119,6 +1119,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (facet$swapPointExceptionReported(swapPointExceptions)) {
             System.err.println("[Facet] FACET_SWAPPOINT_EXCEPTION seat=" + seat
                     + " count=" + swapPointExceptions + " error=" + error);
+            // The stack rides the same cadence: a message-only record left the PR #502 present
+            // regression's seat unreadable from its log (an AIOOBE named no array), and the cadence
+            // keeps a per-frame failure from printing a stack per frame.
+            if (error != null) {
+                error.printStackTrace(System.err);
+            }
         }
     }
 

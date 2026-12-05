@@ -481,6 +481,7 @@ public final class VulkanContext {
      * present (INV-1b). Registered once, when the backend is constructed.
      */
     private Runnable postBatchFlushHook;
+    private java.util.function.LongConsumer pendingHiZReduction;
     private final java.util.ArrayList<DeferredSubmit> flushBatchScratch = new java.util.ArrayList<DeferredSubmit>();
     private SharedBatch pendingBatch;
     /** Serial of the most recent batch this context created; the next takes the next value (item 529, I3). */
@@ -702,7 +703,7 @@ public final class VulkanContext {
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetBufferMemoryRequirements(this.device, buffer, requirements);
             SlabAllocator allocator = facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment());
+            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment(), "textureStagingPool");
             allocator.bindBuffer(buffer, allocation);
             this.textureStagingAddress = allocator.mappedAddress(allocation);
         }
@@ -2255,6 +2256,32 @@ public final class VulkanContext {
                 + " submitInfosSaved=" + savedSubmitInfos + "]";
     }
 
+    // A producer/consumer recorded before the normal present flush must see the seed's
+    // actual timeline value before adding a compute wait to a later graphics batch.
+    public void facet$flushPendingHiZSeed() {
+        if (this.pendingHiZReduction != null) {
+            facet$flushBatchedSubmits();
+        }
+    }
+
+    public void facet$awaitHiZDescriptors(long value) {
+        try {
+            if (!this.asyncComputeQueue.awaitValue(value, 1_000_000_000L)) {
+                throw new IllegalStateException("Timed out waiting for async HiZ descriptor reuse");
+            }
+        } catch (RuntimeException failure) {
+            if (this.asyncComputeQueue.isDeviceLost()) {
+                throw facet$lostDevice("async HiZ descriptor reuse");
+            }
+            throw failure;
+        }
+    }
+
+    void facet$afterHiZSeedSubmit(java.util.function.LongConsumer reduction) {
+        assert !this.pendingBatchedSubmits.isEmpty() && this.pendingHiZReduction == null;
+        this.pendingHiZReduction = reduction;
+    }
+
     /**
      * Submits every queued deferred submission in one {@code vkQueueSubmit} call: one VkSubmitInfo per entry, each
      * keeping its own command buffer and wait/signal semaphores, and the batch's single confirmation armed by the
@@ -2277,6 +2304,8 @@ public final class VulkanContext {
         entries.clear();
         entries.addAll(this.pendingBatchedSubmits);
         this.pendingBatchedSubmits.clear();
+        var reduction = this.pendingHiZReduction;
+        this.pendingHiZReduction = null;
         Throwable submitError = submitBatch(batch, entries);
         if (submitError != null) {
             this.usable = false;
@@ -2309,6 +2338,16 @@ public final class VulkanContext {
             }
         }
         entries.clear();
+        if (reduction != null) {
+            try {
+                reduction.accept(batch.timelineValue);
+            } catch (RuntimeException failure) {
+                if (this.asyncComputeQueue.isDeviceLost()) {
+                    throw facet$lostDevice("async HiZ reduction");
+                }
+                throw failure;
+            }
+        }
         // The batch is accepted and committed: this is the one point a checkpoint
         // may stamp against the submission currency. The failure path above never
         // reaches here, and the guards keep the stamp from firing while a
@@ -2383,6 +2422,20 @@ public final class VulkanContext {
     static long coalescedCommandBuffers;
     static long savedSubmitInfos;
 
+    /**
+     * The wait stage for wait {@code w} of an entry: the caller's stage when one was supplied for that
+     * index, {@code VK_PIPELINE_STAGE_ALL_COMMANDS_BIT} otherwise. {@code facet$submitDeferredFrame}
+     * takes the caller's arrays unchecked, so a stage array that is null or shorter than the semaphore
+     * array must degrade to the conservative stage here rather than throw out of the batch flush
+     * (the frame-boundary AIOOBE this guards was invisible for a full day because the catching seats
+     * recorded only the exception message, with no stack).
+     */
+    private static int waitStageAt(DeferredSubmit entry, int w) {
+        return entry.waitStages != null && w < entry.waitStages.length
+                ? entry.waitStages[w]
+                : org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
+
     /** Scratch for {@link #submitChunk}: rebuilt at the head of each call, never retained. */
     private boolean[] submitChunkBarriers = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
@@ -2432,7 +2485,7 @@ public final class VulkanContext {
                     IntBuffer waitStageBuf = stack.mallocInt(binaryWaits + 1);
                     for (int w = 0; w < binaryWaits; w++) {
                         waitHandles.put(w, entry.waitSemaphores[w]);
-                        waitStageBuf.put(w, entry.waitStages[w]);
+                        waitStageBuf.put(w, waitStageAt(entry, w));
                     }
                     waitHandles.put(binaryWaits, waitTimelineSemaphore);
                     waitStageBuf.put(binaryWaits, waitTimelineStageMask);
@@ -2440,9 +2493,13 @@ public final class VulkanContext {
                     submit.pWaitSemaphores(waitHandles);
                     submit.pWaitDstStageMask(waitStageBuf);
                 } else if (binaryWaits > 0) {
+                    IntBuffer waitStageBuf = stack.mallocInt(binaryWaits);
+                    for (int w = 0; w < binaryWaits; w++) {
+                        waitStageBuf.put(w, waitStageAt(entry, w));
+                    }
                     submit.waitSemaphoreCount(binaryWaits);
                     submit.pWaitSemaphores(stack.longs(entry.waitSemaphores));
-                    submit.pWaitDstStageMask(stack.ints(entry.waitStages));
+                    submit.pWaitDstStageMask(waitStageBuf);
                 }
 
                 if (attachSignalTimeline) {
@@ -4566,10 +4623,17 @@ public final class VulkanContext {
     private boolean shaderDrawParametersSupported;
     /** Whether the device can index one sampled-image array from the draw (section 11.6). */
     private boolean textureArraySupported;
+    private org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities =
+            org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED;
 
     /** {@return whether one sampled-image array can be indexed from the draw: the shared-descriptor design's precondition}. */
     public boolean textureArraySupported() {
         return this.textureArraySupported;
+    }
+
+    /** {@return the probed descriptor-indexing tier and effective array capacity for this device}. */
+    public org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities() {
+        return this.bindlessCapabilities;
     }
 
     /** {@return whether dynamic rendering is enabled on this device}. */
@@ -5603,6 +5667,12 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 features2 = org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
                         .calloc(stack).sType$Default().pNext(supported.address());
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
+                org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties indexingProps =
+                        org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                                .pNext(indexingProps.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
                 boolean nonUniform = supported.shaderSampledImageArrayNonUniformIndexing();
                 boolean runtimeArray = supported.runtimeDescriptorArray();
                 boolean afterBind = supported.descriptorBindingSampledImageUpdateAfterBind();
@@ -5610,8 +5680,27 @@ public final class VulkanContext {
                 // Writing a new array index while earlier frames that bound the set are still executing is only legal
                 // with UPDATE_UNUSED_WHILE_PENDING; the model instances register textures at exactly that time.
                 boolean unusedWhilePending = supported.descriptorBindingUpdateUnusedWhilePending();
-                this.textureArraySupported = nonUniform && runtimeArray && afterBind && partiallyBound
-                        && unusedWhilePending;
+                long maxPerStageUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages());
+                long maxSetUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSampledImages());
+                long maxPerStageUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers());
+                long maxSetUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSamplers());
+                this.bindlessCapabilities = "false".equals(System.getProperty("facet.vulkan.bindless"))
+                        ? org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED
+                        : org.soutalab.facet.vulkan.bindless.BindlessCapabilities.evaluate(
+                                nonUniform, runtimeArray, afterBind, partiallyBound, unusedWhilePending,
+                                maxPerStageUabSampled, maxSetUabSampled, maxPerStageUabSamplers, maxSetUabSamplers);
+                this.textureArraySupported = this.bindlessCapabilities.supported();
+                System.out.println("[Facet] FACET_BINDLESS_CAPABILITIES tier="
+                        + this.bindlessCapabilities.tier()
+                        + " effectiveCapacity=" + this.bindlessCapabilities.effectiveCapacity()
+                        + " maxPerStageUabSampled=" + maxPerStageUabSampled
+                        + " maxSetUabSampled=" + maxSetUabSampled
+                        + " maxPerStageUabSamplers=" + maxPerStageUabSamplers
+                        + " maxSetUabSamplers=" + maxSetUabSamplers);
             }
             // E10's premise (design section 4.2): vkCmdDrawIndexedIndirectCount is Vulkan 1.2 core, but the call is
             // only legal when the device was created with the drawIndirectCount feature enabled, and the pNext chain
@@ -5651,7 +5740,8 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(this.textureArraySupported)
                             .descriptorBindingPartiallyBound(this.textureArraySupported)
                             .descriptorBindingUpdateUnusedWhilePending(this.textureArraySupported)
-                            .descriptorBindingVariableDescriptorCount(this.textureArraySupported);
+                            // Fixed-size array per device; never enable variableDescriptorCount unchecked.
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indirectCountFeatures.address() + 8L, createInfo.pNext());
                     }
@@ -5674,7 +5764,7 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(true)
                             .descriptorBindingPartiallyBound(true)
                             .descriptorBindingUpdateUnusedWhilePending(true)
-                            .descriptorBindingVariableDescriptorCount(true);
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indexingFeatures.address() + 8L, createInfo.pNext());
                     }
@@ -6975,6 +7065,7 @@ public final class VulkanContext {
                     .append(",bandServes=").append(allocator.slabBandServeSummary())
                     .append(",fixedServes=").append(allocator.fixedPageServeCount())
                     .append(",oversizedSlabs=").append(allocator.oversizedSlabCount())
+                    .append(",siteCensus=").append(allocator.siteCensusSummary())
                     .append(",oversizedSlabSizes=")
                     .append(oversizedSlabSizesText(allocator.oversizedSlabSizes()));
         }

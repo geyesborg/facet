@@ -137,6 +137,10 @@ public final class AsyncComputeQueue {
         return this.usable && !this.deviceLost && !this.deleted;
     }
 
+    public boolean isDeviceLost() {
+        return this.deviceLost;
+    }
+
     public boolean isIdle() {
         if (this.deleted || this.deviceLost) {
             return true;
@@ -348,7 +352,11 @@ public final class AsyncComputeQueue {
         return entryValue <= completedValue;
     }
 
-    private static void check(int result, String operation) {
+    private void check(int result, String operation) {
+        if (result == VK_ERROR_DEVICE_LOST) {
+            this.deviceLost = true;
+            this.usable = false;
+        }
         if (result != VK_SUCCESS) {
             throw new IllegalStateException(operation + " returned VkResult " + result);
         }

@@ -170,8 +170,11 @@ class Stage6MigrationWiringTest {
         // The window covers the capture method's body; widened from 9000 - first for the
         // R-155 line twin construction, then to 12000 when the stage-3 distance block
         // ahead of the attempt pushed the attempt itself to ~9150 and the retry to
-        // ~10300 - with the needles below unchanged in what they prove.
-        String body = backend.substring(capture, capture + 12000);
+        // ~10300, to 16000 when Slice 1 of the Lane-2 bindless rollout added BLOCK
+        // and PARTICLE array-twin adoption, and to 20000 when Slice 2 added ITEM and
+        // lit/textureless texture-variant adoption ahead of the attempt - with the
+        // needles below unchanged in what they prove.
+        String body = backend.substring(capture, Math.min(backend.length(), capture + 20000));
         int attempt = body.indexOf("boolean captured = this.batchBatcher.captureQuads(");
         int flush = body.indexOf("facet$flushBatchSegment();", attempt);
         int retry = body.indexOf("captured = this.batchBatcher.captureQuads(", flush);

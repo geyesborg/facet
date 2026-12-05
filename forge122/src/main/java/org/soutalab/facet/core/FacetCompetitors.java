@@ -125,6 +125,28 @@ public final class FacetCompetitors {
                     "the shader pipeline. Facet now interprets shader packs itself, and the"
                             + " Facet + Demonica combination is no longer supported; remove Demonica"
                             + " - see docs/mod-compatibility.md"},
+            // EntityCulling, both builds (policy decided 2026-11-30, issue #429 section 1;
+            // enabled now that Facet's own per-entity / block-entity occlusion culling has
+            // landed, PR #469): each build runs its own CPU-ray occlusion culling over the
+            // entity and block-entity render seats, which is exactly the culling Facet now
+            // performs itself with the per-AABB Hi-Z test (hysteresis, velocity padding,
+            // time-dispersed retests), so the two would double-cull the same subjects with
+            // independent verdicts. Both jars carry modid "entityculling" (their mcmod.info),
+            // so the builds are told apart by package, not by modid. Markers are the mods'
+            // @Mod classes, verified in entityculling-1.12.2-1.6.3.jar (tr7zw, Modrinth,
+            // sha1 fb22f03b297ca7b1bb7c6d5948e46c12e0a24446) and in
+            // EntityCulling-1.12.2-6.5.0.jar (meldexun, Modrinth, sha1
+            // cf4a4a6b11b1721fbda1edeb32bdc3b1ac3a8560).
+            {"dev/tr7zw/entityculling/EntityCullingMod.class", "EntityCulling (entityculling, tr7zw)",
+                    "the entity / block-entity occlusion culling, which Facet performs itself"
+                            + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
+                            + " implementation supersedes it, remove EntityCulling"
+                            + " - see docs/mod-compatibility.md"},
+            {"meldexun/entityculling/EntityCulling.class", "Entity Culling (entityculling, meldexun)",
+                    "the entity / block-entity occlusion culling, which Facet performs itself"
+                            + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
+                            + " implementation supersedes it, remove Entity Culling"
+                            + " - see docs/mod-compatibility.md"},
     };
 
     private FacetCompetitors() {
