@@ -771,7 +771,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
             org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
                     this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
-                    GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT,
+                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
                     VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
                     VulkanDepthFormat.hasStencil(depthFormat));
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
@@ -1119,6 +1119,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (facet$swapPointExceptionReported(swapPointExceptions)) {
             System.err.println("[Facet] FACET_SWAPPOINT_EXCEPTION seat=" + seat
                     + " count=" + swapPointExceptions + " error=" + error);
+            // The stack rides the same cadence: a message-only record left the PR #502 present
+            // regression's seat unreadable from its log (an AIOOBE named no array), and the cadence
+            // keeps a per-frame failure from printing a stack per frame.
+            if (error != null) {
+                error.printStackTrace(System.err);
+            }
         }
     }
 
@@ -1649,6 +1655,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     int[] facet$readImageRectangle(long image, int x, int y, int width, int height) {
         return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height);
+    }
+
+    int[] facet$readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
     public boolean facet$presentedImageDumpWritten() {

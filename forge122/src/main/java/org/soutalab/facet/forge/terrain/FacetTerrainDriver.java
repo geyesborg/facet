@@ -322,6 +322,10 @@ public final class FacetTerrainDriver {
     private int tileEntityPopulation;
     /** Whether the index describes the current world at all (cleared on a world change). */
     private boolean tileEntityIndexBuilt;
+    /** The loaded-list size a render-side index rebuild was last attempted for (C-1). */
+    private int tileEntityIndexRebuildAttemptedFor = -1;
+    /** The frame's camera for build prioritisation (D-7); null when the caller has none. */
+    private net.minecraft.client.renderer.culling.ICamera buildCamera;
     /** setupTerrain calls so far; the refusal cooldown's clock. */
     private long frameCounter;
 
@@ -390,6 +394,12 @@ public final class FacetTerrainDriver {
 
     public FacetTerrainDriver() {
         instance = this;
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the bake-shape store is the
+        // router's geometry source - it reports geometry only for block entities the
+        // producer actually harvested into a section snapshot, so a baked route can
+        // never suppress a TESR whose shape was never produced.
+        setStaticBlockEntityGeometrySource(
+                org.soutalab.facet.forge.terrain.StaticBeBaker.STORE);
         pendingBuildGenerations.defaultReturnValue(-1);
         // Absent reads as "not starved": pickNearestBuilds compares the primitive
         // value directly, with no boxed lookup on the per-frame walk (warmrise W1-3).
@@ -733,6 +743,7 @@ public final class FacetTerrainDriver {
         mainDrivenEntities.clear();
         tileEntityPopulation = 0;
         tileEntityIndexBuilt = false;
+        tileEntityIndexRebuildAttemptedFor = -1;
         dirty.clear();
         dirtySinceFrame.clear();
         tickGate.reset();
@@ -931,6 +942,23 @@ public final class FacetTerrainDriver {
      * upload what finished. Runs on the render thread before the layer draws.
      */
     public void setupTerrain(double cameraX, double cameraY, double cameraZ) {
+        setupTerrain(cameraX, cameraY, cameraZ, null);
+    }
+
+    /**
+     * The setupTerrain seat with the frame's camera. The camera is used for one thing
+     * only: build prioritisation (D-7, q-facet-v040-0152). {@link #scheduleBuilds}
+     * used to select purely by distance, so in flight the near sections behind the
+     * camera - or anywhere outside the frustum - took the frame's snapshot slots
+     * (steady-state 4 per frame under a 400 us budget) ahead of farther sections
+     * the player was actually looking at, and visible candidates could be issued
+     * zero slots in a frame. With the camera known, out-of-frustum sections are
+     * deprioritised behind every in-frustum one; they still build, nearest first,
+     * whenever the frame has slots the view does not need.
+     */
+    public void setupTerrain(double cameraX, double cameraY, double cameraZ,
+                             net.minecraft.client.renderer.culling.ICamera camera) {
+        this.buildCamera = camera;
         setupTerrainCalls++;
         if (world == null) {
             return;
@@ -1421,6 +1449,35 @@ public final class FacetTerrainDriver {
     }
 
     /**
+     * Whether the block-entity index describes the loaded population right now.
+     * <p>
+     * C-1 (q-facet-v040-0154): the index was rebuilt only on the tick boundary, so a
+     * tile entity that arrived or left mid-tick left the population check failing for
+     * every remaining frame of that tick, and both consumers (the block-entity drive
+     * and the shadow supply sweep) silently fell back to the unsectioned full walk -
+     * the section culling vanished with no signal on exactly the frames where block
+     * entities were being placed or broken. The render side now rebuilds the index
+     * itself the first time it observes a new population value. The attempt is keyed
+     * by that value: a world whose loaded list persistently disagrees with the chunk
+     * maps pays one rebuild per population change and then walks exactly as before,
+     * never a rebuild per frame.
+     */
+    private boolean tileEntityIndexCurrent() {
+        if (world == null) {
+            return false;
+        }
+        int loaded = world.loadedTileEntityList.size();
+        if (tileEntityIndexBuilt && tileEntityPopulation == loaded) {
+            return true;
+        }
+        if (tileEntityIndexRebuildAttemptedFor != loaded) {
+            tileEntityIndexRebuildAttemptedFor = loaded;
+            rebuildTileEntityIndex(world.getChunkProvider());
+        }
+        return tileEntityIndexBuilt && tileEntityPopulation == loaded;
+    }
+
+    /**
      * Rebuilds the block-entity index from the loaded chunks' own tile-entity maps, on
      * the tick boundary that already walks every loaded chunk for the section diff. The
      * world's loaded list is fed by the same chunk load/unload events, so the two
@@ -1818,7 +1875,8 @@ public final class FacetTerrainDriver {
                 MAX_PENDING_BUILDS - pending.size());
         int picks = limit > 0
                 ? pickNearestBuilds(dirty, starvedUntil, pending.keySet(), frameCounter,
-                        cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances)
+                        cameraX, cameraY, cameraZ, limit, buildPickKeys, buildPickDistances,
+                        buildCamera == null ? null : this::sectionInBuildFrustum)
                 : 0;
         org.soutalab.facet.vulkan.FramePassTimings.end("stPrepare");
         long budgetStart = System.nanoTime();
@@ -1950,6 +2008,24 @@ public final class FacetTerrainDriver {
                                  double cameraX, double cameraY,
                                  double cameraZ, int limit, long[] outKeys,
                                  double[] outDistances) {
+        return pickNearestBuilds(dirty, starvedUntil, inFlight, frameCounter,
+                cameraX, cameraY, cameraZ, limit, outKeys, outDistances, null);
+    }
+
+    /**
+     * The distance window's off-frustum penalty (D-7): far above any real squared
+     * distance in a loaded world (a 32-chunk view spans ~1e3 blocks, ~3e6 squared),
+     * so every in-frustum candidate sorts ahead of every out-of-frustum one while
+     * both classes stay nearest-first among themselves.
+     */
+    private static final double OFF_FRUSTUM_DISTANCE_PENALTY = 1.0e15;
+
+    static int pickNearestBuilds(LongOpenHashSet dirty, Long2LongOpenHashMap starvedUntil,
+                                 LongSet inFlight, long frameCounter,
+                                 double cameraX, double cameraY,
+                                 double cameraZ, int limit, long[] outKeys,
+                                 double[] outDistances,
+                                 java.util.function.LongPredicate inFrustum) {
         if (limit <= 0) {
             return 0;
         }
@@ -1966,6 +2042,9 @@ public final class FacetTerrainDriver {
                 continue;
             }
             double d = distanceSq(k, cameraX, cameraY, cameraZ);
+            if (inFrustum != null && !inFrustum.test(k)) {
+                d += OFF_FRUSTUM_DISTANCE_PENALTY;
+            }
             if (picks < limit) {
                 int at = picks++;
                 while (at > 0 && outDistances[at - 1] > d) {
@@ -1987,6 +2066,18 @@ public final class FacetTerrainDriver {
             }
         }
         return picks;
+    }
+
+    /** D-7: whether the section's box intersects the frame camera's frustum. */
+    private boolean sectionInBuildFrustum(long k) {
+        net.minecraft.client.renderer.culling.ICamera camera = buildCamera;
+        if (camera == null) {
+            return true;
+        }
+        int sx = keyX(k), sy = keyY(k), sz = keyZ(k);
+        return camera.isBoundingBoxInFrustum(new net.minecraft.util.math.AxisAlignedBB(
+                sx * 16.0, sy * 16.0, sz * 16.0,
+                sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0));
     }
 
     private static double distanceSq(long k, double cameraX, double cameraY, double cameraZ) {
@@ -2378,10 +2469,11 @@ public final class FacetTerrainDriver {
      * visible sections - plus the unsectioned ones, whose boxes escape their section -
      * pay the per-entity renderer and bounding-box calls the old full walk paid for every
      * loaded tile entity on both passes. When the index does not describe the loaded
-     * population (the first frames, a world change, or a tile entity that arrived since
-     * the tick's rebuild), the full walk below runs instead - over a snapshot, like the
-     * index path, because the walk calls arbitrary mod renderers (see
-     * {@link #walkLoadedTileEntities}).
+     * population, {@link #tileEntityIndexCurrent} first rebuilds it on the spot (C-1);
+     * only when it still does not describe the population (the first frames, a world
+     * change, a persistent list/map disagreement) does the full walk below run instead -
+     * over a snapshot, like the index path, because the walk calls arbitrary mod
+     * renderers (see {@link #walkLoadedTileEntities}).
      */
     public void renderBlockEntities(ICamera camera, float partialTicks) {
         if (world == null) {
@@ -2398,8 +2490,7 @@ public final class FacetTerrainDriver {
             staticBeBakeCensus.reset();
         }
         TileEntityRendererDispatcher.instance.preDrawBatch();
-        if (!tileEntityIndexBuilt
-                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+        if (!tileEntityIndexCurrent()) {
             walkLoadedTileEntities(world.loadedTileEntityList, te -> {
                 if (te.shouldRenderInPass(pass)
                         && TileEntityRendererDispatcher.instance.getRenderer(te) != null
@@ -2476,11 +2567,44 @@ public final class FacetTerrainDriver {
     }
 
     private boolean shouldInvokeStaticBeTesr(TileEntity te) {
+        net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer =
+                TileEntityRendererDispatcher.instance.getRenderer(te);
+        noteStaticBeFreshness(te, renderer);
         return StaticBlockEntityRouter.shouldInvokeTesr(
                 te,
-                TileEntityRendererDispatcher.instance.getRenderer(te),
+                renderer,
                 staticBeGeometrySource,
                 staticBeBakeCensus);
+    }
+
+    /**
+     * The producer's freshness wiring (#429 section 2, PERF-BUG-HUNT C-3): the
+     * producer's record of a block entity can go stale without a block change -
+     * the Christmas chest window opens and closes by the calendar, a dragon skull
+     * gains power, a lid finishes opening. The per-frame route walk already visits
+     * every rendered block entity, so it recomputes the cheap signature here and,
+     * when the store has not seen that signature, queues the section for a remesh.
+     * The router itself switches the route back to the TESR on the same frame (the
+     * stored entry no longer matches), so a stale bake is never drawn while the
+     * remesh is in flight.
+     */
+    private void noteStaticBeFreshness(TileEntity te,
+            net.minecraft.client.renderer.tileentity.TileEntitySpecialRenderer<?> renderer) {
+        if (renderer == null || te == null || te.getWorld() == null
+                || !StaticBlockEntityRouter.isVanillaRenderer(renderer.getClass())) {
+            return;
+        }
+        String signature = org.soutalab.facet.forge.terrain.StaticBeBaker.signature(
+                te, renderer.getClass());
+        if (signature == null) {
+            return;
+        }
+        net.minecraft.util.math.BlockPos pos = te.getPos();
+        if (org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.noteStale(
+                pos.getX(), pos.getY(), pos.getZ(),
+                renderer.getClass().getSimpleName(), signature)) {
+            markDirty(key(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4));
+        }
     }
 
     /**
@@ -2560,8 +2684,7 @@ public final class FacetTerrainDriver {
         }
         ShadowSweep sweep = new ShadowSweep(shadowCamera, pass, mainDrivenBlockEntities, session,
                 shadowCamera::isWithinSupplyDistance, drive);
-        if (!tileEntityIndexBuilt
-                || tileEntityPopulation != world.loadedTileEntityList.size()) {
+        if (!tileEntityIndexCurrent()) {
             sweep.considerWalked(world.loadedTileEntityList);
         } else {
             for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {

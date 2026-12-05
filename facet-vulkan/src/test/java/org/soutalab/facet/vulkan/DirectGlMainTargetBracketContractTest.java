@@ -201,14 +201,16 @@ class DirectGlMainTargetBracketContractTest {
         int end = source.indexOf("VulkanGlTexture.beginLayoutRecording", start);
         assertTrue(end > start, "the publication block ends before layout recording begins");
         String seat = source.substring(start, end);
-        assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT"),
+        assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT"),
                 "the published colour layout is the owner's main render layout");
         assertTrue(seat.contains("frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
                 "the published depth layout is the owner's render layout");
         // The defect this pins: the seat once read the frame-head tracked snapshot and
         // substituted VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL whenever it differed,
         // declaring at every resume a layout the main colour image never has - the owner
-        // holds it in GENERAL at all times. The confirmation leg measured that as
+        // holds it in COLOR_RENDER_LAYOUT at all times (GENERAL when this was written;
+        // the attachment-optimal layout since the colour-layout conversion - either way
+        // the constant, never a value synthesised at this seat). The confirmation leg measured that as
         // VUID-vkCmdBeginRendering-pRenderingInfo-09592, and the probe families recorded
         // under the invalid begin never landed in the image. The published pair therefore
         // derives from the owner's render layouts, never from the tracked snapshot.

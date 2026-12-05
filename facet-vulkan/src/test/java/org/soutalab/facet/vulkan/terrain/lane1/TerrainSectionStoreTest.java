@@ -625,7 +625,10 @@ class TerrainSectionStoreTest {
         SectionDesc desc = store.upload(0, 0, 0, geometryWithMid(4, ids, mid), 1L);
         assertTrue(desc.hasAuxiliaryColumn());
         assertTrue(desc.hasMidTexCoordColumn());
-        long expected = 5L * 8L + 5L * 2L + 5L * 8L;
+        // D-5 aux (q-facet-v040-0189): the entity column is allocated 4-byte aligned
+        // with its size rounded up to a 4-byte multiple, so 5 ids occupy 12 bytes,
+        // not the raw 10.
+        long expected = 5L * 8L + 12L + 5L * 8L;
         assertEquals(expected, store.auxUsedBytes(), "light + entity + mid");
         MemorySegment entity = store.auxSpace().segment((long) desc.mcEntityBase() * 2L, 10L);
         for (int i = 0; i < 5; i++) {

@@ -86,6 +86,27 @@ public final class WorldSectionSnapshot {
     /** Set when a fill captured any dynamic quad; only then does the next fill clear the cell map. */
     private boolean dynWritten;
 
+    // The static block-entity quad store (#429 section 2 producer, PERF-BUG-HUNT C-3):
+    // the baked quads of cells whose block entity the producer harvested at fill time,
+    // in the same pool record layout as the dynamic-model store, so the mesher emits
+    // them through the general path's own write. Kept separate from the dynamic store:
+    // a cell's block-entity records are a function of its tile entity, not of its block
+    // state, and a state that is both dynamic-model and block-entity-bearing must not
+    // have the two record sets alias. Lazily allocated exactly like the dynamic store.
+    private float[] bePositions = new float[0];
+    private int[] beMeta = new int[0];
+    private int[] beUvs = new int[0];
+    private byte[] beCullFaces = new byte[0];
+    private byte[] beLayerFaces = new byte[0];
+    private int beQuadTotal;
+    private int[] beCellOffset;
+    private int[] beCellCount;
+    private int[] beTouched = new int[4];
+    private boolean[] beCutout = new boolean[4];
+    private int beTouchedCount;
+    /** Set when a fill captured any block-entity quad; only then does the next fill clear the cell map. */
+    private boolean beWritten;
+
     public static int index(int x, int y, int z) {
         return x + SIZE * (z + SIZE * y);
     }
@@ -125,6 +146,17 @@ public final class WorldSectionSnapshot {
             dynTouchedCount = 0;
             dynQuadTotal = 0;
             dynWritten = false;
+        }
+        if (beWritten) {
+            // The block-entity store is partial-write like the dynamic store: only the
+            // cells the previous fill captured into are cleared, via the touched list.
+            for (int t = 0; t < beTouchedCount; t++) {
+                beCellOffset[beTouched[t]] = 0;
+                beCellCount[beTouched[t]] = 0;
+            }
+            beTouchedCount = 0;
+            beQuadTotal = 0;
+            beWritten = false;
         }
         if (extraTints != null) {
             extraTints.clear();
@@ -239,6 +271,102 @@ public final class WorldSectionSnapshot {
         System.arraycopy(dynUvs, record * 4, out.uvPacked, 0, 4);
         out.cullFace = dynCullFaces[record];
         out.layerFace = dynLayerFaces[record];
+    }
+
+    /**
+     * Stores one block entity's harvested quad records (pool layout, see the store's
+     * field comment). Called at most once per cell per fill, from the scanner's
+     * block-entity capture; the lists are copied, never retained.
+     */
+    public void setBeCellQuads(int index, FloatList positions, IntList meta,
+                               IntList uvs, ByteList cullFaces, ByteList layerFaces,
+                               boolean cutout) {
+        int count = cullFaces.size();
+        if (count == 0) {
+            return;
+        }
+        if (beCellOffset == null) {
+            beCellOffset = new int[VOLUME];
+            beCellCount = new int[VOLUME];
+        }
+        if (beCellCount[index] == 0) {
+            if (beTouchedCount == beTouched.length) {
+                beTouched = Arrays.copyOf(beTouched, beTouched.length * 2);
+                beCutout = Arrays.copyOf(beCutout, beTouched.length);
+            }
+            beCutout[beTouchedCount] = cutout;
+            beTouched[beTouchedCount++] = index;
+        }
+        int need = beQuadTotal + count;
+        if (beCullFaces.length < need) {
+            int capacity = Math.max(need, Math.max(64, beCullFaces.length * 2));
+            bePositions = Arrays.copyOf(bePositions, capacity * 12);
+            beMeta = Arrays.copyOf(beMeta, capacity * 4);
+            beUvs = Arrays.copyOf(beUvs, capacity * 4);
+            beCullFaces = Arrays.copyOf(beCullFaces, capacity);
+            beLayerFaces = Arrays.copyOf(beLayerFaces, capacity);
+        }
+        beCellOffset[index] = beQuadTotal;
+        beCellCount[index] = count;
+        int positionBase = beQuadTotal * 12;
+        for (int k = 0; k < count * 12; k++) {
+            bePositions[positionBase + k] = positions.getFloat(k);
+        }
+        int metaBase = beQuadTotal * 4;
+        for (int k = 0; k < count * 4; k++) {
+            beMeta[metaBase + k] = meta.getInt(k);
+            beUvs[metaBase + k] = uvs.getInt(k);
+        }
+        for (int k = 0; k < count; k++) {
+            beCullFaces[beQuadTotal + k] = cullFaces.getByte(k);
+            beLayerFaces[beQuadTotal + k] = layerFaces.getByte(k);
+        }
+        beQuadTotal = need;
+        beWritten = true;
+    }
+
+    /** The number of block-entity quads captured for the cell at {@code index} in this fill. */
+    public int beQuadCount(int index) {
+        return beCellCount == null ? 0 : beCellCount[index];
+    }
+
+    /** Whether this fill captured any block-entity quads at all. */
+    public boolean hasBeQuads() {
+        return beWritten;
+    }
+
+    /** The snapshot cell indices that carry block-entity records in this fill. */
+    public int beTouchedCell(int t) {
+        return beTouched[t];
+    }
+
+    /** Whether the baked texture for this touched cell needs an alpha test. */
+    public boolean beTouchedCutout(int t) {
+        return beCutout[t];
+    }
+
+    /** How many cells carry block-entity records in this fill. */
+    public int beTouchedCount() {
+        return beTouchedCount;
+    }
+
+    /**
+     * Reads block-entity quad {@code quadIndex} of the cell at {@code index} into
+     * {@code out}, unpacking exactly as {@link #readDynamicQuad} unpacks a dynamic
+     * record (the capture writes the same layout).
+     */
+    public void readBeQuad(int index, int quadIndex, BlockFaceData.ModelQuadView out) {
+        int record = beCellOffset[index] + quadIndex;
+        System.arraycopy(bePositions, record * 12, out.positions, 0, 12);
+        out.textureIndex = beMeta[record * 4];
+        out.normalPacked = beMeta[record * 4 + 1];
+        out.tintIndex = beMeta[record * 4 + 2];
+        int shadeWord = beMeta[record * 4 + 3];
+        out.shade = shadeWord & 0xFF;
+        out.alpha = (shadeWord >>> 8) & 0xFF;
+        System.arraycopy(beUvs, record * 4, out.uvPacked, 0, 4);
+        out.cullFace = beCullFaces[record];
+        out.layerFace = beLayerFaces[record];
     }
 
     public int stateAt(int index) {

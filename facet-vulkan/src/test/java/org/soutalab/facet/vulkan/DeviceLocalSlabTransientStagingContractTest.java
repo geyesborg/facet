@@ -10,15 +10,16 @@ import java.nio.file.Paths;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Contract for the statically safe half of D-5 (q-facet-v040-0157): the axis and general
- * device-local slab spaces must not keep a persistent full-capacity CPU shadow mirror
- * (192 MiB + 96 MiB). Their ranges are always 4-byte aligned (16 B axis quads, 84 B general
- * quads), written in full, optionally read back within the same upload (face bucketing, the
- * watched census), flushed and never read again, so {@code DeviceLocalSlabSpace} backs them
- * with per-segment transient staging dropped at {@code flushRange}. The aux space keeps the
- * mirror: its 2-byte aligned columns rely on flushRange expanding into neighbour bytes the
- * mirror holds, and its columns are materialized from retained arrays at requirement
- * switches. Pinned by source shape because the space needs a live device to instantiate.
+ * Contract for D-5 (q-facet-v040-0157) and its aux residual (q-facet-v040-0189): no
+ * device-local slab space keeps a persistent full-capacity CPU shadow mirror
+ * (96 + 192 + 160 = 448 MiB). Every space's ranges are 4-byte aligned with 4-byte-multiple
+ * sizes (16 B axis quads, 84 B general quads, and - since the aux residual - every aux
+ * column too: light 8 B/quad @4, mid 8 B/quad @8, mid-block 16 B/quad @4, and the mc_Entity
+ * column allocated 4-aligned with its size rounded up by TerrainSectionStore), written in
+ * full, optionally read back within the same upload (face bucketing, the watched census),
+ * flushed and never read again, so {@code DeviceLocalSlabSpace} backs them with per-segment
+ * transient staging dropped at {@code flushRange}. Pinned by source shape because the space
+ * needs a live device to instantiate.
  */
 class DeviceLocalSlabTransientStagingContractTest {
 
@@ -26,6 +27,8 @@ class DeviceLocalSlabTransientStagingContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/DeviceLocalSlabSpace.java";
     private static final String FRONTEND =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
+    private static final String STORE =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/TerrainSectionStore.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
@@ -65,13 +68,26 @@ class DeviceLocalSlabTransientStagingContractTest {
     }
 
     @Test
-    void axisAndGeneralUseTransientStagingAuxKeepsTheMirror() throws IOException {
+    void allThreeSpacesUseTransientStaging() throws IOException {
         String frontend = read(FRONTEND);
         assertTrue(frontend.contains("new DeviceLocalSlabSpace(context, AXIS_SLAB_BYTES, true)"),
                 "axis space uses transient staging");
         assertTrue(frontend.contains("new DeviceLocalSlabSpace(context, GENERAL_SLAB_BYTES, true)"),
                 "general space uses transient staging");
-        assertTrue(frontend.contains("new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES)"),
-                "aux space keeps the persistent mirror (2-byte aligned columns, neighbour bytes)");
+        assertTrue(frontend.contains("new DeviceLocalSlabSpace(context, AUX_SLAB_BYTES, true)"),
+                "aux space uses transient staging too (q-0189: all aux columns are 4-byte disciplined)");
+    }
+
+    @Test
+    void mcEntityColumnIsAllocatedInsideTheFourByteDiscipline() throws IOException {
+        String store = read(STORE);
+        assertTrue(store.contains("private static final long AUX_ALIGNMENT = 4L;"),
+                "the mc_Entity column allocates 4-byte aligned");
+        assertTrue(store.contains("return (rawBytes + 3L) & ~3L;"),
+                "the mc_Entity allocation size rounds up to a 4-byte multiple");
+        assertTrue(store.contains("auxRegion.allocate(auxAllocBytes, AUX_ALIGNMENT)"),
+                "both the upload path and the requirement-switch path allocate the rounded size");
+        assertTrue(store.contains("resident.auxBytes = auxAllocBytes;"),
+                "the resident records the rounded size so every deferred release matches");
     }
 }

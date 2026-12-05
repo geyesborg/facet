@@ -623,8 +623,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * performs no implicit layout transition
      * (VUID-VkRenderingAttachmentInfo-imageLayout-09592).
      */
-    private static final int FRAME_TARGET_COLOR_LAYOUT =
-            org.soutalab.facet.vulkan.GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT;
+    private static final int FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors) {

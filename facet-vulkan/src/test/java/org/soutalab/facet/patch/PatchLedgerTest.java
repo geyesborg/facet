@@ -45,7 +45,7 @@ class PatchLedgerTest {
         assertEquals(List.of(), ledger.skippedGroups());
         assertEquals(List.of(), ledger.ignoredLines());
         assertFalse(ledger.unreadable());
-        assertEquals("FACET_PATCH_TABLE groups=12 essential=4 quarantinable=8 off=0 quarantined=0 mixins=86/86",
+        assertEquals("FACET_PATCH_TABLE groups=13 essential=4 quarantinable=9 off=0 quarantined=0 mixins=86/86",
                 ledger.tableLine(86, 86));
     }
 

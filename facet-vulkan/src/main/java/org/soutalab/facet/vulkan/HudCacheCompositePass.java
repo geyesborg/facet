@@ -101,7 +101,7 @@ final class HudCacheCompositePass {
         VkRenderingAttachmentInfo.Buffer colorAttachment = VkRenderingAttachmentInfo.calloc(1, stack);
         colorAttachment.get(0).sType$Default()
                 .imageView(dstColorView)
-                .imageLayout(GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT)
+                .imageLayout(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT)
                 .loadOp(VK_ATTACHMENT_LOAD_OP_LOAD)
                 .storeOp(VK_ATTACHMENT_STORE_OP_STORE);
         VkRenderingInfo rendering = VkRenderingInfo.calloc(stack)

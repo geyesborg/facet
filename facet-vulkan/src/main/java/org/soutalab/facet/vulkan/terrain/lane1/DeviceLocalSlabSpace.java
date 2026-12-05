@@ -1,5 +1,6 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
 import org.soutalab.facet.vulkan.VulkanBuffer;
 import org.soutalab.facet.vulkan.VulkanContext;
@@ -25,11 +26,12 @@ import java.util.Map;
  * every current flow a range is written in full, optionally read back within the same upload
  * (face bucketing, the watched-section census), flushed, and never read again, so a persistent
  * mirror of it buys nothing. The transient path is taken only for 4-byte aligned ranges, where
- * flushRange's alignment expansion is the identity; anything else (and the aux space, whose
- * 2-byte aligned columns rely on flushRange expanding into neighbour bytes held in the mirror)
- * falls back to the persistent shadow, which is then allocated lazily on first use. The aux
- * space keeps the mirror entirely: its columns are materialized from retained arrays at
- * requirement switches and its sub-4-byte ranges make the neighbour-byte contract load-bearing.
+ * flushRange's alignment expansion is the identity; anything else falls back to the persistent
+ * shadow, which is then allocated lazily on first use. Since q-facet-v040-0189 every terrain
+ * space is transient: TerrainSectionStore allocates every aux column 4-byte aligned with
+ * 4-byte-multiple sizes (the mc_Entity column was the last 2-byte holdout), so the aux slab's
+ * 160 MiB mirror is gone as well and the shadow fallback survives only as a safety net for
+ * ranges outside the discipline, which no current column produces.
  */
 public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
 
@@ -39,9 +41,9 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
     private final long capacity;
     private Arena shadowArena;
     private MemorySegment shadow;
-    private final Map<Long, Arena> stagingArenas = new HashMap<>();
+    private final Map<Long, Long> stagingAddresses = new HashMap<>();
     private final Map<Long, MemorySegment> stagingSegments = new HashMap<>();
-    private final java.util.List<Arena> retiredArenas = new java.util.ArrayList<>();
+    private final java.util.List<Long> retiredAddresses = new java.util.ArrayList<>();
 
     public DeviceLocalSlabSpace(VulkanContext context, long capacityBytes) {
         this(context, capacityBytes, false);
@@ -81,14 +83,19 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
                     + ") is outside the device-local slab space of " + capacity + " bytes");
         }
         if (transientStaging && (offset & 3L) == 0L && (length & 3L) == 0L && length > 0L) {
-            Arena arena = Arena.ofShared();
-            MemorySegment segment = arena.allocate(length, 16L);
-            Arena previous = stagingArenas.put(offset, arena);
+            // Use direct native allocation instead of Arena.ofShared(): closing a shared Arena
+            // triggers a global JVM thread-local handshake safepoint on every chunk upload.
+            long addr = MemoryUtil.nmemAlignedAlloc(16L, length);
+            if (addr == 0L) {
+                throw new OutOfMemoryError("nmemAlignedAlloc(" + length + ") failed for transient terrain staging");
+            }
+            MemorySegment segment = MemorySegment.ofAddress(addr).reinterpret(length);
+            Long previous = stagingAddresses.put(offset, addr);
             stagingSegments.put(offset, segment);
             if (previous != null) {
                 // A range re-segmented before its flush: the earlier chunk's segment may
                 // still be referenced by its writer, so it is retired at close() instead.
-                retiredArenas.add(previous);
+                retiredAddresses.add(previous);
             }
             return segment;
         }
@@ -106,8 +113,9 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
         }
         // vkCmdCopyBuffer / VulkanContext.uploadToBuffer requires 4-byte aligned destinationOffset
         // and pads length up to a multiple of 4. Expand to enclosing 4-byte boundaries in the
-        // complete CPU shadow so 2-byte aligned aux ranges (e.g. mcEntityIds) never throw or
-        // overwrite neighboring bytes with zero padding.
+        // complete CPU shadow so a range outside the 4-byte discipline never throws or
+        // overwrites neighboring bytes with zero padding. (Every current terrain column is
+        // inside the discipline, so this expansion is the identity in practice.)
         long alignedStart = offset & ~3L;
         long alignedEnd = Math.min(capacity, (offset + length + 3L) & ~3L);
         long alignedLength = alignedEnd - alignedStart;
@@ -116,12 +124,15 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
             // Transient path: upload out of the per-segment chunk, then drop it. The chunk is
             // removed before the upload is enqueued so a re-entrant flush cannot reuse it; the
             // upload itself copies out of the chunk synchronously into the upload ring
-            // (VulkanContext.uploadToBuffer memCopy), so closing the arena afterwards is safe.
+            // (VulkanContext.uploadToBuffer memCopy), so freeing the chunk afterwards is safe.
             stagingSegments.remove(offset);
-            Arena arena = stagingArenas.remove(offset);
-            context.uploadToBuffer(deviceBuffer, offset, staging.address(), length, 0);
-            if (arena != null) {
-                arena.close();
+            Long addr = stagingAddresses.remove(offset);
+            try {
+                context.uploadToBuffer(deviceBuffer, offset, staging.address(), length, 0);
+            } finally {
+                if (addr != null) {
+                    MemoryUtil.nmemAlignedFree(addr);
+                }
             }
             return;
         }
@@ -141,15 +152,15 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
     @Override
     public void close() {
         deviceBuffer.delete();
-        for (Arena arena : stagingArenas.values()) {
-            arena.close();
+        for (Long addr : stagingAddresses.values()) {
+            MemoryUtil.nmemAlignedFree(addr);
         }
-        stagingArenas.clear();
+        stagingAddresses.clear();
         stagingSegments.clear();
-        for (Arena arena : retiredArenas) {
-            arena.close();
+        for (Long addr : retiredAddresses) {
+            MemoryUtil.nmemAlignedFree(addr);
         }
-        retiredArenas.clear();
+        retiredAddresses.clear();
         if (shadowArena != null) {
             shadowArena.close();
         }

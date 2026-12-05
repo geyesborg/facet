@@ -831,20 +831,32 @@ class ModGlslTranslatorTest {
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
+    /**
+     * The 130+ form of item 726, measured on Albedo (q-facet-v041-0067): the direct route's
+     * modern-dialect inputs are legacy programs the GLSM transformer upgraded to
+     * {@code #version 330 core}, definitions included, and a colliding definition alone
+     * already fails glslang at 450 - so the rename now applies at every version, but only to
+     * the definition and to calls that can only mean it (after it, at its arity). A call
+     * spelled before the definition keeps the built-in's name, as does a call at an arity
+     * the source does not define.
+     */
     @Test
-    void leavesACollidingFunctionNameAloneAt130AndAbove() {
-        // At 1.30+ the source's `round` may be the built-in; renaming is not applied there.
+    void renamesACollidingDefinitionAt130AndAboveButKeepsBuiltinCalls() {
         String fragment = """
-                #version 130
+                #version 330
                 out vec4 color;
-                float round(float n) { return n; }
-                void main() { color = vec4(round(0.4)); }
+                float early(float x) { return round(x); }
+                float round(float n) { return n + 1.0; }
+                void main() { color = vec4(round(0.4) + early(0.4)); }
                 """;
         ModGlslTranslator.Result result = ModGlslTranslator.translate(
-                "#version 130\nvoid main() { gl_Position = vec4(0.0); }", fragment);
-        if (result.ok()) {
-            assertFalse(result.fragment().contains("facet_r_round"), result.fragment());
-        }
+                "#version 330\nvoid main() { gl_Position = vec4(0.0); }", fragment);
+        assertTrue(result.ok(), () -> "unexpected failure: " + result.failure());
+        String lowered = result.fragment();
+        assertTrue(lowered.contains("float facet_r_round(float n)"), lowered);
+        assertTrue(lowered.contains("vec4(facet_r_round(0.4) + early(0.4))"), lowered);
+        assertTrue(lowered.contains("float early(float x) { return round(x); }"), lowered);
+        assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
     /**

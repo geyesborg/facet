@@ -882,7 +882,7 @@ final class PresentSwapchain {
                     && funnel.frameTarget.colorImage() != 0L) {
                 funnel.skyPresentProbeLines++;
                 int[] presentFramePixels = seatOwner.facet$readImageRectangle(funnel.frameTarget.colorImage(), 0, 0,
-                        funnel.targetWidth, funnel.targetHeight);
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
                 System.out.println("[Facet] FACET_SKY_PRESENT_PROBE present=" + (seatOwner.framePresentedFromVulkan + 1)
                         + " frame=" + frame.frameId
                         + " skyDraws=" + funnel.skyDrawsThisFrame
@@ -895,8 +895,8 @@ final class PresentSwapchain {
                 funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
                         presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
-                        GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
-                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
+                        GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
@@ -1254,10 +1254,15 @@ final class PresentSwapchain {
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.
         GllessFrameTarget offTarget = funnel.offTargetTarget();
-        // Off-target auxiliary pairs stay in GENERAL, so their published wrappers declare GENERAL.
-        // The main frame colour image rests in MAIN_COLOR_RENDER_LAYOUT (COLOR_ATTACHMENT_OPTIMAL),
-        // so it is NOT marked as a pair image; when sampled by an off-target pass it transitions to
-        // SHADER_READ_ONLY_OPTIMAL and hands back to MAIN_COLOR_RENDER_LAYOUT on re-attach.
+        // The frame image is NOT pair-marked: the pair mark is the standing GENERAL declaration, and it is
+        // only true for images that rest in GENERAL. Since the frame colour image came to rest in
+        // COLOR_ATTACHMENT_OPTIMAL, a GENERAL declaration for its published name is a falsehood the first
+        // window that samples the name exposes (VUID-vkCmdDraw-None-09600: descriptor GENERAL, image in the
+        // render layout, and the walk's pair arm serving no transition). Unmarked, the name is a normal
+        // sampled name: its descriptor declares SHADER_READ_ONLY_OPTIMAL and the walk's sampling side
+        // serves that transition, like every other published texture. The owner's own acquire names the
+        // tracked layout it restores from, so a sampling move in between is the same lag every published
+        // name's owner already lives with.
         published.notePairImage(offTarget != null && (offTarget.isChainPairColorImage(image)
                 || image == offTarget.offTargetColorImage()));
         if (offTarget != null) {
@@ -1628,8 +1633,6 @@ final class PresentSwapchain {
             // below uses, with the owner's own attachment layout as the depth answer.
             long depthKey = this.cachedDepthKeys[cachedIndex];
             int pairSlot = this.cachedPairSlots[cachedIndex];
-            boolean isMainFrameColor = depthKey == 0L && !pairImageName
-                    && frameColorImage != 0L && publishedImageHandleValue == frameColorImage;
             // Whether this name's pair record actually moves below: a settled name writes nothing
             // and earns no layout report (the report's summary cannot have changed through it).
             boolean pairRecordChanged = false;
@@ -1637,10 +1640,6 @@ final class PresentSwapchain {
                 if (depthKey != 0L) {
                     entryValue.ensureHandBackLayout(frame.commandBuffer, facet$publishedHandBackLayout(true, true,
                             GllessFrameTarget.DEPTH_RENDER_LAYOUT));
-                } else if (isMainFrameColor) {
-                    entryValue.ensureHandBackLayout(frame.commandBuffer,
-                            GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
-                    funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT);
                 } else {
                     entryValue.ensureGeneralLayout(frame.commandBuffer);
                 }
@@ -1655,9 +1654,6 @@ final class PresentSwapchain {
                 }
             } else {
                 entryValue.ensureSampledLayout(frame.commandBuffer);
-                if (isMainFrameColor) {
-                    funnel.frameTarget.noteColorImageLayout(entryValue.samplingLayout());
-                }
             }
             // The pair's own record of the image's layout follows the wrapper's barrier, but only for the names that
             // stand for the pair image on the hand-back side: on the sampling side (!general), pairImageName already

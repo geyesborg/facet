@@ -16,6 +16,7 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.color.BlockColors;
 import net.minecraft.client.renderer.color.IBlockColor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -25,8 +26,10 @@ import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.IBlockAccess;
 import net.minecraftforge.common.property.ExtendedBlockState;
+import net.minecraftforge.common.property.IExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
@@ -252,26 +255,62 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
-     * Whether the state's baked model can read the extended state: the block's state
-     * container is an {@link ExtendedBlockState} declaring at least one unlisted
-     * property AND the state renders through the block-model path. Both halves are
-     * load-bearing. The container half is the structural signal that per-cell values
-     * exist for the model to consume (Forge's {@code ExtendedBlockState} is the only
-     * 1.12.2 container carrying unlisted properties). The render-type half keeps
-     * TESR-only and invisible states on their own paths - their models are never
-     * consulted by the game either - and fluid states on the fluid path, whose
-     * surfaces Facet synthesises rather than bakes. A dynamic state is not thereby
-     * guaranteed to bake differently per cell (a block may declare unlisted
-     * properties its model ignores); it is guaranteed only that the pool cannot
-     * prove otherwise, so the per-cell capture is the conservative answer.
+     * Whether the state's baked model can read a per-cell extended state: the state
+     * renders through the block-model path AND either:
+     * <ul>
+     *   <li>the block's state container is an {@link ExtendedBlockState} declaring at
+     *   least one unlisted property (the structural Forge signal), or</li>
+     *   <li>defensively probing {@code Block.getExtendedState(state, STUB_ACCESS, BlockPos.ORIGIN)}
+     *   returns a distinct {@link IExtendedBlockState} instance (e.g. a wrapper injected
+     *   by a connected-textures mod such as CTM whose block uses a plain
+     *   {@link BlockStateContainer} with no unlisted properties), or</li>
+     *   <li>the baked model (including any weighted variant) belongs to CTM and
+     *   needs the extended state from the live world.</li>
+     * </ul>
+     * The render-type gate keeps TESR-only and invisible states on their own paths -
+     * their models are never consulted by the game either - and fluid states on the
+     * fluid path, whose surfaces Facet synthesises rather than bakes. The probe is
+     * the fallback for models without a known need for live context.
      */
-    static boolean isDynamicModelState(IBlockState state) {
+    static boolean isDynamicModelState(IBlockState state, IBakedModel model) {
         if (state.getRenderType() != EnumBlockRenderType.MODEL) {
             return false;
         }
         BlockStateContainer container = state.getBlock().getBlockState();
-        return container instanceof ExtendedBlockState
-                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty();
+        if (container instanceof ExtendedBlockState
+                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty()) {
+            return true;
+        }
+        return isCtmContextModel(model) || returnsDistinctExtendedState(state);
+    }
+
+    private static boolean isCtmContextModel(IBakedModel model) {
+        if (model == null) {
+            return false;
+        }
+        for (Class<?> type = model.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getName().startsWith("team.chisel.ctm.")) {
+                return true;
+            }
+        }
+        if (model instanceof WeightedBakedModel weighted) {
+            for (WeightedBakedModel.WeightedModel variant : weighted.models) {
+                if (isCtmContextModel(variant.model)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean returnsDistinctExtendedState(IBlockState state) {
+        try {
+            IBlockState extended = state.getBlock().getExtendedState(
+                    state, STUB_ACCESS, BlockPos.ORIGIN);
+            return extended != null && extended != state && extended instanceof IExtendedBlockState;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**
@@ -1063,7 +1102,6 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 || material == Material.VINE || block instanceof BlockLiquid
                 || block instanceof net.minecraftforge.fluids.BlockFluidBase;
         recordFluidHeight(t, id, block, state);
-        t.dynamicModel[id] = isDynamicModelState(state);
 
         boolean opaque = false;
         boolean fullBox = false;
@@ -1075,6 +1113,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         boolean opaqueCube = opaque && fullBox;
         IBakedModel model = modelFor(state);
+        t.dynamicModel[id] = isDynamicModelState(state, model);
         // Axis-path eligibility (NEON-G1-DEPTH-RULING section 3.2 Step 3, honouring the
         // NEON-UV-RULING section 5.3 routing invariant): leaves and glass-like blocks
         // are never opaque cubes, so the opaque test alone routed them to the general
@@ -1345,7 +1384,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return false;
         }
         TextureAtlasSprite sprite = quads.get(0).getSprite();
-        if (!sprites.cellOutOfGrid(sprite)) {
+        if (sprites.fitsAxisCell(sprite)) {
             return true;
         }
         axisCellEscapeFaces++;
@@ -1362,10 +1401,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * {@link #CANONICAL_EPSILON}. The consumer side applies the matching per-face flip
      * as a pure function of (axis, negativeFacing) - the classification and the shader
      * are the two halves of one contract (Neon A-1 orientation ruling, 2026-11-29). A
-     * quad with no usable UV element counts as canonical (there is no partial UV to
-     * lose); a quad whose declared sprite is missing or degenerate does not (its UVs
-     * cannot be trusted to the cell path), and neither does a quad whose corner
-     * positions cannot be read (the correspondence cannot be verified).
+     * quad whose UV element cannot be read, whose declared sprite is missing or
+     * degenerate, or whose corner positions cannot be read does not qualify and escapes
+     * to the general pool (the correspondence cannot be verified).
      */
     static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
         TextureAtlasSprite sprite = quad.getSprite();
@@ -1379,7 +1417,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         float[] uv = new float[8];
         if (!extractAtlasUvs(quad, uv)) {
-            return true;
+            return false;
         }
         float[] pos = new float[12];
         if (!extractPositions(quad, pos)) {
@@ -1716,8 +1754,12 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private static List<BakedQuad> safeQuads(IBakedModel model, IBlockState state, EnumFacing facing) {
+        return safeQuads(model, state, facing, 0L);
+    }
+
+    private static List<BakedQuad> safeQuads(IBakedModel model, IBlockState state, EnumFacing facing, long seed) {
         try {
-            List<BakedQuad> quads = model.getQuads(state, facing, 0L);
+            List<BakedQuad> quads = model.getQuads(state, facing, seed);
             return quads == null ? List.of() : quads;
         } catch (Throwable ignored) {
             return List.of();
@@ -2284,13 +2326,13 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * recorded once, at its first (unculled) occurrence - see {@link QuadDedup}.
      * Package-private for the contract test.
      */
-    static int appendModelQuads(IBakedModel model, IBlockState state, AtlasSpriteIndex sprites,
+    static int appendModelQuads(IBakedModel model, IBlockState state, long seed, AtlasSpriteIndex sprites,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
                                 ByteList cullFaces, ByteList layerFaces) {
         int written = 0;
         QuadDedup dedup = new QuadDedup();
-        for (BakedQuad quad : safeQuads(model, state, null)) {
+        for (BakedQuad quad : safeQuads(model, state, null, seed)) {
             if (dedup.firstOccurrence(quad)
                     && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
                     cullFaces, -1, layerFaces)) {
@@ -2298,7 +2340,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
-            for (BakedQuad quad : safeQuads(model, state, facing)) {
+            for (BakedQuad quad : safeQuads(model, state, facing, seed)) {
                 if (dedup.firstOccurrence(quad)
                         && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
                         cullFaces, facing.getIndex(), layerFaces)) {
@@ -2349,7 +2391,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             dynNeedsCorrection.clear();
             dynCullFaces.clear();
             dynLayerFaces.clear();
-            written = appendModelQuads(model, extended, sprites, dynPositions, dynMeta,
+            // Match BlockModelRenderer's variant selection for the same cell on every face.
+            long seed = model instanceof WeightedBakedModel ? MathHelper.getPositionRandom(pos) : 0L;
+            written = appendModelQuads(model, extended, seed, sprites, dynPositions, dynMeta,
                     dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces);
             if (written > 0) {
                 // The same post-pass the pool build runs, over the cell's local
@@ -2371,6 +2415,88 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         dynCaptureCellsTotal++;
         dynCaptureQuadsTotal += written;
         dynCaptureNanosTotal += System.nanoTime() - started;
+    }
+
+    // One block entity's converted records, reused across captures (the scanner's
+    // fill is single-owner, exactly like the dynamic capture's scratch above).
+    private final FloatArrayList bePositions = new FloatArrayList();
+    private final IntArrayList beMeta = new IntArrayList();
+    private final IntArrayList beUvs = new IntArrayList();
+    private final ByteArrayList beCullFaces = new ByteArrayList();
+    private final ByteArrayList beLayerFaces = new ByteArrayList();
+
+    /**
+     * Captures one static block entity's baked quads into the snapshot and records
+     * the outcome in the producer's store (#429 section 2, PERF-BUG-HUNT C-3).
+     * Called from the scanner's fill for inner cells that hold a tile entity. A
+     * baked plan's quads are converted with the block-entity record conversion
+     * ({@link #appendBeQuadRecord}) and stored on the snapshot; a decline writes
+     * no records and is recorded in the store with zero quads, so the geometry
+     * source can never claim geometry this capture did not produce.
+     */
+    public void captureStaticBlockEntity(WorldSectionSnapshot snapshot, int cellIndex,
+                                         net.minecraft.tileentity.TileEntity tileEntity,
+                                         net.minecraft.world.IBlockAccess world,
+                                         BlockPos pos) {
+        StaticBeBaker.Plan plan = StaticBeBaker.plan(tileEntity, world);
+        if (plan == null) {
+            return;
+        }
+        if (!plan.baked()) {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+            return;
+        }
+        bePositions.clear();
+        beMeta.clear();
+        beUvs.clear();
+        beCullFaces.clear();
+        beLayerFaces.clear();
+        for (StaticBeModelHarvest.Quad quad : plan.quads()) {
+            appendBeQuadRecord(bePositions, beMeta, beUvs, beCullFaces, beLayerFaces,
+                    sprites, quad, plan.sprite());
+        }
+        int written = beCullFaces.size();
+        if (written > 0) {
+            snapshot.setBeCellQuads(cellIndex, bePositions, beMeta, beUvs,
+                    beCullFaces, beLayerFaces, plan.cutout());
+            StaticBeBaker.STORE.putBaked(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), written, plan.signature());
+        } else {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+        }
+    }
+
+    /**
+     * The record conversion for one harvested block-entity quad: the pool layout
+     * {@link #appendQuad} writes for baked-model quads, with the differences the
+     * harvest already settled - positions are block-local, UVs are sprite-local
+     * (the harvested texture fractions of the model's own texture, whose whole
+     * image is the sprite), the normal is the model's face normal, and the quad
+     * carries no tint index, full shade and alpha, and no culling or layer facing
+     * (its light is its own cell's flat form, like an internal model quad).
+     */
+    static void appendBeQuadRecord(FloatList positions, IntList meta, IntList uvs,
+                                   ByteList cullFaces, ByteList layerFaces,
+                                   AtlasSpriteIndex sprites,
+                                   StaticBeModelHarvest.Quad quad,
+                                   net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
+        float[] pos = quad.positions();
+        for (int k = 0; k < 12; k++) {
+            positions.add(pos[k]);
+        }
+        meta.add(sprites.indexFor(sprite));
+        meta.add(quad.normalPacked());
+        meta.add(-1);
+        meta.add(255 | (255 << 8));
+        float[] uv = quad.uvs();
+        for (int c = 0; c < 4; c++) {
+            uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.packUv(
+                    uv[c * 2], uv[c * 2 + 1]));
+        }
+        cullFaces.add((byte) -1);
+        layerFaces.add((byte) -1);
     }
 
     /**

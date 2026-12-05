@@ -1,5 +1,8 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.bytes.ByteArrayList;
+import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
@@ -971,6 +974,30 @@ class SectionMesherTest {
         assertEquals(2, out.generalCount(0));
         assertEquals(SectionMesher.tintFlags(0x002244), out.generalQuad(0, 0).flags());
         assertEquals(SectionMesher.tintFlags(0xAA6644), out.generalQuad(0, 1).flags());
+    }
+
+    @Test
+    void bakedEntityTextureChoosesCutoutIndependentlyOfBlockLayer() {
+        Stub data = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        int cutoutCell = WorldSectionSnapshot.index(2, 2, 2);
+        int solidCell = WorldSectionSnapshot.index(4, 2, 2);
+        FloatArrayList positions = new FloatArrayList(data.rows[MODEL].quads[0]);
+        IntArrayList meta = new IntArrayList(new int[]{60, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF});
+        IntArrayList uvs = new IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED);
+        ByteArrayList noFace = new ByteArrayList(new byte[]{-1});
+
+        snap.setBeCellQuads(cutoutCell, positions, meta, uvs, noFace, noFace, true);
+        snap.setBeCellQuads(solidCell, positions, meta, uvs, noFace, noFace, false);
+        MeshBuffers out = mesh(snap, data, MesherOptions.PACK_OFF);
+        assertEquals(1, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+        assertEquals(1, out.generalCount(TerrainLayer.SOLID.ordinal()));
+
+        snap.fill(0, 0, 0);
+        snap.setBeCellQuads(cutoutCell, positions, meta, uvs, noFace, noFace, false);
+        out = mesh(snap, data, MesherOptions.PACK_OFF);
+        assertEquals(0, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+        assertEquals(1, out.generalCount(TerrainLayer.SOLID.ordinal()));
     }
 
     @Test

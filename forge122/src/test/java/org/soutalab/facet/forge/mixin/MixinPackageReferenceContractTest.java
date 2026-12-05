@@ -189,6 +189,22 @@ class MixinPackageReferenceContractTest {
     }
 
     @Test
+    void theResourcePackSelectionNamesLiveOutsideTheMixinPackage() throws Exception {
+        assertFalse(Files.exists(mixinRoot().resolve(Paths.get("features", "options", "ResourcePackSelectionNames.java"))),
+                "ResourcePackSelectionNames is back inside the mixin package. It is a plain "
+                        + "type, first landed in the package with MixinGameSettingsResourcePackNames "
+                        + "(PR #557) and relocated to org.soutalab.facet.forge.util so the package "
+                        + "keeps no plain resident beyond the plugin's own helper, like "
+                        + "CloudCellIndex before it");
+        Path moved = mixinRoot().getParent().resolve(Paths.get("util", "ResourcePackSelectionNames.java"));
+        assertTrue(Files.isRegularFile(moved),
+                "ResourcePackSelectionNames.java is missing from org.soutalab.facet.forge.util");
+        assertTrue(read(moved).contains("package org.soutalab.facet.forge.util;"),
+                "ResourcePackSelectionNames must be declared in org.soutalab.facet.forge.util, "
+                        + "outside the defined mixin package");
+    }
+
+    @Test
     void thePlainResidentsOfTheMixinPackageAreAClosedSet() throws Exception {
         Set<String> plain = new TreeSet<>();
         for (Map.Entry<String, Boolean> type : packageTypes().entrySet()) {

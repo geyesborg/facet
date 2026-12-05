@@ -8933,7 +8933,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.frameTarget != null && this.frameTarget.colorImage() != 0L) {
             this.skyFrameProbeLines++;
             int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                    this.targetWidth, this.targetHeight);
+                    this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
             System.out.println("[Facet] FACET_SKY_FRAME_PROBE frame=" + this.frame.frameId
                     + " skyDraws=" + this.skyDrawsThisFrame
                     + " windows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14510,7 +14510,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && this.frameTarget.colorImage() != 0L) {
                         this.frameBoundaryProbes++;
                         int[] framePixels = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (framePixels != null) {
                             String frameLine = "FACET_FRAME_AT_WINDOW frame=" + this.frame.frameId
                                     + " afterWindows=" + this.immediateStatistics.immediateWindowsThisFrame()
@@ -14600,7 +14600,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             && MIRROR_DUMP_ON) {
                         this.splashProbeCount++;
                         int[] whole = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, 0,
-                                this.targetWidth, this.targetHeight);
+                                this.targetWidth, this.targetHeight, this.frameTarget.colorImageLayout());
                         if (whole != null) {
                             java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(
                                     this.targetWidth * this.targetHeight * 4);
@@ -14731,7 +14731,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // other half, the box the copy reads is never repainted by it - which is what the 0.9%
                         // measurement says - and the two dumps are what tells those two apart.
                         for (int band : new int[] {0, this.targetHeight - 256}) {
-                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256);
+                        int[] box = this.owner.facet$readImageRectangle(this.frameTarget.colorImage(), 0, band, 256, 256,
+                                this.frameTarget.colorImageLayout());
                         if (box != null) {
                             java.nio.ByteBuffer rgba =
                                     org.lwjgl.system.MemoryUtil.memAlloc(256 * 256 * 4);
@@ -16287,6 +16288,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passAttachedColorImages = null;
         this.passAttachedDepthImage = 0L;
         boolean hudCacheClear = false;
+        boolean hudBackFaceWindow = false;
         if (offTarget == null && this.hudCacheRedirectActive) {
             org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
             org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
@@ -16327,6 +16329,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     passDepthView = cacheDepthView;
                     this.passAttachedColorImage = backImage;
                     this.passAttachedDepthImage = cacheDepthImage;
+                    hudBackFaceWindow = true;
                     hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
                 }
             }
@@ -16747,12 +16750,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     ((long) passWidth << 32) | Integer.toUnsignedLong(passHeight),
                     facet$immediateTargetKey(passColorFormat, passColorCount, passDepthFormat));
         }
-        int passColorLayout = (this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage())
-                ? GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT
-                : VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT;
+        // The layout this window declares is the attached image's own: the frame image rests in its
+        // attachment-optimal render layout, a pair image (chain pair slot 0 here, the default pair, or a
+        // multi-slot tuple's images) rests in GENERAL, and the HUD cache back face was transitioned to the
+        // attachment layout by its route above. Naming the frame layout for a pair window is the
+        // VUID-vkCmdBeginRendering-pRenderingInfo-09592 of the PR #551 acceptance leg.
+        int windowColorLayout = hudBackFaceWindow
+                ? VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT
+                : this.frameTarget != null && this.passAttachedColorImage == this.frameTarget.colorImage()
+                        ? GllessFrameTarget.COLOR_RENDER_LAYOUT : VK_IMAGE_LAYOUT_GENERAL;
         VkRenderingInfo begin = facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount),
                 passDepthView, passDepthFormat, passWidth, passHeight, discardDepth, hudCacheClear,
-                passColorLayout);
+                windowColorLayout);
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();
             this.wsBeginNanos += now - this.wsMark;
@@ -18595,10 +18604,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget) {
-        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height,
-                discardDepth, clearTarget, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
+        return facet$windowRenderingInfo(stack, colorViews, depthView, depthFormat, width, height, discardDepth,
+                clearTarget, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
     }
 
+    /**
+     * The window's rendering info, declaring {@code colorLayout} for its colour attachments.
+     * <p>
+     * The layout is the attached image's own, not a constant: the frame image rests in
+     * {@link GllessFrameTarget#COLOR_RENDER_LAYOUT} (the attachment-optimal layout), but the chain-pair and
+     * default-pair images a window can attach instead keep their {@code GENERAL} home - they are published and
+     * sampled as GL textures under that contract. Declaring the frame layout for a pair window is the
+     * VUID-vkCmdBeginRendering-pRenderingInfo-09592 the PR #551 acceptance leg measured (ten hits, both pair
+     * images of the menu route), so the begin site names the layout of the image it actually attaches.
+     */
     static VkRenderingInfo facet$windowRenderingInfo(MemoryStack stack, LongBuffer colorViews,
             long depthView, int depthFormat, int width, int height, boolean discardDepth, boolean clearTarget,
             int colorLayout) {
@@ -20960,11 +20979,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         Object captureTwin = twin;
         boolean textureInRecord = false;
         int arrayIndex = -1;
+        int lightmapArrayIndex = -1;
         long arraySet = 0L;
         if (twin instanceof VulkanImmediateTextureRecordsPipeline recordsTwin
                 && recordsTwin.facet$bindlessArrayEligible()) {
-            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
-            if (resolved >= 0) {
+            boolean needsDiffuse = !recordsTwin.positionNoTexture();
+            boolean needsLightmap = recordsTwin.lit();
+            int resolved = needsDiffuse
+                    ? facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot)
+                    : -1;
+            int resolvedLightmap = needsLightmap
+                    ? (this.lightmapTexture == null ? -1
+                            : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
+                    : -1;
+            if ((!needsDiffuse || resolved >= 0) && (!needsLightmap || resolvedLightmap >= 0)) {
                 org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                         this.context.bindlessBinding();
                 VulkanImmediateTextureRecordsPipeline arrayTwin = binding == null ? null
@@ -20974,16 +21002,83 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     captureTwin = arrayTwin;
                     textureInRecord = true;
                     arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
                     arraySet = binding.descriptorSet();
                     twinHandle = arrayTwin.facet$handle();
                     twinLayout = arrayTwin.facet$pipelineLayout();
                     pushBytes = arrayTwin.facet$pushConstantBytes();
                 }
             }
+        } else if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin
+                && itemTwin.facet$bindlessArrayEligible()) {
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolvedLightmap = itemTwin.lit()
+                    ? (this.lightmapTexture == null ? -1
+                            : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
+                    : -1;
+            if (resolved >= 0 && (!itemTwin.lit() || resolvedLightmap >= 0)) {
+                org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
+                        this.context.bindlessBinding();
+                VulkanImmediateItemRecordsPipeline arrayTwin = binding == null ? null
+                        : this.recordsPipelines.facet$arrayItemPipelineForBatch(itemTwin,
+                                binding.descriptorSetLayout());
+                if (arrayTwin != null && arrayTwin.facet$handle() != 0L) {
+                    captureTwin = arrayTwin;
+                    textureInRecord = true;
+                    arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
+                    arraySet = binding.descriptorSet();
+                    twinHandle = arrayTwin.facet$handle();
+                    twinLayout = arrayTwin.facet$pipelineLayout();
+                    pushBytes = arrayTwin.pushBytes();
+                }
+            }
+        } else if (twin instanceof VulkanImmediateBlockRecordsPipeline blockTwin
+                && blockTwin.facet$bindlessArrayEligible()) {
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolvedLightmap = this.lightmapTexture == null ? -1
+                    : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId);
+            if (resolved >= 0 && resolvedLightmap >= 0) {
+                org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
+                        this.context.bindlessBinding();
+                VulkanImmediateBlockRecordsPipeline arrayTwin = binding == null ? null
+                        : this.recordsPipelines.facet$arrayBlockPipelineForBatch(blockTwin,
+                                binding.descriptorSetLayout());
+                if (arrayTwin != null && arrayTwin.facet$handle() != 0L) {
+                    captureTwin = arrayTwin;
+                    textureInRecord = true;
+                    arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
+                    arraySet = binding.descriptorSet();
+                    twinHandle = arrayTwin.facet$handle();
+                    twinLayout = arrayTwin.facet$pipelineLayout();
+                }
+            }
+        } else if (twin instanceof VulkanImmediateParticleRecordsPipeline particleTwin
+                && particleTwin.facet$bindlessArrayEligible()) {
+            int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
+            int resolvedLightmap = this.lightmapTexture == null ? -1
+                    : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId);
+            if (resolved >= 0 && resolvedLightmap >= 0) {
+                org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
+                        this.context.bindlessBinding();
+                VulkanImmediateParticleRecordsPipeline arrayTwin = binding == null ? null
+                        : this.recordsPipelines.facet$arrayParticlePipelineForBatch(particleTwin,
+                                binding.descriptorSetLayout());
+                if (arrayTwin != null && arrayTwin.facet$handle() != 0L) {
+                    captureTwin = arrayTwin;
+                    textureInRecord = true;
+                    arrayIndex = resolved;
+                    lightmapArrayIndex = resolvedLightmap;
+                    arraySet = binding.descriptorSet();
+                    twinHandle = arrayTwin.facet$handle();
+                    twinLayout = arrayTwin.facet$pipelineLayout();
+                }
+            }
         }
         facet$ensureBatchSegment();
         int stateKey = facet$internBatchState(group);
-        int recordIndex = this.drawRecords.record(push, arrayIndex);
+        int recordIndex = this.drawRecords.record(push, arrayIndex, lightmapArrayIndex);
         facet$logCaptureForSlotDump(textureSlot, textureInRecord, arrayIndex, group, mesh, push);
         if (recordIndex < 0) {
             // The store refused the record: the window's selection found no slice, or its
@@ -20997,7 +21092,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$ensureBatchSegment();
             stateKey = facet$internBatchState(group);
             if (this.drawRecords.reselectFallback()) {
-                recordIndex = this.drawRecords.record(push, arrayIndex);
+                recordIndex = this.drawRecords.record(push, arrayIndex, lightmapArrayIndex);
             }
         }
         if (recordIndex < 0) {

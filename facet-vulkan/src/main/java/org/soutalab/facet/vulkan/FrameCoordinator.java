@@ -1047,7 +1047,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // snapshot is therefore not consulted for the published pair at all.
                 DirectGlFrameBridge.bindFrame(this.commandBuffer, mainTargets,
                         new DirectGlFrameBridge.MainImages(
-                                frameTarget.colorImage(), GllessFrameTarget.MAIN_COLOR_RENDER_LAYOUT,
+                                frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
                                 frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
                                 VulkanDepthFormat.hasStencil(depthFormat)));
             }
@@ -1306,6 +1306,8 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // MAX-reduction pyramid build into this bracket (D8-a).
         markStage(Stage.HIZ_BUILD);
         this.facet$recordHiZBuild();
+        var hiZReduction = this.hiZReduction;
+        this.hiZReduction = null;
         // The batched path ends the buffer here rather than in submit(), so the frame's GPU-time pair closes here too.
         this.recordFrameEndTimestamp();
         // Direct present path: when the frame renders into a borrowed swapchain image, the first
@@ -1352,6 +1354,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 this.funnel.frameTarget.facet$restorePresentAcquireWait();
             }
             throw failure;
+        }
+        if (hiZReduction != null) {
+            this.context.facet$afterHiZSeedSubmit(hiZReduction);
         }
         facet$noteSubmissionBookkeeping();
     }
@@ -1481,6 +1486,9 @@ public void setLastFrameReachedQueue(boolean reached) {
     final java.util.List<ImmediateGroup> recordedImmediateGroups = new java.util.ArrayList<ImmediateGroup>();
 
     int failImmediateSubmits;
+
+    /** Frame-boundary flush failures so far; the first few records carry the stack (see the catch). */
+    int frameBoundaryFlushFailures;
 
 
     /** Restricted to the small validation scene, so retry is exercised after a real batch was accepted. */
@@ -2045,7 +2053,17 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
         } catch (RuntimeException | LinkageError error) {
             // A failed flush must not stop the frame: the queued work keeps its owner and the next boundary retries.
-            this.reports.record("frame-boundary flush failed: " + error);
+            // The first three failures record the full stack: a message-only record left the PR #502
+            // regression's seat unreadable from its log (an AIOOBE naming no array, every frame from
+            // frame 1), and an unbounded stack per frame would exhaust the bounded report log instead.
+            this.frameBoundaryFlushFailures++;
+            if (this.frameBoundaryFlushFailures <= 3) {
+                java.io.StringWriter trace = new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                this.reports.record("frame-boundary flush failed: " + error + "\n" + trace);
+            } else {
+                this.reports.record("frame-boundary flush failed: " + error);
+            }
         } finally {
             this.presentSwapchain.swapPointFlushNanos += System.nanoTime() - flushStartedNanos;
         }
@@ -2449,6 +2467,8 @@ public void setLastFrameReachedQueue(boolean reached) {
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.vertexDiagnostics");
 
 
+    private java.util.function.LongConsumer hiZReduction;
+
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
      * HIZ_BUILD mark, buffer still recording, no pass open): brackets the frontend's Hi-Z
@@ -2456,6 +2476,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * stage unrecorded, the same as a frame the finish path abandons.
      */
     void facet$recordHiZBuild() {
+        this.hiZReduction = null;
         if (this.commandBuffer == null || this.funnel.frameTarget == null || this.gpuStalled
                 || this.owner.lane1 == null) {
             return;
@@ -2477,7 +2498,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
         int slot = this.funnel.facet$beginNamedPassTimestamp();
         try {
-            this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
+            this.hiZReduction = this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
             this.funnel.facet$closeNamedPassTimestamp(slot, "S3_hiz");
         }

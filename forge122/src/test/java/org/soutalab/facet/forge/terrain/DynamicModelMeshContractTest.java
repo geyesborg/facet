@@ -11,6 +11,7 @@ import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
 import net.minecraft.client.renderer.block.model.ItemOverrideList;
+import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.vertex.DefaultVertexFormats;
 import net.minecraft.init.Bootstrap;
@@ -20,6 +21,7 @@ import net.minecraftforge.common.property.ExtendedBlockState;
 import net.minecraftforge.common.property.IUnlistedProperty;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import team.chisel.ctm.client.model.CtmModelStub;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -95,20 +97,39 @@ class DynamicModelMeshContractTest {
     @Test
     void extendedContainerWithUnlistedPropertiesIsDynamic() {
         Block block = extendedBlock(UNLISTED);
-        assertTrue(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()));
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null));
     }
 
     @Test
     void plainContainerIsNotDynamic() {
         Block block = new Block(Material.ROCK) {
         };
-        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()));
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null));
     }
 
     @Test
     void extendedContainerWithoutUnlistedPropertiesIsNotDynamic() {
         Block block = extendedBlock();
-        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()));
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null));
+    }
+
+    @Test
+    void weightedCtmVariantNeedsLiveStateEvenWhenItIsNotTheBaseModel() {
+        IBlockState state = new Block(Material.ROCK) {}.getDefaultState();
+        IBakedModel plain = model(null, null);
+        WeightedBakedModel inner = new WeightedBakedModel.Builder()
+                .add(plain, 2).add(new CtmModelStub(), 1).build();
+        WeightedBakedModel outer = new WeightedBakedModel.Builder()
+                .add(plain, 2).add(inner, 1).build();
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(state, outer));
+    }
+
+    @Test
+    void weightedModelWithOnlyPlainVariantsStaysStatic() {
+        IBlockState state = new Block(Material.ROCK) {}.getDefaultState();
+        WeightedBakedModel weighted = new WeightedBakedModel.Builder()
+                .add(model(null, null), 2).add(model(null, null), 1).build();
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(state, weighted));
     }
 
     @Test
@@ -125,8 +146,62 @@ class DynamicModelMeshContractTest {
                 return EnumBlockRenderType.ENTITYBLOCK_ANIMATED;
             }
         };
-        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState()),
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), new CtmModelStub()),
                 "a TESR-only block's model is never consulted by the game either");
+    }
+
+    @Test
+    void plainContainerReturningDistinctExtendedStateWrapperIsDynamic() {
+        // S4-CTM shape: plain BlockStateContainer with no unlisted properties,
+        // where getExtendedState wraps the state in a distinct IExtendedBlockState
+        // (such as CTMExtendedState injected by CTM's ASM hook).
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                return new ExtendedBlockState(this, new IProperty[0],
+                        new IUnlistedProperty<?>[]{UNLISTED}).getBaseState();
+            }
+        };
+        assertTrue(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null),
+                "a plain-container block whose getExtendedState returns a distinct IExtendedBlockState must be dynamic");
+    }
+
+    @Test
+    void throwingGetExtendedStateProbeFallsBackToStatic() {
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                throw new NullPointerException("simulated stub-access failure");
+            }
+        };
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null),
+                "a throwing getExtendedState probe must degrade safely to static");
+    }
+
+    @Test
+    void nonModelRenderTypeDoesNotProbeGetExtendedState() {
+        boolean[] probed = {false};
+        Block block = new Block(Material.ROCK) {
+            @Override
+            public EnumBlockRenderType getRenderType(IBlockState state) {
+                return EnumBlockRenderType.ENTITYBLOCK_ANIMATED;
+            }
+
+            @Override
+            public IBlockState getExtendedState(IBlockState state,
+                                                net.minecraft.world.IBlockAccess world,
+                                                net.minecraft.util.math.BlockPos pos) {
+                probed[0] = true;
+                return new ExtendedBlockState(this, new IProperty[0], new IUnlistedProperty<?>[0])
+                        .getBaseState();
+            }
+        };
+        assertFalse(ForgeBlockFaceData.isDynamicModelState(block.getDefaultState(), null));
+        assertFalse(probed[0], "non-MODEL states must return false before probing getExtendedState");
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -229,7 +304,7 @@ class DynamicModelMeshContractTest {
         IBlockState anyState = net.minecraft.init.Blocks.AIR.getDefaultState();
 
         Records captured = new Records();
-        int written = ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState,
+        int written = ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState, 0L,
                 captured.sprites, captured.positions, captured.meta, captured.uvs,
                 captured.atlasUvs, captured.needsCorrection, captured.cullFaces,
                 captured.layerFaces);
@@ -329,7 +404,7 @@ class DynamicModelMeshContractTest {
         Records captured = new Records();
         int written = ForgeBlockFaceData.appendModelQuads(
                 sideIgnoringModel(List.of(beltTop, casingQuad), List.of(beltTopRebake)),
-                anyState, captured.sprites, captured.positions, captured.meta,
+                anyState, 0L, captured.sprites, captured.positions, captured.meta,
                 captured.uvs, captured.atlasUvs, captured.needsCorrection,
                 captured.cullFaces, captured.layerFaces);
         assertEquals(2, written,
@@ -378,7 +453,7 @@ class DynamicModelMeshContractTest {
         IBlockState anyState = net.minecraft.init.Blocks.AIR.getDefaultState();
 
         Records records = new Records();
-        ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState, records.sprites,
+        ForgeBlockFaceData.appendModelQuads(model(unculled, up), anyState, 0L, records.sprites,
                 records.positions, records.meta, records.uvs, records.atlasUvs,
                 records.needsCorrection, records.cullFaces, records.layerFaces);
 
