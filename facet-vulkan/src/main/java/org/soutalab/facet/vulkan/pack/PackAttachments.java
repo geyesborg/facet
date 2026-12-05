@@ -981,8 +981,24 @@ final class PackAttachments implements AutoCloseable {
     void noteReadLayout(String name, int layout) {
         Target target = targets.get(name);
         if (target != null) {
+            // DIAG (q-facet-v040-0228, temporary)
+            if ("depthtex0".equals(name)) {
+                System.out.println("[Facet] FACET_VUID_DIAG noteReadLayout depthtex0 "
+                        + target.read().layout + " -> " + layout);
+            }
             target.read().layout = layout;
         }
+    }
+
+    /** DIAG (q-facet-v040-0228, temporary): read image + tracked layout of a target. */
+    String diagState(String name) {
+        Target target = targets.get(name);
+        if (target == null) {
+            return name + "=absent";
+        }
+        return name + " readImage=0x" + Long.toHexString(target.read().image)
+                + " readLayout=" + target.read().layout
+                + " writeLayout=" + target.write().layout;
     }
 
     /** Notes a storage-image write of a target's read image (a compute pass output). */

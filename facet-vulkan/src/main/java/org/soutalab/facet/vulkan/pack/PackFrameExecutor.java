@@ -1422,6 +1422,8 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
                               int slot, PackFrameEnvironment env) {
+        // DIAG (q-facet-v040-0228, temporary)
+        System.out.println("[Facet] FACET_VUID_DIAG hand-head " + attachments.diagState("depthtex0"));
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
@@ -1445,6 +1447,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
         runHandWindow(cmd, load, slot, env);
+        // DIAG (q-facet-v040-0228, temporary)
+        System.out.println("[Facet] FACET_VUID_DIAG hand-tail " + attachments.diagState("depthtex0"));
         alternateOutputs.forEach(attachments::flip);
         // R-333 Plan D (hand depth echo): when the pack consumes both depthtex1
         // and depthtex2 and hand inputs exist this frame, replay hand geometry
@@ -2168,6 +2172,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             int h = attachments.heightOf("depthtex0");
             int fmt = attachments.formatOf("depthtex0");
             int layout = attachments.readLayout("depthtex0");
+            // DIAG (q-facet-v040-0228, temporary)
+            System.out.println("[Facet] FACET_VUID_DIAG hiz-build depthImg=0x"
+                    + Long.toHexString(depthImg) + " layoutArg=" + layout);
             if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED
                     && terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
                 // C-2a: the Hi-Z build leaves depthtex0 in SHADER_READ_ONLY_OPTIMAL
