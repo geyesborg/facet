@@ -621,6 +621,13 @@ public final class GuiCapture {
     private static java.util.Set<Integer> screenTextures = new java.util.HashSet<>();
 
     private static long screenInterval() {
+        // The Java wgpu renderer draws only the GUI ops recorded this frame; it
+        // has no replay for kept segments (only the Rust renderer does). Retained
+        // frames would present the HUD without the open screen, or the other way
+        // round: the GUI blinks. Record every frame while it presents.
+        if (JavaGpuProbe.enabled()) {
+            return 0;
+        }
         String configured = System.getProperty("rustvulkan.guiHz");
         if (configured != null) {
             try {
@@ -728,7 +735,9 @@ public final class GuiCapture {
         }
         if (!active || feed == null || foreign() || offscreen() || suppress == null || fboLane != 0
                 || screenIntervalNanos == 0) {
+            // Not retaining: the screen draws in full this frame.
             screenRetained = false;
+            guiRedrew = true;
             return false;
         }
         flushGroup();
@@ -794,7 +803,9 @@ public final class GuiCapture {
         }
         if (!active || feed == null || foreign() || offscreen() || suppress == null || fboLane != 0
                 || screenIntervalNanos == 0 || screenRecording) {
+            // Not retaining: the HUD draws in full this frame.
             hudRetained = false;
+            guiRedrew = true;
             return false;
         }
         flushGroup();
