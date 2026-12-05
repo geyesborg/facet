@@ -101,6 +101,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final long lightmapSampler;
     private final long[] boundLightmapViews = new long[FRAME_SLOTS];
     private final long[] boundDepthViews = new long[FRAME_SLOTS];
+    private final long[] boundDepthSamplers = new long[FRAME_SLOTS];
 
     // Seat #4 fallback: 1x1 white dummy lightmap, used only until a real Minecraft lightmap
     // view is supplied through the Option A path. Cleared white and transitioned to
@@ -276,14 +277,16 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         syncSlotDescriptors(slot, lightmapView, lightmapView, lightmapSampler);
         this.lastBoundLightmapIsReal = true;
-        // The pack view's frustum may outlive a pack toggle and clip away far terrain.
-        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, null, visibleSet);
+        buildFarMvp(projection, modelView, renderDistanceChunks, lodDistanceChunks, false,
+                mvpFloats, tmpProj, tmpMv);
+        // Derive frustum planes from the current Option A far MVP (never stale pack frustum);
+        // LodCullStage tests planes 0..4 (LEFT..NEAR) and intentionally ignores FAR.
+        FrustumPlanes optionAFrustum = extractFarFrustum(mvpFloats);
+        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, optionAFrustum, visibleSet);
         noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return false;
         }
-
-        buildFarMvp(projection, modelView, renderDistanceChunks, lodDistanceChunks, mvpFloats);
         float nearFade = Math.max(16.0f, renderDistanceChunks * 16.0f);
         float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
         float effFogStart = fogMode > 0 ? Math.max(fogStart, farEnd * 0.55f) : farEnd;
@@ -377,7 +380,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         }
 
         ensureTransientLodDepth(width, height);
-        buildFarMvp(projection, modelView, lastRenderDistanceChunks, lodDistanceChunks, true, mvpFloats);
+        buildFarMvp(projection, modelView, lastRenderDistanceChunks, lodDistanceChunks, true,
+                mvpFloats, tmpProj, tmpMv);
         float nearFade = Math.max(16.0f, lastRenderDistanceChunks * 16.0f);
         float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
         float effFogStart = Math.max(fogStart, farEnd * 0.55f);
@@ -491,6 +495,14 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     static void buildFarMvp(float[] projection, float[] modelView,
                             int renderDistanceChunks, int lodDistanceChunks,
                             boolean packCompose, float[] outMvp) {
+        buildFarMvp(projection, modelView, renderDistanceChunks, lodDistanceChunks, packCompose,
+                outMvp, new Matrix4f(), new Matrix4f());
+    }
+
+    private static void buildFarMvp(float[] projection, float[] modelView,
+                                    int renderDistanceChunks, int lodDistanceChunks,
+                                    boolean packCompose, float[] outMvp,
+                                    Matrix4f proj, Matrix4f mv) {
         // Pack ON renders into its own D32_SFLOAT transient depth with per-pixel depthtex1
         // masking, so keep the near plane at 8m to avoid clipping any near-edge/midband gap.
         float nearLod = packCompose
@@ -498,7 +510,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 : Math.max(16.0f, renderDistanceChunks * 16.0f - 48.0f);
         float farLod = Math.max(nearLod + 128.0f, lodDistanceChunks * 16.0f * 1.15f);
 
-        Matrix4f proj = new Matrix4f(
+        proj.set(
                 projection[0], projection[1], projection[2], projection[3],
                 projection[4], projection[5], projection[6], projection[7],
                 projection[8], projection[9], projection[10], projection[11],
@@ -509,7 +521,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         proj.m23(-1.0f);
         proj.m33(0.0f);
 
-        Matrix4f mv = new Matrix4f(
+        mv.set(
                 modelView[0], modelView[1], modelView[2], modelView[3],
                 modelView[4], modelView[5], modelView[6], modelView[7],
                 modelView[8], modelView[9], modelView[10], modelView[11],
@@ -519,6 +531,25 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         outMvp[4] = proj.m10(); outMvp[5] = proj.m11(); outMvp[6] = proj.m12(); outMvp[7] = proj.m13();
         outMvp[8] = proj.m20(); outMvp[9] = proj.m21(); outMvp[10] = proj.m22(); outMvp[11] = proj.m23();
         outMvp[12] = proj.m30(); outMvp[13] = proj.m31(); outMvp[14] = proj.m32(); outMvp[15] = proj.m33();
+    }
+
+    /** Extracts camera-relative Vulkan [0, 1] frustum planes from a column-major far MVP. */
+    static FrustumPlanes extractFarFrustum(float[] mvp) {
+        float[] planes = new float[FrustumPlanes.FLOAT_COUNT];
+        for (int col = 0; col < 4; col++) {
+            int off = col * 4;
+            float r0 = mvp[off];
+            float r1 = mvp[off + 1];
+            float r2 = mvp[off + 2];
+            float r3 = mvp[off + 3];
+            planes[FrustumPlanes.LEFT * 4 + col] = r3 + r0;
+            planes[FrustumPlanes.RIGHT * 4 + col] = r3 - r0;
+            planes[FrustumPlanes.BOTTOM * 4 + col] = r3 + r1;
+            planes[FrustumPlanes.TOP * 4 + col] = r3 - r1;
+            planes[FrustumPlanes.NEAR * 4 + col] = r2;
+            planes[FrustumPlanes.FAR * 4 + col] = r3 - r2;
+        }
+        return FrustumPlanes.of(planes);
     }
 
     private void noteVisibleSet() {
@@ -609,7 +640,9 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             snapshotTileCount = store.snapshotDescriptors(dst, cpuDescs);
             uploadedDescVersions[slot] = gen;
         }
-        if (boundLightmapViews[slot] != lightmapView || boundDepthViews[slot] != depthView) {
+        if (boundLightmapViews[slot] != lightmapView
+                || boundDepthViews[slot] != depthView
+                || boundDepthSamplers[slot] != depthSampler) {
             try (MemoryStack stack = MemoryStack.stackPush()) {
                 VkDescriptorImageInfo.Buffer lmInfo = VkDescriptorImageInfo.calloc(1, stack)
                         .imageLayout(VK10.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
@@ -635,6 +668,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             }
             boundLightmapViews[slot] = lightmapView;
             boundDepthViews[slot] = depthView;
+            boundDepthSamplers[slot] = depthSampler;
         }
     }
 

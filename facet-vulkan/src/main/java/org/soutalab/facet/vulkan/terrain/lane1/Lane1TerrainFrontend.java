@@ -1927,20 +1927,28 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 while (hiZSpdContinueProgram != null && level >= 4 && level < pyramid.levels
                         && continueStep < HIZ_SPD_CONTINUE_STEPS) {
                     int sourceLevel = level - 1;
-                    int stepLevels = Math.min(4, pyramid.levels - level);
-                    int baseW = Math.max(1, width >> sourceLevel);
-                    int baseH = Math.max(1, height >> sourceLevel);
+                    int srcW = Math.max(1, width >> sourceLevel);
+                    int srcH = Math.max(1, height >> sourceLevel);
+                    int dst0W = Math.max(1, srcW >> 1);
+                    int dst0H = Math.max(1, srcH >> 1);
+                    int stepLevels = hiZContinueExactStepLevels(dst0W, dst0H,
+                            Math.min(4, pyramid.levels - level));
                     hiZSpdContinueProgram.bind(commandBuffer,
                             (setBank * FRAME_SLOTS + slot) * HIZ_SPD_CONTINUE_STEPS + continueStep, stack);
                     ByteBuffer continuePush = stack.malloc(3 * Integer.BYTES);
-                    continuePush.putInt(0, baseW).putInt(4, baseH).putInt(8, stepLevels);
+                    continuePush.putInt(0, srcW).putInt(4, srcH).putInt(8, stepLevels);
                     VK10.vkCmdPushConstants(commandBuffer, hiZSpdContinueProgram.layout,
                             VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, continuePush);
-                    VK10.vkCmdDispatch(commandBuffer, (baseW + 15) / 16, (baseH + 15) / 16, 1);
+                    VK10.vkCmdDispatch(commandBuffer, (dst0W + 15) / 16, (dst0H + 15) / 16, 1);
                     imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
                             level, stepLevels, general, general, compute, compute, shaderWrite, shaderRead);
                     level += stepLevels;
                     continueStep++;
+                    if (stepLevels < 4) {
+                        // Odd mip extent hit: hand remaining small tail levels to HIZ_COMPUTE
+                        // so conservative MAX reduction includes every odd edge row/column.
+                        break;
+                    }
                 }
                 ByteBuffer push = stack.malloc(Integer.BYTES);
                 for (; level < pyramid.levels; level++) {
@@ -2288,6 +2296,30 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     static int hiZContinueDestLevel(int firstLevel, int offset, int pyramidLevels) {
         return Math.min(firstLevel + offset, pyramidLevels - 1);
+    }
+
+    /**
+     * Number of mip levels {@link Lane1Shaders#HIZ_SPD_CONTINUE} can reduce conservatively in one
+     * dispatch starting from destination mip 0 of size {@code (dst0W, dst0H)}. Mip 0 itself handles
+     * odd source extents via explicit {@code lo..hi} bounds; subsequent LDS 2x2 reductions require
+     * each input dimension to be either 1 or even so no odd edge row/column is dropped.
+     */
+    static int hiZContinueExactStepLevels(int dst0W, int dst0H, int maxLevels) {
+        if (maxLevels <= 1) {
+            return Math.max(0, maxLevels);
+        }
+        int levels = 1;
+        int w = dst0W;
+        int h = dst0H;
+        while (levels < maxLevels) {
+            if ((w > 1 && (w & 1) != 0) || (h > 1 && (h & 1) != 0)) {
+                break;
+            }
+            w = Math.max(1, w >> 1);
+            h = Math.max(1, h >> 1);
+            levels++;
+        }
+        return levels;
     }
 
     private static final class HiZSlot {
