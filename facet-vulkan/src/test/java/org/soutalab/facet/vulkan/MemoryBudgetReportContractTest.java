@@ -59,6 +59,28 @@ class MemoryBudgetReportContractTest {
     }
 
     @Test
+    void printDriveIsSeparatedFromTimingSnapshotConsumption() throws IOException {
+        // K-8 (q-facet-v040-0335): the query needs no timestamp, so the print drive must not sit
+        // inside updateTimingsBody, whose early returns (no timestamp pool / unusable timestamps,
+        // no readable snapshot) and whose consumed-only tail would silence the line on exactly the
+        // runs the supported=false form exists for. The drive belongs in updateTimings, beside the
+        // statistics read that Item 359 separated for the same reason.
+        String coordinator = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java"));
+        int bodyStart = coordinator.indexOf("void updateTimingsBody()");
+        int timingsStart = coordinator.indexOf("public void updateTimings()");
+        assertTrue(bodyStart >= 0 && timingsStart > bodyStart, "both timing seats must exist");
+        String body = coordinator.substring(bodyStart, timingsStart);
+        assertFalse(body.contains("MemoryBudgetReport.printIfDue"),
+                "the print drive must not be coupled to timing snapshot consumption");
+        int driveEnd = coordinator.indexOf("updateTimingsBody();", timingsStart);
+        assertTrue(driveEnd > timingsStart, "updateTimings must still call the timings body");
+        String drive = coordinator.substring(timingsStart, driveEnd);
+        assertTrue(drive.contains("MemoryBudgetReport.printIfDue"),
+                "updateTimings must drive the memory-budget window line directly");
+    }
+
+    @Test
     void wiringEnablesTheExtensionOnlyWhenAdvertisedAndQueriesViaProperties2() throws IOException {
         String context = Files.readString(Path.of(
                 "src/main/java/org/soutalab/facet/vulkan/VulkanContext.java"));
