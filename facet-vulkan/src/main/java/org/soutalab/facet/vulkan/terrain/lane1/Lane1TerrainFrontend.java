@@ -182,8 +182,38 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return packActive;
     }
 
-    private final boolean gpuCull;
-    private final boolean hiZ;
+    /**
+     * The (gpuCull, hiZ) pair resolved for one pack-active snapshot, through the
+     * single rule above with each switch's own explicit property. The
+     * constructor resolves the pair for the construction-time snapshot and
+     * {@link #facet$applyPackActive(boolean)} re-resolves it for every later
+     * snapshot, so both seats share exactly one resolution shape.
+     */
+    static boolean[] facet$resolvePackDefaults(String gpuCullExplicit, String hiZExplicit,
+                                               int deviceType, boolean packActive) {
+        return new boolean[]{
+                facet$gpuFeatureDefault(gpuCullExplicit, deviceType, packActive),
+                facet$gpuFeatureDefault(hiZExplicit, deviceType, packActive)};
+    }
+
+    // Not final (B-2, bug-scout2-2026-12-06): the pack axis of the resolution
+    // is session-mutable - a pack activates and deactivates while this
+    // frontend lives - so the unspecified switches are re-resolved on every
+    // pack transition through facet$applyPackActive. Volatile because the
+    // re-resolution happens on the frame thread while census / diagnostic
+    // readers may sample the switches off it.
+    private volatile boolean gpuCull;
+    private volatile boolean hiZ;
+    /** The explicit gpuCull property captured at construction (null = unspecified). */
+    private final String gpuCullExplicit;
+    /** The explicit hiZ property captured at construction (null = unspecified). */
+    private final String hiZExplicit;
+    /** The device type the resolution was (and is re-) run against. */
+    private final int resolutionDeviceType;
+    /** The pack-active snapshot the live gpuCull / hiZ pair was resolved for. */
+    private boolean packActiveAtResolution;
+    /** The device-local preference the cull staging buffers are created with. */
+    private final boolean cullStagingDeviceLocal;
     /**
      * The reach of the atlas sampler built at construction, before any pass has named an
      * atlas: level 0 only. The placeholder is never the steady state - the first pass that
@@ -208,7 +238,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final int KIND_COUNT = 3;
 
     private final VulkanContext context;
-    private final boolean computeQueue;
+    private boolean computeQueue;
     private final SlabSpace axisSpace;
     private final SlabSpace generalSpace;
     private final SlabSpace auxSpace;
@@ -235,8 +265,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // per byte on every residency change (warmrise seat 2). The two staging buffers'
     // ~3.5 MB of host-visible allocation goes away with them.
     private final MemorySegment descStaging;
-    private final MemorySegment rangesStaging;
-    private final MemorySegment faceCountsStaging;
+    private MemorySegment rangesStaging;
+    private MemorySegment faceCountsStaging;
     private int[][] stagedFaceCounts;
     private long faceCountsStagedVersion = -1L;
     private final GpuOrHostBuffer[] frameDescs = new GpuOrHostBuffer[FRAME_SLOTS];
@@ -430,6 +460,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
         boolean packActive = ShaderPackRuntime.builtInPackActive();
+        this.gpuCullExplicit = System.getProperty("facet.lane1.gpuCull");
+        this.hiZExplicit = System.getProperty("facet.lane1.hiZ");
+        this.resolutionDeviceType = context.deviceType();
+        this.packActiveAtResolution = packActive;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType(), packActive);
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
@@ -468,6 +502,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.faceCountsStaging = canCull() ? MemorySegment.ofBuffer(
                 java.nio.ByteBuffer.allocateDirect((int) FACE_COUNTS_BYTES)) : null;
         boolean deviceLocalTables = shouldUseDeviceLocalBuffer(context.memoryProfile(), false);
+        this.cullStagingDeviceLocal = deviceLocalTables;
         this.textureCellBuffer = new GpuOrHostBuffer(context, TEXTURE_CELL_BYTES,
                 VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceLocalTables);
         this.textureRectBuffer = new GpuOrHostBuffer(context, TEXTURE_RECT_BYTES,
@@ -876,6 +911,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                               List<LightGridBuilder.PointLight> lights, float[] fogColorRgba,
                               float fogStart, float fogEnd, float fogDensity, int fogMode,
                               int fogShape, long frameId) {
+        facet$refreshPackDefaults();
         CameraSection nextCamera = CameraSection.of(origin);
         boolean switchedMode = cameraSection != null && lastViewWasPack;
         if (switchedMode) {
@@ -1238,6 +1274,79 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return Integer.compareUnsigned(remaining, maxDrawCount) <= 0 ? remaining : maxDrawCount;
     }
 
+    /**
+     * Re-resolves the gpuCull / hiZ defaults against the live pack state
+     * (B-2, bug-scout2-2026-12-06). The frontend is built once and reused
+     * across worlds, but the pack axis it resolved at construction is
+     * session-mutable: the pack screen can activate or deactivate a pack
+     * mid-session, and before this seat existed the unspecified switches
+     * kept the construction-time answer for the frontend's whole life -
+     * the conditional default never took effect in the session it was
+     * flipped in. Called at the head of both frame entries (the vanilla
+     * path's prepareFrame and the pack path's supplyFrameDescriptors,
+     * whose frames never reach prepareFrame), so a transition is followed
+     * within one frame of the first frame recorded under the new state.
+     *
+     * @return true when the live switch pair changed
+     */
+    public synchronized boolean facet$refreshPackDefaults() {
+        return facet$applyPackActive(ShaderPackRuntime.builtInPackActive());
+    }
+
+    /**
+     * Applies one pack-active snapshot to the live switches. Only the
+     * unspecified switches move: an explicit property captured at
+     * construction keeps winning in either direction, and the integrated
+     * retreat outranks the pack axis at every re-resolution, exactly as at
+     * construction. Turning the cull on lazily creates the staging the
+     * constructor skipped while it was off and forces a descriptor
+     * re-stage, so the first armed frame uploads ranges and face counts
+     * instead of reading the null staging of the off state. The Hi-Z
+     * pyramid was built (or not) under the old pair, so its validity is
+     * dropped and the next frames rebuild it under the new one.
+     */
+    synchronized boolean facet$applyPackActive(boolean packActive) {
+        if (packActive == this.packActiveAtResolution) {
+            return false;
+        }
+        this.packActiveAtResolution = packActive;
+        boolean[] resolved = facet$resolvePackDefaults(gpuCullExplicit, hiZExplicit,
+                resolutionDeviceType, packActive);
+        if (resolved[0] == this.gpuCull && resolved[1] == this.hiZ) {
+            return false;
+        }
+        this.gpuCull = resolved[0];
+        this.hiZ = resolved[1];
+        this.computeQueue = resolved[0] && supportsCompute(context);
+        if (canCull()) {
+            ensureCullStaging();
+        }
+        this.hiZValid = false;
+        this.faceCountsStagedVersion = -1L;
+        return true;
+    }
+
+    /** Creates the cull staging skipped at construction while the cull defaulted off. */
+    private void ensureCullStaging() {
+        if (this.rangesStaging == null) {
+            this.rangesStaging = MemorySegment.ofBuffer(
+                    java.nio.ByteBuffer.allocateDirect((int) RANGES_BYTES));
+        }
+        if (this.faceCountsStaging == null) {
+            this.faceCountsStaging = MemorySegment.ofBuffer(
+                    java.nio.ByteBuffer.allocateDirect((int) FACE_COUNTS_BYTES));
+        }
+        for (int slot = 0; slot < FRAME_SLOTS; slot++) {
+            if (this.frameRanges[slot] == null) {
+                this.frameRanges[slot] = new GpuOrHostBuffer(context, RANGES_BYTES,
+                        VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, cullStagingDeviceLocal);
+            }
+        }
+        // Force the next stageDescriptors to re-stage into the new segments
+        // and every slot snapshot to re-upload from them.
+        this.descGeneration = -1L;
+    }
+
     private boolean canCull() {
         return this.gpuCull && computeQueue && context.drawIndirectCountEnabled() && context.multiDrawIndirectEnabled()
                 && context.drawIndirectFirstInstanceEnabled()
@@ -1329,6 +1438,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * section decodes at the world origin (Wave 4 seat A diagnosis).
      */
     public synchronized void supplyFrameDescriptors(int seatSlot) {
+        facet$refreshPackDefaults();
         int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
         stageDescriptors();
         uploadFrameDescriptors(slot);

@@ -186,4 +186,75 @@ class K3RetreatContractTest {
         assertTrue(read(COORDINATOR).contains("\"S3_hiz\""),
                 "the S3 readout seat survives the retreat (the post-retreat remeasure reads it)");
     }
+
+    // ------------------------------------------------------------------
+    // B-2 (bug-scout2-2026-12-06): the pack axis is session-mutable, so the
+    // unspecified switches must follow pack transitions after construction.
+    // ------------------------------------------------------------------
+
+    /**
+     * The required case, exercised through the same resolution helper the
+     * constructor and the transition seat both use: construct under vanilla
+     * (defaults off outside integrated), flip the pack on (defaults follow
+     * on), flip it back off (defaults follow off again).
+     */
+    @Test
+    void constructedDefaultsFollowPackTransitions() {
+        for (int deviceType : DEVICE_TYPES) {
+            if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+                continue;
+            }
+            boolean[] constructed = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
+            assertFalse(constructed[0], "vanilla construction defaults gpuCull off on deviceType=" + deviceType);
+            assertFalse(constructed[1], "vanilla construction defaults hiZ off on deviceType=" + deviceType);
+            boolean[] packOn = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, true);
+            assertTrue(packOn[0], "gpuCull default follows the pack activation on deviceType=" + deviceType);
+            assertTrue(packOn[1], "hiZ default follows the pack activation on deviceType=" + deviceType);
+            boolean[] packOff = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
+            assertFalse(packOff[0], "gpuCull default follows the pack deactivation on deviceType=" + deviceType);
+            assertFalse(packOff[1], "hiZ default follows the pack deactivation on deviceType=" + deviceType);
+        }
+    }
+
+    @Test
+    void transitionsNeverMoveExplicitOrIntegratedSwitches() {
+        for (boolean packActive : new boolean[]{false, true}) {
+            boolean[] explicit = Lane1TerrainFrontend.facet$resolvePackDefaults("true", "false",
+                    VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, packActive);
+            assertTrue(explicit[0], "an explicit gpuCull on survives every transition");
+            assertFalse(explicit[1], "an explicit hiZ off survives every transition");
+            boolean[] integrated = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null,
+                    VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, packActive);
+            assertFalse(integrated[0], "the K3 retreat holds at re-resolution, packActive=" + packActive);
+            assertFalse(integrated[1], "the K3 retreat holds at re-resolution, packActive=" + packActive);
+        }
+    }
+
+    @Test
+    void frontendReResolvesOnPackTransitions() throws IOException {
+        String frontend = read(FRONTEND);
+        assertTrue(frontend.contains("private volatile boolean gpuCull;")
+                        && frontend.contains("private volatile boolean hiZ;"),
+                "the switches are re-writable after construction, not final");
+        assertFalse(frontend.contains("private final boolean gpuCull;")
+                        || frontend.contains("private final boolean hiZ;"),
+                "the construction-time bake-in B-2 reported is gone");
+        String apply = window(frontend, "synchronized boolean facet$applyPackActive(boolean packActive)", 2400);
+        assertTrue(apply.contains("facet$resolvePackDefaults(gpuCullExplicit, hiZExplicit,"),
+                "a transition re-resolves through the construction rule with the captured explicits");
+        assertTrue(apply.contains("this.computeQueue = resolved[0] && supportsCompute(context);"),
+                "the compute queue seat is recomputed with the switch, not left at the construction answer");
+        assertTrue(apply.contains("ensureCullStaging();"),
+                "an off-to-on transition lazily creates the staging the constructor skipped while off");
+        assertTrue(apply.contains("this.hiZValid = false;"),
+                "a transition drops the Hi-Z validity built under the old switch pair");
+        assertTrue(frontend.contains("public synchronized boolean facet$refreshPackDefaults()"),
+                "the live pack state has a re-resolution seat");
+        String vanilla = window(frontend, "private void prepareFrame(float[] viewProj16, CameraPose origin", 700);
+        assertTrue(vanilla.contains("facet$refreshPackDefaults();"),
+                "the vanilla frame entry re-resolves, so a mid-session pack flip is followed within a frame");
+        String pack = window(frontend, "public synchronized void supplyFrameDescriptors(int seatSlot)", 400);
+        assertTrue(pack.contains("facet$refreshPackDefaults();"),
+                "the pack frame entry re-resolves too (its frames never reach prepareFrame)");
+    }
 }
