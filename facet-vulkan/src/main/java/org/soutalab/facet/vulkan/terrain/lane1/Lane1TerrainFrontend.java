@@ -163,14 +163,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * break-even is its fixed machinery cost (Hi-Z build + occlusion test +
      * indirect recording) against the draw work it avoids, and the measured
      * pair splits on scene draw weight - light BSL frames gain from off
-     * (-12.0%), heavy Complementary frames lose (+3.0%). A vanilla frame has
-     * no pack passes at all, so it sits further down the light side than BSL:
-     * on non-integrated devices the default now follows whether a shader
-     * pack is active (pack on -> on, vanilla -> off). The integrated retreat
-     * above is unchanged and outranks the pack axis. Hi-Z resolves through
-     * this same rule with its own explicit property, so its default tracks
-     * the gpuCull resolution (measured: the Hi-Z path is part of the GPU
-     * cull path, not an independent knob).
+     * (-12.0%), heavy Complementary frames lose (+3.0%). The first cut made
+     * the non-integrated default follow whether a shader pack is active
+     * (pack on -> on, vanilla -> off), but the acceptance leg
+     * (ACCEPT-0283-GPUCULL-2026-12-06) measured the opposite sign on a
+     * static vanilla scene: off cost 2317 us against on at 1101 us
+     * (on -52%). GPUCULL-STATIC section 4 pre-registered exactly this
+     * outcome - "if off worsens the static leg, return the vanilla branch
+     * to on" - and ruling B (2026-12-06, #31310) applied it: the vanilla
+     * branch is back to on, and the pack branch keeps its on. The pack
+     * axis therefore no longer changes the resolved value outside the
+     * integrated retreat, but the resolution still takes the pack-active
+     * snapshot (and B-2 re-resolves it on every pack transition), so the
+     * seat that would carry a future pack-side condition stays wired. The
+     * integrated retreat above is unchanged and outranks the pack axis.
+     * Hi-Z resolves through this same rule with its own explicit property,
+     * so its default tracks the gpuCull resolution (measured: the Hi-Z
+     * path is part of the GPU cull path, not an independent knob).
      */
     static boolean facet$gpuFeatureDefault(String explicitValue, int deviceType, boolean packActive) {
         if (explicitValue != null) {
@@ -179,7 +188,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
             return false;
         }
-        return packActive;
+        // Ruling B: the vanilla leaf and the pack-active leaf both resolve
+        // on (see the pack-axis note above). packActive stays a resolution
+        // input - B-2 re-resolves on pack transitions through this rule -
+        // so a future pack-side condition lands here without rewiring.
+        return true;
     }
 
     /**

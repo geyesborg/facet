@@ -22,8 +22,9 @@ import static org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU;
  * integrated GPUs the Lane 1 GPU cull dispatch and the Hi-Z build default off and
  * the CPU visible-set path carries the frame. The retreat is a default, not a
  * removal: the explicit properties keep winning in both directions, every other
- * device type follows the pack axis added by GPUCULL-STATIC-2026-12-05
- * (pack active -> on, vanilla -> off), the CPU fallback the dispatch
+ * device type defaults on in both pack states (the pack axis added by
+ * GPUCULL-STATIC-2026-12-05 first made vanilla off, and ruling B of
+ * 2026-12-06 returned the vanilla leaf to on), the CPU fallback the dispatch
  * disarms to stays wired, and both K3 readout spans (S1_cull_lightgrid /
  * S3_hiz) keep their seats so the post-retreat remeasure can still read them.
  * The frontend seats are device-bound, so the wiring is pinned by source
@@ -79,8 +80,10 @@ class K3RetreatContractTest {
      * The full resolution matrix (device type x pack active x explicit),
      * restated independently of the implementation: an explicit property
      * wins in both directions; without one, an integrated GPU is off (the
-     * K3 retreat) regardless of the pack axis; every other device class
-     * follows the pack axis (pack active -> on, vanilla -> off).
+     * K3 retreat) regardless of the pack axis; every other device class is
+     * on in both pack states (ruling B, 2026-12-06: the vanilla leaf
+     * returned to on after the static acceptance leg measured off at
+     * +52%, and the pack leaf keeps its on).
      */
     @Test
     void resolutionMatrixIsFullyPinned() {
@@ -90,7 +93,7 @@ class K3RetreatContractTest {
                 for (String explicit : explicits) {
                     boolean expected = explicit != null
                             ? Boolean.parseBoolean(explicit)
-                            : deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && packActive;
+                            : deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
                     boolean actual = Lane1TerrainFrontend.facet$gpuFeatureDefault(explicit, deviceType, packActive);
                     if (expected) {
                         assertTrue(actual, "deviceType=" + deviceType + " packActive=" + packActive
@@ -119,15 +122,17 @@ class K3RetreatContractTest {
     }
 
     @Test
-    void vanillaDefaultsOffPackDefaultsOnOutsideIntegrated() {
-        // GPUCULL-STATIC-2026-12-05: the cull's fixed machinery cost only pays
-        // back under pack draw weight; a vanilla frame defaults the GPU path off.
+    void vanillaAndPackBothDefaultOnOutsideIntegrated() {
+        // Ruling B (2026-12-06, #31310), applying GPUCULL-STATIC section 4's
+        // pre-registered fallback: the static vanilla acceptance leg measured
+        // off at 2317 us against on at 1101 us, so the vanilla leaf returned
+        // to on; the pack leaf keeps its on.
         for (int deviceType : DEVICE_TYPES) {
             if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
                 continue;
             }
-            assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, deviceType, false),
-                    "vanilla defaults off on deviceType=" + deviceType);
+            assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, deviceType, false),
+                    "vanilla defaults on on deviceType=" + deviceType);
             assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, deviceType, true),
                     "an active pack defaults on on deviceType=" + deviceType);
         }
@@ -194,9 +199,13 @@ class K3RetreatContractTest {
 
     /**
      * The required case, exercised through the same resolution helper the
-     * constructor and the transition seat both use: construct under vanilla
-     * (defaults off outside integrated), flip the pack on (defaults follow
-     * on), flip it back off (defaults follow off again).
+     * constructor and the transition seat both use: construct under vanilla,
+     * flip the pack on, flip it back off - the pair is re-resolved at every
+     * step through the one rule. Under ruling B both leaves resolve on
+     * outside integrated, so the re-resolved pair stays on across the
+     * transitions; the seat's job is that the re-resolution happens (and
+     * would carry a future divergent leaf), pinned by
+     * {@link #frontendReResolvesOnPackTransitions()}.
      */
     @Test
     void constructedDefaultsFollowPackTransitions() {
@@ -205,14 +214,14 @@ class K3RetreatContractTest {
                 continue;
             }
             boolean[] constructed = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
-            assertFalse(constructed[0], "vanilla construction defaults gpuCull off on deviceType=" + deviceType);
-            assertFalse(constructed[1], "vanilla construction defaults hiZ off on deviceType=" + deviceType);
+            assertTrue(constructed[0], "vanilla construction defaults gpuCull on on deviceType=" + deviceType);
+            assertTrue(constructed[1], "vanilla construction defaults hiZ on on deviceType=" + deviceType);
             boolean[] packOn = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, true);
-            assertTrue(packOn[0], "gpuCull default follows the pack activation on deviceType=" + deviceType);
-            assertTrue(packOn[1], "hiZ default follows the pack activation on deviceType=" + deviceType);
+            assertTrue(packOn[0], "gpuCull default stays on at the pack activation on deviceType=" + deviceType);
+            assertTrue(packOn[1], "hiZ default stays on at the pack activation on deviceType=" + deviceType);
             boolean[] packOff = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
-            assertFalse(packOff[0], "gpuCull default follows the pack deactivation on deviceType=" + deviceType);
-            assertFalse(packOff[1], "hiZ default follows the pack deactivation on deviceType=" + deviceType);
+            assertTrue(packOff[0], "gpuCull default stays on at the pack deactivation on deviceType=" + deviceType);
+            assertTrue(packOff[1], "hiZ default stays on at the pack deactivation on deviceType=" + deviceType);
         }
     }
 
