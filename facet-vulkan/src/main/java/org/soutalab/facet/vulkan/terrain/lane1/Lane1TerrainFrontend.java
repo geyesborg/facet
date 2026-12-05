@@ -220,6 +220,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final MemorySegment descStaging;
     private final MemorySegment rangesStaging;
     private final MemorySegment faceCountsStaging;
+    private int[][] stagedFaceCounts;
+    private long faceCountsStagedVersion = -1L;
     private final GpuOrHostBuffer[] frameDescs = new GpuOrHostBuffer[FRAME_SLOTS];
     private final GpuOrHostBuffer[] frameRanges = new GpuOrHostBuffer[FRAME_SLOTS];
     private final long[] uploadedDescVersions = new long[FRAME_SLOTS];
@@ -1257,15 +1259,42 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     TerrainSectionStore.LayerRangeCapacity capacity = store.writeLayerRanges(rangesStaging);
                     axisIndices.ensureCapacity(capacity.axisQuads());
                     generalIndices.ensureCapacity(capacity.generalQuads());
-                    if (faceCountsStaging != null) {
-                        store.writeFaceCounts(faceCountsStaging);
-                    }
+                    // Snapshot rows are in the same key order and owned by their residents.
+                    // Only the reference is kept here: flattening the rows into
+                    // faceCountsStaging is deferred to ensureFaceCountsStaged(), which
+                    // runs on the first cull upload that actually demands the block.
+                    // Paths that never arm a GPU cull (the default on integrated
+                    // GPUs) never demand it, so the per-section staging copy is not
+                    // paid on every residency change (q-facet-v040-0252: measured
+                    // +0.87 ms plain-frame P50 on UHD 630 when staged eagerly).
+                    stagedFaceCounts = store.snapshot().axisFaceCounts();
                 }
                 descGeneration = store.generation();
             }
             descVersion++;
             descStore = store;
         }
+    }
+
+    /**
+     * Flattens the staged snapshot's face-count rows into {@link #faceCountsStaging}
+     * the first time a cull upload demands the block for the current
+     * {@link #descVersion}. The rows come from the same snapshot
+     * {@link #stageDescriptors()} staged, so the flat block always matches the
+     * descriptor block's key order even if residency moved on afterwards.
+     */
+    private void ensureFaceCountsStaged() {
+        if (faceCountsStaging == null || faceCountsStagedVersion == descVersion) {
+            return;
+        }
+        int[][] rows = stagedFaceCounts;
+        if (rows != null) {
+            for (int i = 0; i < descCount; i++) {
+                MemorySegment.copy(rows[i], 0, faceCountsStaging, ValueLayout.JAVA_INT,
+                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
+            }
+        }
+        faceCountsStagedVersion = descVersion;
     }
 
     /**
@@ -1366,6 +1395,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // the shadow cull uploads for itself; keep this slot's copy current on
         // the same version gate the shadow upload uses.
         if (uploadedCullFaceCountVersions[slot] != descVersion) {
+            ensureFaceCountsStaged();
             long faceBytes = (long) descCount * FACE_COUNTS_PER_SECTION * Integer.BYTES;
             if (faceCountsStaging != null && faceBytes > 0L) {
                 mapped(cullFaceCounts[slot], faceBytes).copyFrom(faceCountsStaging.asSlice(0L, faceBytes));
@@ -1644,6 +1674,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         uploadFrameDescriptors(slot);
         ensureShadowCullResources(slot);
         if (uploadedFaceCountVersions[slot] != descVersion) {
+            ensureFaceCountsStaged();
             long faceBytes = (long) descCount * FACE_COUNTS_PER_SECTION * Integer.BYTES;
             if (faceCountsStaging != null && faceBytes > 0L) {
                 mapped(shadowCullFaceCounts[slot], faceBytes).copyFrom(faceCountsStaging.asSlice(0L, faceBytes));
@@ -1790,6 +1821,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ensureCullResources(slot);
         ensureShadowCullResources(slot);
         if (uploadedCullFaceCountVersions[slot] != descVersion) {
+            ensureFaceCountsStaged();
             long faceBytes = (long) descCount * FACE_COUNTS_PER_SECTION * Integer.BYTES;
             if (faceCountsStaging != null && faceBytes > 0L) {
                 mapped(cullFaceCounts[slot], faceBytes).copyFrom(faceCountsStaging.asSlice(0L, faceBytes));
@@ -1797,6 +1829,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             uploadedCullFaceCountVersions[slot] = descVersion;
         }
         if (uploadedFaceCountVersions[slot] != descVersion) {
+            ensureFaceCountsStaged();
             long faceBytes = (long) descCount * FACE_COUNTS_PER_SECTION * Integer.BYTES;
             if (faceCountsStaging != null && faceBytes > 0L) {
                 mapped(shadowCullFaceCounts[slot], faceBytes).copyFrom(faceCountsStaging.asSlice(0L, faceBytes));
