@@ -145,7 +145,7 @@ final class DirectGlDropContextTest {
         long callsBefore = BackendCallCounters.lane3SinkCalls();
         long drawsBefore = BackendCallCounters.lane3Draws();
 
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
         BackendCallCounters.noteLane3Draw();
 
         assertEquals(callsBefore + 1, BackendCallCounters.lane3SinkCalls(),

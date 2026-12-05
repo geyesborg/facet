@@ -54,7 +54,8 @@ class PackCompositionOrderWiringContractTest {
         String source = attachments();
         assertTrue(source.contains("void copyReadToOwnWrite(VkCommandBuffer cmd, String name)"),
                 "the read-to-own-write snapshot seat exists");
-        int seat = source.indexOf("void copyReadToOwnWrite");
+        int seat = source.indexOf("void copyReadsToOwnWrites");
+        assertTrue(seat >= 0, "the batched read-to-own-write snapshot seat exists");
         String body = source.substring(seat, source.indexOf("\n    }", seat));
         assertTrue(body.contains("vkCmdCopyImage"),
                 "the snapshot is a level-0 image copy");
@@ -69,7 +70,7 @@ class PackCompositionOrderWiringContractTest {
         assertTrue(stage >= 0, "runGBufferStage exists");
         String body = executor.substring(stage, executor.indexOf("\n    }", stage));
         int guard = body.indexOf("if (pass.translucent())");
-        int snapshot = body.indexOf("attachments.copyReadToOwnWrite(cmd, output)");
+        int snapshot = body.indexOf("attachments.copyReadsToOwnWrites(cmd, alternateOutputs)");
         int attach = body.indexOf("attachments.transitionToAttachment(cmd, output");
         assertTrue(guard >= 0, "the snapshot is translucent-half only - the opaque "
                 + "half builds the frame's picture from scratch");

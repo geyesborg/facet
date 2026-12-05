@@ -242,7 +242,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     @Override
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
@@ -813,7 +813,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     @Override
     public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DISPATCH);
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
@@ -918,7 +918,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     @Override
     public void memoryBarrier(int barrierBits) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BARRIER);
         if (barrierBits == 0) {
             return;
         }
@@ -2220,7 +2220,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final TextureOps textureOps = new TextureOps() {
         @Override
         public long createTexture2D(int width, int height, int format, int mipLevels) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = new TextureRec();
             rec.width = width;
             rec.height = height;
@@ -2262,7 +2262,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public long createTexture(TextureSpec spec) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             DirectGlSampledImage image = DirectGlSampledImage.create(
                     VulkanDirectGlSink.this.context, spec);
             if (image == null) {
@@ -2280,7 +2280,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void uploadTextureRegion(long textureId, TextureRegion region, MemorySegment data) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null && data != null) {
                 rec.sampled.uploadRegion(region, data);
@@ -2289,7 +2289,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setTextureSamplerParams(long textureId, SamplerParams params) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null && params != null) {
                 rec.samplerParams = params;
@@ -2299,7 +2299,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public void writeTexture(long textureId, int level, int x, int y, int width, int height,
                                  MemorySegment pixels) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             VulkanGlTexture texture = textures.existing((int) textureId);
             if (rec == null || rec.depth != null || texture == null || pixels == null) {
@@ -2318,7 +2318,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void generateMipmap(long textureId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null) {
                 rec.sampled.generateMipmaps();
@@ -2332,7 +2332,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setTextureMaxLevel(long textureId, int maxLevel) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null) {
                 rec.guestMaxLevel = maxLevel;
@@ -2346,7 +2346,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyTexture(long textureId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.remove(textureId);
             if (rec != null) {
                 if (rec.sampled != null) {
@@ -2383,7 +2383,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void writeBuffer(long bufferId, long offsetBytes, MemorySegment data) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
             BufferRec rec = VulkanDirectGlSink.this.buffers.get(bufferId);
             if (rec == null || data == null || rec.buffer.mappedAddress() == 0L) {
                 return;
@@ -2399,7 +2399,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyBuffer(long bufferId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
             if (rec != null) {
                 if (rec.referencedByProgramSets) {
@@ -2421,7 +2421,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /** Creates one sink buffer record, guest or stream provenance (see BufferOps). */
     private long createSinkBuffer(long sizeBytes, int usageFlags, boolean stream) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
         BufferRec rec = new BufferRec();
         rec.size = Math.max(16L, sizeBytes);
         rec.stream = stream;
@@ -2472,7 +2472,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final FramebufferOps framebufferOps = new FramebufferOps() {
         @Override
         public long createFramebuffer(long[] colorTextureIds, long depthTextureId, int width, int height) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             long[] colorIds = colorTextureIds == null ? new long[0] : colorTextureIds;
             if (colorIds.length > MAX_COLOR_POINTS) {
                 return 0;
@@ -2543,7 +2543,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setDrawBuffers(long framebufferId, int[] attachmentPoints) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             FboRec rec = framebuffers.get(framebufferId);
             if (rec == null || attachmentPoints == null || attachmentPoints.length == 0) {
                 return;
@@ -2553,7 +2553,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyFramebuffer(long framebufferId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             FboRec rec = framebuffers.remove(framebufferId);
             if (rec != null) {
                 for (long view : rec.colorViews) {
@@ -2568,7 +2568,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void clearFramebuffer(long framebufferId, ClearSpec spec) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             // The pack window's clear gate (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
             // framebuffer 0 is the frame's main target, so a Lane 3 clear of it while the
             // window is open would erase the final the pack recorded - suppressed and
@@ -2585,7 +2585,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void blitFramebuffer(long srcFramebufferId, long dstFramebufferId, BlitRegion region) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             recordFramebufferBlit(srcFramebufferId, dstFramebufferId, region);
         }
     };
@@ -3132,7 +3132,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public long createProgram(SpirvModuleBundle bundle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             if (bundle.hasGeometry()
                     && !VulkanDirectGlSink.this.context.geometryShaderSupported()) {
                 // The ground-truth gate, on this device's own reported fact:
@@ -3165,7 +3165,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public ComputeProgramHandle createComputeProgram(SpirvModuleBundle bundle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             if (!bundle.hasCompute()) {
                 throw new IllegalStateException("a compute program needs a bundle with a compute module");
             }
@@ -3183,7 +3183,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyProgram(long programHandle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             ProgramRec rec = VulkanDirectGlSink.this.programs.remove(programHandle);
             if (rec == null) {
                 return;

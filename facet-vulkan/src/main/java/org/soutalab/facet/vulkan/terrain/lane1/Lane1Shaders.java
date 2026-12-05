@@ -435,46 +435,63 @@ public final class Lane1Shaders {
             layout(r32f, set = 0, binding = 3) writeonly uniform image2D outMip2;
             layout(r32f, set = 0, binding = 4) writeonly uniform image2D outMip3;
             layout(push_constant) uniform HiZSpdContinuePush {
-                int baseWidth;
-                int baseHeight;
+                int srcWidth;
+                int srcHeight;
                 int mipCount;
             } pc;
             shared float s_d[16][16];
             void main() {
                 uvec2 lid = gl_LocalInvocationID.xy;
                 ivec2 p0 = ivec2(gl_GlobalInvocationID.xy);
+                int w0 = max(1, pc.srcWidth >> 1);
+                int h0 = max(1, pc.srcHeight >> 1);
                 float d0 = 0.0;
-                if (p0.x < pc.baseWidth && p0.y < pc.baseHeight) {
-                    d0 = texelFetch(sourceLevel, p0, 0).r;
+                if (p0.x < w0 && p0.y < h0) {
+                    ivec2 lo = p0 * 2;
+                    ivec2 hi = ivec2(
+                        (p0.x + 1 == w0) ? pc.srcWidth : (lo.x + 2),
+                        (p0.y + 1 == h0) ? pc.srcHeight : (lo.y + 2)
+                    );
+                    for (int y = lo.y; y < hi.y; y++) {
+                        for (int x = lo.x; x < hi.x; x++) {
+                            d0 = max(d0, texelFetch(sourceLevel, ivec2(x, y), 0).r);
+                        }
+                    }
                     imageStore(outMip0, p0, vec4(d0));
                 }
                 s_d[lid.y][lid.x] = d0;
                 barrier();
+                int w1 = max(1, w0 >> 1);
+                int h1 = max(1, h0 >> 1);
                 if (pc.mipCount > 1 && (lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
                     float d1 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 1u]),
                                    max(s_d[lid.y + 1u][lid.x], s_d[lid.y + 1u][lid.x + 1u]));
                     ivec2 p1 = p0 >> 1;
-                    if (p1.x < max(1, pc.baseWidth >> 1) && p1.y < max(1, pc.baseHeight >> 1)) {
+                    if (p1.x < w1 && p1.y < h1) {
                         imageStore(outMip1, p1, vec4(d1));
                     }
                     s_d[lid.y][lid.x] = d1;
                 }
                 barrier();
+                int w2 = max(1, w1 >> 1);
+                int h2 = max(1, h1 >> 1);
                 if (pc.mipCount > 2 && (lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
                     float d2 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 2u]),
                                    max(s_d[lid.y + 2u][lid.x], s_d[lid.y + 2u][lid.x + 2u]));
                     ivec2 p2 = p0 >> 2;
-                    if (p2.x < max(1, pc.baseWidth >> 2) && p2.y < max(1, pc.baseHeight >> 2)) {
+                    if (p2.x < w2 && p2.y < h2) {
                         imageStore(outMip2, p2, vec4(d2));
                     }
                     s_d[lid.y][lid.x] = d2;
                 }
                 barrier();
+                int w3 = max(1, w2 >> 1);
+                int h3 = max(1, h2 >> 1);
                 if (pc.mipCount > 3 && (lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
                     float d3 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 4u]),
                                    max(s_d[lid.y + 4u][lid.x], s_d[lid.y + 4u][lid.x + 4u]));
                     ivec2 p3 = p0 >> 3;
-                    if (p3.x < max(1, pc.baseWidth >> 3) && p3.y < max(1, pc.baseHeight >> 3)) {
+                    if (p3.x < w3 && p3.y < h3) {
                         imageStore(outMip3, p3, vec4(d3));
                     }
                 }

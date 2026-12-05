@@ -127,6 +127,9 @@ public final class Lane4Shaders {
                 uint skyLight = w2 & 15u;
                 uint blockLight = (w2 >> 4u) & 15u;
                 uint cIdx = uint(CORNER_IDX[corner]);
+                if (negFace == (axis == 2u)) {
+                    cIdx ^= 1u;
+                }
                 uint ao2 = (w2 >> (8u + cIdx * 2u)) & 3u;
                 float aoMul = 0.65 + 0.35 * (float(ao2) / 3.0);
 
@@ -269,7 +272,8 @@ public final class Lane4Shaders {
 
                 vec3 light = isEmissive ? vec3(1.0) : texture(lightmapTex, vLightUv).rgb;
                 // Directional sun shading using PackUniformBuffer sunDir (P2 shadow tax = 0.00 ms)
-                vec3 sunDir = normalize(pc.sunAndViewport.xyz);
+                float sunLen2 = dot(pc.sunAndViewport.xyz, pc.sunAndViewport.xyz);
+                vec3 sunDir = sunLen2 > 1e-12 ? pc.sunAndViewport.xyz * inversesqrt(sunLen2) : vec3(0.0, 1.0, 0.0);
                 float ndotl = max(0.0, dot(normalize(vNormal), sunDir));
                 float sunFactor = isEmissive ? 1.0 : (0.72 + 0.28 * ndotl);
 

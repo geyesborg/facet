@@ -59,6 +59,9 @@ public final class ShaderFrameStateFeeder {
     private static final Matrix3f SCRATCH_MAT3 = new Matrix3f();
     private static final Vector3f SCRATCH_VEC3_A = new Vector3f();
     private static final float[] SCRATCH_MAT4_FLAT = new float[16];
+    private static final BlockPos.MutableBlockPos SCRATCH_BLOCK_POS = new BlockPos.MutableBlockPos();
+    private static final java.util.IdentityHashMap<net.minecraft.world.biome.Biome, Integer> BIOME_CATEGORY_CACHE =
+            new java.util.IdentityHashMap<>();
     private static boolean havePrevious;
     private static long lastFrameNanos;
     /** The dimension the previous pair was last fed in; a change snaps the pair. */
@@ -227,7 +230,8 @@ public final class ShaderFrameStateFeeder {
         // (bundle L-H): sampled at the feet it disagreed with the eye
         // whenever the block underfoot differed - carpet, snow layers, the
         // block below a water surface.
-        int combinedLight = world.getCombinedLight(new BlockPos(eyeX, eyeY, eyeZ), 0);
+        SCRATCH_BLOCK_POS.setPos(eyeX, eyeY, eyeZ);
+        int combinedLight = world.getCombinedLight(SCRATCH_BLOCK_POS, 0);
         state.eyeBrightnessBlock = ((combinedLight >> 4) & 0xF) * 16;
         state.eyeBrightnessSky = ((combinedLight >> 20) & 0xF) * 16;
         // The smoothed eye brightness follows the raw pair on the pack's
@@ -307,16 +311,21 @@ public final class ShaderFrameStateFeeder {
         // wholesale - and the precipitation form follows the biome's own
         // snow enablement first, because canRain is false exactly where
         // snow is enabled, which used to report every snow biome as NONE.
-        BlockPos viewPos = new BlockPos(view);
-        net.minecraft.world.biome.Biome biome = world.getBiome(viewPos);
+        SCRATCH_BLOCK_POS.setPos(view.posX, view.posY, view.posZ);
+        net.minecraft.world.biome.Biome biome = world.getBiome(SCRATCH_BLOCK_POS);
         state.biomeId = net.minecraft.world.biome.Biome.getIdForBiome(biome);
-        java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
-        for (net.minecraftforge.common.BiomeDictionary.Type type
-                : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
-            biomeTypeNames.add(type.getName());
+        Integer cachedCategory = BIOME_CATEGORY_CACHE.get(biome);
+        if (cachedCategory == null) {
+            java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
+            for (net.minecraftforge.common.BiomeDictionary.Type type
+                    : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
+                biomeTypeNames.add(type.getName());
+            }
+            cachedCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
+            BIOME_CATEGORY_CACHE.put(biome, cachedCategory);
         }
-        state.biomeCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
-        state.biomeTemperature = biome.getTemperature(viewPos);
+        state.biomeCategory = cachedCategory;
+        state.biomeTemperature = biome.getTemperature(SCRATCH_BLOCK_POS);
         state.biomeRainfall = biome.getRainfall();
         state.biomePrecipitation = BiomeCategoryMapping.precipitationFor(
                 biome.getEnableSnow(), biome.canRain());
@@ -877,7 +886,9 @@ public final class ShaderFrameStateFeeder {
     /** The packs' lightning position: the first live bolt in player space, or all zero. */
     private static void fillLightning(ShaderFrameState state, World world) {
         state.lightningBoltPosition.set(0.0f, 0.0f, 0.0f, 0.0f);
-        for (Entity entity : world.loadedEntityList) {
+        // Minecraft stores EntityLightningBolt in world.weatherEffects (via addWeatherEffect),
+        // never in world.loadedEntityList.
+        for (Entity entity : world.weatherEffects) {
             if (entity instanceof net.minecraft.entity.effect.EntityLightningBolt) {
                 state.lightningBoltPosition.set(lightningBoltPositionOf(
                         entity.posX, entity.posY, entity.posZ, state.cameraPosition));

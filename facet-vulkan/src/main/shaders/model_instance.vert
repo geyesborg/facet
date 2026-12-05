@@ -54,7 +54,8 @@ void main() {
     }
     vec3 rgb = a_Color.rgb * r.colour.rgb;
     if (r.indices.w != 0) {
-        vec3 n = normalize(a_Normal);
+        float nLen2 = dot(a_Normal, a_Normal);
+        vec3 n = nLen2 > 1e-12 ? a_Normal * inversesqrt(nLen2) : vec3(0.0);
         vec3 lit = r.ambient.rgb
                 + r.diffuse0.rgb * max(dot(n, r.light0Dir.xyz), 0.0)
                 + r.diffuse1.rgb * max(dot(n, r.light1Dir.xyz), 0.0);
