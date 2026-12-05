@@ -1339,6 +1339,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         // from a sampler in this scope on the alternate image.
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets());
+        diagStageTrace("gbuffer:" + pass.name() + ":translucent=" + pass.translucent(),
+                pass.inputTargets(), pass.outputTargets(), alternateOutputs);
         if (pass.translucent()) {
             // The translucent half composites over the deferred-lit opaque
             // scene, which lives on the read side: a feedback target's write
@@ -1426,6 +1428,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets());
+        diagStageTrace("hand:" + pass.name(),
+                pass.inputTargets(), pass.outputTargets(), alternateOutputs);
         // The hand never clears and depth-tests against the scene the
         // translucent half produced: when depthtex0 is feedback-isolated
         // onto its alternate image (q-facet-v040-0224), the write side must
@@ -1480,6 +1484,23 @@ public final class PackFrameExecutor implements AutoCloseable {
      * The returned list is the executor's scratch, refilled per call; both
      * stage seats consume it within their own recording, never across stages.
      */
+    // DIAG (q-facet-v040-0228, temporary): first-invocation stage plan trace.
+    private int diagStageTraceCount;
+
+    private void diagStageTrace(String stage, List<String> inputs, List<String> outputs,
+                                List<String> alternateOutputs) {
+        if (diagStageTraceCount >= 6) {
+            return;
+        }
+        diagStageTraceCount++;
+        System.out.println("[Facet] FACET_VUID_DIAG stage=" + stage
+                + " inputs=" + inputs
+                + " outputs=" + outputs
+                + " alternate=" + alternateOutputs
+                + " depthtex0PingPong=" + attachments.pingPong("depthtex0")
+                + " depthtex0Images=" + attachments.diagImageCount("depthtex0"));
+    }
+
     private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
         List<String> alternate = alternateOutputsScratch;
         alternate.clear();

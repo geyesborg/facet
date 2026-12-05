@@ -750,6 +750,12 @@ final class PackAttachments implements AutoCloseable {
         return target != null && target.spec.pingPong();
     }
 
+    /** DIAG (q-facet-v040-0228, temporary): physical image count of a target. */
+    int diagImageCount(String name) {
+        Target target = targets.get(name);
+        return target == null ? -1 : target.images.length;
+    }
+
     long readImage(String name) {
         Target target = targets.get(name);
         return target == null ? 0L : target.read().image;
