@@ -1770,6 +1770,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         applyBarrier(cmd, barrier);
+        diagStageTrace("fullscreen:" + key, inputs, outputs,
+                flipTargets == null ? List.of() : flipTargets);
         // Every attachment this program binds reaches its read layout here,
         // before the rendering scope opens; descriptor resolution inside the
         // scope records no transitions (the renderpass-barrier seat). The
