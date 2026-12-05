@@ -309,18 +309,38 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotSectionKeys.length);
-        for (int i = 0; i < limit; i++) {
-            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
-            boolean visible = (word & (1 << (i & 31))) != 0;
-            long key = slotSectionKeys[i];
-            censusSectionTests++;
-            if (visible) {
-                sectionOccludedStreak.remove(key);
-            } else {
-                censusSectionGpuOccluded++;
-                byte prev = sectionOccludedStreak.get(key);
-                if (prev < MAX_STREAK) {
-                    sectionOccludedStreak.put(key, (byte) (prev + 1));
+        int words = (limit + 31) >>> 5;
+        boolean emptyStreak = sectionOccludedStreak.isEmpty();
+        for (int w = 0; w < words; w++) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) w * Integer.BYTES);
+            int base = w << 5;
+            int end = Math.min(base + 32, limit);
+            if (word == ~0 && emptyStreak) {
+                for (int i = base; i < end; i++) {
+                    if (slotSectionKeys[i] != Long.MIN_VALUE) {
+                        censusSectionTests++;
+                    }
+                }
+                continue;
+            }
+            for (int i = base; i < end; i++) {
+                long key = slotSectionKeys[i];
+                if (key == Long.MIN_VALUE) {
+                    continue;
+                }
+                boolean visible = (word & (1 << (i & 31))) != 0;
+                censusSectionTests++;
+                if (visible) {
+                    if (!emptyStreak) {
+                        sectionOccludedStreak.remove(key);
+                    }
+                } else {
+                    censusSectionGpuOccluded++;
+                    byte prev = sectionOccludedStreak.get(key);
+                    if (prev < MAX_STREAK) {
+                        sectionOccludedStreak.put(key, (byte) (prev + 1));
+                        emptyStreak = false;
+                    }
                 }
             }
         }

@@ -221,10 +221,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final MemorySegment rangesStaging;
     private final GpuOrHostBuffer[] frameDescs = new GpuOrHostBuffer[FRAME_SLOTS];
     private final GpuOrHostBuffer[] frameRanges = new GpuOrHostBuffer[FRAME_SLOTS];
-    private final long[] uploadedDescVersions = new long[FRAME_SLOTS];
-    private int[][] stagedFaceCounts;
-    private long descVersion;
+    /** Last store slotMutationSeq synced into each frame slot's frameDescs/frameRanges (-1 = full sync needed). */
+    private final long[] syncedDescSeq = new long[]{-1L, -1L, -1L};
+    /** Last store slotMutationSeq synced into stagedSectionKeys (-1 = full sync needed). */
+    private long stagedKeysSeq = -1L;
+    /** Scratch buffer for draining dirty slot indices from TerrainSectionStore. */
+    private final int[] dirtySlotScratch = new int[4096];
+    private final int[] dirtySlotVisit = new int[MAX_SECTIONS];
+    private int dirtySlotVisitToken;
     private int descCount;
+    private boolean lightGridCleared;
     private final VulkanHostBuffer lightBuffer;
     private final VulkanHostBuffer maskBuffer;
     private final GpuOrHostBuffer textureCellBuffer;
@@ -349,10 +355,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final GpuOrHostBuffer[] shadowCullCounters = new GpuOrHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
-    private final long[] uploadedFaceCountVersions = new long[FRAME_SLOTS];
+    private final long[] syncedShadowFaceSeq = new long[]{-1L, -1L, -1L};
     /** A-9: the main cull's own face-count upload (the run split needs the counts too). */
     private final VulkanHostBuffer[] cullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
-    private final long[] uploadedCullFaceCountVersions = new long[FRAME_SLOTS];
+    private final long[] syncedCullFaceSeq = new long[]{-1L, -1L, -1L};
     private final boolean[] shadowCullSetBound = new boolean[FRAME_SLOTS];
     private long shadowIndirectCommandBuffer;
     private int shadowIndirectSlot = -1;
@@ -546,9 +552,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 ? requirements : org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE;
         this.store.setRequirements(this.appliedRequirements, timeline);
         // TerrainSectionStore.setRequirements rewrites resident SectionDesc entries in place
-        // (and queues auxSpace.flushRange on DeviceLocalSlabSpace) without bumping generation;
-        // invalidate the staging gate so the next supply re-uploads descriptors and flushes.
+        // (and queues auxSpace.flushRange on DeviceLocalSlabSpace); reset per-slot sync seqs
+        // so each frame slot performs one full sync on next use.
         this.descStore = null;
+        invalidateSlotSync();
+    }
+
+    private void invalidateSlotSync() {
+        this.descStore = null;
+        this.stagedKeysSeq = -1L;
+        java.util.Arrays.fill(this.syncedDescSeq, -1L);
+        java.util.Arrays.fill(this.syncedCullFaceSeq, -1L);
+        java.util.Arrays.fill(this.syncedShadowFaceSeq, -1L);
     }
 
     /** Drops every resident section and rebuilds the store over the same slab spaces. */
@@ -557,6 +572,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (appliedRequirements != org.soutalab.facet.core.shader.TerrainVertexRequirements.NONE) {
             this.store.setRequirements(appliedRequirements, 0L);
         }
+        invalidateSlotSync();
+        this.descCount = 0;
         this.world = new TerrainWorld(store);
         rebuildDrawStage();
         cameraSection = null;
@@ -893,16 +910,30 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         occlusionManager.onFrameBegin(frameId, this.hiZ && canCull() && hiZValid && hasPrevView,
                 hiZGuarded, camX, camY, camZ);
         stageDescriptors();
-        MemorySegment lightSegment = MemorySegment.ofAddress(lightBuffer.mappedAddress())
-                .reinterpret(LightGridBuilder.UBO_BYTES);
-        MemorySegment maskSegment = MemorySegment.ofAddress(maskBuffer.mappedAddress())
-                .reinterpret(LightGridBuilder.CLUSTER_MASK_BYTES);
-        LightGridBuilder.Result result = LightGridBuilder.build(lights, camX, camY, camZ,
-                lightSegment, maskSegment);
-        this.gridOriginX = result.originX();
-        this.gridOriginY = result.originY();
-        this.gridOriginZ = result.originZ();
-        this.lightCount = result.lightCount();
+        if (lights.isEmpty() && lightGridCleared) {
+            this.gridOriginX = Math.floorDiv((int) Math.floor(camX), LightGridBuilder.CELL_BLOCKS)
+                    * LightGridBuilder.CELL_BLOCKS
+                    - (LightGridBuilder.CLUSTER_X / 2) * LightGridBuilder.CELL_BLOCKS;
+            this.gridOriginY = Math.floorDiv((int) Math.floor(camY), LightGridBuilder.CELL_BLOCKS)
+                    * LightGridBuilder.CELL_BLOCKS
+                    - (LightGridBuilder.CLUSTER_Y / 2) * LightGridBuilder.CELL_BLOCKS;
+            this.gridOriginZ = Math.floorDiv((int) Math.floor(camZ), LightGridBuilder.CELL_BLOCKS)
+                    * LightGridBuilder.CELL_BLOCKS
+                    - (LightGridBuilder.CLUSTER_Z / 2) * LightGridBuilder.CELL_BLOCKS;
+            this.lightCount = 0;
+        } else {
+            MemorySegment lightSegment = MemorySegment.ofAddress(lightBuffer.mappedAddress())
+                    .reinterpret(LightGridBuilder.UBO_BYTES);
+            MemorySegment maskSegment = MemorySegment.ofAddress(maskBuffer.mappedAddress())
+                    .reinterpret(LightGridBuilder.CLUSTER_MASK_BYTES);
+            LightGridBuilder.Result result = LightGridBuilder.build(lights, camX, camY, camZ,
+                    lightSegment, maskSegment);
+            this.gridOriginX = result.originX();
+            this.gridOriginY = result.originY();
+            this.gridOriginZ = result.originZ();
+            this.lightCount = result.lightCount();
+            this.lightGridCleared = lights.isEmpty();
+        }
         // R-105 applied record: the tuple this prepare is about to write into every kind's
         // FogBlock, noted once on the shared fog owner so the terminal summary can show the
         // applied end of the fog chain beside the feed/latch census.
@@ -1234,48 +1265,30 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     /**
-     * Stages the resident store's descriptor block into the CPU staging segment when
-     * residency has moved since the last staging. The block only changes when
-     * residency does; rewriting its ~140 KB every frame was pure overhead in a steady
-     * view (Gate G1 profile), so the generation gate makes repeat calls free.
+     * Updates the frontend's descriptor-table high-water mark and index-buffer capacities in O(1)
+     * from the store's persistent stable slot table. Actual per-slot GPU buffer writes happen
+     * incrementally in {@link #uploadFrameDescriptors(int)} for only the slots mutated since that
+     * frame slot last synced.
      */
     private void stageDescriptors() {
-        if (descStore != store || descGeneration != store.generation()) {
-            synchronized (store) {
-                descCount = store.writeDescriptors(descStaging, 0L);
-                if (rangesStaging != null) {
-                    TerrainSectionStore.LayerRangeCapacity capacity = store.writeLayerRanges(rangesStaging);
-                    axisIndices.ensureCapacity(capacity.axisQuads());
-                    generalIndices.ensureCapacity(capacity.generalQuads());
-                    // Snapshot rows are in the same key order and owned by their residents.
-                    stagedFaceCounts = store.snapshot().axisFaceCounts();
-                }
-                descGeneration = store.generation();
-            }
-            for (int i = 0; i < descCount; i++) {
-                long off = (long) i * 64L;
-                int sx = descStaging.get(ValueLayout.JAVA_INT, off);
-                int sy = descStaging.get(ValueLayout.JAVA_INT, off + 4L);
-                int sz = descStaging.get(ValueLayout.JAVA_INT, off + 8L);
-                stagedSectionKeys[i] = OcclusionCullManager.sectionKey(sx, sy, sz);
-            }
-            descVersion++;
+        if (descStore != store) {
+            invalidateSlotSync();
             descStore = store;
+        }
+        synchronized (store) {
+            descCount = store.slotHighWater();
+            if (rangesStaging != null) {
+                axisIndices.ensureCapacity(store.maxAxisLayerQuads());
+                generalIndices.ensureCapacity(store.maxGeneralLayerQuads());
+            }
         }
     }
 
     /**
-     * Supplies one seat slot's descriptor snapshot with the current residency: stages the
-     * store if it moved, then uploads the staged block into the slot's snapshot. Both
-     * steps are host writes behind version gates, so calling this every frame is free
-     * unless residency changed, and calling it alongside the normal path's own supply
-     * (prepareFrame's staging, recordPass's upload) is idempotent.
-     * <p>
-     * The pack path needs this seat because its frames never reach prepareFrame or
-     * recordPass: the adapter entrance that leads to both early-returns while a pack
-     * window is open or a capture is active, so without a supply call from the pack
-     * executor itself the snapshot the vertex pull reads stays unpopulated and every
-     * section decodes at the world origin (Wave 4 seat A diagnosis).
+     * Supplies one seat slot's descriptor snapshot with the current residency: updates the
+     * high-water mark and incrementally uploads only the slots mutated since this frame slot
+     * last synced. Calling this every frame is O(1) when residency is unchanged and O(k) for
+     * k changed sections.
      */
     public synchronized void supplyFrameDescriptors(int seatSlot) {
         int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
@@ -1284,20 +1297,54 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     }
 
     private void uploadFrameDescriptors(int slot) {
-        if (uploadedDescVersions[slot] == descVersion) {
-            return;
+        if (descStore != store) {
+            invalidateSlotSync();
+            descStore = store;
         }
-        // prepareFrame stages the latest residency. Each slot keeps its own snapshot until
-        // the scheduler has waited for that slot, including when another frame changes the store.
-        long descBytes = descCount
-                * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
-        if (descBytes > 0L) {
-            frameDescs[slot].write(0L, descStaging.address(), descBytes);
-        }
-        if (rangesStaging != null && frameRanges[slot] != null) {
-            long rangeBytes = descCount * 48L;
-            if (rangeBytes > 0L) {
-                frameRanges[slot].write(0L, rangesStaging.address(), rangeBytes);
+        long currentSeq;
+        int highWater;
+        int delta;
+        synchronized (store) {
+            currentSeq = store.slotMutationSeq();
+            highWater = store.slotHighWater();
+            descCount = highWater;
+            if (syncedDescSeq[slot] == currentSeq) {
+                return;
+            }
+            delta = store.collectDirtySlots(syncedDescSeq[slot], dirtySlotScratch);
+            if (delta > 0) {
+                int token = ++dirtySlotVisitToken;
+                if (token == 0) {
+                    java.util.Arrays.fill(dirtySlotVisit, 0);
+                    token = ++dirtySlotVisitToken;
+                }
+                for (int i = 0; i < delta; i++) {
+                    int s = dirtySlotScratch[i];
+                    if (s < 0 || s >= MAX_SECTIONS || dirtySlotVisit[s] == token) {
+                        continue;
+                    }
+                    dirtySlotVisit[s] = token;
+                    store.writeSlotDescriptorAndRanges(s, descStaging, rangesStaging);
+                    long descOff = (long) s * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
+                    frameDescs[slot].write(descOff, descStaging.address() + descOff,
+                            org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE);
+                    if (rangesStaging != null && frameRanges[slot] != null) {
+                        long rangeOff = (long) s * 48L;
+                        frameRanges[slot].write(rangeOff, rangesStaging.address() + rangeOff, 48L);
+                    }
+                    stagedSectionKeys[s] = store.slotOcclusionKey(s);
+                }
+                stagedKeysSeq = currentSeq;
+            } else if (delta < 0) {
+                int count = store.writeAllSlotDescriptorsAndRanges(descStaging, rangesStaging, stagedSectionKeys);
+                if (count > 0) {
+                    long descBytes = (long) count * org.soutalab.facet.core.geometry.SectionDesc.BYTE_SIZE;
+                    frameDescs[slot].write(0L, descStaging.address(), descBytes);
+                    if (rangesStaging != null && frameRanges[slot] != null) {
+                        frameRanges[slot].write(0L, rangesStaging.address(), (long) count * 48L);
+                    }
+                }
+                stagedKeysSeq = currentSeq;
             }
         }
         if (axisSpace instanceof DeviceLocalSlabSpace || !frameDescs[slot].isHostMapped()) {
@@ -1305,7 +1352,37 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // descriptor/range snapshots land before this frame's cull/draw reads them.
             context.flushUploads();
         }
-        uploadedDescVersions[slot] = descVersion;
+        syncedDescSeq[slot] = currentSeq;
+    }
+
+    /** Lazily syncs only dirty slots' face counts into a GPU-cull face-count buffer (zero cost when GPU cull is off). */
+    private void syncFaceCounts(int slot, VulkanHostBuffer targetBuffer, long[] syncedSeqArray) {
+        synchronized (store) {
+            long currentSeq = store.slotMutationSeq();
+            if (syncedSeqArray[slot] == currentSeq) {
+                return;
+            }
+            MemorySegment faceCounts = mapped(targetBuffer, FACE_COUNTS_BYTES);
+            int delta = store.collectDirtySlots(syncedSeqArray[slot], dirtySlotScratch);
+            if (delta > 0) {
+                int token = ++dirtySlotVisitToken;
+                if (token == 0) {
+                    java.util.Arrays.fill(dirtySlotVisit, 0);
+                    token = ++dirtySlotVisitToken;
+                }
+                for (int i = 0; i < delta; i++) {
+                    int s = dirtySlotScratch[i];
+                    if (s < 0 || s >= MAX_SECTIONS || dirtySlotVisit[s] == token) {
+                        continue;
+                    }
+                    dirtySlotVisit[s] = token;
+                    store.writeSlotFaceCounts(s, faceCounts);
+                }
+            } else if (delta < 0) {
+                store.writeAllSlotFaceCounts(faceCounts);
+            }
+            syncedSeqArray[slot] = currentSeq;
+        }
     }
 
     /**
@@ -1359,16 +1436,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         // A-9: the main cull's run split reads the same per-section face counts
-        // the shadow cull uploads for itself; keep this slot's copy current on
-        // the same version gate the shadow upload uses.
-        if (uploadedCullFaceCountVersions[slot] != descVersion) {
-            MemorySegment faceCounts = mapped(cullFaceCounts[slot], FACE_COUNTS_BYTES);
-            for (int i = 0; i < descCount; i++) {
-                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
-                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
-            }
-            uploadedCullFaceCountVersions[slot] = descVersion;
-        }
+        // the shadow cull uploads for itself; incrementally sync dirty slots only.
+        syncFaceCounts(slot, cullFaceCounts[slot], syncedCullFaceSeq);
 
         boolean hiZActive = this.hiZ && hiZValid && hasPrevView
                 && pyramid != null && pyramid.built && prevCameraSection != null;
@@ -1640,14 +1709,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         uploadFrameDescriptors(slot);
         ensureShadowCullResources(slot);
-        if (uploadedFaceCountVersions[slot] != descVersion) {
-            MemorySegment faceCounts = mapped(shadowCullFaceCounts[slot], FACE_COUNTS_BYTES);
-            for (int i = 0; i < descCount; i++) {
-                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
-                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
-            }
-            uploadedFaceCountVersions[slot] = descVersion;
-        }
+        syncFaceCounts(slot, shadowCullFaceCounts[slot], syncedShadowFaceSeq);
         ShadowCullGpuParams.Packed params = ShadowCullGpuParams.pack(
                 mapped(shadowCullParams[slot], ShadowCullGpuParams.UBO_BYTES),
                 world.shadowCulling(),
@@ -1787,22 +1849,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         ensureShadowCullResources(slot);
-        if (uploadedCullFaceCountVersions[slot] != descVersion) {
-            MemorySegment faceCounts = mapped(cullFaceCounts[slot], FACE_COUNTS_BYTES);
-            for (int i = 0; i < descCount; i++) {
-                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
-                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
-            }
-            uploadedCullFaceCountVersions[slot] = descVersion;
-        }
-        if (uploadedFaceCountVersions[slot] != descVersion) {
-            MemorySegment faceCounts = mapped(shadowCullFaceCounts[slot], FACE_COUNTS_BYTES);
-            for (int i = 0; i < descCount; i++) {
-                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
-                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
-            }
-            uploadedFaceCountVersions[slot] = descVersion;
-        }
+        syncFaceCounts(slot, cullFaceCounts[slot], syncedCullFaceSeq);
+        syncFaceCounts(slot, shadowCullFaceCounts[slot], syncedShadowFaceSeq);
 
         boolean hiZActive = this.hiZ && hiZValid && hasPrevView
                 && pyramid != null && pyramid.built && prevCameraSection != null;

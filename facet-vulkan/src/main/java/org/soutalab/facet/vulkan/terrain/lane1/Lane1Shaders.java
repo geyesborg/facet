@@ -167,6 +167,7 @@ public final class Lane1Shaders {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
@@ -301,6 +302,7 @@ public final class Lane1Shaders {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (u.shadowCamFrac.w >= 0.0) {
