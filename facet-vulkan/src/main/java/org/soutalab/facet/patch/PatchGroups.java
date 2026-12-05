@@ -270,7 +270,7 @@ public final class PatchGroups {
               "core.ShaderUniformAccessor"
         );
         group("tweaks", "speed and diagnostics", false,
-              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement and the options screen override disappear; the drawn picture is expected to be unchanged, which makes this the first injection candidate",
+              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement and the options screen override disappear, and resource-pack selections stored in the 1.13+ file/ form stop being canonicalised at settings load, so those packs silently do not apply; apart from that selection healing the drawn picture is expected to be unchanged, which makes this the first injection candidate",
               "core.WorldLightEpochMixin",
               "core.MinecraftTickTimingMixin",
               "core.MinecraftTickSplitMixin",
@@ -283,7 +283,8 @@ public final class PatchGroups {
               "core.IntegratedServerShutdownMixin",
               "core.crash.SplashProgressCallableMixin",
               "core.MixinDirection",
-              "features.options.MixinGuiOptions"
+              "features.options.MixinGuiOptions",
+              "features.options.MixinGameSettingsResourcePackNames"
         );
         group("compat_littletiles", "LittleTiles compat (form A)", false,
               "LittleTiles structures stop presenting: without the token redirect their tile-entity buffer caches are never built, and the terrain driver's direct consumption of them has nothing to consume; every other mod and all vanilla terrain are untouched",
