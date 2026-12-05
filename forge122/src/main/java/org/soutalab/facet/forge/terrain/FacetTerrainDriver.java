@@ -1929,6 +1929,8 @@ public final class FacetTerrainDriver {
             if (!filled) {
                 continue;
             }
+            // quickbench corpus capture (inert unless -Dfacet.quickbench.capture is set).
+            QuickBenchCapture.offer(snapshot, faceData);
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
             }
