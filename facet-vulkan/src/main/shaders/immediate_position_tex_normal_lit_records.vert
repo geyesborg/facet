@@ -61,7 +61,8 @@ float facetFogDistance(vec4 clip, DrawRecord record) {
 void main() {
     DrawRecord record = records[gl_InstanceIndex];
     v_TexCoord = a_TexCoord;
-    vec3 n = normalize(a_Normal);
+    float nLen2 = dot(a_Normal, a_Normal);
+    vec3 n = nLen2 > 1e-12 ? a_Normal * inversesqrt(nLen2) : vec3(0.0);
     vec3 lit = record.u_Ambient.rgb
             + record.u_Diffuse0.rgb * max(dot(n, record.u_Light0Dir.xyz), 0.0)
             + record.u_Diffuse1.rgb * max(dot(n, record.u_Light1Dir.xyz), 0.0);

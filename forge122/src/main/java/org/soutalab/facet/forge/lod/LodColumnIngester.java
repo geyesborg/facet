@@ -100,8 +100,9 @@ public final class LodColumnIngester {
                         if (matId == LodPalette.AIR_ID) {
                             // Propagate emissive light from excluded decorations (e.g. torches) to span below
                             if (runStart >= 0) {
-                                int bl = Math.max(ebs.getBlockLight(bx, sy, bz),
-                                        Math.max(ebs.getBlockLight(bx + 1, sy, bz), ebs.getBlockLight(bx, sy, bz + 1)));
+                                int bl = Math.max(
+                                        Math.max(ebs.getBlockLight(bx, sy, bz), ebs.getBlockLight(bx + 1, sy, bz)),
+                                        Math.max(ebs.getBlockLight(bx, sy, bz + 1), ebs.getBlockLight(bx + 1, sy, bz + 1)));
                                 if (bl > runBlock) {
                                     runBlock = bl;
                                 }
@@ -129,6 +130,16 @@ public final class LodColumnIngester {
                         if (sy + 1 < 16) {
                             sk = Math.max(sk, ebs.getSkyLight(bx, sy + 1, bz));
                             bl = Math.max(bl, ebs.getBlockLight(bx, sy + 1, bz));
+                        } else if (secIdx + 1 < sections.length) {
+                            ExtendedBlockStorage above = sections[secIdx + 1];
+                            if (above != null) {
+                                sk = Math.max(sk, above.getSkyLight(bx, 0, bz));
+                                bl = Math.max(bl, above.getBlockLight(bx, 0, bz));
+                            } else if (world.provider.hasSkyLight()) {
+                                sk = 15;
+                            }
+                        } else if (world.provider.hasSkyLight()) {
+                            sk = 15;
                         }
                         int fl = entry.spanFlags();
 
