@@ -167,6 +167,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private final boolean gpuCull;
     private final boolean hiZ;
+    /** True only when {@code -Dfacet.lane1.hiZ=true} was explicitly forced by the user/harness. */
+    private final boolean hiZExplicitlyForced;
+    /** Adaptive yield gate for vanilla (non-pack) Hi-Z pyramid construction. */
+    private final VanillaHiZAdaptiveGate vanillaHiZGate = new VanillaHiZAdaptiveGate();
+    /** Whether the cull dispatch recorded into each frame slot ran vanilla Hi-Z occlusion tests. */
+    private final boolean[] cullSlotVanillaHiZ = new boolean[FRAME_SLOTS];
     /**
      * The reach of the atlas sampler built at construction, before any pass has named an
      * atlas: level 0 only. The placeholder is never the steady state - the first pass that
@@ -414,8 +420,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.context = context;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType());
-        this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
-                context.deviceType());
+        String hiZProp = System.getProperty("facet.lane1.hiZ");
+        this.hiZ = facet$gpuFeatureDefault(hiZProp, context.deviceType());
+        this.hiZExplicitlyForced = "true".equalsIgnoreCase(hiZProp);
         this.computeQueue = this.gpuCull && supportsCompute(context);
         // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
         // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use
@@ -570,8 +577,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         hasPrevView = false;
         frustum = null;
         hiZValid = false;
+        vanillaHiZGate.reset();
         occlusionManager.clearWorld();
         java.util.Arrays.fill(cullSectionCounts, 0);
+        java.util.Arrays.fill(cullSlotVanillaHiZ, false);
         java.util.Arrays.fill(boxCullCounts, 0);
         if (pyramid != null) {
             pyramid.built = false;
@@ -1378,8 +1387,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // Everything Culling Step 2/3: zero-stall drain of the completed GPU visibility bitsets
         // from this now-reused frame slot (the scheduler already waited on its fence).
         if (cullSectionCounts[slot] > 0 && cullVisibleBits[slot] != null) {
+            MemorySegment visibleBits = mapped(cullVisibleBits[slot], SECTION_BITS_BYTES);
+            if (cullSlotVanillaHiZ[slot]) {
+                int gpuOccluded = OcclusionCullManager.countGpuOccludedBits(visibleBits, cullSectionCounts[slot]);
+                vanillaHiZGate.onVanillaHiZDrain(gpuOccluded);
+                cullSlotVanillaHiZ[slot] = false;
+            }
             occlusionManager.drainSectionVisibility(
-                    mapped(cullVisibleBits[slot], SECTION_BITS_BYTES),
+                    visibleBits,
                     cullSectionKeys[slot], cullSectionCounts[slot]);
             cullSectionCounts[slot] = 0;
         }
@@ -1436,9 +1451,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
             hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
         }
-        if (this.hiZ) {
+        if (hiZActive) {
             System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
             cullSectionCounts[slot] = descCount;
+            cullSlotVanillaHiZ[slot] = !lastViewWasPack;
+        } else {
+            cullSectionCounts[slot] = 0;
+            cullSlotVanillaHiZ[slot] = false;
         }
         int boxCount = hiZActive ? occlusionManager.stageBoxQueries(
                 mapped(boxCullQueries[slot], OcclusionCullManager.BOX_BUFFER_BYTES),
@@ -1806,8 +1825,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             captureIssuedCullCommands(slot);
         }
         if (cullSectionCounts[slot] > 0 && cullVisibleBits[slot] != null) {
+            MemorySegment visibleBits = mapped(cullVisibleBits[slot], SECTION_BITS_BYTES);
+            if (cullSlotVanillaHiZ[slot]) {
+                int gpuOccluded = OcclusionCullManager.countGpuOccludedBits(visibleBits, cullSectionCounts[slot]);
+                vanillaHiZGate.onVanillaHiZDrain(gpuOccluded);
+                cullSlotVanillaHiZ[slot] = false;
+            }
             occlusionManager.drainSectionVisibility(
-                    mapped(cullVisibleBits[slot], SECTION_BITS_BYTES),
+                    visibleBits,
                     cullSectionKeys[slot], cullSectionCounts[slot]);
             cullSectionCounts[slot] = 0;
         }
@@ -1870,9 +1895,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
             hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
         }
-        if (this.hiZ) {
+        if (hiZActive) {
             System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
             cullSectionCounts[slot] = descCount;
+            cullSlotVanillaHiZ[slot] = !lastViewWasPack;
+        } else {
+            cullSectionCounts[slot] = 0;
+            cullSlotVanillaHiZ[slot] = false;
         }
         int boxCount = hiZActive ? occlusionManager.stageBoxQueries(
                 mapped(boxCullQueries[slot], OcclusionCullManager.BOX_BUFFER_BYTES),
@@ -2198,6 +2227,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     public synchronized LongConsumer recordHiZBuild(VkCommandBuffer commandBuffer, FrameImageTarget target, int frameSlot) {
         if (!this.hiZ || !canCull() || !(target instanceof GllessFrameTarget owned)
                 || owned.width() <= 0 || owned.height() <= 0 || target.depthImage() == VK10.VK_NULL_HANDLE) {
+            return null;
+        }
+        if (!hiZExplicitlyForced && !vanillaHiZGate.shouldBuild()) {
+            hiZValid = false;
+            if (pyramid != null) {
+                pyramid.built = false;
+            }
             return null;
         }
         AsyncComputeQueue async = context.asyncComputeQueue();
