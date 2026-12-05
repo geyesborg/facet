@@ -36,11 +36,15 @@ public final class JavaText {
      * records runs in order and the renderer replays sub-range draws.
      * Type 2 is a textured-rect run; {@code opTex} carries its GL texture id —
      * a texture switch closes the run even though the type doesn't change. */
-    private static final int[] opType = new int[1024];
-    private static final int[] opStart = new int[1024];
-    private static final int[] opCount = new int[1024];
-    private static final int[] opTex = new int[1024];
-    private static final int[] opTex1 = new int[1024];
+    // Per-frame capacities scale with the GUI: a maximized window at a large
+    // GUI scale shows hundreds of HEI items, and anything past a full batch is
+    // dropped (the slot items and player model drawn after HEI vanished).
+    private static final int OP_CAP = 16384;
+    private static final int[] opType = new int[OP_CAP];
+    private static final int[] opStart = new int[OP_CAP];
+    private static final int[] opCount = new int[OP_CAP];
+    private static final int[] opTex = new int[OP_CAP];
+    private static final int[] opTex1 = new int[OP_CAP];
     private static int ops;
     private static int openType = -1;
     private static int openTex;

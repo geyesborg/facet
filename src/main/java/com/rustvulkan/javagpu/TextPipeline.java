@@ -58,7 +58,7 @@ public final class TextPipeline implements AutoCloseable {
     private static final int PAGE_SIZE = 256;
     private static final int LAYERS = 256;
     private static final int INSTANCE_BYTES = 40;
-    private static final int MAX_GLYPHS = 8192;
+    private static final int MAX_GLYPHS = 32768;
     /** Ring slots must be 256-aligned for dynamic storage offsets. */
     private static final int GLYPH_SLOT_BYTES = (MAX_GLYPHS * INSTANCE_BYTES + 255) & ~255;
     private static final int METRICS_BYTES = 256 * 4 + 16384 * 4;

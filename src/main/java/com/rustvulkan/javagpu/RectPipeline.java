@@ -42,7 +42,7 @@ import java.lang.foreign.ValueLayout;
  */
 public final class RectPipeline implements AutoCloseable {
     private static final int INSTANCE_BYTES = 48;
-    private static final int MAX_RECTS = 4096;
+    private static final int MAX_RECTS = 16384;
     private static final int RECT_SLOT_BYTES = (MAX_RECTS * INSTANCE_BYTES + 255) & ~255;
 
     private static final String WGSL = """

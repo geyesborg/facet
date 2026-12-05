@@ -47,8 +47,8 @@ import java.util.Map;
  * order, no depth writes: GUI meshes layer by emission sequence.
  */
 public final class MeshPipeline implements AutoCloseable {
-    private static final int MAX_MESHES = 1024;
-    private static final int MAX_VERTICES = 16384;
+    private static final int MAX_MESHES = 8192;
+    private static final int MAX_VERTICES = 262144;
     private static final int MESH_INSTANCE_BYTES = 96;
     private static final int INSTANCE_SLOT_BYTES = (MAX_MESHES * MESH_INSTANCE_BYTES + 255) & ~255;
     /** 8 floats per canonical vertex: pos3 uv2 colorBits1 lightmapUv2. */

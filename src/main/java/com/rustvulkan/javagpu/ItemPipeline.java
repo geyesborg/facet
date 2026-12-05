@@ -45,7 +45,7 @@ import java.util.Map;
  * axis-aligned, so depth can drop (painter's emission order layers elements).
  */
 public final class ItemPipeline implements AutoCloseable {
-    private static final int MAX_QUADS = 2048;
+    private static final int MAX_QUADS = 32768;
     private static final int QUAD_INSTANCE_BYTES = 64;
     private static final int INSTANCE_SLOT_BYTES = (MAX_QUADS * QUAD_INSTANCE_BYTES + 255) & ~255;
     /** 8 floats per vertex, 4 per quad. */
