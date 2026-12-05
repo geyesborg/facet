@@ -46,7 +46,58 @@ public final class JavaText {
     private static int openTex;
     private static int openTex1;
 
+    // -- Retained GUI segments ------------------------------------------------
+    // GuiCapture re-records the HUD (segment 1) and the open screen (segment 0)
+    // only when something changed and otherwise skips the vanilla code. The
+    // emission calls of a recorded segment are logged here (arguments and the
+    // GL state they read copied) and replayed on kept frames, so the frame
+    // still carries the complete GUI.
+    private static java.util.ArrayList<Runnable> recording;
+    private static int recordingSegment;
+    private static final java.util.Map<Integer, java.util.List<Runnable>> KEPT = new java.util.HashMap<>();
+    private static boolean replaying;
+    private static float[] replayTexMatrix;
+
     private JavaText() {
+    }
+
+    /** A segment starts re-recording: its emission calls are logged from here. */
+    public static void recordBegin(int segment) {
+        recording = new java.util.ArrayList<>();
+        recordingSegment = segment;
+    }
+
+    /** The segment finished recording; {@code keep} false discards it (the
+     * recording was incomplete, e.g. drawScreen threw). */
+    public static void recordEnd(boolean keep) {
+        if (recording != null) {
+            if (keep) {
+                KEPT.put(recordingSegment, recording);
+            } else {
+                KEPT.remove(recordingSegment);
+            }
+        }
+        recording = null;
+    }
+
+    /** Re-emits a kept segment at the current point of the frame. */
+    public static void replay(int segment) {
+        java.util.List<Runnable> calls = KEPT.get(segment);
+        if (calls == null) {
+            return;
+        }
+        replaying = true;
+        try {
+            for (Runnable call : calls) {
+                call.run();
+            }
+        } finally {
+            replaying = false;
+        }
+    }
+
+    private static boolean logging() {
+        return recording != null && !replaying;
     }
 
     public static void attach(TextPipeline target, com.rustvulkan.javagpu.RectPipeline rectTarget,
@@ -120,6 +171,9 @@ public final class JavaText {
      * over a freshly cleared buffer); without replication the mask writes
      * against stale depth and the clip inverts. */
     public static void depthClear(float depth) {
+        if (logging()) {
+            recording.add(() -> depthClear(depth));
+        }
         op(5, 0, Float.floatToRawIntBits(depth));
     }
 
@@ -172,7 +226,15 @@ public final class JavaText {
     /** Snapshots the current modelview's 2D affine for the glyphs of one
      * string. {@code mv} is GL column-major: x' = m0*x + m4*y + m12 (z=0). */
     public static void setTransform(float[] mv) {
-        float[] pj = com.rustvulkan.gl.GlState.projection();
+        setTransform(mv, com.rustvulkan.gl.GlState.projection());
+    }
+
+    private static void setTransform(float[] mv, float[] pj) {
+        if (logging()) {
+            float[] mvc = mv.clone();
+            float[] pjc = pj.clone();
+            recording.add(() -> setTransform(mvc, pjc));
+        }
         if (pj[3] != 0f || pj[7] != 0f || pj[11] != 0f || pj[15] != 1f) {
             aff0 = mv[0];
             aff1 = mv[1];
@@ -227,6 +289,9 @@ public final class JavaText {
     /** Queues one glyph. {@code packed} matches {@link TextPipeline#glyph};
      * {@code rgba} packs r in bits 0..7 through a in bits 24..31. */
     public static void glyph(int packed, float x, float y, int rgba) {
+        if (logging()) {
+            recording.add(() -> glyph(packed, x, y, rgba));
+        }
         TextPipeline target = pipeline;
         if (target == null) {
             return;
@@ -261,6 +326,9 @@ public final class JavaText {
     /** Queues one vertical-gradient rect: {@code argbTop} at the top edge,
      * {@code argbBottom} at the bottom — {@code Gui.drawGradientRect}. */
     public static void rectGradient(float x0, float y0, float x1, float y1, int argbTop, int argbBottom) {
+        if (logging()) {
+            recording.add(() -> rectGradient(x0, y0, x1, y1, argbTop, argbBottom));
+        }
         com.rustvulkan.javagpu.RectPipeline target = rects;
         if (target == null) {
             return;
@@ -276,6 +344,9 @@ public final class JavaText {
      * function color, which {@code GuiCapture.imColorValues} already tracks. */
     public static void texturedRect(int glTexture, float x0, float y0, float x1, float y1,
             float u0, float v0, float u1, float v1) {
+        if (logging()) {
+            recording.add(() -> texturedRect(glTexture, x0, y0, x1, y1, u0, v0, u1, v1));
+        }
         com.rustvulkan.javagpu.TexturedRectPipeline target = texRects;
         if (target == null || glTexture == 0) {
             return;
@@ -300,6 +371,10 @@ public final class JavaText {
      * feeds the item pipeline's depth ordering — faces of one 3D item overlap
      * in screen space and must composite by depth, not emission order. */
     public static void setItemTransform(float[] mv) {
+        if (logging()) {
+            float[] mvc = mv.clone();
+            recording.add(() -> setItemTransform(mvc));
+        }
         rx[0] = mv[0];
         rx[1] = mv[4];
         rx[2] = mv[8];
@@ -318,6 +393,10 @@ public final class JavaText {
      * {@code ItemModels.convert} output; {@code argb} is the quad's color in
      * vanilla ARGB (the renderQuadColor argument). */
     public static void itemQuad(int glTexture, float[] converted32, int argb) {
+        if (logging()) {
+            float[] quad = converted32.clone();
+            recording.add(() -> itemQuad(glTexture, quad, argb));
+        }
         com.rustvulkan.javagpu.ItemPipeline target = items;
         if (target == null || glTexture == 0) {
             return;
@@ -343,6 +422,24 @@ public final class JavaText {
             float[] mv, float[] pj, boolean scissored, int sx, int sy, int sw, int sh,
             int vx, int vy, int vw, int vh, int glFlags, int depthFunc, int alphaFunc, float alphaRef,
             int bf0, int bf1, int bf2, int bf3, int tex1) {
+        if (logging()) {
+            // Heap copy: mesh() only reads it back with getFloat/getInt, and a
+            // direct copy per recorded mesh per redraw exhausts the direct budget.
+            java.nio.ByteBuffer copy = java.nio.ByteBuffer.allocate(data.remaining()).order(data.order());
+            copy.put(data.duplicate()).flip();
+            int[] el = elements == null ? null : elements.clone();
+            float[] mvc = mv == null ? null : mv.clone();
+            float[] pjc = pj == null ? null : pj.clone();
+            float[] tmc = tex1 != 0 ? com.rustvulkan.gl.GlState.textureMatrix(1).clone() : null;
+            int vc = vertexCount;
+            int mode = drawMode;
+            recording.add(() -> {
+                replayTexMatrix = tmc;
+                mesh(glTexture, copy.duplicate(), vc, stride, el, elementEntries, mode, modulateRgba,
+                        mvc, pjc, scissored, sx, sy, sw, sh, vx, vy, vw, vh, glFlags, depthFunc, alphaFunc, alphaRef,
+                        bf0, bf1, bf2, bf3, tex1);
+            });
+        }
         com.rustvulkan.javagpu.MeshPipeline target = meshes;
         if (target == null || vertexCount <= 0) {
             return;
@@ -399,7 +496,8 @@ public final class JavaText {
         // Unit-1 texture matrix, applied CPU-side per vertex: GL transforms
         // texture coordinates by the unit's matrix before rasterization, so
         // the shader receives final coordinates. Column-major, z=0, w=1.
-        float[] tm = tex1 != 0 && uv1Off >= 0 ? com.rustvulkan.gl.GlState.textureMatrix(1) : null;
+        float[] tm = tex1 != 0 && uv1Off >= 0
+                ? (replaying ? replayTexMatrix : com.rustvulkan.gl.GlState.textureMatrix(1)) : null;
         for (int v = 0; v < vertexCount; v++) {
             int base = v * stride;
             int o = v * 8;

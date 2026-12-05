@@ -621,13 +621,6 @@ public final class GuiCapture {
     private static java.util.Set<Integer> screenTextures = new java.util.HashSet<>();
 
     private static long screenInterval() {
-        // The Java wgpu renderer draws only the GUI ops recorded this frame; it
-        // has no replay for kept segments (only the Rust renderer does). Retained
-        // frames would present the HUD without the open screen, or the other way
-        // round: the GUI blinks. Record every frame while it presents.
-        if (JavaGpuProbe.enabled()) {
-            return 0;
-        }
         String configured = System.getProperty("rustvulkan.guiHz");
         if (configured != null) {
             try {
@@ -751,6 +744,7 @@ public final class GuiCapture {
         if (kept && (now - screenDrawnAt < screenIntervalNanos || !event && screenStill && !probePending)) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(0);
             EntityTextures.keep(screenTextures);
+            JavaText.replay(0);
             return true;
         }
         if (!kept) {
@@ -761,6 +755,7 @@ public final class GuiCapture {
         feed.digestStart();
         screenRedraws++;
         screenRecording = true;
+        JavaText.recordBegin(0);
         guiRedrew = true;
         screenRetainable = true;
         retainedScreen = screen;
@@ -815,10 +810,12 @@ public final class GuiCapture {
                 && now - hudDrawnAt < screenIntervalNanos) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(HUD_SEGMENT);
             EntityTextures.keep(hudTextures);
+            JavaText.replay(HUD_SEGMENT);
             return true;
         }
         feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(0).putInt(HUD_SEGMENT);
         hudRecording = true;
+        JavaText.recordBegin(HUD_SEGMENT);
         guiRedrew = true;
         hudRetainable = true;
         hudDrawnAt = now;
@@ -838,6 +835,7 @@ public final class GuiCapture {
         interleave(FeedBuffer.TAG_GUI_SEGMENT);
         feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(1).putInt(HUD_SEGMENT);
         hudRecording = false;
+        JavaText.recordEnd(hudRetainable);
         slots = FRAME_SLOTS;
         HUD_SLOTS.finish(feed);
         hudTextures = EntityTextures.frameHandles();
@@ -856,6 +854,7 @@ public final class GuiCapture {
         long[] digestTags = feed.digestByTag();
         feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(1).putInt(0);
         screenRecording = false;
+        JavaText.recordEnd(screenRetainable);
         slots = FRAME_SLOTS;
         SCREEN_SLOTS.finish(feed);
         screenTextures = EntityTextures.frameHandles();
