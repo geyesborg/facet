@@ -1075,10 +1075,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
         // before any terrain pass records.
         terrainDriver.supplyFrameDescriptors(slot);
-        // P1-1 / R-369 (§1 S5-A): dispatch GPU compute culling for both main and shadow
-        // views outside any rendering scope so both stages execute via dual-buffer
-        // vkCmdDrawIndexedIndirectCount.
-        terrainDriver.recordMainCullDispatch(cmd.address(), slot);
+        // P1-1 / R-369 (§2.2 P1 DualCull): dispatch GPU compute culling for main and
+        // shadow views outside any rendering scope. When shadow is active and not reused,
+        // prepare the shadow view up front and record both views in one DualCull batch
+        // (1 reset barrier + concurrent compute dispatches + 1 indirect-ready barrier).
         if (hasShadow && !reuseShadowThisFrame) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
@@ -1089,7 +1089,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     terrainDriver.prepareShadowCulling(shadowPass.culling());
                 }
             }
-            terrainDriver.recordShadowCullDispatch(cmd.address(), slot);
+            terrainDriver.recordDualCullDispatch(cmd.address(), slot);
+        } else {
+            terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         }
 
         // The executor census' started half (diagnosis section 7.3): past the

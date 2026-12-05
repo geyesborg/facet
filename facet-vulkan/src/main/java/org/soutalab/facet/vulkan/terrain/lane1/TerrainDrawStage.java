@@ -241,6 +241,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private java.util.function.BiConsumer<Long, Integer> mainCullDispatcher;
     private java.util.function.BiConsumer<Long, Integer> shadowCullDispatcher;
+    private java.util.function.BiConsumer<Long, Integer> dualCullDispatcher;
     private java.util.function.Consumer<float[]> mainViewProjConsumer;
     private PackHiZBuilder packHiZBuilder;
     private boolean faceBucketCulling;
@@ -257,6 +258,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     public void setShadowCullDispatcher(java.util.function.BiConsumer<Long, Integer> dispatcher) {
         this.shadowCullDispatcher = dispatcher;
+    }
+
+    public void setDualCullDispatcher(java.util.function.BiConsumer<Long, Integer> dispatcher) {
+        this.dualCullDispatcher = dispatcher;
     }
 
     public void setMainViewProjConsumer(java.util.function.Consumer<float[]> consumer) {
@@ -308,6 +313,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             shadowCullDispatcher.accept(nativeCommandBuffer, frameSlot);
         } else {
             disarmShadowIndirect();
+        }
+    }
+
+    @Override
+    public void recordDualCullDispatch(long nativeCommandBuffer, int frameSlot) {
+        if (dualCullDispatcher != null) {
+            dualCullDispatcher.accept(nativeCommandBuffer, frameSlot);
+        } else {
+            recordMainCullDispatch(nativeCommandBuffer, frameSlot);
+            recordShadowCullDispatch(nativeCommandBuffer, frameSlot);
         }
     }
 
