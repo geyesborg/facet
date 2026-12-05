@@ -3,8 +3,8 @@ package org.soutalab.facet.vulkan;
 /**
  * The terrain pass's counters and its skip reasons (refactoring plan R2, stage 4).
  * <p>
- * These are counters whose owner did not exist, so they moved here: the pass entry points, the
- * last-draw census the acceptance reads, and the boundary flush that closes a world pass. Every
+ * These are counters whose owner did not exist, so they moved here: the pass entry points
+ * and the boundary flush that closes a world pass. Every
  * writer calls a named method and the verification line reads the getters, so the field names and
  * their order in the line are unchanged while the counter's owner is this class.
  * <p>
@@ -18,9 +18,6 @@ public final class TerrainStatistics {
     private int passSkips;
     private int passErrors;
     private String lastSkipReason = "none";
-    private long lastDrawCommands;
-    private long lastDrawCommandsMerged;
-    private long lastSectionsDrawn;
     private int terrainPasses;
     private int immediateOnlyPasses;
     private int worldPassBoundaryFlushes;
@@ -65,52 +62,6 @@ public final class TerrainStatistics {
     /** {@return why the last pass was skipped, or null}. */
     String lastSkipReason() {
         return this.lastSkipReason;
-    }
-
-    /** Records one draw in the last pass. */
-    void noteLastDrawCommands() {
-        this.lastDrawCommands++;
-    }
-
-    /** Records one source command folded into a neighbour's draw by the combine pass. */
-    void noteLastDrawCommandsMerged() {
-        this.lastDrawCommandsMerged++;
-    }
-
-    /** Sets the draw count the pass resets before it counts its draws. */
-    void setLastDrawCommands(long value) {
-        this.lastDrawCommands = value;
-        this.lastDrawCommandsMerged = 0;
-    }
-
-    /** Adds to the draw count the pass accumulates per render list. */
-    void addLastDrawCommands(long value) {
-        this.lastDrawCommands += value;
-    }
-
-    /** {@return the last pass's draw count}. */
-    long lastDrawCommands() {
-        return this.lastDrawCommands;
-    }
-
-    /** {@return source commands the combine pass folded into a neighbour's draw in the last pass}. */
-    long lastDrawCommandsMerged() {
-        return this.lastDrawCommandsMerged;
-    }
-
-    /** Sets the section count the pass resets before it counts its draws. */
-    void setLastSectionsDrawn(long value) {
-        this.lastSectionsDrawn = value;
-    }
-
-    /** Adds to the section count the pass accumulates per render list. */
-    void addLastSectionsDrawn(long value) {
-        this.lastSectionsDrawn += value;
-    }
-
-    /** {@return the last pass's section count}. */
-    long lastSectionsDrawn() {
-        return this.lastSectionsDrawn;
     }
 
     /** Records a terrain pass. */

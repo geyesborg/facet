@@ -20,6 +20,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * the Lane 1 layer seat in {@code VulkanBackendAdapter.facet$lane1DrawLayer} brackets its
  * recording with begin/end under the pass's lane1_* name, and a landed sample actually moves
  * the coordinator's sample counter above zero - the state the summary line reads.
+ * <p>
+ * q-facet-v040-0340: the sample's draws/sections snapshots came from per-pass counters whose
+ * writers had no call site anywhere in the repo, so both columns were structurally always
+ * zero - and this test used to certify them by assigning the slots directly. The counters and
+ * their columns are removed; the snapshot that remains (the charge) is written by
+ * endTerrainStatistics itself from a live accumulator, and the last test pins the dead
+ * counters against reintroduction.
  */
 class TerrainStatisticsWiringContractTest {
 
@@ -92,8 +99,7 @@ class TerrainStatisticsWiringContractTest {
         setField(funnel, Lane2ImmediateRecorder.class, "statisticsTotals", new LinkedHashMap<String, long[]>());
         setField(coordinator, FrameCoordinator.class, "funnel", funnel);
         coordinator.statisticsSlotPasses[0][0] = "lane1_solid";
-        coordinator.statisticsSlotDraws[0][0] = 120L;
-        coordinator.statisticsSlotSections[0][0] = 40L;
+        coordinator.statisticsSlotCharges[0][0] = 4800L;
 
         long[] values = new long[TerrainStatisticsReport.VALUES];
         values[TerrainStatisticsReport.IA_VERTICES] = 4800L;
@@ -105,7 +111,19 @@ class TerrainStatisticsWiringContractTest {
         long[] totals = funnel.statisticsTotals.get("lane1_solid");
         assertTrue(totals != null, "the sample must be filed under its pass name");
         assertEquals(4800L, totals[TerrainStatisticsReport.IA_VERTICES]);
-        assertEquals(120L, totals[TerrainStatisticsReport.DRAWS]);
-        assertEquals(40L, totals[TerrainStatisticsReport.SECTIONS]);
+        assertEquals(4800L, totals[TerrainStatisticsReport.BUDGET_CHARGE]);
+    }
+
+    @Test
+    void theDeadDrawCountersStayRemoved() throws IOException {
+        String statistics = read(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/TerrainStatistics.java");
+        String coordinator = read(COORDINATOR);
+        for (String dead : new String[] {"lastDrawCommands", "lastSectionsDrawn", "LastDrawCommands", "LastSectionsDrawn"}) {
+            assertTrue(!statistics.contains(dead),
+                    "TerrainStatistics must not reintroduce the writer-less counter " + dead);
+            assertTrue(!coordinator.contains(dead),
+                    "FrameCoordinator must not read the writer-less counter " + dead);
+        }
     }
 }
