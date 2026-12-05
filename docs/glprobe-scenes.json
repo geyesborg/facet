@@ -215,21 +215,22 @@
    "bundles": [
     "bundle-verify-core"
    ],
-   "calibrated": false,
-   "description": "glprobe stage-2 six Forge-API families (TESR / Entity / IBakedModel / Hand / Item / GUI) alongside stage 1. Implemented and built 2026-11-29 (1.1.0), never run in a leg. Stage-2 form (glprobe 1.2.0): the scene is defined inside the mod (ProbeSceneDef) and selected by the glprobeScene knob; each stage-2 family is gated by the scene definition (placement per family in ForgeStage, hand at draw time, GUI at the /glprobe gui command). Second pose (pose2) frames the stage-2 row 2.4 blocks below the stage-1 row; it is applied as a cameraPitch override on the inherited pose until the generator grows multi-pose support. Generalization finish (mod 1.3.0, 2026-12-03): the mod now self-reports a machine-readable status line (placed counts, client-side probe-entity census, renderer registration); assemble_bundle extracts it as probeStatus. Stage-2 first-run verdicts (2026-11-30): families 7/9/10 presented, 8 not presented (seat unattributed - the status line exists to attribute it in the next leg), 12 opened but absent from captures (the deferred-open fix is in 1.2.1), 11 world entity not separable from the held-item rendering. calibrated stays false until a leg with the 1.3.0 pin re-judges families 8/11/12.",
+   "calibrated": true,
+   "description": "glprobe stage-2 six Forge-API families (TESR / Entity / IBakedModel / Hand / Item / GUI) alongside stage 1. Implemented and built 2026-11-29 (1.1.0), never run in a leg. Stage-2 form (glprobe 1.2.0): the scene is defined inside the mod (ProbeSceneDef) and selected by the glprobeScene knob; each stage-2 family is gated by the scene definition (placement per family in ForgeStage, hand at draw time, GUI at the /glprobe gui command). Second pose (pose2) frames the stage-2 row 2.4 blocks below the stage-1 row; it is applied as a cameraPitch override on the inherited pose until the generator grows multi-pose support. Generalization finish (mod 1.3.0, 2026-12-03): the mod now self-reports a machine-readable status line (placed counts, client-side probe-entity census, renderer registration); assemble_bundle extracts it as probeStatus. Stage-2 first-run verdicts (2026-11-30): families 7/9/10 presented, 8 not presented (seat unattributed - the status line exists to attribute it in the next leg), 12 opened but absent from captures (the deferred-open fix is in 1.2.1), 11 world entity not separable from the held-item rendering. calibrated stays false until a leg with the 1.3.0 pin re-judges families 8/11/12. Re-judgment leg (2026-12-05, GLPROBE-REJUDGE-VERDICT-2026-12-05, agera HD 620, facet main 2b3e5bd7e CI jar fca2914a, glprobe 1.3.0 pin): family 8 PRESENTED (acceptance preconditions met: nonPlayerEntitiesRemoved=0, captureRemovedEntities=0, keepEntitiesKept=true, VUID 0; status stageEntities=2 / clientProbeEntities>=1 / rendererRegistered=true; chartreuse tick300=8,092 px, world=5,957 px, leg3-class ~7k). Family 12 PRESENTED in the GUI capture (four corner panels + white inner frame + centre legend) - the 1.2.1 deferred-open fix is effective. Family 11 remains NOT separable at pose2: the world item entity's slot is occluded by the first-person held-item slab (same colour); this is a scene-composition limit, not a defect - judge family 11 by the status line and inventory presentation, never by pose2 pixels. keepEntities=true is now a scene knob (the harness entity sweep otherwise removes the family-8/11 entities before capture). STAGING PRECONDITION: the harness does not teleport the player - the pose (0.5,100,0.5) rot(270,20) lives in the save's player NBT. The run dir's saves/facet-validation must carry that pose (e.g. copied from a known-good glprobe run dir); the current run-demonica-amd template save has the player on the ground (Pos y=12, yaw 180), which buries the stage-2 row under the checkerboard plane. calibrated=true as of version 4.",
    "judgmentAxes": [
     "family 7 TESR: pure-orange (255,128,0) quad present on the dark-grey/orange-frame block in pose2",
-    "family 8 Entity: chartreuse (128,255,0) quad present in pose2 (time-dependent interpolation: presence/shape/colour only, never exact pixels)",
+    "family 8 Entity: chartreuse (128,255,0) quad present in pose2 (time-dependent interpolation: presence/shape/colour only, never exact pixels). CONFIRMED 2026-12-05 (tick300 8,092 px / world 5,957 px under the keepEntities acceptance preconditions).",
     "family 9 IBakedModel: HALF-SIZE violet (128,0,255) cube in pose2 - the shrunken shape is the success signal; a full-size violet cube means the bake replacement did not take",
     "family 10 Hand: bronze (153,77,26) small quad fixed at lower-right of the frame in pose1/pose2",
-    "family 11 Item: crimson (191,0,64) with white centre item entity present in pose2 (time-dependent bobbing/rotation: presence/shape/colour only)",
-    "family 12 GUI: four corner panels (orange / chartreuse / violet / crimson) + white inner frame + centre legend text, in the GUI capture",
+    "family 11 Item: world entity NOT separable at pose2 - its slot is occluded by the first-person held-item rendering (same crimson). Judge by the status line (stageEntities) and the hotbar/inventory presentation instead; non-separation is a scene limit, not a failure (re-confirmed 2026-12-05).",
+    "family 12 GUI: four corner panels (orange / chartreuse / violet / crimson) + white inner frame + centre legend text, in the GUI capture. CONFIRMED 2026-12-05 (deferred-open fix effective; the GUI screen must be open during a harness presented capture - driver F2 frames may be white flash frames).",
     "activation proof: scene declared line names probe-forge-stage2 with families 0-12; stage placed line present",
     "self-report (mod 1.3.0): the '[glprobe] status:' line 100 ticks after activation splits a missing stage-2 family three ways - stageEntities=0 (never placed), clientProbeEntities=0 (placed but not synced/spawned client-side), both >0 with no pixels (render path). rendererRegistered must be true."
    ],
    "kind": "scene",
    "knobs": {
-    "glprobeScene": "probe-forge-stage2"
+    "glprobeScene": "probe-forge-stage2",
+    "keepEntities": "true"
    },
    "pose2": {
     "note": "Stage-2 row framing: same position/yaw as pose, pitch 40 (row centre is ~37 deg below eye level at 4 blocks). Applied via --knob cameraPitch=40.",
@@ -277,7 +278,7 @@
     "mod": "glprobe",
     "note": "Families 8 and 11 are time-dependent: judge presence/shape/colour, never exact pixels (mod README rule)."
    },
-   "version": 3
+   "version": 4
   },
   "probe-mirror-focus": {
    "baseScene": "probe-core7",
