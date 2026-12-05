@@ -1204,13 +1204,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
-                attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
                 if ("depthtex0".equals(copy.sourceTarget())
                         && "depthtex1".equals(copy.destinationTarget())
                         && attachments.hasDistinctDepthtex2()) {
-                    // R-333 Plan D: snapshot opaque-only depth into depthtex2 as well
-                    // so HandPass can echo hand depth into depthtex1 without altering depthtex2.
-                    attachments.copyReadToWrite(cmd, "depthtex0", "depthtex2");
+                    // R-333 Plan D + §2.2 P3/P4: snapshot opaque-only depth into both
+                    // depthtex1 and depthtex2 under a single vkCmdPipelineBarrier2 so
+                    // HandPass can echo hand depth into depthtex1 without altering depthtex2.
+                    attachments.copyReadToWrites(cmd, "depthtex0", List.of("depthtex1", "depthtex2"));
+                } else {
+                    attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
                 }
                 if (attachmentReadback != null) {
                     // The probe's copy seat: source and destination as the
@@ -1576,9 +1578,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // lit scene with the stale image plus this half's draws alone
             // (ledger R-200, hunt O-3). The opaque half builds the frame's
             // picture from scratch, so it needs no snapshot.
-            for (String output : alternateOutputs) {
-                attachments.copyReadToOwnWrite(cmd, output);
-            }
+            attachments.copyReadsToOwnWrites(cmd, alternateOutputs);
         }
         for (String output : pass.outputTargets()) {
             if (activeColors != null && !output.startsWith("depthtex")
@@ -2541,18 +2541,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkCmdFillBuffer(cmd, fill.buffer(), 0L, fill.sizeBytes(), 0);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier =
-                    org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
-            barrier.get(0).sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-                            | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
-                            | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                            | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                            | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                    0, barrier, null, null);
+            org.lwjgl.vulkan.VkMemoryBarrier2.Buffer barrier =
+                    org.lwjgl.vulkan.VkMemoryBarrier2.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                    .srcAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
+                    .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT)
+                    .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT
+                            | org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT
+                            | org.lwjgl.vulkan.VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            org.lwjgl.vulkan.VkDependencyInfo dep = org.lwjgl.vulkan.VkDependencyInfo.calloc(stack)
+                    .sType$Default()
+                    .pMemoryBarriers(barrier);
+            org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
     }

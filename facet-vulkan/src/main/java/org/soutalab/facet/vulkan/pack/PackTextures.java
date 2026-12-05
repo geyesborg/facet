@@ -1044,22 +1044,26 @@ final class PackTextures implements AutoCloseable {
             List<byte[]> finalLevels = levelBytes;
             submitter.submitAndWait("pack texture upload", cmd -> {
                 try (MemoryStack stack = MemoryStack.stackPush()) {
-                    VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+                    VkImageMemoryBarrier2.Buffer barrier = VkImageMemoryBarrier2.calloc(1, stack);
                     barrier.get(0)
-                            .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                            .sType$Default()
+                            .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
+                            .srcAccessMask(0L)
+                            .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                            .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
                             .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
                             .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
                             .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                             .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                            .image(owned.image)
-                            .srcAccessMask(0)
-                            .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                            .image(owned.image);
                     barrier.get(0).subresourceRange()
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                             .baseMipLevel(0).levelCount(finalMipLevels)
                             .baseArrayLayer(0).layerCount(1);
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                    VkDependencyInfo dep = VkDependencyInfo.calloc(stack)
+                            .sType$Default()
+                            .pImageMemoryBarriers(barrier);
+                    org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
                     org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
 
                     long bufferOffset = 0L;
@@ -1088,12 +1092,13 @@ final class PackTextures implements AutoCloseable {
                     }
 
                     barrier.get(0)
+                            .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                            .srcAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
+                            .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)
+                            .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT)
                             .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
-                            .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                            .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                            .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
+                            .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
                     org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
                 }
             });

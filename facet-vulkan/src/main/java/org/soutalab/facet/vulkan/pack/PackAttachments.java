@@ -1163,26 +1163,50 @@ final class PackAttachments implements AutoCloseable {
 
     /** Copies one target's read image into another target's write image (the depthtex copies). */
     void copyReadToWrite(VkCommandBuffer cmd, String sourceName, String destName) {
+        copyReadToWrites(cmd, sourceName, List.of(destName));
+    }
+
+    /**
+     * Copies one target's read image into multiple destination targets' write images under a
+     * single {@code vkCmdPipelineBarrier2} (V040-FINAL-PLAN §2.2 P3/P4: minimal synchronization2
+     * barriers when snapshotting {@code depthtex0} into both {@code depthtex1} and
+     * {@code depthtex2}).
+     */
+    void copyReadToWrites(VkCommandBuffer cmd, String sourceName, List<String> destNames) {
         Target source = targets.get(sourceName);
-        Target dest = targets.get(destName);
-        if (source == null || dest == null) {
+        if (source == null || destNames.isEmpty()) {
+            return;
+        }
+        List<Target> dests = new ArrayList<>(destNames.size());
+        for (String destName : destNames) {
+            Target dest = targets.get(destName);
+            if (dest != null) {
+                dests.add(dest);
+            }
+        }
+        if (dests.isEmpty()) {
             return;
         }
         transition(cmd, source, source.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, dest, dest.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        for (Target dest : dests) {
+            transition(cmd, dest, dest.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            regions.get(0).srcSubresource()
-                    .aspectMask(isDepth(source.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).dstSubresource()
-                    .aspectMask(isDepth(dest.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).extent().width(Math.min(source.width, dest.width))
-                    .height(Math.min(source.height, dest.height)).depth(1);
-            vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            int srcAspect = isDepth(source.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+            for (Target dest : dests) {
+                regions.get(0).srcSubresource()
+                        .aspectMask(srcAspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).dstSubresource()
+                        .aspectMask(isDepth(dest.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).extent().width(Math.min(source.width, dest.width))
+                        .height(Math.min(source.height, dest.height)).depth(1);
+                vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            }
         }
     }
 
@@ -1199,30 +1223,53 @@ final class PackAttachments implements AutoCloseable {
      * carries it on. No-op for single-image targets.
      */
     void copyReadToOwnWrite(VkCommandBuffer cmd, String name) {
-        Target target = targets.get(name);
-        if (target == null || target.images.length < 2) {
+        copyReadsToOwnWrites(cmd, List.of(name));
+    }
+
+    /**
+     * Batched form of {@link #copyReadToOwnWrite}: snapshots every ping-pong target in
+     * {@code names} under a single pre-copy {@code vkCmdPipelineBarrier2} instead of one
+     * barrier per target (V040-FINAL-PLAN §2.2 P3/P4).
+     */
+    void copyReadsToOwnWrites(VkCommandBuffer cmd, List<String> names) {
+        if (names.isEmpty()) {
             return;
         }
-        TargetImage read = target.read();
-        TargetImage write = target.write();
-        transition(cmd, target, read, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, target, write, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        List<Target> eligible = new ArrayList<>(names.size());
+        for (String name : names) {
+            Target target = targets.get(name);
+            if (target != null && target.images.length >= 2) {
+                eligible.add(target);
+            }
+        }
+        if (eligible.isEmpty()) {
+            return;
+        }
+        for (Target target : eligible) {
+            transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(cmd, target, target.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            regions.get(0).srcSubresource()
-                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).dstSubresource()
-                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).extent().width(target.width).height(target.height).depth(1);
-            vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            for (Target target : eligible) {
+                TargetImage read = target.read();
+                TargetImage write = target.write();
+                int aspect = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+                regions.get(0).srcSubresource()
+                        .aspectMask(aspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).dstSubresource()
+                        .aspectMask(aspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).extent().width(target.width).height(target.height).depth(1);
+                vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+                write.clearArmed = false;
+                write.mipDirty = true;
+                transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
         }
-        write.clearArmed = false;
-        write.mipDirty = true;
-        transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
     /**
