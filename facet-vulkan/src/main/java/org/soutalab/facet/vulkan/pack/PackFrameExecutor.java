@@ -167,6 +167,16 @@ public final class PackFrameExecutor implements AutoCloseable {
      * {@link PackExecutionPlan.OrderedPass#mipmappedInputs()}.
      */
     private final Map<String, List<String>> mipmappedInputsByProgram = new java.util.HashMap<>();
+    /**
+     * Per-substage active colour targets within the shared G-buffer attachment union.
+     * Colour slots outside the active set are bound with {@code VK_NULL_HANDLE} under
+     * Vulkan 1.3 dynamic rendering so the GPU skips all load/clear/store bandwidth for
+     * attachments that no program in that substage writes (e.g. Complementary's
+     * {@code colortex8} RGBA16F and {@code colortex12} during opaque gbuffers/hand).
+     */
+    private java.util.Set<String> opaqueGbufferActiveColors;
+    private java.util.Set<String> translucentGbufferActiveColors;
+    private java.util.Set<String> handActiveColors;
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
@@ -505,6 +515,121 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         mipmappedInputsByProgram.putAll(buildMipmappedInputsMap(pack.executionPlan()));
+        GbufferActiveColorSets gbufferActive = computeGbufferActiveColorSets(pack);
+        this.opaqueGbufferActiveColors = gbufferActive.opaque();
+        this.translucentGbufferActiveColors = gbufferActive.translucent();
+        this.handActiveColors = gbufferActive.hand();
+    }
+
+    private record GbufferActiveColorSets(
+            java.util.Set<String> opaque,
+            java.util.Set<String> translucent,
+            java.util.Set<String> hand) {}
+
+    private static GbufferActiveColorSets computeGbufferActiveColorSets(CompiledShaderPack pack) {
+        List<String> gbufferColorOutputs = List.of();
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass g && !g.translucent()) {
+                List<String> cols = new ArrayList<>();
+                for (String out : g.outputTargets()) {
+                    if (!out.startsWith("depthtex")) {
+                        cols.add(out);
+                    }
+                }
+                gbufferColorOutputs = cols;
+                break;
+            }
+        }
+        if (gbufferColorOutputs.size() <= 1) {
+            return new GbufferActiveColorSets(null, null, null);
+        }
+        java.util.Set<String> opaque = new java.util.LinkedHashSet<>();
+        java.util.Set<String> translucent = new java.util.LinkedHashSet<>();
+        java.util.Set<String> hand = new java.util.LinkedHashSet<>();
+
+        final List<String> colorOutputs = List.copyOf(gbufferColorOutputs);
+        for (TerrainPassKind kind : List.of(TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT)) {
+            pack.terrainPrograms().programFor(kind).ifPresent(
+                    p -> addWrittenTargets(opaque, colorOutputs, p.blendSpec()));
+        }
+        pack.terrainPrograms().programFor(TerrainPassKind.MAIN_TRANSLUCENT).ifPresent(
+                p -> addWrittenTargets(translucent, colorOutputs, p.blendSpec()));
+
+        for (String programName : pack.nonTerrainPrograms().programNames()) {
+            if (programName.startsWith("shadow")) {
+                continue;
+            }
+            var specOpt = pack.nonTerrainPrograms().program(programName);
+            if (specOpt.isEmpty()) {
+                continue;
+            }
+            BlendStateSpec blend = specOpt.get().blendSpec();
+            if ("gbuffers_hand".equals(programName) || "gbuffers_hand_water".equals(programName)) {
+                addWrittenTargets(hand, colorOutputs, blend);
+            } else if (isTranslucentOnlyCatalogProgram(programName)) {
+                addWrittenTargets(translucent, colorOutputs, blend);
+            } else {
+                addWrittenTargets(opaque, colorOutputs, blend);
+                // Shared/fallback programs (e.g. gbuffers_textured, gbuffers_basic) can be
+                // routed into the translucent tail window as well (particles/overlays).
+                if ("gbuffers_textured".equals(programName) || "gbuffers_textured_lit".equals(programName)
+                        || "gbuffers_basic".equals(programName)) {
+                    addWrittenTargets(translucent, colorOutputs, blend);
+                }
+            }
+        }
+        // Any target sampled by a deferred pass before gbuffers_translucent must be
+        // cleared in the opaque pass even if only translucent programs write it.
+        boolean beforeTranslucent = true;
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass g && g.translucent()) {
+                beforeTranslucent = false;
+                break;
+            }
+            if (beforeTranslucent && (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
+                    || (pass instanceof PackExecutionPlan.OrderedPass.ComputePass c
+                        && c.stage() == PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED))) {
+                for (String in : pass.inputTargets()) {
+                    if (gbufferColorOutputs.contains(in)) {
+                        opaque.add(in);
+                    }
+                }
+            }
+        }
+        // Guarantee every target in the G-buffer union is cleared at least once by
+        // either opaque or translucent if nothing in opaque already covers it.
+        for (String col : gbufferColorOutputs) {
+            if (!opaque.contains(col) && !translucent.contains(col)) {
+                translucent.add(col);
+            }
+        }
+        return new GbufferActiveColorSets(
+                opaque.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(opaque) : null,
+                translucent.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(translucent) : null,
+                !hand.isEmpty() && hand.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(hand) : null);
+    }
+
+    private static boolean isTranslucentOnlyCatalogProgram(String name) {
+        return "gbuffers_water".equals(name)
+                || "gbuffers_weather".equals(name)
+                || "gbuffers_clouds".equals(name)
+                || "gbuffers_entities_translucent".equals(name)
+                || "gbuffers_block_translucent".equals(name)
+                || "gbuffers_particles_translucent".equals(name);
+    }
+
+    private static void addWrittenTargets(java.util.Set<String> dst, List<String> colorOutputs,
+                                          BlendStateSpec blendSpec) {
+        if (blendSpec == null) {
+            dst.addAll(colorOutputs);
+            return;
+        }
+        BlendStateSpec covering = blendSpec.covering(colorOutputs.size());
+        for (int i = 0; i < colorOutputs.size(); i++) {
+            if (covering.forAttachment(i).colorWriteMask() != 0) {
+                dst.add(colorOutputs.get(i));
+            }
+        }
     }
 
     static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
@@ -1337,8 +1462,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         // Gbuffers ordinarily write the current image. Isolate explicit feedback
         // from a sampler in this scope on the alternate image.
+        java.util.Set<String> activeColors = pass.translucent()
+                ? translucentGbufferActiveColors : opaqueGbufferActiveColors;
         List<String> alternateOutputs = alternateOutputsOf(
-                pass.outputTargets(), pass.inputTargets());
+                pass.outputTargets(), pass.inputTargets(), activeColors);
         if (pass.translucent()) {
             // The translucent half composites over the deferred-lit opaque
             // scene, which lives on the read side: a feedback target's write
@@ -1352,12 +1479,21 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         for (String output : pass.outputTargets()) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
-        ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true, alternateOutputs);
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        // Pass clear=true for both halves: targets already written by the opaque half
+        // have clearArmed=false and therefore load (LOAD_OP_LOAD), while translucent-only
+        // targets skipped via VK_NULL_HANDLE in the opaque half still have clearArmed=true
+        // and clear here on their first actual write (LOAD_OP_CLEAR).
+        ActiveRenderTargets clear = attachments.activeTargets(
+                pass.outputTargets(), true, alternateOutputs, activeColors);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
-                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER, clear.width(), clear.height());
+                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER,
+                clear.width(), clear.height());
         // The split stage's two halves (T0-7), one rendering scope per half
         // (P0-3): the opaque half owns the sky window, the stage clear and
         // the entity window; the translucent half owns only its terrain
@@ -1371,7 +1507,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // clears exactly as the old empty clear scope did.
         boolean translucent = pass.translucent();
         attachments.flushBarriers(cmd);
-        stream.beginRendering(translucent ? load : clear);
+        stream.beginRendering(clear);
         try {
             if (!translucent && env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
                 // The sky window (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29):
@@ -1388,9 +1524,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             if (!translucent) {
-                env.lane2().drawMainEntities(cmd, stageTarget("gbuffers", load, slot));
+                env.lane2().drawMainEntities(cmd, stageTarget("gbuffers", clear, slot));
             } else {
-                env.lane2().drawMainTranslucentTail(cmd, stageTarget("gbuffers", load, slot));
+                env.lane2().drawMainTranslucentTail(cmd, stageTarget("gbuffers", clear, slot));
             }
         } finally {
             stream.endRendering();
@@ -1424,8 +1560,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
         }
+        java.util.Set<String> activeColors = handActiveColors;
         List<String> alternateOutputs = alternateOutputsOf(
-                pass.outputTargets(), pass.inputTargets());
+                pass.outputTargets(), pass.inputTargets(), activeColors);
         // The hand never clears and depth-tests against the scene the
         // translucent half produced: when depthtex0 is feedback-isolated
         // onto its alternate image (q-facet-v040-0224), the write side must
@@ -1437,9 +1574,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             attachments.copyReadToOwnWrite(cmd, "depthtex0");
         }
         for (String output : pass.outputTargets()) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        ActiveRenderTargets load = attachments.activeTargets(
+                pass.outputTargets(), false, alternateOutputs, activeColors);
         runHandWindow(cmd, load, slot, env);
         alternateOutputs.forEach(attachments::flip);
         // R-333 Plan D (hand depth echo): when the pack consumes both depthtex1
@@ -1481,10 +1623,15 @@ public final class PackFrameExecutor implements AutoCloseable {
      * stage seats consume it within their own recording, never across stages.
      */
 
-    private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
+    private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs,
+                                            java.util.Collection<String> activeColors) {
         List<String> alternate = alternateOutputsScratch;
         alternate.clear();
         for (String output : outputs) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             if (attachments.pingPong(output) && inputs.contains(output)) {
                 alternate.add(output);
             }
