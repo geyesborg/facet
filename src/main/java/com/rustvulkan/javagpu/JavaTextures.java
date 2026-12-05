@@ -41,6 +41,7 @@ public final class JavaTextures {
     private static TexturedRectPipeline pipeline;
     private static ItemPipeline itemPipeline;
     private static MeshPipeline meshPipeline;
+    private static TerrainPipeline terrainPipeline;
 
     private static final class Entry {
         MemorySegment texture;
@@ -71,12 +72,21 @@ public final class JavaTextures {
         itemPipeline = items;
     }
 
+    /** Terrain keeps one atlas/lightmap bind group; registered so any
+     * invalidation forces it to be rebuilt. */
+    public static void attachTerrain(TerrainPipeline terrain) {
+        terrainPipeline = terrain;
+    }
+
     /** Same registration for the residual mesh pipeline. */
     public static void attachMeshes(MeshPipeline meshes) {
         meshPipeline = meshes;
     }
 
     public static void detach() {
+        if (terrainPipeline != null) {
+            terrainPipeline.forgetTextures();
+        }
         for (Entry entry : ENTRIES.values()) {
             WebGPU.wgpuTextureViewRelease(entry.view);
             WebGPU.wgpuTextureDestroy(entry.texture);
@@ -365,6 +375,9 @@ public final class JavaTextures {
         }
         if (meshPipeline != null) {
             meshPipeline.forget(glId);
+        }
+        if (terrainPipeline != null) {
+            terrainPipeline.forgetTextures();
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);

@@ -268,6 +268,11 @@ public final class GpuSectionStore implements IWorldEventListener {
 
     /** Starts a batch: drains pending evictions/resets and clears the
      * eviction-protection set. Must run before any {@link #prepare} of the batch. */
+    /** Drops every slot (their halo flags were derived from invalidated facts). */
+    public void requestReset() {
+        resetRequested.set(true);
+    }
+
     void beginBatch() {
         protectedKeys.clear();
         if (resetRequested.compareAndSet(true, false)) {
@@ -480,7 +485,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                     } else {
                         GpuMeshTable.Facts facts = table.facts(state);
                         if (checked.add(facts)
-                                && GpuMeshTable.lightIneligibilityReason(facts) != null) {
+                                && GpuMeshTable.haloIneligibilityReason(facts) != null) {
                             flags |= FLAG_LIGHT_INELIGIBLE;
                         }
                     }
@@ -549,7 +554,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                 } else {
                     GpuMeshTable.Facts facts = table.facts(state);
                     if (checked.add(facts)
-                            && GpuMeshTable.lightIneligibilityReason(facts) != null) {
+                            && GpuMeshTable.haloIneligibilityReason(facts) != null) {
                         flags |= FLAG_LIGHT_INELIGIBLE;
                     }
                 }

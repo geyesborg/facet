@@ -374,6 +374,33 @@ public final class JavaMesher {
     // path (JFR showed this at >10% of compile time).
     private static final ThreadLocal<Map<IBlockState, CellInfo>> CELL_INFO =
             ThreadLocal.withInitial(java.util.IdentityHashMap::new);
+    private static final ThreadLocal<int[]> CELL_INFO_EPOCH = ThreadLocal.withInitial(() -> new int[] {-1});
+    private static volatile int cellInfoEpoch;
+
+    /** The per-thread CellInfo map, cleared after {@link #invalidateStateCaches}. */
+    private static Map<IBlockState, CellInfo> cellInfo() {
+        Map<IBlockState, CellInfo> map = CELL_INFO.get();
+        int[] seen = CELL_INFO_EPOCH.get();
+        int epoch = cellInfoEpoch;
+        if (seen[0] != epoch) {
+            map.clear();
+            seen[0] = epoch;
+        }
+        return map;
+    }
+
+    /** RenderGlobal.loadRenderers TAIL: graphics toggles (leaves' layer and
+     * opacity follow fancy graphics) and resource reloads change per-state
+     * render facts, which every cache here and on the GPU path derived. */
+    public static void invalidateStateCaches() {
+        cellInfoEpoch++;
+        GpuMeshCompute compute = GpuMeshCompute.get();
+        if (compute != null) {
+            compute.invalidateStateCaches(GPU_MESH_TABLE);
+        } else {
+            GPU_MESH_TABLE.invalidateStateFacts();
+        }
+    }
     private static volatile boolean loggedFirst;
 
     /** Forge's light pipeline is the active emitter when enabled; the v3 path
@@ -567,7 +594,9 @@ public final class JavaMesher {
                 com.rustvulkan.MeshDump.beginSection(blockpos);
             }
             byte[][] dumpLayers = dumpResolved != null ? new byte[4][] : null;
-            int[] gpuResolved = GPU_MESH_AUDIT ? new int[4096] : null;
+            // The GPU path reproduces Forge's light pipeline; with it disabled the
+            // CPU uses vanilla's BlockModelRenderer, which the shader doesn't model.
+            int[] gpuResolved = GPU_MESH_AUDIT && PIPELINE ? new int[4096] : null;
             GpuMeshInput gpuInput = null;
             boolean gpuUse = false;
             if (gpuResolved != null && GpuMeshCompute.useEnabled() && GpuMeshCompute.get() != null) {
@@ -592,7 +621,7 @@ public final class JavaMesher {
             for (BlockPos.MutableBlockPos pos : BlockPos.getAllInBoxMutable(blockpos, blockpos1)) {
                 IBlockState raw = sectionWorld.getBlockState(pos);
                 Block block = raw.getBlock();
-                CellInfo info = CELL_INFO.get().computeIfAbsent(raw, CellInfo::new);
+                CellInfo info = cellInfo().computeIfAbsent(raw, CellInfo::new);
 
                 if (info.opaque) {
                     visgraph.setOpaqueCube(pos);
@@ -890,7 +919,7 @@ public final class JavaMesher {
             boolean debugWorld, BlockRendererDispatcher dispatcher, int[] gpuResolved) {
         for (BlockPos.MutableBlockPos pos : BlockPos.getAllInBoxMutable(blockpos, blockpos1)) {
             IBlockState raw = sectionWorld.getBlockState(pos);
-            CellInfo info = CELL_INFO.get().computeIfAbsent(raw, CellInfo::new);
+            CellInfo info = cellInfo().computeIfAbsent(raw, CellInfo::new);
             if (info.layerMask == 0 || info.defaultInvisible
                     || info.renderType != net.minecraft.util.EnumBlockRenderType.MODEL) {
                 continue;

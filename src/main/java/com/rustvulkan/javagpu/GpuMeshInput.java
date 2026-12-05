@@ -83,6 +83,7 @@ public final class GpuMeshInput {
     private static final int ELIGIBILITY_CACHE_SIZE = 1024;
     private static final ThreadLocal<long[]> ELIGIBILITY_KEYS =
             ThreadLocal.withInitial(() -> new long[ELIGIBILITY_CACHE_SIZE]);
+    private static final ThreadLocal<int[]> ELIGIBILITY_EPOCH = ThreadLocal.withInitial(() -> new int[1]);
     private static final ThreadLocal<byte[]> ELIGIBILITY_VALUES =
             ThreadLocal.withInitial(() -> new byte[ELIGIBILITY_CACHE_SIZE]);
 
@@ -127,7 +128,7 @@ public final class GpuMeshInput {
             for (int slot = 0; slot < VOL; slot++) {
                 GpuMeshTable.Facts facts = table.facts(Block.getStateById(out.words[SEC_RAW + slot]));
                 if (checkedLight.add(facts) && out.haloLightIneligibility == null) {
-                    String reason = GpuMeshTable.lightIneligibilityReason(facts);
+                    String reason = GpuMeshTable.haloIneligibilityReason(facts);
                     if (reason != null) {
                         out.haloLightIneligibility = facts.registryName + ": " + reason;
                     }
@@ -215,6 +216,12 @@ public final class GpuMeshInput {
                     long key = ((long) rawId + 1L) << 32 | (modelId + 1L);
                     int hash = (int) (key ^ (key >>> 32)) & (ELIGIBILITY_CACHE_SIZE - 1);
                     long[] keys = ELIGIBILITY_KEYS.get();
+                    int epoch = GpuMeshTable.STATE_EPOCH.get();
+                    int[] seen = ELIGIBILITY_EPOCH.get();
+                    if (seen[0] != epoch) {
+                        java.util.Arrays.fill(keys, 0L);
+                        seen[0] = epoch;
+                    }
                     byte[] values = ELIGIBILITY_VALUES.get();
                     while (keys[hash] != 0 && keys[hash] != key) {
                         hash = (hash + 1) & (ELIGIBILITY_CACHE_SIZE - 1);

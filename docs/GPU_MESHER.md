@@ -566,6 +566,36 @@ The shader previously ignored three client-side inputs that JavaMesher honours:
   happens in the arena renderer while validation keeps CPU output
   authoritative.
 
+### Audit fixes (2026-12-04, verified)
+
+- Terrain renderer (CPU side, also hit by the debug world): `JavaTextures.invalidate`
+  destroyed textures without telling `TerrainPipeline`, which matched its
+  atlas/lightmap bind group by view pointer. A replacement view can reuse the
+  address, so it kept drawing a destroyed texture ("Texture has been
+  destroyed", MultiDrawIndirect). Terrain now registers for invalidation and
+  rebuilds the bind group.
+- Stale per-state caches (both meshers): JavaMesher's `CellInfo` (layer mask,
+  opaque) and the GPU facts/eligibility caches were never invalidated.
+  Fancy graphics flips leaves between SOLID/CUTOUT_MIPPED and their opacity,
+  so toggling it (or reloading resources) left stale layers and culling.
+  `RenderGlobal.loadRenderers` TAIL now bumps an epoch that clears all of
+  them and resets the section store.
+- Neighbour culling: Forge's `Block.shouldSideBeRendered` asks the
+  neighbour's `doesSideBlockRendering`, which slabs, stairs and modded blocks
+  override. The shader only knows the neighbour's opaque-cube fact, so such
+  states in the halo (or any of the 27 resident slots) now make the section
+  ineligible (`haloIneligibilityReason`). Cells' own overrides were already
+  gated. Full support would carry a per-cell mask from the host.
+- Forge light pipeline disabled (`forgeLightPipelineEnabled=false`): the
+  CPU falls back to vanilla's BlockModelRenderer, which the shader doesn't
+  model, so the GPU path is off in that configuration.
+- Residual difference, CPU mesher vs Forge `rebuildChunk`: JavaMesher resolves
+  actual/extended state and model once per cell instead of once per layer.
+  This is exact unless a mod's `getExtendedState` depends on the current render
+  layer.
+
+Validated: fancy and fast graphics both 0 mismatches; offline replay exact.
+
 ### Design: asynchronous completion and direct arena output (proposed, not built)
 
 Vanilla lifecycle (verified in the 1.12.2 sources): a `ChunkRenderWorker`

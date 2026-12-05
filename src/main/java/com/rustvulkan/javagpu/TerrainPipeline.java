@@ -518,6 +518,18 @@ public final class TerrainPipeline implements AutoCloseable {
         return overflowed;
     }
 
+    /** A texture was invalidated: its view may be destroyed and a replacement
+     * can reuse the same handle address, so the atlas/lightmap bind group must
+     * be rebuilt rather than matched by view pointer. */
+    public void forgetTextures() {
+        if (!group1.equals(MemorySegment.NULL)) {
+            WebGPU.wgpuBindGroupRelease(group1);
+        }
+        group1 = MemorySegment.NULL;
+        group1Atlas = MemorySegment.NULL;
+        group1Light = MemorySegment.NULL;
+    }
+
     /** Records the frame's terrain into {@code pass}. */
     public void draw(MemorySegment pass, MemorySegment atlasView, MemorySegment lightView) {
         if (drawCount == 0 || atlasView.equals(MemorySegment.NULL) || lightView.equals(MemorySegment.NULL)) {

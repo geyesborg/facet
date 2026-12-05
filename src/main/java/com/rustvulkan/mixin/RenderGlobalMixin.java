@@ -149,6 +149,11 @@ public abstract class RenderGlobalMixin {
         }
     }
 
+    @Inject(method = "loadRenderers", at = @At("TAIL"))
+    private void rvLoadRenderers(CallbackInfo ci) {
+        net.minecraft.client.renderer.chunk.JavaMesher.invalidateStateCaches();
+    }
+
     @Inject(method = "updateChunks", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$skipChunkUploads(long finishTimeNano, CallbackInfo ci) {
         if (EntityCapture.vanillaOff("terrain")) {

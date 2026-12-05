@@ -445,6 +445,14 @@ public final class GpuMeshCompute implements AutoCloseable {
         }
     }
 
+    /** RenderGlobal.loadRenderers: state facts (and everything derived from them) are stale. */
+    public void invalidateStateCaches(GpuMeshTable table) {
+        table.invalidateStateFacts();
+        if (sectionStore != null) {
+            sectionStore.requestReset();
+        }
+    }
+
     GpuSectionStore sectionStore() {
         return sectionStore;
     }

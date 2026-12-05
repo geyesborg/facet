@@ -783,6 +783,36 @@ public final class GpuMeshTable {
     /** Null when the shader can reproduce this state's positional lighting
      * facts exactly. Forge's world/position-sensitive hooks are conservative
      * gates because arbitrary Java implementations cannot be exported. */
+    /** Halo (neighbour) states: positional light hooks, and doesSideBlockRendering
+     * overrides (slabs, stairs, modded): Forge's Block.shouldSideBeRendered culls
+     * against the neighbour's doesSideBlockRendering, while the shader only knows
+     * the neighbour's opaque-cube fact. */
+    public static String haloIneligibilityReason(Facts f) {
+        String light = lightIneligibilityReason(f);
+        if (light != null) {
+            return light;
+        }
+        if (!f.doesSideImpl.equals(Block.class.getName()) && !f.doesSideImpl.equals("<missing>")) {
+            return "neighbour doesSideBlockRendering implementation " + f.doesSideImpl;
+        }
+        return null;
+    }
+
+    /** Render-setting changes (fancy graphics flips leaves' layer and opacity)
+     * and resource reloads go through RenderGlobal.loadRenderers: re-derive
+     * every state fact lazily. */
+    public void invalidateStateFacts() {
+        synchronized (this) {
+            facts.clear();
+            revision++;
+        }
+        STATE_EPOCH.incrementAndGet();
+    }
+
+    /** Bumped by invalidateStateFacts; per-thread caches derived from facts check it. */
+    public static final java.util.concurrent.atomic.AtomicInteger STATE_EPOCH =
+            new java.util.concurrent.atomic.AtomicInteger();
+
     public static String lightIneligibilityReason(Facts f) {
         if (f.lightPackedKind == LIGHT_CUSTOM) {
             return "unmodelled packed-light implementation " + f.lightPackedImpl;

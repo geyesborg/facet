@@ -186,6 +186,7 @@ public final class JavaGpuProbe {
         JavaTextures.attach(device, queue, arena, texRectPipeline);
         JavaTextures.attachItems(itemPipeline);
         JavaTextures.attachMeshes(meshPipeline);
+        JavaTextures.attachTerrain(terrainPipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
     }
 
