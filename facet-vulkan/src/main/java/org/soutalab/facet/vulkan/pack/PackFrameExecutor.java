@@ -86,6 +86,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
+        /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
+        int fragmentOutputMask = -1;
         /** Cached compute shader local workgroup size from load-time SPIR-V reflection (B-6a). */
         int[] computeLocalSize;
         /**
@@ -177,6 +179,15 @@ public final class PackFrameExecutor implements AutoCloseable {
     private java.util.Set<String> opaqueGbufferActiveColors;
     private java.util.Set<String> translucentGbufferActiveColors;
     private java.util.Set<String> handActiveColors;
+
+    /**
+     * In-scope depth-only prepass mode for {@code MAIN_SOLID} on integrated GPUs.
+     * Eliminates intra-section and cross-section solid terrain overdraw before running
+     * heavy pack {@code gbuffers_terrain} fragment shaders, with zero render-pass split.
+     */
+    private enum TerrainBindMode { NORMAL, DEPTH_PREPASS, EQUAL_COLOR }
+    private boolean mainSolidDepthPrepass;
+    private TerrainBindMode terrainBindMode = TerrainBindMode.NORMAL;
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
@@ -472,6 +483,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
                     info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
+                    info.fragmentOutputMask = fragmentOutputLocationMask(bundle.fragmentWords());
                     for (SpirvReflection.ModuleInfo module : List.of(
                             SpirvReflection.reflect(bundle.vertexWords()),
                             SpirvReflection.reflect(bundle.fragmentWords()))) {
@@ -519,6 +531,86 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.opaqueGbufferActiveColors = gbufferActive.opaque();
         this.translucentGbufferActiveColors = gbufferActive.translucent();
         this.handActiveColors = gbufferActive.hand();
+        this.mainSolidDepthPrepass = shouldUseMainSolidDepthPrepass(
+                context.deviceType(),
+                pack.terrainPrograms().programFor(TerrainPassKind.MAIN_SOLID).orElse(null));
+    }
+
+    /**
+     * Whether {@code MAIN_SOLID} should run an in-scope depth-only prepass (NULL fragment
+     * shader, {@code colorWriteMask = 0}, {@code depthWrite = true}, {@code LESS_OR_EQUAL})
+     * followed by the colour pass ({@code depthWrite = false}, {@code EQUAL}).
+     * <p>
+     * Enabled on integrated GPUs (where GPU Hi-Z occlusion culling defaults OFF and EU /
+     * DDR4 UMA bandwidth is tightly constrained) only when both axis and general variants
+     * are provably depth-prepass-safe: no geometry shader, no fragment discard, no
+     * {@code gl_FragDepth} replacement, no blending, and no vertex-stage writable storage.
+     */
+    static boolean shouldUseMainSolidDepthPrepass(int deviceType, TerrainStageProgram solidProgram) {
+        if (deviceType != org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            return false;
+        }
+        if (solidProgram == null || solidProgram.passKind() != TerrainPassKind.MAIN_SOLID
+                || !solidProgram.depthWrite()
+                || solidProgram.targetFormats() == null
+                || !solidProgram.targetFormats().hasDepth()) {
+            return false;
+        }
+        if (!isTerrainVariantDepthPrepassSafe(solidProgram)) {
+            return false;
+        }
+        TerrainStageProgram general = solidProgram.generalStreamVariant();
+        return general == null || isTerrainVariantDepthPrepassSafe(general);
+    }
+
+    private static boolean isTerrainVariantDepthPrepassSafe(TerrainStageProgram program) {
+        var spirv = program.spirv();
+        if (spirv == null || spirv.vertexWords() == null || spirv.fragmentWords() == null
+                || spirv.geometryWords() != null) {
+            return false;
+        }
+        if (fragmentHasDiscard(spirv.fragmentWords())
+                || fragmentWritesDepth(spirv.fragmentWords())
+                || hasAnyBlendEnabled(program.blendSpec())) {
+            return false;
+        }
+        return !SpirvReflection.declaresWritableStorage(spirv.vertexWords());
+    }
+
+    private static boolean hasAnyBlendEnabled(BlendStateSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        for (int i = 0; i < spec.attachmentCount(); i++) {
+            if (spec.forAttachment(i).blendEnabled()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Scans a SPIR-V fragment module for {@code OpExecutionMode ... DepthReplacing}
+     * (opcode 16, mode 12 = {@code gl_FragDepth} write). Returns {@code true} conservatively
+     * when the module is null or malformed.
+     */
+    static boolean fragmentWritesDepth(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return true;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                return true;
+            }
+            if (opcode == 16 && wordCount >= 3 && words[i + 2] == 12) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
     }
 
     private record GbufferActiveColorSets(
@@ -1520,7 +1612,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             for (TerrainPassKind kind : pass.terrainKinds()) {
                 var program = pack.terrainPrograms().programFor(kind);
                 if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    if (!translucent && kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass) {
+                        terrainBindMode = TerrainBindMode.DEPTH_PREPASS;
+                        try {
+                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                            terrainBindMode = TerrainBindMode.EQUAL_COLOR;
+                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                        } finally {
+                            terrainBindMode = TerrainBindMode.NORMAL;
+                        }
+                    } else {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    }
                 }
             }
             if (!translucent) {
@@ -1773,10 +1876,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         // them, which was half of the original disconnect (VUID 07831/07832).
         String key = program.generalStream()
                 ? terrainGeneralKey(program.passKind()) : terrainKey(program.passKind());
+        TerrainBindMode mode = terrainBindMode;
+        boolean depthPrepass = mode == TerrainBindMode.DEPTH_PREPASS;
+        boolean equalColor = mode == TerrainBindMode.EQUAL_COLOR;
+        boolean effectiveDepthWrite = depthPrepass ? true : (equalColor ? false : program.depthWrite());
+        org.soutalab.facet.core.shader.DepthCompareOp effectiveDepthOp = depthPrepass
+                ? org.soutalab.facet.core.shader.DepthCompareOp.LESS_OR_EQUAL
+                : (equalColor ? org.soutalab.facet.core.shader.DepthCompareOp.EQUAL : program.depthCompareOp());
+        int[] effectiveFragmentWords = depthPrepass ? null : program.spirv().fragmentWords();
+        BlendStateSpec effectiveBlendSpec = depthPrepass ? null : program.blendSpec();
+
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
         long shapeKey = pipelineFormatKeyOf(program.targetFormats().colorFormats(), depthFormat,
-                program.depthWrite(), program.faceCullEnabled(), program.depthCompareOp().ordinal());
+                effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal())
+                ^ ((long) mode.ordinal() << 48);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
         long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
         if (pipeline == 0L) {
@@ -1785,16 +1899,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 colorFormats.add(format);
             }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                    + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
-                    + "/" + program.depthCompareOp();
+                    + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
+                    + "/" + effectiveDepthOp + "/" + mode;
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                     cacheKey,
-                    program.spirv().vertexWords(), program.spirv().fragmentWords(),
+                    program.spirv().vertexWords(), effectiveFragmentWords,
                     program.spirv().geometryWords(),
                     descriptors.pipelineLayout(key),
-                    colorFormats, depthFormat, program.blendSpec(),
-                    depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
+                    colorFormats, depthFormat, effectiveBlendSpec,
+                    depthFormat != 0, effectiveDepthWrite, program.faceCullEnabled(),
+                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, effectiveDepthOp);
             pipeline = pipelines.graphicsPipeline(request);
             if (byShape == null) {
                 byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
@@ -1839,25 +1953,146 @@ public final class PackFrameExecutor implements AutoCloseable {
      * viewport before calling). A {@code null} blend spec is the pipeline factory's
      * opaque default, which is exactly the same overwrite.
      */
-    private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
-                                                            ActiveRenderTargets targets,
-                                                            BlendStateSpec blendSpec) {
-        int colors = targets.colorAttachments().size();
+    /**
+     * Optimizes colour attachment load/store ops for one fullscreen pass per attachment:
+     * <ul>
+     *   <li>An attachment with {@code colorWriteMask == 0}, or an unflipped attachment
+     *       whose fragment output location is statically unwritten by the SPIR-V module,
+     *       skips both load and store via {@code VK_NULL_HANDLE} + {@code DONT_CARE/DONT_CARE}
+     *       when not awaiting its frame-head clear (preserving Vulkan 1.3 dynamic rendering
+     *       pipeline format compatibility).</li>
+     *   <li>On a full-viewport pass, each individually opaque attachment (blending off,
+     *       full RGBA write mask) drops {@code LOAD_OP_CLEAR} (and {@code LOAD_OP_LOAD} when
+     *       the fragment shader has no discard) to {@code DONT_CARE}, even when another
+     *       attachment in the same multi-MRT pass blends.</li>
+     * </ul>
+     */
+    static ActiveRenderTargets optimizeFullscreenColorTargets(
+            ActiveRenderTargets targets,
+            List<String> outputs,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            int fragmentOutputMask) {
+        List<ActiveRenderTargets.RenderTargetView> origColors = targets.colorAttachments();
+        int colors = origColors.size();
         if (colors == 0) {
             return targets;
         }
-        if (blendSpec != null) {
-            BlendStateSpec covering = blendSpec.covering(colors);
-            for (int i = 0; i < colors; i++) {
-                AttachmentBlendSpec state = covering.forAttachment(i);
-                if (state.blendEnabled() || state.colorWriteMask() != AttachmentBlendSpec.WRITE_RGBA) {
-                    return targets;
+        BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
+        boolean includeLoad = !fragmentHasDiscard;
+        int nonDepthOutputs = 0;
+        if (outputs != null) {
+            for (String outputName : outputs) {
+                if (!outputName.startsWith("depthtex") && !outputName.startsWith("shadowtex")) {
+                    nonDepthOutputs++;
                 }
             }
         }
+        boolean namesAligned = outputs != null && nonDepthOutputs == colors;
+        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        int outIdx = 0;
+        for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
+            String outputName = null;
+            if (namesAligned) {
+                while (outIdx < outputs.size()) {
+                    String candidate = outputs.get(outIdx++);
+                    if (!candidate.startsWith("depthtex") && !candidate.startsWith("shadowtex")) {
+                        outputName = candidate;
+                        break;
+                    }
+                }
+            }
+            ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
+            AttachmentBlendSpec state = covering != null
+                    ? covering.forAttachment(colorIdx)
+                    : AttachmentBlendSpec.opaque();
+            boolean writtenByShader = fragmentOutputMask < 0
+                    || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
+            boolean flipped = !namesAligned
+                    || (flipTargets != null && outputName != null && flipTargets.contains(outputName));
+
+            ActiveRenderTargets.RenderTargetView next = view;
+            if (view.imageViewHandle() != 0L
+                    && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
+                    && (state.colorWriteMask() == 0 || (!writtenByShader && !flipped))) {
+                next = new ActiveRenderTargets.RenderTargetView(
+                        0L, view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE);
+            } else if (fullViewport
+                    && writtenByShader
+                    && view.imageViewHandle() != 0L
+                    && !state.blendEnabled()
+                    && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
+                    && (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
+                        || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD))) {
+                next = new ActiveRenderTargets.RenderTargetView(
+                        view.imageViewHandle(), view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp());
+            }
+
+            if (next != view) {
+                if (updated == null) {
+                    updated = new ArrayList<>(origColors);
+                }
+                updated.set(colorIdx, next);
+            }
+        }
+        if (updated == null) {
+            return targets;
+        }
+        return new ActiveRenderTargets(updated, targets.depthAttachment(),
+                targets.width(), targets.height());
+    }
+
+    /**
+     * Scans a SPIR-V fragment module for {@code OpVariable ... Output} declarations and
+     * returns a bitmask of their {@code Location} decorations (bit {@code i} = location
+     * {@code i}, for {@code 0 <= i < 31}). Returns {@code -1} (conservatively treating all
+     * locations as written) when the module is null, malformed, or declares no located
+     * outputs.
+     */
+    static int fragmentOutputLocationMask(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return -1;
+        }
+        java.util.Map<Integer, Integer> idToLocation = new java.util.HashMap<>();
+        int mask = 0;
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                return -1;
+            }
+            if (opcode == 71 && wordCount >= 4 && words[i + 2] == 30) {
+                // OpDecorate <target> Location <loc>
+                idToLocation.put(words[i + 1], words[i + 3]);
+            } else if (opcode == 59 && wordCount >= 4 && words[i + 3] == 3) {
+                // OpVariable <type> <id> Output (StorageClassOutput = 3)
+                Integer loc = idToLocation.get(words[i + 2]);
+                if (loc != null && loc >= 0 && loc < 31) {
+                    mask |= (1 << loc);
+                }
+            }
+            i += wordCount;
+        }
+        return mask == 0 ? -1 : mask;
+    }
+
+    private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
+                                                            ActiveRenderTargets targets,
+                                                            List<String> outputs,
+                                                            List<String> flipTargets,
+                                                            BlendStateSpec blendSpec,
+                                                            boolean fullViewport) {
         ProgramInfo info = programs.get(programKey);
-        boolean includeLoad = info != null && !info.fragmentHasDiscard;
-        return PackAttachments.discardColorLoads(targets, includeLoad);
+        boolean hasDiscard = info == null || info.fragmentHasDiscard;
+        int outputMask = info == null ? -1 : info.fragmentOutputMask;
+        return optimizeFullscreenColorTargets(
+                targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask);
     }
 
     /**
@@ -1918,12 +2153,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
             }
             targets = attachments.activeTargets(outputs, true, flipTargets);
-            if (viewport == null || viewport.isFull()) {
-                // C-3a: an opaque fullscreen pass overwrites every pixel of the
-                // attachments it declares, so a first-writer clear (or a load) is
-                // dead bandwidth. The clear arm was consumed above either way.
-                targets = discardClearLoadsWhenOpaque(key, targets, blendSpec);
-            }
+            boolean fullViewport = viewport == null || viewport.isFull();
+            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec, fullViewport);
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
