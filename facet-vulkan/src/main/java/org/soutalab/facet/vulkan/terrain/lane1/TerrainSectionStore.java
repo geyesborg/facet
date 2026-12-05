@@ -880,15 +880,6 @@ public final class TerrainSectionStore {
         return sortedCount;
     }
 
-    /** Writes each resident section's 12 axis face counts (48 B/slot) into a flat staging segment. */
-    public synchronized void writeFaceCounts(MemorySegment out) {
-        long offset = 0L;
-        for (int i = 0; i < sortedCount; i++) {
-            MemorySegment.copy(sortedResidents[i].axisFaceCounts, 0, out, ValueLayout.JAVA_INT, offset, 12);
-            offset += 12L * Integer.BYTES;
-        }
-    }
-
     record LayerRangeCapacity(int axisQuads, int generalQuads) {}
 
     /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot)
