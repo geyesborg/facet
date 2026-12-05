@@ -1506,9 +1506,9 @@ fn main() {
     let alloc_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("vertex allocator"), size: 16, usage, mapped_at_creation: false });
     let sorted_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sorted"), size: SORTED_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let dense_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dense"), size: DENSE_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-    // Resident-mode world-section store (3072 words per slot). The replay
+    // Resident-mode world-section store (5120 words per slot). The replay
     // never sets job bit 1, so a single dummy slot satisfies the binding.
-    let store_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("section store"), size: 3072 * 4, usage, mapped_at_creation: false });
+    let store_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("section store"), size: 5120 * 4, usage, mapped_at_creation: false });
     let readback_size = (COUNTS_BYTES + OUT_BYTES + SORTED_BYTES + DENSE_BYTES) as u64;
     let readback = device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: readback_size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {

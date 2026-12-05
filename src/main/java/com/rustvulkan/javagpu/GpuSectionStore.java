@@ -46,8 +46,8 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 /**
  * GPU-resident mirror of world sections for the compute mesher: one storage
  * buffer of {@value #SLOTS} fixed slots, each holding a section's 4096 raw
- * state ids (u16 pairs in words 0..2047) and 4096 light bytes
- * (sky&lt;&lt;4|block, four per word, in words 2048..3071) exactly as
+ * state ids (one u32 each in words 0..4095, any id range: stock or wide IDs) and 4096 light bytes
+ * (sky&lt;&lt;4|block, four per word, in words 4096..5119) exactly as
  * {@code Chunk.getLightFor(EnumSkyBlock, pos)} returns them. Unloaded columns
  * and out-of-world sections upload the same answers an {@code EmptyChunk} or
  * the y-range defaults would give.
@@ -59,12 +59,11 @@ import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
  */
 public final class GpuSectionStore implements IWorldEventListener {
     public static final int SLOTS = 8192;
-    public static final int SLOT_WORDS = 3072;
+    public static final int SLOT_WORDS = 5120;
     public static final long SLOT_BYTES = SLOT_WORDS * 4L;
     public static final long BUFFER_BYTES = SLOTS * SLOT_BYTES;
 
     private static final int FLAG_LIGHT_INELIGIBLE = 1;
-    private static final int FLAG_UNSUPPORTED = 2;
     private static final int FLAG_NOT_READY = 4;
 
     private final MemorySegment queue;
@@ -94,7 +93,6 @@ public final class GpuSectionStore implements IWorldEventListener {
     /** Slot keys the in-flight batch references; LRU eviction must skip them. */
     private final Set<Long> protectedKeys = new java.util.HashSet<>();
     private volatile World world;
-    private boolean loggedUnsupported;
     /** Bounded upload timing for the batchStats audit line (compute thread). */
     private static final java.util.concurrent.atomic.AtomicLong uploadCount =
             new java.util.concurrent.atomic.AtomicLong();
@@ -336,7 +334,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                         return false;
                     }
                     int slot = ensure(w, k, cx + dx, cy + dy, cz + dz, table);
-                    if (slot < 0 || (slotFlags[slot] & (FLAG_LIGHT_INELIGIBLE | FLAG_UNSUPPORTED | FLAG_NOT_READY)) != 0) {
+                    if (slot < 0 || (slotFlags[slot] & (FLAG_LIGHT_INELIGIBLE | FLAG_NOT_READY)) != 0) {
                         return false;
                     }
                     input.words[GpuMeshInput.SEC_NEIGHBORS + n++] = slot;
@@ -414,11 +412,6 @@ public final class GpuSectionStore implements IWorldEventListener {
         slotHashes[slot] = hash(words);
         slotUploadSeq[slot] = seq0;
         slotChunk[slot] = w.getChunk(cx, cz);
-        if ((flags & FLAG_UNSUPPORTED) != 0 && !loggedUnsupported) {
-            loggedUnsupported = true;
-            System.err.println("[gpumesher] resident section store: section " + cx + "," + cy + "," + cz
-                    + " has a state id above 65535; affected compiles stay on the CPU mesher");
-        }
         MemorySegment.copy(words, 0, staging, ValueLayout.JAVA_INT, 0L, words.length);
         WebGPU.wgpuQueueWriteBuffer(queue, buffer, slot * SLOT_BYTES, staging, SLOT_BYTES);
         protectedKeys.add(k);
@@ -455,7 +448,7 @@ public final class GpuSectionStore implements IWorldEventListener {
     private int fill(World w, int cx, int cy, int cz, GpuMeshTable table, int[] out) {
         java.util.Arrays.fill(out, 0);
         if (cy < 0 || cy > 15) {
-            java.util.Arrays.fill(out, 2048, SLOT_WORDS, 0xF0F0F0F0);
+            java.util.Arrays.fill(out, 4096, SLOT_WORDS, 0xF0F0F0F0);
             return 0;
         }
         int flags = 0;
@@ -480,19 +473,15 @@ public final class GpuSectionStore implements IWorldEventListener {
                     pos.setPos(baseX + x, baseY + y, baseZ + z);
                     IBlockState state = chunk.getBlockState(pos);
                     int id = Block.getStateId(state);
-                    if (id >= 65536) {
-                        flags |= FLAG_UNSUPPORTED;
-                    } else {
-                        GpuMeshTable.Facts facts = table.facts(state);
-                        if (checked.add(facts)
-                                && GpuMeshTable.haloIneligibilityReason(facts) != null) {
-                            flags |= FLAG_LIGHT_INELIGIBLE;
-                        }
+                    GpuMeshTable.Facts facts = table.facts(state);
+                    if (checked.add(facts)
+                            && GpuMeshTable.haloIneligibilityReason(facts) != null) {
+                        flags |= FLAG_LIGHT_INELIGIBLE;
                     }
-                    out[i >> 1] |= id << ((i & 1) << 4);
+                    out[i] = id;
                     int sky = chunk.getLightFor(EnumSkyBlock.SKY, pos);
                     int block = chunk.getLightFor(EnumSkyBlock.BLOCK, pos);
-                    out[2048 + (i >> 2)] |= ((sky & 15) << 4 | (block & 15)) << ((i & 3) << 3);
+                    out[4096 + (i >> 2)] |= ((sky & 15) << 4 | (block & 15)) << ((i & 3) << 3);
                 }
             }
         }
@@ -508,7 +497,7 @@ public final class GpuSectionStore implements IWorldEventListener {
     private int fillFast(World w, int cx, int cy, int cz, GpuMeshTable table, int[] out) {
         java.util.Arrays.fill(out, 0);
         if (cy < 0 || cy > 15) {
-            java.util.Arrays.fill(out, 2048, SLOT_WORDS, 0xF0F0F0F0);
+            java.util.Arrays.fill(out, 4096, SLOT_WORDS, 0xF0F0F0F0);
             return 0;
         }
         int flags = 0;
@@ -549,21 +538,17 @@ public final class GpuSectionStore implements IWorldEventListener {
             if (id < 0) {
                 IBlockState state = palette.getBlockState(v);
                 id = Block.getStateId(state);
-                if (id >= 65536) {
-                    flags |= FLAG_UNSUPPORTED;
-                } else {
-                    GpuMeshTable.Facts facts = table.facts(state);
-                    if (checked.add(facts)
-                            && GpuMeshTable.haloIneligibilityReason(facts) != null) {
-                        flags |= FLAG_LIGHT_INELIGIBLE;
-                    }
+                GpuMeshTable.Facts facts = table.facts(state);
+                if (checked.add(facts)
+                        && GpuMeshTable.haloIneligibilityReason(facts) != null) {
+                    flags |= FLAG_LIGHT_INELIGIBLE;
                 }
                 paletteIds[v] = id;
             }
-            out[i >> 1] |= id << ((i & 1) << 4);
+            out[i] = id;
             int sky = skyData == null ? 0 : (skyData[i >> 1] >> ((i & 1) << 2)) & 15;
             int block = blockData == null ? 0 : (blockData[i >> 1] >> ((i & 1) << 2)) & 15;
-            out[2048 + (i >> 2)] |= (sky << 4 | block) << ((i & 3) << 3);
+            out[4096 + (i >> 2)] |= (sky << 4 | block) << ((i & 3) << 3);
         }
         return flags;
     }
@@ -659,7 +644,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                     int cpuId = Block.getStateId(cpuWorld.getBlockState(pos));
                     int si = (lx >> 4) + 1 + 3 * ((lz >> 4) + 1) + 9 * ((ly >> 4) + 1);
                     int i = (lx & 15) + 16 * ((lz & 15) + 16 * (ly & 15));
-                    int gpuId = (fresh27[si][i >> 1] >>> ((i & 1) << 4)) & 0xffff;
+                    int gpuId = fresh27[si][i];
                     if (cpuId != gpuId && stateDiffs++ < 8) {
                         sb.append(" stateDiff@").append(lx).append(',').append(ly).append(',')
                                 .append(lz).append(" cpu=").append(cpuId).append(" gpu=").append(gpuId);
@@ -687,7 +672,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                             continue;
                         }
                         int ci = (nx & 15) + 16 * ((nz & 15) + 16 * (ny & 15));
-                        int nid = (fresh27[si][ci >> 1] >>> ((ci & 1) << 4)) & 0xffff;
+                        int nid = fresh27[si][ci];
                         GpuMeshTable.Facts nf = table.facts(Block.getStateById(nid));
                         boolean gpu;
                         if ((f.classBits & 2) != 0) {
@@ -772,7 +757,7 @@ public final class GpuSectionStore implements IWorldEventListener {
                     int ni = (nlx >> 4) + 1 + 3 * ((nlz >> 4) + 1) + 9 * ((nly >> 4) + 1);
                     int[] nsec = fresh27[ni];
                     int ci = (nlx & 15) + 16 * ((nlz & 15) + 16 * (nly & 15));
-                    int b = (nsec[2048 + (ci >> 2)] >>> ((ci & 3) << 3)) & 0xff;
+                    int b = (nsec[4096 + (ci >> 2)] >>> ((ci & 3) << 3)) & 0xff;
                     l = Math.max(l, sky ? b >> 4 : b & 15);
                 }
                 if (l >= 15) {
@@ -781,12 +766,12 @@ public final class GpuSectionStore implements IWorldEventListener {
             }
             return l;
         }
-        int b = (sec[2048 + (i >> 2)] >>> ((i & 3) << 3)) & 0xff;
+        int b = (sec[4096 + (i >> 2)] >>> ((i & 3) << 3)) & 0xff;
         return sky ? b >> 4 : b & 15;
     }
 
     private static GpuMeshTable.Facts tableFacts(int[] sec, int i, GpuMeshTable table) {
-        int id = (sec[i >> 1] >>> ((i & 1) << 4)) & 0xffff;
+        int id = sec[i];
         return table.facts(Block.getStateById(id));
     }
 

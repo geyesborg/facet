@@ -19,7 +19,7 @@ const SEC_ABOVE: u32 = 36264u;
 // (dx+1)+3*(dz+1)+9*(dy+1), dx/dy/dz in -1..1) plus a flags word
 // (bit 0: world.provider.hasSkyLight) at SEC_NEIGHBORS + 27.
 const SEC_NEIGHBORS: u32 = 36588u;
-const STORE_WORDS: u32 = 3072u;
+const STORE_WORDS: u32 = 5120u;
 const VOL: u32 = 5832u;
 const VERT_CAP: u32 = 128u;
 const POOL_VERTS: u32 = 2097152u;
@@ -149,8 +149,8 @@ fn reserve_vertices(cell: u32, layer: u32, cap: u32) {
 }
 @group(0) @binding(9) var<storage, read_write> gsorted: array<u32>;
 @group(0) @binding(10) var<storage, read_write> gdense: array<u32>;
-// GPU-resident world-section store: 8192 slots of 3072 words each
-// (2048 words of u16 state-id pairs, then 1024 words of packed
+// GPU-resident world-section store: 8192 slots of 5120 words each
+// (4096 words of u32 state ids, any id range, then 1024 words of packed
 // sky<<4|block light bytes). Only read in resident mode.
 @group(0) @binding(11) var<storage, read> gstore: array<u32>;
 
@@ -195,7 +195,7 @@ fn world_state(lx: i32, ly: i32, lz: i32) -> u32 {
         return 0u;
     }
     let i = store_cell(lx, ly, lz);
-    return (gstore[slot * STORE_WORDS + (i >> 1u)] >> ((i & 1u) << 4u)) & 0xffffu;
+    return gstore[slot * STORE_WORDS + i];
 }
 
 // Chunk.getLightFor-equivalent nibble: the stored byte already folds in
@@ -210,7 +210,7 @@ fn raw_light(skytype: bool, lx: i32, ly: i32, lz: i32) -> u32 {
         return select(0u, 15u, skytype);
     }
     let i = store_cell(lx, ly, lz);
-    let b = (gstore[slot * STORE_WORDS + 2048u + (i >> 2u)] >> ((i & 3u) << 3u)) & 0xffu;
+    let b = (gstore[slot * STORE_WORDS + 4096u + (i >> 2u)] >> ((i & 3u) << 3u)) & 0xffu;
     return select(b & 15u, b >> 4u, skytype);
 }
 
