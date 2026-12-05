@@ -43,6 +43,16 @@ public final class StaticBeModelHarvest {
      * sprite-local UV floats (4 corners x uv, fractions of the model's own texture),
      * and the packed face normal in {@code GeneralQuad.packNormal} form. */
     public record Quad(float[] positions, float[] uvs, int normalPacked) {
+        Quad backFace() {
+            float[] reversedPositions = new float[12];
+            float[] reversedUvs = new float[8];
+            for (int corner = 0; corner < 4; corner++) {
+                System.arraycopy(positions, (3 - corner) * 3, reversedPositions, corner * 3, 3);
+                System.arraycopy(uvs, (3 - corner) * 2, reversedUvs, corner * 2, 2);
+            }
+            // The TESR supplies the same model normal on both sides.
+            return new Quad(reversedPositions, reversedUvs, normalPacked);
+        }
     }
 
     /**
