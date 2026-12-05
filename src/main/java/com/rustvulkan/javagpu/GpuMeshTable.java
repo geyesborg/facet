@@ -486,6 +486,13 @@ public final class GpuMeshTable {
         if (model == null) {
             return "unregistered resolved model";
         }
+        // The capture-time box only feeds face culling. Fence-like cells always
+        // render every face, and models without face-culled quads (vines,
+        // other cullface-free models) never reach the test, so a
+        // connection-dependent box only matters otherwise.
+        if (f.bboxDynamic && (f.classBits & CLASS_FENCE_LIKE) == 0 && hasCulledFaceQuads(model)) {
+            return "position-dependent bounding box";
+        }
         return modelIneligibilityReason(f, model);
     }
 
@@ -494,11 +501,6 @@ public final class GpuMeshTable {
         // ports. The three overrides with shader semantics are fence-like
         // always-render, snow layer comparison, and fast/fancy leaves. Any
         // other implementation is arbitrary Java and must stay on CPU.
-        // Fence-like cells always render every face in the shader, so their
-        // (possibly connection-dependent) box never reaches culling.
-        if (f.bboxDynamic && (f.classBits & CLASS_FENCE_LIKE) == 0) {
-            return "position-dependent bounding box";
-        }
         boolean base = f.shouldSideImpl.equals(Block.class.getName());
         boolean modelled = (f.classBits & (CLASS_FENCE_LIKE | CLASS_SNOW | CLASS_LEAVES)) != 0;
         if (!base && !modelled) {
@@ -508,6 +510,29 @@ public final class GpuMeshTable {
             return "unmodelled doesSideBlockRendering implementation " + f.doesSideImpl;
         }
         return null;
+    }
+
+    private static boolean hasCulledFaceQuads(Model model) {
+        if (model.weighted) {
+            for (Variant variant : model.variants) {
+                if (hasCulledFaceQuads(variant.quads)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return hasCulledFaceQuads(model.quads);
+    }
+
+    private static boolean hasCulledFaceQuads(QuadLists quads) {
+        for (int layer = 0; layer < 4; layer++) {
+            for (int face = 1; face < 7; face++) {
+                if (!quads.lists[layer * 7 + face].isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static String modelIneligibilityReason(Facts f, Model model) {
