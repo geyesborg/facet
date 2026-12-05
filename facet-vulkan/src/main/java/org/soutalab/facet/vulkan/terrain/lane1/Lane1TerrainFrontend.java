@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VK13;
@@ -224,8 +225,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private int descCount;
     private final VulkanHostBuffer lightBuffer;
     private final VulkanHostBuffer maskBuffer;
-    private final VulkanHostBuffer textureCellBuffer;
-    private final VulkanHostBuffer textureRectBuffer;
+    private final GpuOrHostBuffer textureCellBuffer;
+    private final GpuOrHostBuffer textureRectBuffer;
     private final VulkanHostBuffer[] indirectBuffers = new VulkanHostBuffer[FRAME_SLOTS];
     private final int[] indirectCursor = new int[FRAME_SLOTS];
     private long indirectFrame = -1L;
@@ -327,8 +328,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** Continuation steps per pyramid (mip 4..7, 8..11, 12..15 at the largest extents). */
     private static final int HIZ_SPD_CONTINUE_STEPS = 3;
     private HiZReductionTiming hiZReductionTiming;
-    private final VulkanHostBuffer[] cullCommands = new VulkanHostBuffer[FRAME_SLOTS];
-    private final VulkanHostBuffer[] cullCounters = new VulkanHostBuffer[FRAME_SLOTS];
+    private final GpuOrHostBuffer[] cullCommands = new GpuOrHostBuffer[FRAME_SLOTS];
+    private final GpuOrHostBuffer[] cullCounters = new GpuOrHostBuffer[FRAME_SLOTS];
     /** Everything Culling (R-19 / R-173): shared Hi-Z UBO, section visibility bitset, and Lane 2 box cull buffers. */
     private final VulkanHostBuffer[] cullHiZParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullVisibleBits = new VulkanHostBuffer[FRAME_SLOTS];
@@ -342,8 +343,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final HiZImage[] boxCullImages = new HiZImage[FRAME_SLOTS];
     private final OcclusionCullManager occlusionManager = new OcclusionCullManager();
     /** P1-1 / R-369 (§1 S5-A): shadow-view dual-cull indirect buffers, params UBO & descriptor state. */
-    private final VulkanHostBuffer[] shadowCullCommands = new VulkanHostBuffer[FRAME_SLOTS];
-    private final VulkanHostBuffer[] shadowCullCounters = new VulkanHostBuffer[FRAME_SLOTS];
+    private final GpuOrHostBuffer[] shadowCullCommands = new GpuOrHostBuffer[FRAME_SLOTS];
+    private final GpuOrHostBuffer[] shadowCullCounters = new GpuOrHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
     private final long[] uploadedFaceCountVersions = new long[FRAME_SLOTS];
@@ -440,10 +441,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 java.nio.ByteBuffer.allocateDirect((int) DESC_BYTES));
         this.rangesStaging = canCull() ? MemorySegment.ofBuffer(
                 java.nio.ByteBuffer.allocateDirect((int) RANGES_BYTES)) : null;
-        this.textureCellBuffer = new VulkanHostBuffer(context, TEXTURE_CELL_BYTES,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-        this.textureRectBuffer = new VulkanHostBuffer(context, TEXTURE_RECT_BYTES,
-                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        boolean deviceLocalTables = shouldUseDeviceLocalBuffer(context.memoryProfile(), false);
+        this.textureCellBuffer = new GpuOrHostBuffer(context, TEXTURE_CELL_BYTES,
+                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceLocalTables);
+        this.textureRectBuffer = new GpuOrHostBuffer(context, TEXTURE_RECT_BYTES,
+                VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, deviceLocalTables);
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             frameDescs[slot] = new VulkanHostBuffer(context, DESC_BYTES, VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
             if (rangesStaging != null) {
@@ -618,11 +620,29 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public synchronized void setTextureCellTable(int[] packedCells) {
         int count = Math.min(packedCells.length, MAX_TEXTURE_CELLS);
-        MemorySegment segment = MemorySegment.ofAddress(textureCellBuffer.mappedAddress())
-                .reinterpret(TEXTURE_CELL_BYTES);
-        for (int i = 0; i < count; i++) {
-            segment.set(ValueLayout.JAVA_INT, (long) i * 8L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(packedCells[i]));
-            segment.set(ValueLayout.JAVA_INT, (long) i * 8L + 4L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(packedCells[i]));
+        if (textureCellBuffer.isHostMapped()) {
+            MemorySegment segment = MemorySegment.ofAddress(textureCellBuffer.mappedAddress())
+                    .reinterpret(TEXTURE_CELL_BYTES);
+            for (int i = 0; i < count; i++) {
+                segment.set(ValueLayout.JAVA_INT, (long) i * 8L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(packedCells[i]));
+                segment.set(ValueLayout.JAVA_INT, (long) i * 8L + 4L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(packedCells[i]));
+            }
+        } else if (count > 0) {
+            long bytes = (long) count * 8L;
+            long scratch = MemoryUtil.nmemAlloc(bytes);
+            if (scratch == 0L) {
+                throw new OutOfMemoryError("Could not allocate " + bytes + " bytes for textureCellBuffer upload");
+            }
+            try {
+                MemorySegment segment = MemorySegment.ofAddress(scratch).reinterpret(bytes);
+                for (int i = 0; i < count; i++) {
+                    segment.set(ValueLayout.JAVA_INT, (long) i * 8L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellU(packedCells[i]));
+                    segment.set(ValueLayout.JAVA_INT, (long) i * 8L + 4L, org.soutalab.facet.core.geometry.PackedAxisQuad.cellV(packedCells[i]));
+                }
+                textureCellBuffer.write(0L, scratch, bytes);
+            } finally {
+                MemoryUtil.nmemFree(scratch);
+            }
         }
         this.textureCellCount = count;
     }
@@ -639,10 +659,27 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // needs sprite rectangles long after the push), so the pushed snapshot is retained
         // alongside the GPU copy. Replaced wholesale per push, like the buffer itself.
         this.textureRectSnapshot = java.util.Arrays.copyOf(rects, count * 4);
-        MemorySegment segment = MemorySegment.ofAddress(textureRectBuffer.mappedAddress())
-                .reinterpret(TEXTURE_RECT_BYTES);
-        for (int i = 0; i < count * 4; i++) {
-            segment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, rects[i]);
+        if (textureRectBuffer.isHostMapped()) {
+            MemorySegment segment = MemorySegment.ofAddress(textureRectBuffer.mappedAddress())
+                    .reinterpret(TEXTURE_RECT_BYTES);
+            for (int i = 0; i < count * 4; i++) {
+                segment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, rects[i]);
+            }
+        } else if (count > 0) {
+            long bytes = (long) count * 4L * Float.BYTES;
+            long scratch = MemoryUtil.nmemAlloc(bytes);
+            if (scratch == 0L) {
+                throw new OutOfMemoryError("Could not allocate " + bytes + " bytes for textureRectBuffer upload");
+            }
+            try {
+                MemorySegment segment = MemorySegment.ofAddress(scratch).reinterpret(bytes);
+                for (int i = 0; i < count * 4; i++) {
+                    segment.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, rects[i]);
+                }
+                textureRectBuffer.write(0L, scratch, bytes);
+            } finally {
+                MemoryUtil.nmemFree(scratch);
+            }
         }
     }
 
@@ -1186,6 +1223,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return MemorySegment.ofAddress(buffer.mappedAddress()).reinterpret(bytes);
     }
 
+    /** Callers must have checked {@code isHostMapped()} first (device-local buffers have no mapping). */
+    private static MemorySegment mapped(GpuOrHostBuffer buffer, long bytes) {
+        return MemorySegment.ofAddress(buffer.mappedAddress()).reinterpret(bytes);
+    }
+
     /**
      * Stages the resident store's descriptor block into the CPU staging segment when
      * residency has moved since the last staging. The block only changes when
@@ -1665,7 +1707,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 watchedSlots.put(i, desc);
             }
         }
-        if (watchedSlots.isEmpty()) {
+        if (watchedSlots.isEmpty() || !cullCounters[slot].isHostMapped() || !cullCommands[slot].isHostMapped()) {
             return;
         }
         MemorySegment counters = mapped(cullCounters[slot], COUNTER_BYTES);
@@ -1724,8 +1766,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         ShellStream shell = stream instanceof ShellStream s ? s : null;
         VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
-        VulkanHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
-        VulkanHostBuffer ctrs = kind.isShadow() ? shadowCullCounters[slot] : cullCounters[slot];
+        GpuOrHostBuffer cmds = kind.isShadow() ? shadowCullCommands[slot] : cullCommands[slot];
+        GpuOrHostBuffer ctrs = kind.isShadow() ? shadowCullCounters[slot] : cullCounters[slot];
         for (int streamIndex = 0; streamIndex < 2; streamIndex++) {
             if (shell != null) {
                 shell.bindTerrainProgram(streamIndex == 0
@@ -2041,11 +2083,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int indirectStorage = VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                 | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         int storageTransfer = VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        boolean deviceLocalCull = shouldUseDeviceLocalBuffer(context.memoryProfile(),
+                org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections());
         if (cullCommands[slot] == null) {
-            cullCommands[slot] = new VulkanHostBuffer(context, CULL_COMMAND_BYTES, indirectStorage);
+            cullCommands[slot] = new GpuOrHostBuffer(context, CULL_COMMAND_BYTES, indirectStorage, deviceLocalCull);
         }
         if (cullCounters[slot] == null) {
-            cullCounters[slot] = new VulkanHostBuffer(context, COUNTER_BYTES, indirectStorage);
+            cullCounters[slot] = new GpuOrHostBuffer(context, COUNTER_BYTES, indirectStorage, deviceLocalCull);
         }
         if (cullHiZParams[slot] == null) {
             cullHiZParams[slot] = new VulkanHostBuffer(context, HIZ_PARAMS_BYTES,
@@ -2082,11 +2126,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         int indirectStorage = VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                 | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        boolean deviceLocalShadowCull = shouldUseDeviceLocalBuffer(context.memoryProfile(), false);
         if (shadowCullCommands[slot] == null) {
-            shadowCullCommands[slot] = new VulkanHostBuffer(context, SHADOW_CULL_COMMAND_BYTES, indirectStorage);
+            shadowCullCommands[slot] = new GpuOrHostBuffer(context, SHADOW_CULL_COMMAND_BYTES, indirectStorage,
+                    deviceLocalShadowCull);
         }
         if (shadowCullCounters[slot] == null) {
-            shadowCullCounters[slot] = new VulkanHostBuffer(context, COUNTER_BYTES, indirectStorage);
+            shadowCullCounters[slot] = new GpuOrHostBuffer(context, COUNTER_BYTES, indirectStorage,
+                    deviceLocalShadowCull);
         }
         if (shadowCullFaceCounts[slot] == null) {
             shadowCullFaceCounts[slot] = new VulkanHostBuffer(context, FACE_COUNTS_BYTES,
@@ -3323,6 +3370,63 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             try {
                 c.close();
             } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Placement rule for GPU-read/GPU-written buffers in {@link Lane1TerrainFrontend} (static atlas
+     * lookup tables and indirect cull command/counter buffers). On discrete GPUs, keeping these
+     * buffers in {@code DEVICE_LOCAL} VRAM avoids PCIe reads on every terrain vertex and indirect
+     * draw; on UMA iGPUs, host-mapped memory is already unified zero-copy. When a debug census
+     * requires CPU readback, host-mapped placement is kept.
+     */
+    public static boolean shouldUseDeviceLocalBuffer(
+            org.soutalab.facet.vulkan.hal.VulkanMemoryProfile profile, boolean requiresHostReadback) {
+        return !requiresHostReadback
+                && profile != null
+                && profile != org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.UMA_ZERO_COPY;
+    }
+
+    private static final class GpuOrHostBuffer {
+        private final VulkanHostBuffer host;
+        private final org.soutalab.facet.vulkan.VulkanBuffer device;
+
+        GpuOrHostBuffer(VulkanContext context, long sizeBytes, int usageFlags, boolean deviceLocal) {
+            if (deviceLocal) {
+                this.host = null;
+                this.device = new org.soutalab.facet.vulkan.VulkanBuffer(context, sizeBytes, usageFlags);
+            } else {
+                this.host = new VulkanHostBuffer(context, sizeBytes, usageFlags);
+                this.device = null;
+            }
+        }
+
+        long buffer() {
+            return device != null ? device.buffer() : host.buffer();
+        }
+
+        boolean isHostMapped() {
+            return host != null;
+        }
+
+        long mappedAddress() {
+            return host.mappedAddress();
+        }
+
+        void write(long offsetBytes, long sourceAddress, long length) {
+            if (device != null) {
+                device.write(offsetBytes, sourceAddress, length);
+            } else {
+                MemoryUtil.memCopy(sourceAddress, host.mappedAddress() + offsetBytes, length);
+            }
+        }
+
+        void delete() {
+            if (device != null) {
+                device.delete();
+            } else {
+                host.delete();
             }
         }
     }

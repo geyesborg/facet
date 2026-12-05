@@ -1228,7 +1228,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             int[] stageArray = null;
             long[] signalArray = null;
             if (waitArray != null) {
-                stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+                stageArray = new int[] {
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+                };
             }
             try {
                 if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
@@ -1317,7 +1319,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = null;
         long[] signalArray = null;
         if (waitArray != null) {
-            stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+            stageArray = new int[] {
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+            };
         }
         try {
             check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");

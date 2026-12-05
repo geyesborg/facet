@@ -202,7 +202,7 @@ class DirectGlMainTargetBracketContractTest {
         assertTrue(end > start, "the publication block ends before layout recording begins");
         String seat = source.substring(start, end);
         assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT"),
-                "the published colour layout is the owner's render layout");
+                "the published colour layout is the owner's main render layout");
         assertTrue(seat.contains("frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
                 "the published depth layout is the owner's render layout");
         // The defect this pins: the seat once read the frame-head tracked snapshot and
