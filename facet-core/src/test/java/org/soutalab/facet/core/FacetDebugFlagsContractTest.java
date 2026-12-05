@@ -28,6 +28,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       {@code facet-vulkan}, and {@code forge122} stay at or below
  *       {@link FacetDebugFlags#MAX_DIRECT_PROPERTIES} and every key is registered in
  *       {@link FacetDebugFlags#REGISTERED_PROPERTIES}.</li>
+ *   <li>{@link FacetDebugFlags#MAX_DIRECT_PROPERTIES} itself equals the derived
+ *       ceiling {@code ceil(registered / 16) * 16 + 16} (ruling of 2026-12-05;
+ *       manual raises are abolished).</li>
  * </ol>
  * The source scan covers literal arguments and simple constant references. Bare names
  * resolve within the same file and class-qualified names resolve by Java source file name.
@@ -75,6 +78,19 @@ final class FacetDebugFlagsContractTest {
                 System.setProperty(FacetDebugFlags.PROBES_PROPERTY, prev);
             }
         }
+    }
+
+    @Test
+    void directPropertyCeilingFollowsTheRegistrationFormula() {
+        // Ruling of 2026-12-05 (ELON-RULINGS-2026-12-05): the ceiling is derived, never
+        // hand-raised. ceiling = ceil(registered / 16) * 16 + 16. When registrations
+        // cross a 16-key boundary, update the literal in FacetDebugFlags to the value
+        // this formula gives for the new count and record the basis there.
+        int registered = FacetDebugFlags.REGISTERED_PROPERTIES.size();
+        int expected = ((registered + 15) / 16) * 16 + 16;
+        assertEquals(expected, FacetDebugFlags.MAX_DIRECT_PROPERTIES,
+                "MAX_DIRECT_PROPERTIES must equal ceil(registered/16)*16+16 for registered="
+                        + registered + " (derived ceiling rule, no manual raises)");
     }
 
     @Test
