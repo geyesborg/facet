@@ -492,7 +492,15 @@ public final class StaticBeBaker {
         if (sprite == null) {
             return Plan.decline(kind, signature, "no-sprite");
         }
-        return new Plan(kind, signature, null, harvestShulkerShape(facing), sprite);
+        // The lid sleeves over the base: their side faces are coplanar across a
+        // 4-unit band, and the texture's alpha there is complementary - the lid's
+        // bottom rows are opaque only at the quarters, the base's top rows only
+        // in the middle. The TESR composites the pair by alpha under LEQUAL;
+        // baked onto the solid layer the lid's clear texels (RGB 0, alpha forced
+        // full by the record conversion) win the band and paint a black
+        // rectangle (q-facet-v040-0216). Like the humanoid head shells, the
+        // shape needs the cutout layer so clear texels discard instead.
+        return new Plan(kind, signature, null, harvestShulkerShape(facing), sprite, true);
     }
 
     /** The closed shulker box's shape under the TESR's per-facing placement.
