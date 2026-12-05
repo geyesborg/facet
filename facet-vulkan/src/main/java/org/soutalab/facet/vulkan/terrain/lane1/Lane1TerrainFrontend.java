@@ -420,9 +420,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.context = context;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType());
-        String hiZProp = System.getProperty("facet.lane1.hiZ");
-        this.hiZ = facet$gpuFeatureDefault(hiZProp, context.deviceType());
-        this.hiZExplicitlyForced = "true".equalsIgnoreCase(hiZProp);
+        this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
+                context.deviceType());
+        this.hiZExplicitlyForced = "true".equalsIgnoreCase(System.getProperty("facet.lane1.hiZ"));
         this.computeQueue = this.gpuCull && supportsCompute(context);
         // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
         // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use
