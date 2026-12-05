@@ -858,12 +858,35 @@ public final class TerrainSectionStore {
 
     /** Writes every resident descriptor, in key order, into {@code out} at {@code offset}; returns the count. */
     public synchronized int writeDescriptors(MemorySegment out, long offset) {
+        return writeDescriptors(out, offset, null);
+    }
+
+    /**
+     * Writes every resident descriptor in key order into {@code out} at {@code offset}, and when
+     * {@code outSectionKeys} is non-null also populates each slot's occlusion section key in the
+     * same pass (avoiding a separate readback pass over the staging buffer).
+     */
+    public synchronized int writeDescriptors(MemorySegment out, long offset, long[] outSectionKeys) {
         long cursor = offset;
         for (int i = 0; i < sortedCount; i++) {
-            sortedDescs[i].writeTo(out, cursor);
+            SectionDesc desc = sortedDescs[i];
+            desc.writeTo(out, cursor);
+            if (outSectionKeys != null) {
+                outSectionKeys[i] = OcclusionCullManager.sectionKey(
+                        desc.sectionX(), desc.sectionY(), desc.sectionZ());
+            }
             cursor += SectionDesc.BYTE_SIZE;
         }
         return sortedCount;
+    }
+
+    /** Writes each resident section's 12 axis face counts (48 B/slot) into a flat staging segment. */
+    public synchronized void writeFaceCounts(MemorySegment out) {
+        long offset = 0L;
+        for (int i = 0; i < sortedCount; i++) {
+            MemorySegment.copy(sortedResidents[i].axisFaceCounts, 0, out, ValueLayout.JAVA_INT, offset, 12);
+            offset += 12L * Integer.BYTES;
+        }
     }
 
     record LayerRangeCapacity(int axisQuads, int generalQuads) {}
@@ -913,7 +936,8 @@ public final class TerrainSectionStore {
                                    float[][] translucentCentroids,
                                    boolean[] translucentCoplanar,
                                    int[][] axisFaceCounts,
-                                   int[] sectionCoords) {
+                                   int[] sectionCoords,
+                                   int[] translucentSlots) {
     }
 
     // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).
@@ -1052,6 +1076,7 @@ public final class TerrainSectionStore {
             boolean[] coplanar = new boolean[sortedCount];
             int[][] faceCounts = new int[sortedCount][];
             int[] sectionCoords = new int[sortedCount * 3];
+            int translucentCount = 0;
             for (int i = 0; i < sortedCount; i++) {
                 Resident resident = sortedResidents[i];
                 SectionDesc desc = resident.desc;
@@ -1064,9 +1089,21 @@ public final class TerrainSectionStore {
                 sectionCoords[cBase] = desc.sectionX();
                 sectionCoords[cBase + 1] = desc.sectionY();
                 sectionCoords[cBase + 2] = desc.sectionZ();
+                LayerRange tr = resident.layers[LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    translucentCount++;
+                }
+            }
+            int[] translucentSlots = new int[translucentCount];
+            int ti = 0;
+            for (int i = 0; i < sortedCount && ti < translucentCount; i++) {
+                LayerRange tr = layers[i][LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    translucentSlots[ti++] = i;
+                }
             }
             cachedSnapshot = new ResidentSnapshot(generation, translucentGeneration,
-                    descs, layers, centroids, coplanar, faceCounts, sectionCoords);
+                    descs, layers, centroids, coplanar, faceCounts, sectionCoords, translucentSlots);
         }
         return cachedSnapshot;
     }
