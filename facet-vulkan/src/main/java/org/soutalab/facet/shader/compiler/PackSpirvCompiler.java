@@ -363,6 +363,25 @@ public interface PackSpirvCompiler {
             byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
             int[] vertWords = bytesToWords(vertBytes);
             int[] fragWords = bytesToWords(fragBytes);
+            java.util.List<NamedDescriptorBinding> named = namedBindings(lowered);
+            if (!org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16")) {
+                // Route-B candidate #2 (ISA-LEVER-INVENTORY): relaxed-precision
+                // decoration of the fragment module's colour/lighting arithmetic,
+                // so drivers with FP16 ALUs (both target GPUs expose shaderFloat16)
+                // can leave the FP32 register pressure that forces SIMD8 + spills
+                // on Intel ANV. Depth-derived data flow stays protected inside
+                // SpirvRelaxedPrecision; the kill switch above restores the exact
+                // pre-pass module for A/B legs.
+                java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
+                for (NamedDescriptorBinding binding : named) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                            && (binding.name().startsWith("depthtex")
+                            || binding.name().startsWith("shadowtex"))) {
+                        depthBindings.add(binding.binding());
+                    }
+                }
+                fragWords = SpirvRelaxedPrecision.relaxFragment(fragWords, depthBindings).words();
+            }
             int[] geomWords = lowered.geometry() == null ? null
                     : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 
@@ -371,7 +390,7 @@ public interface PackSpirvCompiler {
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
                     windowSupply);
-            return new CompiledProgram(bundle, plan, namedBindings(lowered));
+            return new CompiledProgram(bundle, plan, named);
         }
 
         @Override
