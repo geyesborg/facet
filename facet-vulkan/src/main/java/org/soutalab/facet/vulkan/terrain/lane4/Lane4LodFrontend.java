@@ -146,6 +146,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private long lastOpaqueQuads;
     private long lastTranslucentQuads;
     private boolean lastBoundLightmapIsReal;
+    /** noteVisibleSet calls so far; drives the FACET_LANE4_CENSUS print cadence. */
+    private long censusCalls;
 
     private final Matrix4f tmpProj = new Matrix4f();
     private final Matrix4f tmpMv = new Matrix4f();
@@ -529,6 +531,48 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         this.lastVisibleTilesL3 = visibleSet.visibleTilesL3;
         this.lastOpaqueQuads = visibleSet.opaqueQuads;
         this.lastTranslucentQuads = visibleSet.translucentQuads;
+        long call = ++this.censusCalls;
+        if (censusDue(call)) {
+            System.out.println(censusLine(enabled, framesDrawn, store.tileCount(),
+                    lastVisibleTiles, lastVisibleTilesL1, lastVisibleTilesL2, lastVisibleTilesL3,
+                    lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
+                    lastBoundLightmapIsReal));
+        }
+    }
+
+    /** Calls between FACET_LANE4_CENSUS prints after the first one. */
+    static final long CENSUS_INTERVAL_CALLS = 600L;
+
+    /**
+     * Whether the {@code callIndex}-th (1-based) visible-set note prints the census line:
+     * the first call (the startup reading) and every {@link #CENSUS_INTERVAL_CALLS} calls
+     * after that (the periodic summary). Package-private and static so the cadence is pinned
+     * by a contract test without a device.
+     */
+    static boolean censusDue(long callIndex) {
+        return callIndex == 1L || callIndex % CENSUS_INTERVAL_CALLS == 0L;
+    }
+
+    /**
+     * The permanent Lane 4 census line (q-facet-v041-0070): the same readings
+     * {@link #diagnosticsSummary()} formats for the F3 panel, in the key=value shape a leg
+     * reads from the log. Before this promotion the values existed only on the F3 overlay,
+     * which the harness never opens, so acceptance legs could not read them at all
+     * (LEG-LANE4-HOLEFIX-ACCEPT-2026-12-04 section 5 reservation).
+     */
+    static String censusLine(boolean enabled, long framesDrawn, int tiles,
+                             long visibleTiles, long visibleTilesL1, long visibleTilesL2,
+                             long visibleTilesL3, long opaqueQuads, long translucentQuads,
+                             long testedTiles, long culledByFarPlane,
+                             boolean boundLightmapIsReal) {
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_LANE4_CENSUS enabled=%b frames=%d tiles=%d visibleTiles=%d"
+                        + " visibleTilesL1=%d visibleTilesL2=%d visibleTilesL3=%d"
+                        + " opaqueQuads=%d translucentQuads=%d testedTiles=%d"
+                        + " culledByFarPlane=%d boundLightmapIsReal=%b",
+                enabled, framesDrawn, tiles, visibleTiles, visibleTilesL1, visibleTilesL2,
+                visibleTilesL3, opaqueQuads, translucentQuads, testedTiles, culledByFarPlane,
+                boundLightmapIsReal);
     }
 
     @Override
