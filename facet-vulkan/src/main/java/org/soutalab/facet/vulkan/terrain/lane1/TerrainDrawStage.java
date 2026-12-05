@@ -507,7 +507,40 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 shadowLightDirY = -Math.sin(pitch);
                 shadowLightDirZ = Math.cos(yaw) * cosPitch;
             }
+            double poseX = pose.x();
+            double poseY = pose.y();
+            double poseZ = pose.z();
+            int[] coords = snapshot.sectionCoords();
+            TerrainSectionStore.LayerRange[][] snapLayers = snapshot.layers();
+            int[][] snapFaceCounts = snapshot.axisFaceCounts();
+            float[][] snapCentroids = snapshot.translucentCentroids();
+            boolean[] snapCoplanar = snapshot.translucentCoplanar();
             for (int slot = 0; slot < descriptors.length; slot++) {
+                int cBase = slot * 3;
+                if (!shadowPass && gate < 0.0f) {
+                    if (!frustum.intersectsSectionAabb(
+                            coords[cBase] * 16.0 - poseX,
+                            coords[cBase + 1] * 16.0 - poseY,
+                            coords[cBase + 2] * 16.0 - poseZ)) {
+                        continue;
+                    }
+                    SectionDesc desc = descriptors[slot];
+                    cacheDescs[count] = desc;
+                    cacheRanges[count] = snapLayers[slot];
+                    cacheFaceCounts[count] = snapFaceCounts[slot];
+                    cacheCentroids[count] = snapCentroids[slot];
+                    cacheCoplanar[count] = snapCoplanar[slot];
+                    cacheSlots[count] = slot;
+                    TerrainSectionStore.LayerRange translucentRange =
+                            cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
+                    if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() > 0) {
+                        translucentVisibleCount++;
+                        translucentVisibleHash = translucentVisibleHash * 31L + count;
+                        translucentVisibleHash = translucentVisibleHash * 31L + slot;
+                    }
+                    count++;
+                    continue;
+                }
                 SectionDesc desc = descriptors[slot];
                 if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
                     continue;
@@ -522,10 +555,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     continue;
                 }
                 cacheDescs[count] = desc;
-                cacheRanges[count] = snapshot.layers()[slot];
-                cacheFaceCounts[count] = snapshot.axisFaceCounts()[slot];
-                cacheCentroids[count] = snapshot.translucentCentroids()[slot];
-                cacheCoplanar[count] = snapshot.translucentCoplanar()[slot];
+                cacheRanges[count] = snapLayers[slot];
+                cacheFaceCounts[count] = snapFaceCounts[slot];
+                cacheCentroids[count] = snapCentroids[slot];
+                cacheCoplanar[count] = snapCoplanar[slot];
                 cacheSlots[count] = slot;
                 TerrainSectionStore.LayerRange translucentRange =
                         cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
@@ -601,6 +634,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && pose != null && (shadowSolid || faceBucketCulling);
         int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
+        boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
             int i = translucent ? sort.order[e] : (useOpaqueOrder ? opaqueOrder[e] : e);
             SectionDesc desc = cacheDescs[i];
@@ -609,7 +643,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // R-125 discriminator instrument 2 (CPU path): the commands actually issued
             // for a watched section's slot, captured where they are emitted - the packed
             // array the sink consumes is exactly this (firstQuad, count, slot, stream).
-            boolean watched = org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
+            boolean watched = anyWatched && org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
                     desc.sectionX(), desc.sectionY(), desc.sectionZ());
             if (translucent && sort.planCount[e] > 0) {
                 // The section's in-section plan: copy its prebuilt runs into the packed
