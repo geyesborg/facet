@@ -1773,6 +1773,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         applyBarrier(cmd, barrier);
         diagStageTrace("fullscreen:" + key, inputs, outputs,
                 flipTargets == null ? List.of() : flipTargets);
+        // DIAG (q-facet-v040-0228, temporary): tracked depthtex0 state at pass head.
+        if (diagStageTraceCount <= 40 && key.contains("composite")) {
+            System.out.println("[Facet] FACET_VUID_DIAG layout key=" + key
+                    + " depthtex0ReadImage=0x" + Long.toHexString(attachments.readImage("depthtex0"))
+                    + " depthtex0ReadLayout=" + attachments.readLayout("depthtex0")
+                    + " (DSA=" + VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                    + " SRO=" + VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL + ")");
+        }
         // Every attachment this program binds reaches its read layout here,
         // before the rendering scope opens; descriptor resolution inside the
         // scope records no transitions (the renderpass-barrier seat). The
@@ -1780,6 +1788,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         // operative truth, including storage-bound inputs the list's sampled
         // reading would have missed.
         transitionProgramInputs(cmd, key);
+        // DIAG (q-facet-v040-0228, temporary): tracked depthtex0 state after input transitions.
+        if (diagStageTraceCount <= 40 && key.contains("composite")) {
+            System.out.println("[Facet] FACET_VUID_DIAG layout-after key=" + key
+                    + " depthtex0ReadLayout=" + attachments.readLayout("depthtex0"));
+        }
         ActiveRenderTargets targets;
         if (swapchain != null) {
             targets = swapchain;

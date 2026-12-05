@@ -417,9 +417,32 @@ final class PackAttachments implements AutoCloseable {
      * and clears the set. A no-op when nothing is pending, so flush points
      * cost nothing on passes that transition nothing.
      */
+    // DIAG (q-facet-v040-0228, temporary): flush-time depthtex0 barrier trace.
+    private int diagFlushTraceCount;
+
     void flushBarriers(VkCommandBuffer cmd) {
         if (pendingBarriers.isEmpty() && !pendingMemoryBarrier) {
             return;
+        }
+        if (diagFlushTraceCount < 60) {
+            Target depth = targets.get("depthtex0");
+            if (depth != null) {
+                for (PendingBarrier b : pendingBarriers) {
+                    boolean isDepth = false;
+                    for (TargetImage img : depth.images) {
+                        if (img.image == b.image()) {
+                            isDepth = true;
+                        }
+                    }
+                    if (isDepth) {
+                        diagFlushTraceCount++;
+                        System.out.println("[Facet] FACET_VUID_DIAG flush image=0x"
+                                + Long.toHexString(b.image())
+                                + " old=" + b.oldLayout() + " new=" + b.newLayout()
+                                + " baseMip=" + b.baseMipLevel() + " levels=" + b.levelCount());
+                    }
+                }
+            }
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default();
