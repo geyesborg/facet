@@ -13,6 +13,7 @@ import org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Forge-side Lane 4 LOD orchestrator (DESIGN-LANE4 §2.2, §2.4, §2.5, §3.1):
@@ -25,6 +26,13 @@ public final class FacetLodDriver implements AutoCloseable {
 
     private static final long EDIT_DEBOUNCE_MS = 250L;
     private static final int MAX_LOD_LEVEL = 3; // L1 (RD 32), L2 (RD 64), L3 (RD 128)
+    // Incomplete-tile rebuild retry (q-facet-v040-0218): a tile meshed while some of its
+    // chunks were unavailable (not yet ingested, LRU-evicted with the async .flod write
+    // still in flight) is fixed with empty columns, and no ChunkEvent.Load ever fires
+    // again for those chunks, so the dirty path can never repair it. Resident incomplete
+    // tiles are therefore re-scheduled on an interval until complete or evicted.
+    private static final long INCOMPLETE_RETRY_MS = 500L;
+    private static final int INCOMPLETE_MAX_ATTEMPTS = 60;
 
     private static volatile FacetLodDriver activeInstance;
     private static volatile boolean configuredEnabled = false; // Default OFF per §6
@@ -47,6 +55,9 @@ public final class FacetLodDriver implements AutoCloseable {
     private final Long2LongOpenHashMap dirtyL1Debounce = new Long2LongOpenHashMap();
     // Enclosing L2/L3 tiles of a changed L1 tile, rebuilt on the same debounce (seat #3b)
     private final Long2LongOpenHashMap dirtyHigherDebounce = new Long2LongOpenHashMap();
+    // Tiles last assembled with missing chunks: tileKey -> {nextRetryMillis, attempts}.
+    // Written on mesh worker threads (from assembleTileGrid), consumed on the frame thread.
+    private final ConcurrentHashMap<Long, long[]> incompleteTiles = new ConcurrentHashMap<>();
 
     // Hysteresis-quantized ring centers (in tile coordinates) per level 1..MAX_LOD_LEVEL
     private final int[] ringCenterX = new int[MAX_LOD_LEVEL + 1];
@@ -225,6 +236,30 @@ public final class FacetLodDriver implements AutoCloseable {
             }
         }
 
+        // Retry tiles that were meshed from incomplete chunk data (q-facet-v040-0218).
+        // Their missing chunks produce no further dirty events, so without this loop a
+        // partial tile built during fast streaming stays holed permanently.
+        if (!incompleteTiles.isEmpty()) {
+            for (var entry : incompleteTiles.entrySet()) {
+                long key = entry.getKey();
+                long[] state = entry.getValue();
+                if (now < state[0]) {
+                    continue;
+                }
+                if (!residentOrQueuedTiles.contains(key) || state[1] > INCOMPLETE_MAX_ATTEMPTS) {
+                    // Evicted, or retries exhausted (chunks genuinely unavailable, e.g.
+                    // ungenerated territory): stop tracking; the partial tile remains
+                    // as-is, which is no worse than the pre-fix behaviour.
+                    incompleteTiles.remove(key, state);
+                    continue;
+                }
+                // Push the next retry out; assembleTileGrid re-arms or clears the entry.
+                state[0] = now + INCOMPLETE_RETRY_MS;
+                int level = (int) ((key >>> 56) & 0x7L);
+                scheduleTileBuild(dim, level, unpackTileX(key), unpackTileZ(key), camX, camZ, backend);
+            }
+        }
+
         // Update hysteresis clipmap rings for active LOD levels
         int maxActiveLevel = configuredDistanceChunks <= 32 ? 1
                 : (configuredDistanceChunks <= 64 ? 2 : MAX_LOD_LEVEL);
@@ -306,6 +341,7 @@ public final class FacetLodDriver implements AutoCloseable {
             if (Math.abs(dx) > evictRadius || Math.abs(dz) > evictRadius
                     || (level >= 2 && isCoveredByInnerRing(level, dx, dz))) {
                 residentOrQueuedTiles.remove(key);
+                incompleteTiles.remove(key);
                 backend.facet$lane4RemoveTile(level, tx, tz);
             }
         }
@@ -325,20 +361,41 @@ public final class FacetLodDriver implements AutoCloseable {
                 () -> assembleTileGrid(dim, level, tx, tz));
     }
 
+    /** Records (or clears) the incomplete-tile retry state for one assembled tile. */
+    private void noteTileCompleteness(int level, int tx, int tz, int missingChunks) {
+        long key = LodTileGeometryRaw.tileKey(level, tx, tz);
+        if (missingChunks <= 0) {
+            incompleteTiles.remove(key);
+            return;
+        }
+        incompleteTiles.compute(key, (k, prev) -> new long[]{
+                System.currentTimeMillis() + INCOMPLETE_RETRY_MS,
+                prev == null ? 1L : prev[1] + 1L});
+    }
+
     private ColumnarSpan.ColumnGrid assembleTileGrid(int dim, int level, int tx, int tz) {
         if (level == 1) {
             ColumnarSpan.ColumnGrid[] chunks = new ColumnarSpan.ColumnGrid[16];
             int baseCx = tx * 4;
             int baseCz = tz * 4;
             boolean any = false;
+            int missing = 0;
             for (int dz = 0; dz < 4; dz++) {
                 for (int dx = 0; dx < 4; dx++) {
                     ColumnarSpan.ColumnGrid g = getOrLoadChunk(dim, baseCx + dx, baseCz + dz);
                     chunks[dz * 4 + dx] = g;
-                    if (g != null) any = true;
+                    if (g != null) {
+                        any = true;
+                    } else {
+                        missing++;
+                    }
                 }
             }
-            return any ? LodColumnIngester.stitch4x4Chunks(chunks) : null;
+            if (!any) {
+                return null;
+            }
+            noteTileCompleteness(1, tx, tz, missing);
+            return LodColumnIngester.stitch4x4Chunks(chunks);
         }
         // Recursive 2x2 downsample from level-1 children
         ColumnarSpan.DownsampleScratch ds = scheduler.workerDownsampleScratch();
@@ -350,6 +407,9 @@ public final class FacetLodDriver implements AutoCloseable {
         if (c00 == null && c10 == null && c01 == null && c11 == null) {
             return null;
         }
+        int missingChildren = (c00 == null ? 1 : 0) + (c10 == null ? 1 : 0)
+                + (c01 == null ? 1 : 0) + (c11 == null ? 1 : 0);
+        noteTileCompleteness(level, tx, tz, missingChildren);
         ColumnarSpan.ColumnGrid[] quads = {
                 c00 != null ? c00.downsample(minThick, ds) : null,
                 c10 != null ? c10.downsample(minThick, ds) : null,
@@ -583,6 +643,7 @@ public final class FacetLodDriver implements AutoCloseable {
         scheduler.cancelAll();
         dirtyL1Debounce.clear();
         dirtyHigherDebounce.clear();
+        incompleteTiles.clear();
         residentOrQueuedTiles.clear();
         for (int i = 0; i < ringInitialized.length; i++) {
             ringInitialized[i] = false;
