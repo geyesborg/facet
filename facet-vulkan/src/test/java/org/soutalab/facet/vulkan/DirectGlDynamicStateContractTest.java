@@ -52,7 +52,7 @@ class DirectGlDynamicStateContractTest {
         assertTrue(heldEntry.contains("this.vertices, this.indices, this.draw, this.drawState);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState, layout, true);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);"));
-        String dynamic = source.substring(source.indexOf("private static void applyDynamicState("),
+        String dynamic = source.substring(source.indexOf("private void applyDynamicState("),
                 source.indexOf("// -- pipeline cache"));
         assertFalse(dynamic.contains("extendedState"));
     }
@@ -159,6 +159,65 @@ class DirectGlDynamicStateContractTest {
         } finally {
             GlDeviceLimits.unpublish();
         }
+    }
+
+
+    /**
+     * V-1: the dynamic-state ledger suppresses only exact repeats. A first recording,
+     * any changed component, an explicit invalidation (rendering-bracket reopen) and a
+     * new command buffer each force a fresh recording, group by group.
+     */
+    @Test
+    void dynamicStateLedgerSuppressesOnlyExactRepeats() {
+        var ledger = new VulkanDirectGlSink.DynamicStateLedger();
+        ledger.bindCommandBuffer(0x1000L);
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 1f));
+        assertFalse(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 1f));
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a depth-range change re-records");
+        assertTrue(ledger.markScissor(0, 0, 80, 60));
+        assertFalse(ledger.markScissor(0, 0, 80, 60));
+        assertTrue(ledger.markScissor(0, 0, 40, 60));
+        assertTrue(ledger.markBlendConstants(0f, 0f, 0f, 0f));
+        assertFalse(ledger.markBlendConstants(0f, 0f, 0f, 0f));
+        assertTrue(ledger.markBlendConstants(1f, 0f, 0f, 0f));
+        assertTrue(ledger.markLineWidth(1f));
+        assertFalse(ledger.markLineWidth(1f));
+        assertTrue(ledger.markLineWidth(2f));
+        assertTrue(ledger.markFrontFace(1));
+        assertFalse(ledger.markFrontFace(1));
+        assertTrue(ledger.markFrontFace(2));
+        assertTrue(ledger.markFragCoordPush(7L, 1f, 0f));
+        assertFalse(ledger.markFragCoordPush(7L, 1f, 0f));
+        assertTrue(ledger.markFragCoordPush(9L, 1f, 0f), "a push lands per layout, not per value alone");
+        ledger.invalidate();
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a bracket reopen re-records");
+        ledger.bindCommandBuffer(0x1000L);
+        assertFalse(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "the same buffer keeps its ledger");
+        ledger.bindCommandBuffer(0x2000L);
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a new recording starts undefined");
+    }
+
+    @Test
+    void dynamicStateLedgerComparesFloatsByBits() {
+        var ledger = new VulkanDirectGlSink.DynamicStateLedger();
+        assertTrue(ledger.markLineWidth(0.0f));
+        assertTrue(ledger.markLineWidth(-0.0f), "signed zero is a different recorded bit pattern");
+        assertTrue(ledger.markBlendConstants(Float.NaN, 0f, 0f, 0f));
+        assertFalse(ledger.markBlendConstants(Float.NaN, 0f, 0f, 0f),
+                "floatToIntBits canonicalises NaN, so a repeated NaN dedups");
+    }
+
+    @Test
+    void dynamicStateWriterConsultsTheLedgerForAllSixGroups() throws IOException {
+        String source = sinkSource();
+        String dynamic = source.substring(source.indexOf("private void applyDynamicState("),
+                source.indexOf("// -- pipeline cache"));
+        for (String mark : new String[]{"markViewport", "markScissor", "markBlendConstants",
+                "markLineWidth", "markFrontFace", "markFragCoordPush"}) {
+            assertTrue(dynamic.contains("ledger." + mark + "("), mark);
+        }
+        assertTrue(source.contains("this.dynamicStateLedger.invalidate();"),
+                "bracket reopens invalidate the ledger");
     }
 
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {
