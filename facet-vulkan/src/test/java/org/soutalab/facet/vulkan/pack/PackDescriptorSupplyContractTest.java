@@ -115,8 +115,11 @@ class PackDescriptorSupplyContractTest {
                 "org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
         assertTrue(frontend.contains("private void stageDescriptors()"),
                 "staging must live in its extracted seat");
-        assertTrue(frontend.contains("stageDescriptors();\n        MemorySegment lightSegment"),
-                "prepareFrame must still stage through the extracted seat");
+        int prepare = frontend.indexOf("private void prepareFrame(");
+        int prepareStage = frontend.indexOf("stageDescriptors();", prepare);
+        int lightWork = frontend.indexOf("MemorySegment lightSegment", prepare);
+        assertTrue(prepare >= 0 && prepareStage > prepare && lightWork > prepareStage,
+                "prepareFrame must still stage through the extracted seat before the light work");
         int supply = frontend.indexOf("public synchronized void supplyFrameDescriptors(int seatSlot)");
         assertTrue(supply >= 0, "the public supply seat is missing");
         int stage = frontend.indexOf("stageDescriptors();", supply);
