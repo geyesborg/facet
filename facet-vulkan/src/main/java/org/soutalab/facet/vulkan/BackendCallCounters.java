@@ -61,6 +61,22 @@ public final class BackendCallCounters {
     private static long lane3Dispatches;
     private static long lane3DroppedDraws;
 
+    /** The Lane 3 sink entry groups, for the per-op breakdown of {@link #lane3SinkCalls}. */
+    public enum Lane3Op {
+        TEXTURE, BUFFER, FRAMEBUFFER, SHADER, DRAW, DISPATCH, BARRIER
+    }
+
+    private static final long[] lane3Ops = new long[Lane3Op.values().length];
+    private static final long[] lane3BootOps = new long[Lane3Op.values().length];
+
+    /**
+     * The boot window (frames 0-200: the title / load phase, before the first window report)
+     * stays open until the first {@link #reportIfDue(long)} at or past frame 200. Sink calls
+     * inside it are filed under {@link #lane3BootOps} as well, so a run separates the fixed
+     * boot-phase creations from any steady-state call mechanically instead of by argument.
+     */
+    private static volatile boolean lane3BootOpen = true;
+
     private static long lastReportedCalls;
     private static long lastReportedCallNanos;
     private static long lastReportedBarriers;
@@ -69,6 +85,7 @@ public final class BackendCallCounters {
     private static long lastReportedLane3Draws;
     private static long lastReportedLane3Dispatches;
     private static long lastReportedLane3DroppedDraws;
+    private static final long[] lastReportedLane3Ops = new long[Lane3Op.values().length];
     private static long lastReportedFrame = -1L;
 
     private BackendCallCounters() {
@@ -111,8 +128,12 @@ public final class BackendCallCounters {
     }
 
     /** One call entered the Lane 3 sink ({@code DirectGlVulkanSink} or one of its op groups). */
-    public static void noteLane3SinkCall() {
+    public static void noteLane3SinkCall(Lane3Op op) {
         lane3SinkCalls++;
+        lane3Ops[op.ordinal()]++;
+        if (lane3BootOpen) {
+            lane3BootOps[op.ordinal()]++;
+        }
     }
 
     /** One draw was submitted through the Lane 3 sink. */
@@ -135,6 +156,21 @@ public final class BackendCallCounters {
         return lane3SinkCalls;
     }
 
+    /** The Lane 3 sink call total for one entry group, since boot. */
+    public static long lane3SinkCalls(Lane3Op op) {
+        return lane3Ops[op.ordinal()];
+    }
+
+    /** The Lane 3 sink calls filed under the boot window (frames 0-200) for one entry group. */
+    public static long lane3BootSinkCalls(Lane3Op op) {
+        return lane3BootOps[op.ordinal()];
+    }
+
+    /** The Lane 3 sink calls after the boot window closed, for one entry group. */
+    public static long lane3SteadySinkCalls(Lane3Op op) {
+        return lane3Ops[op.ordinal()] - lane3BootOps[op.ordinal()];
+    }
+
     /** The Lane 3 submitted-draw total since boot. */
     public static long lane3Draws() {
         return lane3Draws;
@@ -145,7 +181,21 @@ public final class BackendCallCounters {
         return "stubDispatchCalls=" + calls + " stubDispatchNanos=" + callNanos
                 + " explicitBarriers=" + barriers + " fboSwitches=" + fboSwitches
                 + " lane3SinkCalls=" + lane3SinkCalls + " lane3Draws=" + lane3Draws
-                + " lane3Dispatches=" + lane3Dispatches + " lane3DroppedDraws=" + lane3DroppedDraws;
+                + " lane3Dispatches=" + lane3Dispatches + " lane3DroppedDraws=" + lane3DroppedDraws
+                + " lane3Ops=[" + opBreakdown(lane3Ops) + "]"
+                + " lane3BootOps=[" + opBreakdown(lane3BootOps) + "]";
+    }
+
+    private static String opBreakdown(long[] counts) {
+        StringBuilder out = new StringBuilder();
+        Lane3Op[] ops = Lane3Op.values();
+        for (int i = 0; i < ops.length; i++) {
+            if (i > 0) {
+                out.append(' ');
+            }
+            out.append(ops[i].name().toLowerCase(java.util.Locale.ROOT)).append('=').append(counts[i]);
+        }
+        return out.toString();
     }
 
     /**
@@ -154,11 +204,16 @@ public final class BackendCallCounters {
      * divides by {@code frames} for the per-frame shape the G2 breakdown compares.
      */
     public static void reportIfDue(long frameId) {
+        // The boot window closes at the first report boundary at or past frame 200, whether
+        // or not the measurement family is collecting: the Lane 3 split must hold in every run.
+        if (lane3BootOpen && frameId >= 200L) {
+            lane3BootOpen = false;
+        }
         if (!ENABLED || frameId <= 0L || frameId % 200L != 0L || frameId == lastReportedFrame) {
             return;
         }
         long frames = lastReportedFrame < 0L ? frameId : frameId - lastReportedFrame;
-        System.out.println("[Facet] FACET_BACKEND_CALLS frame=" + frameId + " frames=" + frames
+        StringBuilder line = new StringBuilder("[Facet] FACET_BACKEND_CALLS frame=" + frameId + " frames=" + frames
                 + " stubDispatchCalls=" + (calls - lastReportedCalls)
                 + " stubDispatchNanos=" + (callNanos - lastReportedCallNanos)
                 + " explicitBarriers=" + (barriers - lastReportedBarriers)
@@ -167,6 +222,13 @@ public final class BackendCallCounters {
                 + " lane3Draws=" + (lane3Draws - lastReportedLane3Draws)
                 + " lane3Dispatches=" + (lane3Dispatches - lastReportedLane3Dispatches)
                 + " lane3DroppedDraws=" + (lane3DroppedDraws - lastReportedLane3DroppedDraws));
+        Lane3Op[] ops = Lane3Op.values();
+        for (int i = 0; i < ops.length; i++) {
+            line.append(" sink").append(ops[i].name().charAt(0))
+                    .append(ops[i].name().substring(1).toLowerCase(java.util.Locale.ROOT))
+                    .append('=').append(lane3Ops[i] - lastReportedLane3Ops[i]);
+        }
+        System.out.println(line);
         lastReportedCalls = calls;
         lastReportedCallNanos = callNanos;
         lastReportedBarriers = barriers;
@@ -175,6 +237,7 @@ public final class BackendCallCounters {
         lastReportedLane3Draws = lane3Draws;
         lastReportedLane3Dispatches = lane3Dispatches;
         lastReportedLane3DroppedDraws = lane3DroppedDraws;
+        System.arraycopy(lane3Ops, 0, lastReportedLane3Ops, 0, lane3Ops.length);
         lastReportedFrame = frameId;
     }
 }
