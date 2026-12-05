@@ -167,7 +167,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     private final boolean gpuCull;
     private final boolean hiZ;
-    /** True only when {@code -Dfacet.lane1.hiZ=true} was explicitly forced by the user/harness. */
+    /** True only when {@code -Dfacet.lane1.hiZ} was explicitly set on ({@code =1} / {@code =true}) by the user/harness. */
     private final boolean hiZExplicitlyForced;
     /** Adaptive yield gate for vanilla (non-pack) Hi-Z pyramid construction. */
     private final VanillaHiZAdaptiveGate vanillaHiZGate = new VanillaHiZAdaptiveGate();
@@ -422,7 +422,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 context.deviceType());
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType());
-        this.hiZExplicitlyForced = "true".equalsIgnoreCase(System.getProperty("facet.lane1.hiZ"));
+        this.hiZExplicitlyForced = DebugProps.parse(System.getProperty("facet.lane1.hiZ"), false);
         this.computeQueue = this.gpuCull && supportsCompute(context);
         // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
         // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use
