@@ -111,7 +111,7 @@ public final class FacetTerrainTransformer {
     public static void transformVertex(Transformer transformer, Parameters parameters) {
         transformer.injectVariable("vec4 iris_LightTexCoord;");
         transformer.injectFunction(
-                "vec4 iris_ftransform() { return gl_ModelViewProjectionMatrix * facet_getVertexPosition(); }");
+                "vec4 iris_ftransform() { return iris_ProjectionMatrix * (iris_ModelViewMatrix * facet_getVertexPosition()); }");
         transformer.injectFunction(
                 "vec4 facet_getVertexPosition() { return vec4(facet_Position + facet_RegionOffset, 1.0); }");
         transformer.injectFunction(
