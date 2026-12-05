@@ -74,30 +74,45 @@ public final class DrawKeyRadixSort {
      */
     public static void sort(int[] order, long[] primaryKeys, long[] secondaryKeys, int size,
                             int[] scratchOrder, int[] buckets) {
-        // The sequence fits in 24 bits, so three passes settle the secondary key; the
-        // primary takes the full eight. Both counts are even/odd mixes, so each stage
-        // tracks where its result landed and copies back when it ends in the scratch.
-        int[] src = countingPasses(order, scratchOrder, secondaryKeys, size, 3, buckets);
+        if (size <= 1) {
+            return;
+        }
+        // The sequence fits in 24 bits, so at most three passes settle the secondary key;
+        // primaryKey leaves bits 0..15 zero for all items, and any byte lane where all
+        // items share one bucket is skipped in O(size) without scattering.
+        int[] src = countingPasses(order, scratchOrder, secondaryKeys, size, 0, 3, buckets);
         if (src != order) {
             System.arraycopy(src, 0, order, 0, size);
         }
-        src = countingPasses(order, scratchOrder, primaryKeys, size, 8, buckets);
+        src = countingPasses(order, scratchOrder, primaryKeys, size, 0, 8, buckets);
         if (src != order) {
             System.arraycopy(src, 0, order, 0, size);
         }
     }
 
     /**
-     * Runs {@code passes} LSD counting passes over {@code keys[item]} starting from
+     * Runs LSD counting passes {@code [startPass, endPass)} over {@code keys[item]} starting from
      * {@code order} and ping-ponging with {@code scratch}; returns the array holding the
-     * result (either {@code order} or {@code scratch}).
+     * result (either {@code order} or {@code scratch}). Passes where every item falls in the
+     * same byte bucket skip the prefix-sum and scatter entirely.
      */
     private static int[] countingPasses(int[] order, int[] scratch, long[] keys, int size,
-                                        int passes, int[] buckets) {
+                                        int startPass, int endPass, int[] buckets) {
         int[] src = order;
         int[] dst = scratch;
-        for (int pass = 0; pass < passes; pass++) {
+        for (int pass = startPass; pass < endPass; pass++) {
             int shift = pass * 8;
+            int firstBucket = (int) ((keys[src[0]] >>> shift) & 0xFF);
+            boolean singleBucket = true;
+            for (int i = 1; i < size; i++) {
+                if ((int) ((keys[src[i]] >>> shift) & 0xFF) != firstBucket) {
+                    singleBucket = false;
+                    break;
+                }
+            }
+            if (singleBucket) {
+                continue;
+            }
             java.util.Arrays.fill(buckets, 0);
             for (int i = 0; i < size; i++) {
                 buckets[(int) ((keys[src[i]] >>> shift) & 0xFF)]++;

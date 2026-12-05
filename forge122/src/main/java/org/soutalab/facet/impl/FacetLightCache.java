@@ -368,15 +368,27 @@ public final class FacetLightCache {
      */
     static int raiseCombinedLight(int combined, int x, int y, int z, float[] sources, int count) {
         int block = (combined >> 4) & 0xF;
+        if (block >= 15 || count <= 0) {
+            return combined;
+        }
         double centreX = x + 0.5D;
         double centreY = y + 0.5D;
         double centreZ = z + 0.5D;
-        double best = 0.0D;
+        double best = block;
         for (int i = 0; i < count; i++) {
+            double level = sources[i * 4 + 3];
+            if (level <= best) {
+                continue;
+            }
             double dx = sources[i * 4] - centreX;
             double dy = sources[i * 4 + 1] - centreY;
             double dz = sources[i * 4 + 2] - centreZ;
-            double contribution = sources[i * 4 + 3] - Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double distSq = dx * dx + dy * dy + dz * dz;
+            double maxDist = level - best;
+            if (distSq >= maxDist * maxDist) {
+                continue;
+            }
+            double contribution = level - Math.sqrt(distSq);
             if (contribution > best) {
                 best = contribution;
             }

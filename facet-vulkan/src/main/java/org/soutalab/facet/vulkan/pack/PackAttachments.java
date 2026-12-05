@@ -1014,6 +1014,10 @@ final class PackAttachments implements AutoCloseable {
             width = nextWidth;
             height = nextHeight;
         }
+        // Flush the final mip's TRANSFER_DST -> TRANSFER_SRC barrier before the caller
+        // appends a whole-chain TRANSFER_SRC -> SHADER_READ_ONLY barrier; otherwise both
+        // transitions for the last mip land in the same vkCmdPipelineBarrier2 call.
+        flushBarriers(cmd);
         image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     }
 

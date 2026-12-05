@@ -63,4 +63,13 @@ final class HiZContinueDescriptorIndexContractTest {
         assertTrue(source.contains("hiZContinueDestLevel(firstLevel, m, pyramid.levels)"),
                 "ensureHiZResources must clamp continuation destination level via hiZContinueDestLevel");
     }
+
+    @Test
+    void exactStepLevelsStopsAtOddMipBoundaries() {
+        assertEquals(4, Lane1TerrainFrontend.hiZContinueExactStepLevels(128, 64, 4));
+        assertEquals(2, Lane1TerrainFrontend.hiZContinueExactStepLevels(160, 90, 4));
+        assertEquals(1, Lane1TerrainFrontend.hiZContinueExactStepLevels(80, 45, 4));
+        assertEquals(1, Lane1TerrainFrontend.hiZContinueExactStepLevels(120, 67, 4));
+        assertEquals(4, Lane1TerrainFrontend.hiZContinueExactStepLevels(8, 1, 4));
+    }
 }
