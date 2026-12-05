@@ -45,8 +45,16 @@ class ForgeBlockFaceDataBeShadeTest {
     void diagonalNormalsFollowTheSameTwoLightSum() {
         // A normal facing away from both lights keeps the ambient floor.
         assertEquals(102, shade(0.0f, -1.0f, -1.0f));
-        // A tilted normal lands strictly inside the range (no clamp at either end).
-        int tilted = shade(0.3f, -0.5f, 0.8f);
+        // (0.3, -0.5, 0.8) is exactly perpendicular to light 1 (raw dot
+        // -0.06 - 0.5 + 0.56 = 0) and back-facing to light 0, so it too sits
+        // at the ambient floor - it is NOT an interior case.
+        assertEquals(102, shade(0.3f, -0.5f, 0.8f));
+        // A tilted normal lit by one light lands strictly inside the range
+        // (no clamp at either end): (0.3, 0.5, 0.8) is perpendicular to
+        // light 0 and faces light 1 at 1 / (sqrt(0.98) * sqrt(1.53)):
+        // 0.4 + 0.6 * 0.8165 = 0.8899 -> 227.
+        int tilted = shade(0.3f, 0.5f, 0.8f);
+        assertEquals(227, tilted);
         assertTrue(tilted > 102 && tilted < 255, "tilted shade in (102, 255): " + tilted);
     }
 
