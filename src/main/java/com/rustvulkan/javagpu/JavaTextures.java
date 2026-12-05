@@ -365,6 +365,7 @@ public final class JavaTextures {
      * the next use re-captures. Called from {@link EntityTextures}' invalidation
      * paths, which the GL hooks already funnel through. */
     public static void invalidate(int glId) {
+        com.rustvulkan.JavaText.textureInvalidated(glId);
         Entry entry = ENTRIES.remove(glId);
         if (entry == null || pipeline == null) {
             return;

@@ -740,7 +740,8 @@ public final class GuiCapture {
         boolean event = clientTicks != drawnTick || mouseX != drawnMouseX || mouseY != drawnMouseY
                 || buttons != drawnButtons;
         boolean kept = screenRetained && screen == retainedScreen
-                && mc.displayWidth == screenWidth && mc.displayHeight == screenHeight;
+                && mc.displayWidth == screenWidth && mc.displayHeight == screenHeight
+                && JavaText.canKeep(0);
         if (kept && (now - screenDrawnAt < screenIntervalNanos || !event && screenStill && !probePending)) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(0);
             EntityTextures.keep(screenTextures);
@@ -807,7 +808,7 @@ public final class GuiCapture {
         Minecraft mc = Minecraft.getMinecraft();
         long now = System.nanoTime();
         if (hudRetained && mc.displayWidth == hudWidth && mc.displayHeight == hudHeight
-                && now - hudDrawnAt < screenIntervalNanos) {
+                && now - hudDrawnAt < screenIntervalNanos && JavaText.canKeep(HUD_SEGMENT)) {
             feed.begin(FeedBuffer.TAG_GUI_SEGMENT, 12).putInt(2).putInt(HUD_SEGMENT);
             EntityTextures.keep(hudTextures);
             JavaText.replay(HUD_SEGMENT);

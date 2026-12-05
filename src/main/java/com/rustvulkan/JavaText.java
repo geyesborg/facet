@@ -55,6 +55,9 @@ public final class JavaText {
     private static java.util.ArrayList<Runnable> recording;
     private static int recordingSegment;
     private static final java.util.Map<Integer, java.util.List<Runnable>> KEPT = new java.util.HashMap<>();
+    /** GL texture ids each kept segment draws with; recordingTextures is the open recording's set. */
+    private static final java.util.Map<Integer, java.util.Set<Integer>> KEPT_TEXTURES = new java.util.HashMap<>();
+    private static java.util.Set<Integer> recordingTextures;
     private static boolean replaying;
     private static float[] replayTexMatrix;
 
@@ -64,6 +67,7 @@ public final class JavaText {
     /** A segment starts re-recording: its emission calls are logged from here. */
     public static void recordBegin(int segment) {
         recording = new java.util.ArrayList<>();
+        recordingTextures = new java.util.HashSet<>();
         recordingSegment = segment;
     }
 
@@ -73,11 +77,14 @@ public final class JavaText {
         if (recording != null) {
             if (keep) {
                 KEPT.put(recordingSegment, recording);
+                KEPT_TEXTURES.put(recordingSegment, recordingTextures);
             } else {
                 KEPT.remove(recordingSegment);
+                KEPT_TEXTURES.remove(recordingSegment);
             }
         }
         recording = null;
+        recordingTextures = null;
     }
 
     /** Re-emits a kept segment at the current point of the frame. */
@@ -93,6 +100,34 @@ public final class JavaText {
             }
         } finally {
             replaying = false;
+        }
+    }
+
+    /** True when this renderer can replay {@code segment}. GuiCapture must
+     * re-record a segment instead of keeping it when the Java renderer is
+     * attached but holds no replayable copy (never recorded, or dropped by
+     * {@link #textureInvalidated}). Without the Java renderer, retention is
+     * the Rust renderer's alone. */
+    public static boolean canKeep(int segment) {
+        return pipeline == null || KEPT.containsKey(segment);
+    }
+
+    /** JavaTextures dropped {@code glId}: a kept segment drawing with it would
+     * replay without its pixels, so it is discarded and re-records next frame. */
+    public static void textureInvalidated(int glId) {
+        java.util.Iterator<java.util.Map.Entry<Integer, java.util.Set<Integer>>> it = KEPT_TEXTURES.entrySet().iterator();
+        while (it.hasNext()) {
+            java.util.Map.Entry<Integer, java.util.Set<Integer>> entry = it.next();
+            if (entry.getValue().contains(glId)) {
+                KEPT.remove(entry.getKey());
+                it.remove();
+            }
+        }
+    }
+
+    private static void usesTexture(int glId) {
+        if (recordingTextures != null && !replaying && glId != 0) {
+            recordingTextures.add(glId);
         }
     }
 
@@ -346,6 +381,7 @@ public final class JavaText {
             float u0, float v0, float u1, float v1) {
         if (logging()) {
             recording.add(() -> texturedRect(glTexture, x0, y0, x1, y1, u0, v0, u1, v1));
+            usesTexture(glTexture);
         }
         com.rustvulkan.javagpu.TexturedRectPipeline target = texRects;
         if (target == null || glTexture == 0) {
@@ -396,6 +432,7 @@ public final class JavaText {
         if (logging()) {
             float[] quad = converted32.clone();
             recording.add(() -> itemQuad(glTexture, quad, argb));
+            usesTexture(glTexture);
         }
         com.rustvulkan.javagpu.ItemPipeline target = items;
         if (target == null || glTexture == 0) {
@@ -425,12 +462,20 @@ public final class JavaText {
         if (logging()) {
             // Heap copy: mesh() only reads it back with getFloat/getInt, and a
             // direct copy per recorded mesh per redraw exhausts the direct budget.
-            java.nio.ByteBuffer copy = java.nio.ByteBuffer.allocate(data.remaining()).order(data.order());
-            copy.put(data.duplicate()).flip();
+            // Only the vertices this call reads: callers hand over shared
+            // multi-megabyte buffers, and copying them whole per redraw ran
+            // the heap out.
+            int bytes = (int) Math.min(data.remaining(), (long) vertexCount * stride);
+            java.nio.ByteBuffer copy = java.nio.ByteBuffer.allocate(bytes).order(data.order());
+            java.nio.ByteBuffer src = data.duplicate();
+            src.limit(src.position() + bytes);
+            copy.put(src).flip();
             int[] el = elements == null ? null : elements.clone();
             float[] mvc = mv == null ? null : mv.clone();
             float[] pjc = pj == null ? null : pj.clone();
             float[] tmc = tex1 != 0 ? com.rustvulkan.gl.GlState.textureMatrix(1).clone() : null;
+            usesTexture(glTexture);
+            usesTexture(tex1);
             int vc = vertexCount;
             int mode = drawMode;
             recording.add(() -> {
