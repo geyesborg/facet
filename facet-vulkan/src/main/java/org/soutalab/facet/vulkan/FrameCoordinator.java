@@ -2336,6 +2336,10 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.immediatePassGpuNanos,
                     this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
                     this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
+            // R1 (q-facet-v040-0302): the memory-budget window line rides the same snapshot boundary,
+            // so each printed row describes the frame its snapshot measured.
+            MemoryBudgetReport.printIfDue(snapshot.frameId, this.context.physicalDevice(),
+                    this.context.memoryBudgetSupported());
         }
     }
 

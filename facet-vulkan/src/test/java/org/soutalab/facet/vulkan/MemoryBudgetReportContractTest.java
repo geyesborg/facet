@@ -1,0 +1,73 @@
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract for R1 (q-facet-v040-0302), the {@code VK_EXT_memory_budget} instrument, checked without a GPU.
+ *
+ * <p>The properties that make the window line readable: a budget of 0 is the extension's "no budget
+ * known" answer and must never surface as a fraction (0.0 would read as an empty heap, and a division
+ * would read as infinity); the line is per-scene and per-heap, carrying the raw usage and budget the
+ * driver reported, in MiB, beside the derived fraction; and the wiring stays honest - the extension is
+ * enabled at device creation only when advertised, and the query goes through the properties-2 chain,
+ * which is the only route the extension defines.
+ */
+class MemoryBudgetReportContractTest {
+
+    @Test
+    void zeroBudgetIsUnknownNeverAFraction() {
+        assertEquals(-1.0, MemoryBudgetReport.usageFraction(123L, 0L), 0.0);
+        assertEquals(-1.0, MemoryBudgetReport.usageFraction(0L, 0L), 0.0);
+        String line = MemoryBudgetReport.formatWindow(200L, "terrain",
+                new long[] {512L * 1024 * 1024}, new long[] {0L});
+        assertTrue(line.contains("budgetMiB=unknown"), line);
+        assertTrue(line.contains("usedFraction=unknown"), line);
+    }
+
+    @Test
+    void fractionIsUsageOverBudget() {
+        assertEquals(0.25, MemoryBudgetReport.usageFraction(250L, 1000L), 1e-9);
+        assertEquals(1.0, MemoryBudgetReport.usageFraction(1000L, 1000L), 1e-9);
+        assertTrue(MemoryBudgetReport.usageFraction(1500L, 1000L) > 1.0,
+                "over-budget must read above 1.0, not clamp");
+    }
+
+    @Test
+    void windowLineCarriesSceneAndEveryHeap() {
+        long mib = 1024L * 1024L;
+        String line = MemoryBudgetReport.formatWindow(400L, "pack-bsl",
+                new long[] {256 * mib, 64 * mib}, new long[] {1024 * mib, 128 * mib});
+        assertTrue(line.contains("frame=400"), line);
+        assertTrue(line.contains("scene=pack-bsl"), line);
+        assertTrue(line.contains("heaps=2"), line);
+        assertTrue(line.contains("heap0[usageMiB=256.0 budgetMiB=1024.0 usedFraction=0.250]"), line);
+        assertTrue(line.contains("heap1[usageMiB=64.0 budgetMiB=128.0 usedFraction=0.500]"), line);
+    }
+
+    @Test
+    void windowCadenceMatchesTheTerrainStatisticsWindow() {
+        assertEquals(200, MemoryBudgetReport.EVERY_FRAME);
+        assertFalse(MemoryBudgetReport.windowDue(0L));
+    }
+
+    @Test
+    void wiringEnablesTheExtensionOnlyWhenAdvertisedAndQueriesViaProperties2() throws IOException {
+        String context = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/VulkanContext.java"));
+        assertTrue(context.contains("VK_EXT_MEMORY_BUDGET_EXTENSION_NAME"), "extension must be wired");
+        assertTrue(context.contains("advertised.contains"), "enable must be gated on advertisement");
+        String report = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/MemoryBudgetReport.java"));
+        assertTrue(report.contains("vkGetPhysicalDeviceMemoryProperties2"), "properties-2 chain is the only route");
+        assertTrue(report.contains("VkPhysicalDeviceMemoryBudgetPropertiesEXT"), "budget struct must be chained");
+        assertTrue(report.contains("heapUsage") && report.contains("heapBudget"), "both quantities must be read");
+    }
+}
