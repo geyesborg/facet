@@ -21,10 +21,11 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 72 registered keys -> ceil(72 / 16) * 16 + 16 = 96.
+     * Current basis: 73 registered keys -> ceil(73 / 16) * 16 + 16 = 96.
      * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
      * then hand-raised to 72 the same day for the quickbench corpus capture switches,
-     * q-facet-v040-0198 — the ungrounded raise that motivated this rule.)
+     * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
+     * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
     public static final int MAX_DIRECT_PROPERTIES = 96;
 
@@ -49,6 +50,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
             "facet.vulkan.shadowCache",
+            "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
             "facet.terrain.greedy",
