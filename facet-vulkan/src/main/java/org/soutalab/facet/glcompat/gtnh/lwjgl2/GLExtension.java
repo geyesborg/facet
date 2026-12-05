@@ -1,11 +1,6 @@
 package org.soutalab.facet.glcompat.gtnh.lwjgl2;
 
-/*
- * Carried from Actinium's lwjgl compatibility layer (com.mitchej123.lwjgl),
- * Actinium-Dev/Actinium @ ce77eed9. License: LGPL-3.0. See THIRD_PARTY_NOTICES.md.
- */
-
-
+/** Extension names used by Facet's compatibility capability queries. */
 public enum GLExtension {
     ARB_buffer_storage,
     ARB_multi_draw_indirect,

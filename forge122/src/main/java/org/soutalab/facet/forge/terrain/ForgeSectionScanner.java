@@ -118,6 +118,11 @@ public final class ForgeSectionScanner {
                             ForgeBlockFaceData table, FluidloggedProbe fluids,
                             int sectionX, int sectionY, int sectionZ) {
         snapshot.fill(sectionX, sectionY, sectionZ);
+        TerrainCtm ctm = table.terrainCtm();
+        boolean captureBiomes = ctm != null && ctm.usesBiomes;
+        if (captureBiomes) {
+            snapshot.enableCtmBiomes();
+        }
         // R-112 safety valve (ruling Q11-3): pick up colour handlers registered
         // after the table was built, including replacements that preserve map size.
         table.refreshColumnTintCacheable();
@@ -194,7 +199,7 @@ public final class ForgeSectionScanner {
                         // Off the world (or no world handle): air, with the light the
                         // world's own out-of-range rule answers (sky full, block none).
                         snapshot.setCell(index, 0, 0, 15, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, true);
+                        snapshot.setNeighborBrightness(index, false);
                         continue;
                     }
                     int cx = (wx >> 4) - sectionX + 1;
@@ -211,7 +216,7 @@ public final class ForgeSectionScanner {
                         Chunk chunk = chunks[cx][cz];
                         int sky = chunk != null && wy >= chunk.getHeightValue(lx, lz) ? 15 : 0;
                         snapshot.setCell(index, 0, 0, sky, WorldSectionSnapshot.NO_TINT);
-                        snapshot.setNeighborBrightness(index, true);
+                        snapshot.setNeighborBrightness(index, false);
                         continue;
                     }
                     IBlockState state = storage.get(lx, ly, lz);
@@ -296,6 +301,11 @@ public final class ForgeSectionScanner {
                             }
                         }
                     }
+                    if (captureBiomes && WorldSectionSnapshot.isInner(x, y, z) && !table.isAir(id)) {
+                        pos.setPos(wx, wy, wz);
+                        var biome = world.getBiome(pos).getRegistryName();
+                        snapshot.setCtmBiome(index, biome == null ? null : biome.toString());
+                    }
                     snapshot.setCell(index, id, blockLight, skyLight, tint);
                     snapshot.setNeighborBrightness(index, table.stateUseNeighborBrightness(id));
                 }
@@ -334,6 +344,28 @@ public final class ForgeSectionScanner {
                         }
                     }
                 }
+            }
+        }
+        // #429 section 2 producer (PERF-BUG-HUNT C-3): the section's static block
+        // entities are captured after the cell loop, from the centre chunk's tile
+        // entity map (the loop's own cells carry no tile-entity column). The store
+        // section is cleared first so block entities removed since the previous
+        // fill leave no phantom geometry claims; every tile entity the producer
+        // visits then records a fresh bake or decline.
+        if (realWorld != null && chunks[1][1] != null) {
+            StaticBeBaker.STORE.clearSection(sectionX, sectionY, sectionZ);
+            for (net.minecraft.tileentity.TileEntity tileEntity
+                    : chunks[1][1].getTileEntityMap().values()) {
+                BlockPos tePos = tileEntity.getPos();
+                if (tePos == null
+                        || (tePos.getX() >> 4) != sectionX
+                        || (tePos.getY() >> 4) != sectionY
+                        || (tePos.getZ() >> 4) != sectionZ) {
+                    continue;
+                }
+                int index = WorldSectionSnapshot.index(
+                        (tePos.getX() & 15) + 1, (tePos.getY() & 15) + 1, (tePos.getZ() & 15) + 1);
+                table.captureStaticBlockEntity(snapshot, index, tileEntity, world, tePos);
             }
         }
         tintNanosTotal += tintStats.tintNanos;

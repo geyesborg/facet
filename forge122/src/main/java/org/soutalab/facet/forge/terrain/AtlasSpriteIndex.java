@@ -119,6 +119,54 @@ public final class AtlasSpriteIndex {
         return cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK;
     }
 
+    /**
+     * Whether {@code sprite} can be sampled losslessly by the packed axis path.
+     * Both axis consumers (the built-in {@code TERRAIN_FRAGMENT} and the pack
+     * {@code FacetTerrainFetch}) address the atlas in fixed 16-pixel cells
+     * ({@code atlasSize / 16}) from an integer {@code (cellU, cellV)} origin, so a
+     * sprite fits the axis path only when:
+     * <ul>
+     *   <li>its origin lies on a 16-pixel cell boundary within the packed
+     *   {@code CELL_MASK} grid (a sub-cell origin such as {@code originX % 16 == 8}
+     *   would round in {@link #cellFor} and sample half of this sprite plus half of
+     *   its neighbour), and</li>
+     *   <li>its extent is exactly one 16x16 cell (a 32x32/64x64 sprite would crop to
+     *   its top-left 16x16 corner; an 8x8 sprite would bleed into adjacent sprites).</li>
+     * </ul>
+     * Any sprite failing this check must escape to the general pool, which restores
+     * UVs from the sprite's exact float rectangle in {@link #rectTable()}.
+     */
+    public synchronized boolean fitsAxisCell(TextureAtlasSprite sprite) {
+        if (sprite == null) {
+            return false;
+        }
+        int iconW = sprite.getIconWidth();
+        int iconH = sprite.getIconHeight();
+        if ((iconW > 0 || iconH > 0)
+                && (iconW != 16 || iconH != 16
+                || (sprite.getOriginX() & 15) != 0 || (sprite.getOriginY() & 15) != 0)) {
+            return false;
+        }
+        if (atlasWidthPx <= 0 || atlasHeightPx <= 0) {
+            return true;
+        }
+        float originPxU = sprite.getMinU() * atlasWidthPx;
+        float originPxV = sprite.getMinV() * atlasHeightPx;
+        int cellU = Math.round(originPxU / 16.0f);
+        int cellV = Math.round(originPxV / 16.0f);
+        if (cellU < 0 || cellV < 0
+                || cellU > PackedAxisQuad.CELL_MASK || cellV > PackedAxisQuad.CELL_MASK) {
+            return false;
+        }
+        if (Math.abs(originPxU - cellU * 16.0f) > 1e-3f
+                || Math.abs(originPxV - cellV * 16.0f) > 1e-3f) {
+            return false;
+        }
+        float extentPxU = (sprite.getMaxU() - sprite.getMinU()) * atlasWidthPx;
+        float extentPxV = (sprite.getMaxV() - sprite.getMinV()) * atlasHeightPx;
+        return Math.abs(extentPxU - 16.0f) <= 1e-3f && Math.abs(extentPxV - 16.0f) <= 1e-3f;
+    }
+
     /** The sprite's atlas cell, packed {@link PackedAxisQuad#packCell}; 0 when unknown. */
     public synchronized int cellFor(TextureAtlasSprite sprite) {
         if (sprite == null || atlasWidthPx <= 0 || atlasHeightPx <= 0) {

@@ -8,6 +8,7 @@ import org.apache.logging.log4j.Logger;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.forge.ShaderFrameStateFeeder;
+import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.vulkan.pack.PackActivationMachine;
 import org.soutalab.facet.vulkan.pack.PackFrameEnvironment;
@@ -450,13 +451,13 @@ public final class ShaderPackAccess {
      * pending feed - a pass whose camera setup never ran keeps the previous
      * frame's shadow volume, and sweeping against it would supply casters for
      * a volume the shaders are not using) and the active pack's plan carries
-     * a shadow pass that asks for entity or block-entity casters. The capture
+     * a shadow pass that asks for block-entity casters. The capture
      * side of the gate (an open Lane 2 capture) is the caller's own read.
      *
      * @return the shadow viewpoint as a culling camera over the fed state, or
      *         null when the sweep must not run this pass
      */
-    public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+    public static ShadowFrustumCamera shadowSupplyCameraOrNull() {
         return shadowSupplyCameraOrNull(false);
     }
 
@@ -470,11 +471,11 @@ public final class ShaderPackAccess {
      * @return the shadow viewpoint as a culling camera over the fed state, or
      *         null when the entity sweep must not run this pass
      */
-    public static net.minecraft.client.renderer.culling.ICamera shadowEntitySupplyCameraOrNull() {
+    public static ShadowFrustumCamera shadowEntitySupplyCameraOrNull() {
         return shadowSupplyCameraOrNull(true);
     }
 
-    private static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
+    private static ShadowFrustumCamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
         if (passFeedPending) {
             return null;
         }
@@ -489,20 +490,15 @@ public final class ShaderPackAccess {
         if (pack == null) {
             return null;
         }
-        boolean due = false;
         for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
                 : pack.executionPlan().passes()) {
             if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
-                    && (entitiesOnly ? shadow.renderEntities()
-                            : shadow.renderBlockEntities() || shadow.renderEntities())) {
-                due = true;
-                break;
+                    && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
+                var state = pack.frameState();
+                return ShadowFrustumCamera.of(state, shadow.entityCullDistance(state.shadowDistance));
             }
         }
-        if (!due) {
-            return null;
-        }
-        return org.soutalab.facet.forge.ShadowFrustumCamera.of(pack.frameState());
+        return null;
     }
 
     /**

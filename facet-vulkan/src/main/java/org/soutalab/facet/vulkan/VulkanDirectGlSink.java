@@ -149,8 +149,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private static final int SAMPLER_SET = 1;
     private static final int MAX_SAMPLERS = 16;
     private static final int SAMPLER_SETS = 512;
+    /** Max cached sampler sets per frame recording (reused within the same frame, DS-2 / q-0169). */
+    static final int MAX_CACHED_SAMPLER_SETS_PER_FRAME = 512;
     /** Per-draw program sets (set 0 of a block program's own layout) one pool hands out. */
     private static final int PROGRAM_SETS = 512;
+    /** Max cached program sets per (program, frame slot) before LRU eviction + retire. */
+    static final int MAX_CACHED_PROGRAM_SETS_PER_SLOT = 16;
+    /** Max pooled capture-held draw entries reused across frames (DS-21 / q-0180). */
+    static final int MAX_POOLED_HELD_ENTRIES = 256;
+    /** Max size of the reusable read-only zero buffer for createTexture2D (DS-10 / q-0175). */
+    private static final int MAX_RETAINED_ZERO_TEX_BYTES = 1 << 20;
     /** Size of the zero stand-in buffer an unbound guest block reads through. */
     private static final int DUMMY_BYTES = 65536;
 
@@ -164,6 +172,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final Map<Long, FboRec> framebuffers = new HashMap<>();
     private final Map<Long, ProgramRec> programs = new HashMap<>();
     private final Map<PipelineKey, Long> pipelineCache = new HashMap<>();
+    /** Reusable lookup key for pipelineCache so cache hits allocate zero objects (DS-3 / q-0176). */
+    private final PipelineKey pipelineLookup = new PipelineKey(16);
     private long nextBufferId = 1L;
     private long nextFramebufferId = 1L;
     private long nextProgramHandle = 1L;
@@ -186,13 +196,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      */
     private final List<Long> samplerPools = new ArrayList<>();
     private final List<Integer> samplerPoolUsed = new ArrayList<>();
+    /** Per-frame sampler descriptor set cache keyed by (imageView, sampler, imageLayout) tuple. */
+    private final SamplerSetFrameCache samplerSetCache = new SamplerSetFrameCache(MAX_CACHED_SAMPLER_SETS_PER_FRAME);
     /** Pipeline layouts of programs with guest blocks, by block-plan signature. */
     private final Map<String, BlockLayout> blockLayouts = new HashMap<>();
     /** The pools per-draw program sets are allocated from; appended on growth, like {@link #samplerPools}. */
     private final List<Long> programSetPools = new ArrayList<>();
     private final List<Integer> programSetPoolUsed = new ArrayList<>();
+    /** Reusable per-draw block resolution scratch (render-thread only, avoids per-draw arrays). */
+    private final BufferRec[] scratchBlockGuests = new BufferRec[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockBuffers = new long[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockOffsets = new long[DirectGlBlockPlan.MAX_BLOCKS];
+    private final long[] scratchBlockRanges = new long[DirectGlBlockPlan.MAX_BLOCKS];
     /** The zero stand-in an unbound guest block reads through; created on first need. */
     private VulkanHostBuffer dummyBuffer;
+    /** Reusable read-only zero buffer for RGBA8 createTexture2D uploads up to 1 MiB. */
+    private ByteBuffer zeroTextureScratch;
     /**
      * Every descriptor pool created for program uniform sets, oldest first. Pools are only ever
      * appended, never destroyed or replaced while the sink lives: a set allocated from an earlier
@@ -204,6 +223,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private int descriptorPoolCapacity;
     private int descriptorPoolUsed;
 
+    /** Pool of capture-held main-target draw entries, reused across frames on the render thread. */
+    private final HeldMainDrawEntry[] heldEntryPool = new HeldMainDrawEntry[MAX_POOLED_HELD_ENTRIES];
+    private int heldEntryPoolSize;
     private ExtendedFixedState extendedState = ExtendedFixedState.DEFAULT;
 
     public VulkanDirectGlSink(VulkanContext context, VulkanTextureRegistry textures,
@@ -316,47 +338,9 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // emitted once at the settle:
                 // on pack success as an overlay over the final (the Q-B overlay
                 // contract), on failure in capture order at this draw's own position.
-                final long heldPipeline = pipeline;
-                final UniformDraw heldUniforms = uniforms;
-                final ProgramSetDraw heldProgramSet = programSet;
-                final long heldLayout = drawLayout;
-                final long heldSamplerSet = samplerSet;
-                final BufferRec heldVertexBuffer = vertexBuffer;
-                final BufferRec heldIndexBuffer = indexBuffer;
-                boolean held = FrameCoordinator.holdEntryAny(new FrameCoordinator.HeldEntry() {
-                    @Override
-                    public FrameCoordinator.HeldKind kind() {
-                        return FrameCoordinator.HeldKind.LANE3;
-                    }
-
-                    @Override
-                    public void onPackSuccess() {
-                        try {
-                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
-                        } finally {
-                            releaseHeldBuffer(heldVertexBuffer);
-                            if (heldIndexBuffer != null) {
-                                releaseHeldBuffer(heldIndexBuffer);
-                            }
-                            releaseHeldBlockBuffers(heldProgramSet);
-                        }
-                    }
-
-                    @Override
-                    public void onPackFailure() {
-                        try {
-                            emitHeldMainDraw(heldPipeline, heldUniforms, heldProgramSet, heldLayout, heldSamplerSet,
-                                    heldVertexBuffer, heldIndexBuffer, vertices, indices, draw, drawState);
-                        } finally {
-                            releaseHeldBuffer(heldVertexBuffer);
-                            if (heldIndexBuffer != null) {
-                                releaseHeldBuffer(heldIndexBuffer);
-                            }
-                            releaseHeldBlockBuffers(heldProgramSet);
-                        }
-                    }
-                });
+                HeldMainDrawEntry heldEntry = acquireHeldMainDrawEntry(pipeline, uniforms, programSet,
+                        drawLayout, samplerSet, vertexBuffer, indexBuffer, vertices, indices, draw, drawState);
+                boolean held = FrameCoordinator.holdEntryAny(heldEntry);
                 if (held) {
                     // Pin both buffers for the hold's life: a destroy that lands
                     // before the settle (the assembler's stream replacement, or the
@@ -369,18 +353,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // take the same pins, one per descriptor reference: their
                     // destroy path is the guest's own orphaning or delete, and the
                     // emit's dead-handle net only inspects the vertex/index pair.
-                    heldVertexBuffer.hold.pin();
-                    if (heldIndexBuffer != null) {
-                        heldIndexBuffer.hold.pin();
+                    vertexBuffer.hold.pin();
+                    if (indexBuffer != null) {
+                        indexBuffer.hold.pin();
                     }
-                    if (heldProgramSet != null) {
-                        for (BufferRec blockBuffer : heldProgramSet.blockBuffers()) {
+                    if (programSet != null) {
+                        for (BufferRec blockBuffer : programSet.blockBuffers()) {
                             blockBuffer.hold.pin();
                         }
                     }
                     BackendCallCounters.noteLane3Draw();
                     return;
                 }
+                recycleHeldMainDrawEntry(heldEntry);
             }
             if (!mainTarget) {
                 // A side-FBO draw is not held: it executes now, during the capture,
@@ -437,6 +422,115 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             }
         }
         BackendCallCounters.noteLane3Draw();
+    }
+
+    private HeldMainDrawEntry acquireHeldMainDrawEntry(long pipeline, UniformDraw uniforms,
+                                                       ProgramSetDraw programSet, long drawLayout, long samplerSet,
+                                                       BufferRec vertexBuffer, BufferRec indexBuffer,
+                                                       VertexBindingSpan vertices, IndexSpan indices,
+                                                       DrawCommand draw, ExtendedFixedState drawState) {
+        HeldMainDrawEntry entry;
+        if (this.heldEntryPoolSize > 0) {
+            entry = this.heldEntryPool[--this.heldEntryPoolSize];
+            this.heldEntryPool[this.heldEntryPoolSize] = null;
+        } else {
+            entry = new HeldMainDrawEntry(this);
+        }
+        entry.init(pipeline, uniforms, programSet, drawLayout, samplerSet,
+                vertexBuffer, indexBuffer, vertices, indices, draw, drawState);
+        return entry;
+    }
+
+    private void recycleHeldMainDrawEntry(HeldMainDrawEntry entry) {
+        entry.clear();
+        if (this.heldEntryPoolSize < this.heldEntryPool.length) {
+            this.heldEntryPool[this.heldEntryPoolSize++] = entry;
+        }
+    }
+
+    /**
+     * Reusable {@link FrameCoordinator.HeldEntry} for capture-held main-target draws
+     * (DS-21 / q-0180). Pooled per sink and cleared on settle so capture intervals do not
+     * allocate an anonymous closure per draw.
+     */
+    private static final class HeldMainDrawEntry implements FrameCoordinator.HeldEntry {
+        private final VulkanDirectGlSink owner;
+        private long pipeline;
+        private UniformDraw uniforms;
+        private ProgramSetDraw programSet;
+        private long drawLayout;
+        private long samplerSet;
+        private BufferRec vertexBuffer;
+        private BufferRec indexBuffer;
+        private VertexBindingSpan vertices;
+        private IndexSpan indices;
+        private DrawCommand draw;
+        private ExtendedFixedState drawState;
+
+        HeldMainDrawEntry(VulkanDirectGlSink owner) {
+            this.owner = owner;
+        }
+
+        void init(long pipeline, UniformDraw uniforms, ProgramSetDraw programSet, long drawLayout,
+                  long samplerSet, BufferRec vertexBuffer, BufferRec indexBuffer,
+                  VertexBindingSpan vertices, IndexSpan indices, DrawCommand draw,
+                  ExtendedFixedState drawState) {
+            this.pipeline = pipeline;
+            this.uniforms = uniforms;
+            this.programSet = programSet;
+            this.drawLayout = drawLayout;
+            this.samplerSet = samplerSet;
+            this.vertexBuffer = vertexBuffer;
+            this.indexBuffer = indexBuffer;
+            this.vertices = vertices;
+            this.indices = indices;
+            this.draw = draw;
+            this.drawState = drawState;
+        }
+
+        void clear() {
+            this.pipeline = VK_NULL_HANDLE;
+            this.uniforms = null;
+            this.programSet = null;
+            this.drawLayout = VK_NULL_HANDLE;
+            this.samplerSet = VK_NULL_HANDLE;
+            this.vertexBuffer = null;
+            this.indexBuffer = null;
+            this.vertices = null;
+            this.indices = null;
+            this.draw = null;
+            this.drawState = null;
+        }
+
+        @Override
+        public FrameCoordinator.HeldKind kind() {
+            return FrameCoordinator.HeldKind.LANE3;
+        }
+
+        @Override
+        public void onPackSuccess() {
+            settle();
+        }
+
+        @Override
+        public void onPackFailure() {
+            settle();
+        }
+
+        private void settle() {
+            try {
+                this.owner.emitHeldMainDraw(this.pipeline, this.uniforms, this.programSet,
+                        this.drawLayout, this.samplerSet, this.vertexBuffer, this.indexBuffer,
+                        this.vertices, this.indices, this.draw, this.drawState);
+            } finally {
+                releaseHeldBuffer(this.vertexBuffer);
+                if (this.indexBuffer != null) {
+                    releaseHeldBuffer(this.indexBuffer);
+                }
+                releaseHeldBlockBuffers(this.programSet);
+                this.owner.recycleHeldMainDrawEntry(this);
+            }
+        }
     }
 
     /**
@@ -517,7 +611,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * The resolution keeps the two families apart so the dimension guard can compare
      * what the program declared against what is actually bound.
      */
-    private record ResolvedSampler(long image, long imageView, long sampler, int imageLayout) {
+    record ResolvedSampler(long image, long imageView, long sampler, int imageLayout) {
     }
 
     private ResolvedSampler[] resolveSamplers(VkCommandBuffer cmd, ProgramRec program, FboRec fbo) {
@@ -676,6 +770,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private long allocateSamplerSet(MemoryStack stack, ResolvedSampler[] textures) {
+        long generation = DirectGlFrameBridge.frameGeneration();
+        long cached = this.samplerSetCache.find(generation, textures);
+        if (cached != VK_NULL_HANDLE) {
+            return cached;
+        }
         LongBuffer handle = stack.mallocLong(1);
         ensureSamplerPool(stack, handle);
         int poolIndex = this.samplerPools.size() - 1;
@@ -703,6 +802,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     .pImageInfo(VkDescriptorImageInfo.create(infos.get(i).address(), 1));
         }
         VK10.vkUpdateDescriptorSets(this.device, writes, null);
+        this.samplerSetCache.put(generation, textures, set);
         return set;
     }
 
@@ -1173,20 +1273,135 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     // -- pipeline cache --------------------------------------------------------
 
-    private record PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
-                               List<Integer> colorFormats, int depthFormat, boolean stencilAttached,
-                               long pipelineLayout) {
+    static final class PipelineKey {
+        private DirectGlDrawState state;
+        private long extendedHash;
+        private long vertexLayoutHash;
+        private int[] colorFormats;
+        private int colorFormatCount;
+        private int depthFormat;
+        private boolean stencilAttached;
+        private long pipelineLayout;
+        private int hash;
+
+        PipelineKey(int initialCapacity) {
+            this.colorFormats = new int[initialCapacity];
+        }
+
+        private PipelineKey(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
+                            int[] colorFormats, int depthFormat, boolean stencilAttached,
+                            long pipelineLayout, int hash) {
+            this.state = state;
+            this.extendedHash = extendedHash;
+            this.vertexLayoutHash = vertexLayoutHash;
+            this.colorFormats = colorFormats;
+            this.colorFormatCount = colorFormats.length;
+            this.depthFormat = depthFormat;
+            this.stencilAttached = stencilAttached;
+            this.pipelineLayout = pipelineLayout;
+            this.hash = hash;
+        }
+
+        DirectGlDrawState state() {
+            return this.state;
+        }
+
+        int[] colorFormats() {
+            return this.colorFormats;
+        }
+
+        void set(DirectGlDrawState state, long extendedHash, long vertexLayoutHash,
+                 List<ActiveRenderTargets.RenderTargetView> attachments, int depthFormat,
+                 boolean stencilAttached, long pipelineLayout) {
+            int n = attachments.size();
+            if (this.colorFormats.length < n) {
+                this.colorFormats = new int[n];
+            }
+            int fmtHash = 1;
+            for (int i = 0; i < n; i++) {
+                int fmt = attachments.get(i).format();
+                this.colorFormats[i] = fmt;
+                fmtHash = 31 * fmtHash + fmt;
+            }
+            this.state = state;
+            this.extendedHash = extendedHash;
+            this.vertexLayoutHash = vertexLayoutHash;
+            this.colorFormatCount = n;
+            this.depthFormat = depthFormat;
+            this.stencilAttached = stencilAttached;
+            this.pipelineLayout = pipelineLayout;
+            int h = state.hashCode();
+            h = 31 * h + Long.hashCode(extendedHash);
+            h = 31 * h + Long.hashCode(vertexLayoutHash);
+            h = 31 * h + fmtHash;
+            h = 31 * h + depthFormat;
+            h = 31 * h + Boolean.hashCode(stencilAttached);
+            h = 31 * h + Long.hashCode(pipelineLayout);
+            this.hash = h;
+        }
+
+        PipelineKey copy() {
+            int[] formats = new int[this.colorFormatCount];
+            System.arraycopy(this.colorFormats, 0, formats, 0, this.colorFormatCount);
+            return new PipelineKey(this.state, this.extendedHash, this.vertexLayoutHash,
+                    formats, this.depthFormat, this.stencilAttached, this.pipelineLayout, this.hash);
+        }
+
+        void clearStateRef() {
+            this.state = null;
+        }
+
+        @Override
+        public int hashCode() {
+            return this.hash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof PipelineKey other)
+                    || this.hash != other.hash
+                    || this.extendedHash != other.extendedHash
+                    || this.vertexLayoutHash != other.vertexLayoutHash
+                    || this.depthFormat != other.depthFormat
+                    || this.stencilAttached != other.stencilAttached
+                    || this.pipelineLayout != other.pipelineLayout
+                    || this.colorFormatCount != other.colorFormatCount) {
+                return false;
+            }
+            for (int i = 0; i < this.colorFormatCount; i++) {
+                if (this.colorFormats[i] != other.colorFormats[i]) {
+                    return false;
+                }
+            }
+            return java.util.Objects.equals(this.state, other.state);
+        }
     }
 
     private long pipelineFor(DirectGlDrawState state, ExtendedFixedState ext,
                              ProgramRec program, ActiveRenderTargets targets,
                              VertexBindingSpan vertices) {
+        // R-287 F2' instrument: record the effective compareOp this draw resolves
+        // under GL_ZERO_TO_ONE, so a leg can read whether a guest Mixin's depthFunc
+        // inversion (FP2's Reversed-Z) actually reached the tracker.
+        R287DepthCensus.noteEffectiveCompareOp(state.renderState().depthTestEnabled(), ext.depthFunc());
+        // R-287 residual instruments (bundle 3 candidates B/C): the effective
+        // depth-write and cull/front-face this draw resolves under ZERO_TO_ONE.
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE
+                && state.renderState().depthTestEnabled()) {
+            R287DepthCensus.noteDepthWriteDraw(state.renderState().depthWriteEnabled());
+            R287DepthCensus.noteCullDraw(cullOf(state.renderState().cullMode()),
+                    PresentFlip.frontFace(frontFaceOf(ext.frontFaceCcw()),
+                            FrameCoordinator.mainTargetBorrowedAny()),
+                    FrameCoordinator.mainTargetBorrowedAny());
+        }
         // The pipeline's colour tuple is the targets' whole format list, in location
         // order (VK_FORMAT_UNDEFINED where a routed location has no attachment): two
         // draws whose outputs land on different points are different pipelines, and a
         // single-attachment draw keeps the one-element tuple it has always keyed on.
-        List<Integer> colorFormats = targets.colorAttachments().stream()
-                .map(ActiveRenderTargets.RenderTargetView::format).toList();
         int depthFormat = targets.depthAttachment() == null
                 ? VK10.VK_FORMAT_UNDEFINED : targets.depthAttachment().format();
         // The pipeline's vertex input follows the layout the span carries - the layout the
@@ -1200,23 +1415,26 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlFrameBridge.MainImages main = DirectGlFrameBridge.mainImages();
         boolean stencil = fbo == null ? main != null && main.stencilAttached() : hasStencil(fbo.depth);
         long pipelineLayout = programLayoutFor(program);
-        PipelineKey key = new PipelineKey(state, ext.hash(), layoutHash, colorFormats, depthFormat,
+        this.pipelineLookup.set(state, ext.hash(), layoutHash, targets.colorAttachments(), depthFormat,
                 stencil, pipelineLayout);
-        Long cached = this.pipelineCache.get(key);
+        Long cached = this.pipelineCache.get(this.pipelineLookup);
         if (cached != null) {
+            this.pipelineLookup.clearStateRef();
             return cached;
         }
-        long created = createPipeline(state, ext, program, targets, vertices, colorFormats, depthFormat, stencil,
-                pipelineLayout);
+        PipelineKey stored = this.pipelineLookup.copy();
+        this.pipelineLookup.clearStateRef();
+        long created = createPipeline(state, ext, program, targets, vertices, stored.colorFormats(), depthFormat,
+                stencil, pipelineLayout);
         if (created != VK_NULL_HANDLE) {
-            this.pipelineCache.put(key, created);
+            this.pipelineCache.put(stored, created);
         }
         return created;
     }
 
     private long createPipeline(DirectGlDrawState state, ExtendedFixedState ext,
                                 ProgramRec program, ActiveRenderTargets targets,
-                                VertexBindingSpan vertices, List<Integer> colorFormats, int depthFormat,
+                                VertexBindingSpan vertices, int[] colorFormats, int depthFormat,
                                 boolean stencilAttached, long pipelineLayout) {
         RenderStateKey key = state.renderState();
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -1306,7 +1524,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     // any device that does not report the feature (state census B-4).
                     .logicOpEnable(key.logicOpEnabled() && this.context.logicOpEnabled())
                     .logicOp(ext.logicOp());
-            if (!colorFormats.isEmpty()) {
+            if (colorFormats.length > 0) {
                 // One blend state per colour location, each a copy of the draw's single
                 // fixed state: GL's blend enable, factors and write mask govern every
                 // draw buffer alike (the per-buffer indexed forms are not tracked), and
@@ -1314,8 +1532,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 // exposes independent blending. A location with no attachment
                 // (VK_FORMAT_UNDEFINED in the tuple) still takes its entry - the blend
                 // array runs parallel to the rendering tuple - and never blends.
-                attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.size(), stack);
-                for (int i = 0; i < colorFormats.size(); i++) {
+                attachment = VkPipelineColorBlendAttachmentState.calloc(colorFormats.length, stack);
+                for (int i = 0; i < colorFormats.length; i++) {
                     attachment.get(i)
                             .blendEnable(key.blendEnabled())
                             .srcColorBlendFactor(ext.srcRgb()).dstColorBlendFactor(ext.dstRgb())
@@ -1333,15 +1551,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                             VK13.VK_DYNAMIC_STATE_FRONT_FACE));
             VkPipelineRenderingCreateInfo rendering = VkPipelineRenderingCreateInfo.calloc(stack)
                     .sType$Default()
-                    .colorAttachmentCount(colorFormats.size())
+                    .colorAttachmentCount(colorFormats.length)
                     .depthAttachmentFormat(depthFormat)
                     .stencilAttachmentFormat(stencilAttached ? depthFormat : VK10.VK_FORMAT_UNDEFINED);
-            if (!colorFormats.isEmpty()) {
-                int[] formats = new int[colorFormats.size()];
-                for (int i = 0; i < formats.length; i++) {
-                    formats[i] = colorFormats.get(i);
-                }
-                rendering.pColorAttachmentFormats(stack.ints(formats));
+            if (colorFormats.length > 0) {
+                rendering.pColorAttachmentFormats(stack.ints(colorFormats));
             }
             VkGraphicsPipelineCreateInfo.Buffer createInfo = VkGraphicsPipelineCreateInfo.calloc(1, stack);
             createInfo.get(0).sType$Default()
@@ -1872,6 +2086,44 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     private ProgramSetDraw allocateProgramSet(MemoryStack stack, ProgramRec program, int slot) {
+        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
+        long uniformBuffer = snapshot != null ? snapshot.ringBuffer() : ensureDummyBuffer();
+        int uniformRange = snapshot != null ? snapshot.bytes() : DUMMY_BYTES;
+        List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
+        int blockCount = planBindings.size();
+        for (int i = 0; i < blockCount; i++) {
+            DirectGlBlockPlan.Binding binding = planBindings.get(i);
+            BlockBufferDesc resolved = resolvedBlockBuffer(program, binding.binding());
+            BufferRec guest = resolved == null || resolved.bufferHandle() == 0L
+                    ? null : this.buffers.get(resolved.bufferHandle());
+            if (guest == null || resolved.offsetBytes() < 0 || resolved.offsetBytes() >= guest.size) {
+                this.scratchBlockGuests[i] = null;
+                this.scratchBlockBuffers[i] = ensureDummyBuffer();
+                this.scratchBlockOffsets[i] = 0L;
+                this.scratchBlockRanges[i] = DUMMY_BYTES;
+            } else {
+                long offset = resolved.offsetBytes();
+                long available = guest.size - offset;
+                this.scratchBlockGuests[i] = guest;
+                this.scratchBlockBuffers[i] = guest.buffer.buffer();
+                this.scratchBlockOffsets[i] = offset;
+                this.scratchBlockRanges[i] = resolved.sizeBytes() > 0
+                        ? Math.min(resolved.sizeBytes(), available) : available;
+            }
+        }
+        ProgramSetSlotCache cache = program.programSetCaches[slot];
+        if (cache == null) {
+            cache = new ProgramSetSlotCache(MAX_CACHED_PROGRAM_SETS_PER_SLOT);
+            program.programSetCaches[slot] = cache;
+        } else {
+            CachedProgramSet hit = cache.find(uniformBuffer, uniformRange, blockCount,
+                    this.scratchBlockGuests, this.scratchBlockBuffers,
+                    this.scratchBlockOffsets, this.scratchBlockRanges);
+            if (hit != null) {
+                clearBlockScratchGuests(blockCount);
+                return new ProgramSetDraw(hit.set, snapshot == null ? 0 : snapshot.offset(), hit.referenced);
+            }
+        }
         LongBuffer handle = stack.mallocLong(1);
         ensureProgramSetPool(stack, handle);
         int poolIndex = this.programSetPools.size() - 1;
@@ -1883,6 +2135,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         check(VK10.vkAllocateDescriptorSets(this.device, allocate, handle), "allocate converter program set");
         long set = handle.get(0);
         this.programSetPoolUsed.set(poolIndex, this.programSetPoolUsed.get(poolIndex) + 1);
+
+        var infos = VkDescriptorBufferInfo.calloc(1 + blockCount, stack);
+        var writes = VkWriteDescriptorSet.calloc(1 + blockCount, stack);
+        infos.get(0).buffer(uniformBuffer).offset(0).range(uniformRange);
+        writes.get(0).sType$Default().dstSet(set).dstBinding(UNIFORM_BINDING).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(0).address(), 1));
+        for (int i = 0; i < blockCount; i++) {
+            DirectGlBlockPlan.Binding binding = planBindings.get(i);
+            infos.get(i + 1).buffer(this.scratchBlockBuffers[i])
+                    .offset(this.scratchBlockOffsets[i]).range(this.scratchBlockRanges[i]);
+            writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
+                    .descriptorType(binding.storage()
+                            ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+                    .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
+        }
+        VK10.vkUpdateDescriptorSets(this.device, writes, null);
+        CachedProgramSet entry = CachedProgramSet.create(set, pool, uniformBuffer, uniformRange, blockCount,
+                this.scratchBlockGuests, this.scratchBlockBuffers,
+                this.scratchBlockOffsets, this.scratchBlockRanges);
+        clearBlockScratchGuests(blockCount);
+        CachedProgramSet evicted = cache.put(entry);
+        if (evicted != null) {
+            retireProgramSet(evicted);
+        }
+        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), entry.referenced);
+    }
+
+    private void retireProgramSet(CachedProgramSet entry) {
+        long pool = entry.pool;
+        long set = entry.set;
         this.context.facet$retireCleanup("Lane 3 program set", () -> {
             int idx = programSetPools.indexOf(pool);
             if (idx >= 0) {
@@ -1890,47 +2173,22 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 programSetPoolUsed.set(idx, programSetPoolUsed.get(idx) - 1);
             }
         });
+    }
 
-        UniformSnapshot snapshot = snapshotUniformBytes(program, slot);
-        List<DirectGlBlockPlan.Binding> planBindings = program.blockPlan.bindings();
-        List<BufferRec> referenced = new ArrayList<>(planBindings.size());
-        var infos = VkDescriptorBufferInfo.calloc(1 + planBindings.size(), stack);
-        var writes = VkWriteDescriptorSet.calloc(1 + planBindings.size(), stack);
-        if (snapshot != null) {
-            infos.get(0).buffer(snapshot.ringBuffer()).offset(0).range(snapshot.bytes());
-        } else {
-            infos.get(0).buffer(ensureDummyBuffer()).offset(0).range(DUMMY_BYTES);
+    private void clearBlockScratchGuests(int count) {
+        for (int i = 0; i < count; i++) {
+            this.scratchBlockGuests[i] = null;
         }
-        writes.get(0).sType$Default().dstSet(set).dstBinding(UNIFORM_BINDING).descriptorCount(1)
-                .descriptorType(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
-                .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(0).address(), 1));
-        for (int i = 0; i < planBindings.size(); i++) {
-            DirectGlBlockPlan.Binding binding = planBindings.get(i);
-            BlockBufferDesc resolved = resolvedBlockBuffer(program, binding.binding());
-            BufferRec guest = resolved == null || resolved.bufferHandle() == 0L
-                    ? null : this.buffers.get(resolved.bufferHandle());
-            long buffer;
-            long offset;
-            long range;
-            if (guest == null || resolved.offsetBytes() < 0 || resolved.offsetBytes() >= guest.size) {
-                buffer = ensureDummyBuffer();
-                offset = 0;
-                range = DUMMY_BYTES;
-            } else {
-                buffer = guest.buffer.buffer();
-                offset = resolved.offsetBytes();
-                long available = guest.size - offset;
-                range = resolved.sizeBytes() > 0 ? Math.min(resolved.sizeBytes(), available) : available;
-                referenced.add(guest);
+    }
+
+    private void evictProgramSetsReferencing(BufferRec dead) {
+        for (ProgramRec program : this.programs.values()) {
+            for (ProgramSetSlotCache cache : program.programSetCaches) {
+                if (cache != null) {
+                    cache.evictReferencing(dead, this::retireProgramSet);
+                }
             }
-            infos.get(i + 1).buffer(buffer).offset(offset).range(range);
-            writes.get(i + 1).sType$Default().dstSet(set).dstBinding(binding.binding()).descriptorCount(1)
-                    .descriptorType(binding.storage()
-                            ? VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-                    .pBufferInfo(VkDescriptorBufferInfo.create(infos.get(i + 1).address(), 1));
         }
-        VK10.vkUpdateDescriptorSets(this.device, writes, null);
-        return new ProgramSetDraw(set, snapshot == null ? 0 : snapshot.offset(), List.copyOf(referenced));
     }
 
     /** The executor's resolved buffer for the block at one set-0 binding, or null when unbound. */
@@ -1947,6 +2205,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return null;
     }
 
+    private ByteBuffer ensureZeroTextureScratch(int neededBytes) {
+        if (this.zeroTextureScratch == null || this.zeroTextureScratch.capacity() < neededBytes) {
+            if (this.zeroTextureScratch != null) {
+                MemoryUtil.memFree(this.zeroTextureScratch);
+            }
+            this.zeroTextureScratch = MemoryUtil.memCalloc(neededBytes);
+        }
+        return this.zeroTextureScratch;
+    }
+
     // -- texture ops -------------------------------------------------------------
 
     private final TextureOps textureOps = new TextureOps() {
@@ -1959,8 +2227,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             rec.format = attachmentFormat(format);
             int id;
             if (rec.format == VK_FORMAT_R8G8B8A8_UNORM) {
-                ByteBuffer zeros = ByteBuffer.allocateDirect(Math.max(4, width * height * 4));
-                id = textures.createTexture2d(width, height, false, zeros, true);
+                int bytes = Math.max(4, Math.multiplyExact(Math.multiplyExact(width, height), 4));
+                if (bytes <= MAX_RETAINED_ZERO_TEX_BYTES) {
+                    ByteBuffer zeros = ensureZeroTextureScratch(bytes);
+                    zeros.position(0).limit(bytes);
+                    id = textures.createTexture2d(width, height, false, zeros, true);
+                } else {
+                    ByteBuffer zeros = MemoryUtil.memCalloc(bytes);
+                    try {
+                        id = textures.createTexture2d(width, height, false, zeros, true);
+                    } finally {
+                        MemoryUtil.memFree(zeros);
+                    }
+                }
             } else {
                 id = RenderObjectIds.reserve(1);
                 int aspects = depthAspects(rec.format);
@@ -2122,11 +2401,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         public void destroyBuffer(long bufferId) {
             BackendCallCounters.noteLane3SinkCall();
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
-            if (rec != null && rec.hold.destroyRequested()) {
-                // VulkanHostBuffer.delete() never frees memory immediately: with a recording
-                // open the handle joins the context's retired list, and the slab range itself
-                // is released against the timeline completion value (audit #16 F-1).
-                rec.buffer.delete();
+            if (rec != null) {
+                if (rec.referencedByProgramSets) {
+                    VulkanDirectGlSink.this.evictProgramSetsReferencing(rec);
+                }
+                if (rec.hold.destroyRequested()) {
+                    // VulkanHostBuffer.delete() never frees memory immediately: with a recording
+                    // open the handle joins the context's retired list, and the slab range itself
+                    // is released against the timeline completion value (audit #16 F-1).
+                    rec.buffer.delete();
+                }
             }
             // A capture-held rec (hold pins outstanding) keeps its buffer instead: the
             // pin recorded the destroy, and the settle's emit release runs it - a held
@@ -2909,6 +3193,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                     VulkanDirectGlSink.this.retireUniformSet(set);
                 }
             }
+            for (ProgramSetSlotCache cache : rec.programSetCaches) {
+                if (cache != null) {
+                    cache.drainAll(VulkanDirectGlSink.this::retireProgramSet);
+                }
+            }
             // Nothing here is destroyed on the spot (R4-15): a submission recorded earlier in
             // this frame can still name the modules and pipelines (VUID-vkDestroyPipeline-
             // pipeline-00765), so the destroys run in the retire cleanup, once the submission
@@ -2960,6 +3249,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         for (long pool : this.samplerPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.samplerPools.clear();
         this.samplerPoolUsed.clear();
+        this.samplerSetCache.clear();
         for (long pool : this.programSetPools) VK10.vkDestroyDescriptorPool(this.device, pool, null);
         this.programSetPools.clear();
         this.programSetPoolUsed.clear();
@@ -2973,6 +3263,10 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (this.dummyBuffer != null) {
             this.dummyBuffer.delete();
             this.dummyBuffer = null;
+        }
+        if (this.zeroTextureScratch != null) {
+            MemoryUtil.memFree(this.zeroTextureScratch);
+            this.zeroTextureScratch = null;
         }
         if (this.pipelineLayout != VK_NULL_HANDLE) VK10.vkDestroyPipelineLayout(this.device, this.pipelineLayout, null);
         if (this.samplerSetLayout != VK_NULL_HANDLE) VK10.vkDestroyDescriptorSetLayout(this.device, this.samplerSetLayout, null);
@@ -3009,14 +3303,341 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     // -- records ------------------------------------------------------------------------
 
-    private static final class BufferRec {
+    /**
+     * Per-frame sampler descriptor set cache (DS-2 / q-0169): within a single frame
+     * recording, image views and samplers stay alive until retire cleanup after submission,
+     * so draws sharing the exact same (imageView, sampler, imageLayout) tuple reuse one
+     * descriptor set instead of allocating, updating, and registering a retire lambda on
+     * every draw. Advancing to a new frame generation clears the cache immediately so no
+     * set is ever reused after its frame's retire cleanup frees it.
+     */
+    static final class SamplerSetFrameCache {
+        private final int maxEntries;
+        private final Map<SamplerSetKey, Long> sets = new HashMap<>();
+        private final SamplerSetKey lookup = new SamplerSetKey(MAX_SAMPLERS);
+        private long generation;
+
+        SamplerSetFrameCache(int maxEntries) {
+            this.maxEntries = maxEntries;
+        }
+
+        long find(long frameGeneration, ResolvedSampler[] textures) {
+            if (frameGeneration == 0L || textures == null || textures.length == 0 || textures.length > MAX_SAMPLERS) {
+                return VK_NULL_HANDLE;
+            }
+            if (frameGeneration != this.generation) {
+                this.sets.clear();
+                this.generation = frameGeneration;
+                return VK_NULL_HANDLE;
+            }
+            if (this.sets.isEmpty()) {
+                return VK_NULL_HANDLE;
+            }
+            this.lookup.set(textures);
+            Long hit = this.sets.get(this.lookup);
+            return hit == null ? VK_NULL_HANDLE : hit;
+        }
+
+        void put(long frameGeneration, ResolvedSampler[] textures, long set) {
+            if (frameGeneration == 0L || set == VK_NULL_HANDLE
+                    || textures == null || textures.length == 0 || textures.length > MAX_SAMPLERS) {
+                return;
+            }
+            if (frameGeneration != this.generation) {
+                this.sets.clear();
+                this.generation = frameGeneration;
+            }
+            if (this.sets.size() >= this.maxEntries) {
+                return;
+            }
+            this.sets.put(SamplerSetKey.copyOf(textures), set);
+        }
+
+        void clear() {
+            this.sets.clear();
+            this.generation = 0L;
+        }
+
+        int size() {
+            return this.sets.size();
+        }
+    }
+
+    private static final class SamplerSetKey {
+        private int count;
+        private final long[] imageViews;
+        private final long[] samplers;
+        private final int[] layouts;
+        private int hash;
+
+        SamplerSetKey(int capacity) {
+            this.imageViews = new long[capacity];
+            this.samplers = new long[capacity];
+            this.layouts = new int[capacity];
+        }
+
+        private SamplerSetKey(int count, long[] imageViews, long[] samplers, int[] layouts, int hash) {
+            this.count = count;
+            this.imageViews = imageViews;
+            this.samplers = samplers;
+            this.layouts = layouts;
+            this.hash = hash;
+        }
+
+        void set(ResolvedSampler[] textures) {
+            int n = textures.length;
+            this.count = n;
+            int h = n;
+            for (int i = 0; i < n; i++) {
+                ResolvedSampler t = textures[i];
+                long view = t.imageView();
+                long sampler = t.sampler();
+                int layout = t.imageLayout();
+                this.imageViews[i] = view;
+                this.samplers[i] = sampler;
+                this.layouts[i] = layout;
+                h = 31 * h + Long.hashCode(view);
+                h = 31 * h + Long.hashCode(sampler);
+                h = 31 * h + layout;
+            }
+            this.hash = h;
+        }
+
+        static SamplerSetKey copyOf(ResolvedSampler[] textures) {
+            int n = textures.length;
+            long[] views = new long[n];
+            long[] samplers = new long[n];
+            int[] layouts = new int[n];
+            int h = n;
+            for (int i = 0; i < n; i++) {
+                ResolvedSampler t = textures[i];
+                long view = t.imageView();
+                long sampler = t.sampler();
+                int layout = t.imageLayout();
+                views[i] = view;
+                samplers[i] = sampler;
+                layouts[i] = layout;
+                h = 31 * h + Long.hashCode(view);
+                h = 31 * h + Long.hashCode(sampler);
+                h = 31 * h + layout;
+            }
+            return new SamplerSetKey(n, views, samplers, layouts, h);
+        }
+
+        @Override
+        public int hashCode() {
+            return this.hash;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof SamplerSetKey other) || this.hash != other.hash || this.count != other.count) {
+                return false;
+            }
+            for (int i = 0; i < this.count; i++) {
+                if (this.imageViews[i] != other.imageViews[i]
+                        || this.samplers[i] != other.samplers[i]
+                        || this.layouts[i] != other.layouts[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    static final class BufferRec {
         /** Slab-backed, persistently mapped; owns no device memory of its own. */
         VulkanHostBuffer buffer;
         long size;
         /** True for converter stream buffers, false for guest buffers (provenance only). */
         boolean stream;
+        /** True once any cached program descriptor set references this buffer. */
+        boolean referencedByProgramSets;
         /** Capture-hold pins: a destroy while pinned is deferred to the last release. */
         final HoldPin hold = new HoldPin();
+    }
+
+    /**
+     * One cached set-0 descriptor for a block-bearing program in a single frame slot.
+     * Reused across draws whose uniform ring buffer/range and resolved block buffers
+     * match exactly, so steady-state draws avoid per-draw vkAllocateDescriptorSets,
+     * vkUpdateDescriptorSets, List.copyOf, and retire lambda allocations (DS-1 / q-0168).
+     */
+    static final class CachedProgramSet {
+        final long set;
+        final long pool;
+        final long uniformBuffer;
+        final int uniformRange;
+        final BufferRec[] guests;
+        final long[] vkBuffers;
+        final long[] offsets;
+        final long[] ranges;
+        final List<BufferRec> referenced;
+
+        private CachedProgramSet(long set, long pool, long uniformBuffer, int uniformRange,
+                                 BufferRec[] guests, long[] vkBuffers, long[] offsets, long[] ranges,
+                                 List<BufferRec> referenced) {
+            this.set = set;
+            this.pool = pool;
+            this.uniformBuffer = uniformBuffer;
+            this.uniformRange = uniformRange;
+            this.guests = guests;
+            this.vkBuffers = vkBuffers;
+            this.offsets = offsets;
+            this.ranges = ranges;
+            this.referenced = referenced;
+        }
+
+        static CachedProgramSet create(long set, long pool, long uniformBuffer, int uniformRange,
+                                       int blockCount, BufferRec[] scratchGuests, long[] scratchBuffers,
+                                       long[] scratchOffsets, long[] scratchRanges) {
+            BufferRec[] guests = new BufferRec[blockCount];
+            long[] vkBuffers = new long[blockCount];
+            long[] offsets = new long[blockCount];
+            long[] ranges = new long[blockCount];
+            int refCount = 0;
+            for (int i = 0; i < blockCount; i++) {
+                BufferRec g = scratchGuests[i];
+                guests[i] = g;
+                vkBuffers[i] = scratchBuffers[i];
+                offsets[i] = scratchOffsets[i];
+                ranges[i] = scratchRanges[i];
+                if (g != null) {
+                    g.referencedByProgramSets = true;
+                    refCount++;
+                }
+            }
+            List<BufferRec> referenced;
+            if (refCount == 0) {
+                referenced = List.of();
+            } else if (refCount == 1) {
+                BufferRec single = null;
+                for (BufferRec g : guests) {
+                    if (g != null) {
+                        single = g;
+                        break;
+                    }
+                }
+                referenced = List.of(single);
+            } else {
+                BufferRec[] refs = new BufferRec[refCount];
+                int idx = 0;
+                for (BufferRec g : guests) {
+                    if (g != null) {
+                        refs[idx++] = g;
+                    }
+                }
+                referenced = List.of(refs);
+            }
+            return new CachedProgramSet(set, pool, uniformBuffer, uniformRange,
+                    guests, vkBuffers, offsets, ranges, referenced);
+        }
+
+        boolean matches(long uniformBuffer, int uniformRange, int blockCount,
+                        BufferRec[] scratchGuests, long[] scratchBuffers,
+                        long[] scratchOffsets, long[] scratchRanges) {
+            if (this.uniformBuffer != uniformBuffer || this.uniformRange != uniformRange
+                    || this.guests.length != blockCount) {
+                return false;
+            }
+            for (int i = 0; i < blockCount; i++) {
+                if (this.guests[i] != scratchGuests[i]
+                        || this.vkBuffers[i] != scratchBuffers[i]
+                        || this.offsets[i] != scratchOffsets[i]
+                        || this.ranges[i] != scratchRanges[i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        boolean references(BufferRec target) {
+            for (BufferRec g : this.guests) {
+                if (g == target) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    /**
+     * Bounded MRU cache of {@link CachedProgramSet}s for one (program, frame slot).
+     * Zero-allocation on hit; evicts the least-recently-used entry on overflow so the
+     * caller can retire it through {@code facet$retireCleanup}.
+     */
+    static final class ProgramSetSlotCache {
+        private final CachedProgramSet[] entries;
+        private int size;
+
+        ProgramSetSlotCache(int capacity) {
+            this.entries = new CachedProgramSet[capacity];
+        }
+
+        CachedProgramSet find(long uniformBuffer, int uniformRange, int blockCount,
+                              BufferRec[] scratchGuests, long[] scratchBuffers,
+                              long[] scratchOffsets, long[] scratchRanges) {
+            for (int i = 0; i < this.size; i++) {
+                CachedProgramSet entry = this.entries[i];
+                if (entry.matches(uniformBuffer, uniformRange, blockCount,
+                        scratchGuests, scratchBuffers, scratchOffsets, scratchRanges)) {
+                    if (i > 0) {
+                        System.arraycopy(this.entries, 0, this.entries, 1, i);
+                        this.entries[0] = entry;
+                    }
+                    return entry;
+                }
+            }
+            return null;
+        }
+
+        CachedProgramSet put(CachedProgramSet entry) {
+            CachedProgramSet evicted = null;
+            int shiftCount;
+            if (this.size == this.entries.length) {
+                evicted = this.entries[this.size - 1];
+                shiftCount = this.size - 1;
+            } else {
+                shiftCount = this.size;
+                this.size++;
+            }
+            if (shiftCount > 0) {
+                System.arraycopy(this.entries, 0, this.entries, 1, shiftCount);
+            }
+            this.entries[0] = entry;
+            return evicted;
+        }
+
+        void evictReferencing(BufferRec target, java.util.function.Consumer<CachedProgramSet> onEvict) {
+            int write = 0;
+            for (int i = 0; i < this.size; i++) {
+                CachedProgramSet entry = this.entries[i];
+                if (entry.references(target)) {
+                    onEvict.accept(entry);
+                } else {
+                    this.entries[write++] = entry;
+                }
+            }
+            for (int i = write; i < this.size; i++) {
+                this.entries[i] = null;
+            }
+            this.size = write;
+        }
+
+        void drainAll(java.util.function.Consumer<CachedProgramSet> onEvict) {
+            for (int i = 0; i < this.size; i++) {
+                onEvict.accept(this.entries[i]);
+                this.entries[i] = null;
+            }
+            this.size = 0;
+        }
+
+        int size() {
+            return this.size;
+        }
     }
 
     /**
@@ -3139,6 +3760,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         TextureDim[] samplerDims;
         int fragmentOutputs;
         final UniformSet[] uniformSets = new UniformSet[FrameSubmissionScheduler.FRAME_SLOTS];
+        final ProgramSetSlotCache[] programSetCaches = new ProgramSetSlotCache[FrameSubmissionScheduler.FRAME_SLOTS];
         /** The program's named guest blocks, in the translator's table order. */
         BlockDesc[] blocks = new BlockDesc[0];
         /** The descriptor plan over {@link #blocks}; supported-empty for a block-free program. */

@@ -1,229 +1,147 @@
 package org.soutalab.facet.shader.transform;
 
-import org.soutalab.facet.shader.ShaderLogger;
-import org.soutalab.facet.shader.model.ShaderType;
-import org.antlr.v4.runtime.tree.ParseTreeWalker;
-import org.taumc.glsl.Transformer;
-import org.taumc.glsl.grammar.GLSLParser;
-import org.taumc.glsl.grammar.GLSLParserBaseListener;
-
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * Adds an early return around the two PCF helper shapes used by common shader packs.
- *
- * <p>The GLSL transformation library does not expose a generic function-body insertion API.
- * This transformer therefore only handles functions with a known name, return type, parameter
- * shape, and shadow-map coordinate parameter. Unknown sampling code is left untouched.</p>
- */
+import org.antlr.v4.runtime.tree.ParseTreeWalker;
+import org.soutalab.facet.shader.ShaderLogger;
+import org.soutalab.facet.shader.model.ShaderType;
+import org.taumc.glsl.Transformer;
+import org.taumc.glsl.grammar.GLSLParser;
+import org.taumc.glsl.grammar.GLSLParserBaseListener;
+
+/** Returns full light before a known PCF helper can sample outside its usable shadow map. */
 final class AdaptiveShadowBoundsTransformer {
-    private static final List<String> PCF_FUNCTION_NAMES = List.of(
-        "texture2DShadow2x2",
-        "SampleFilteredShadow"
-    );
+    private static final String RESOLUTION = "shadowMapResolution";
+    private static final String SHADOW_2X2 = "texture2DShadow2x2";
+    private static final String FILTERED_SHADOW = "SampleFilteredShadow";
+    private static final String OUTSIDE_BOUNDS =
+        "!(shadowPos.x > 1.5 / shadowMapResolution && shadowPos.x < 1.0 - 1.5 / shadowMapResolution"
+        + " && shadowPos.y > 1.5 / shadowMapResolution && shadowPos.y < 1.0 - 1.5 / shadowMapResolution"
+        + " && shadowPos.z > 0.0 && shadowPos.z < 1.0)";
 
     private AdaptiveShadowBoundsTransformer() {
     }
 
     static void transform(Transformer root, ShaderType shaderType) {
-        final boolean instrumentationEnabled = false;
-        final int instrumentationBinding = -1;
-        transform(root, shaderType, instrumentationEnabled, instrumentationBinding);
+        transform(root, shaderType, false, -1);
     }
 
     static boolean mayInjectRuntimeStats(String source) {
-        return source.contains("shadowMapResolution")
-            && (source.contains("texture2DShadow2x2") || source.contains("SampleFilteredShadow"));
+        return source.contains(RESOLUTION) && (source.contains(SHADOW_2X2) || source.contains(FILTERED_SHADOW));
     }
 
+    // The binding is reserved for runtime stats. Both forms currently emit only a bounds check.
     static void transform(Transformer root, ShaderType shaderType, boolean instrumentationEnabled, int instrumentationBinding) {
-        if (shaderType != ShaderType.FRAGMENT || !root.hasVariable("shadowMapResolution")) {
+        if (shaderType != ShaderType.FRAGMENT || !root.hasVariable(RESOLUTION)) {
             return;
         }
 
-        final List<FunctionCandidate> candidates = new ArrayList<>();
-        root.mutateTree(tree -> ParseTreeWalker.DEFAULT.walk(new GLSLParserBaseListener() {
-            @Override
-            public void enterFunction_definition(GLSLParser.Function_definitionContext context) {
-                final String functionName = context.function_prototype().IDENTIFIER().getText();
-                if (!PCF_FUNCTION_NAMES.contains(functionName)) {
-                    return;
-                }
-                FunctionCandidate candidate = FunctionCandidate.from(context);
-                if (candidate != null) {
-                    candidates.add(candidate);
-                }
+        GuardPlan plan = new GuardPlan(instrumentationEnabled);
+        root.mutateTree(tree -> ParseTreeWalker.DEFAULT.walk(plan, tree));
+        for (Edit edit : plan.edits) {
+            root.replaceExpression(edit.source(), edit.replacement(), GLSLParser::function_definition);
+            if (ShaderLogger.ENABLE_DEBUG) {
+                ShaderLogger.LOGGER.info("[AdaptiveShadowBounds] injected function={}", edit.function());
             }
-        }, tree));
-
-        int injected = 0;
-        int alreadyGuarded = 0;
-        int unsupported = 0;
-        for (FunctionCandidate candidate : candidates) {
-            if (candidate.hasBoundsGuard()) {
-                alreadyGuarded++;
-                continue;
-            }
-            if (!candidate.isSupportedPcfBody()) {
-                unsupported++;
-                continue;
-            }
-
-            root.replaceExpression(
-                candidate.source(),
-                candidate.patchedSource(instrumentationEnabled),
-                GLSLParser::function_definition
-            );
-            injected++;
-            debug(candidate.name());
-        }
-
-        if (injected > 0 && instrumentationEnabled) {
-            // runtime stats instrumentation disabled
         }
 
         if (ShaderLogger.ENABLE_DEBUG) {
             ShaderLogger.LOGGER.info(
                 "[AdaptiveShadowBounds] inspected={} injected={} alreadyGuarded={} unsupported={}",
-                candidates.size(), injected, alreadyGuarded, unsupported
-            );
+                plan.edits.size() + plan.guarded + plan.unsupported, plan.edits.size(), plan.guarded, plan.unsupported);
         }
     }
 
-    private static void debug(String functionName) {
-        if (ShaderLogger.ENABLE_DEBUG) {
-            ShaderLogger.LOGGER.info("[AdaptiveShadowBounds] injected function={}", functionName);
+    private record Edit(String function, String source, String replacement) {
+    }
+
+    /** Collects source edits before replacements can change the parse tree. */
+    private static final class GuardPlan extends GLSLParserBaseListener {
+        private final boolean instrumentationEnabled;
+        private final List<Edit> edits = new ArrayList<>();
+        private int guarded;
+        private int unsupported;
+
+        private GuardPlan(boolean instrumentationEnabled) {
+            this.instrumentationEnabled = instrumentationEnabled;
         }
-    }
 
-    private record Parameter(String name, String type) {
-    }
-
-    private record FunctionCandidate(
-        String source,
-        String name,
-        String returnType,
-        List<Parameter> parameters,
-        String body
-    ) {
-        private static FunctionCandidate from(GLSLParser.Function_definitionContext context) {
-            final GLSLParser.Function_prototypeContext prototype = context.function_prototype();
-            final GLSLParser.Function_parametersContext functionParameters = prototype.function_parameters();
-            if (functionParameters == null) {
-                return null;
+        @Override
+        public void enterFunction_definition(GLSLParser.Function_definitionContext function) {
+            GLSLParser.Function_prototypeContext prototype = function.function_prototype();
+            String name = prototype.IDENTIFIER().getText();
+            boolean sample2x2 = name.equals(SHADOW_2X2);
+            if ((!sample2x2 && !name.equals(FILTERED_SHADOW)) || prototype.function_parameters() == null) {
+                return;
             }
 
-            final List<Parameter> parameters = new ArrayList<>();
-            for (GLSLParser.Parameter_declarationContext declaration : functionParameters.parameter_declaration()) {
-                final GLSLParser.Parameter_declaratorContext parameterDeclarator = declaration.parameter_declarator();
-                final String name = parameterDeclarator == null || parameterDeclarator.IDENTIFIER() == null
-                    ? null
-                    : parameterDeclarator.IDENTIFIER().getText();
-                final String type;
-                if (parameterDeclarator != null && parameterDeclarator.type_specifier() != null) {
-                    type = parameterDeclarator.type_specifier().getText();
-                } else if (declaration.parameter_type_specifier() != null
-                    && declaration.parameter_type_specifier().type_specifier() != null) {
-                    type = declaration.parameter_type_specifier().type_specifier().getText();
-                } else {
-                    type = "";
+            var declarations = prototype.function_parameters().parameter_declaration();
+            String[] types = new String[declarations.size()];
+            int coordinateIndex = sample2x2 ? 1 : 0;
+            String coordinate = null;
+            for (int i = 0; i < declarations.size(); i++) {
+                var parameter = declarations.get(i).parameter_declarator();
+                if (parameter == null || parameter.IDENTIFIER() == null) {
+                    return;
                 }
-                if (name == null || type.isEmpty()) {
-                    return null;
+                var type = parameter.type_specifier();
+                if (type == null && declarations.get(i).parameter_type_specifier() != null) {
+                    type = declarations.get(i).parameter_type_specifier().type_specifier();
                 }
-                parameters.add(new Parameter(name, type));
+                if (type == null || type.getText().isEmpty()) {
+                    return;
+                }
+                types[i] = type.getText();
+                if (i == coordinateIndex) {
+                    coordinate = parameter.IDENTIFIER().getText();
+                }
             }
 
-            return new FunctionCandidate(
-                GlslTransformHelpers.getFormattedShader(context, ""),
-                prototype.IDENTIFIER().getText(),
-                prototype.fully_specified_type().getText(),
-                List.copyOf(parameters),
-                context.compound_statement_no_new_scope().getText()
-            );
-        }
+            String body = function.compound_statement_no_new_scope().getText();
+            if (coordinate != null && checksBounds(body, coordinate)) {
+                guarded++;
+                return;
+            }
 
-        private String patchedSource(boolean instrumentationEnabled) {
-            final int bodyStart = source.indexOf('{');
-            if (bodyStart < 0) {
+            String resultType = prototype.fully_specified_type().getText();
+            if (!"shadowPos".equals(coordinate) || !matchesHelper(sample2x2, resultType, types, body)) {
+                unsupported++;
+                return;
+            }
+
+            String source = GlslTransformHelpers.getFormattedShader(function, "");
+            int insertion = source.indexOf('{') + 1;
+            if (insertion == 0) {
                 throw new IllegalStateException("PCF helper has no function body: " + name);
             }
-            final String coordinate = coordinateName();
-            final String defaultValue = "float".equals(returnType) ? "1.0" : "vec3(1.0)";
-            final String margin = "1.5 / shadowMapResolution";
-            final String bounds = coordinate + ".x > " + margin
-                + " && " + coordinate + ".x < 1.0 - " + margin
-                + " && " + coordinate + ".y > " + margin
-                + " && " + coordinate + ".y < 1.0 - " + margin
-                + " && " + coordinate + ".z > 0.0"
-                + " && " + coordinate + ".z < 1.0";
-            if (!instrumentationEnabled) {
-                final String guard = "if (!(" + bounds + ")) return " + defaultValue + ";";
-                return source.substring(0, bodyStart + 1) + guard + source.substring(bodyStart + 1);
-            }
-
-            final String guard = "if (!(" + bounds + ")) {"
-                + ""
-                + "return " + defaultValue + ";}";
-            return source.substring(0, bodyStart + 1)
-                + ""
-                + guard
-                + source.substring(bodyStart + 1);
+            String leave = sample2x2 ? "return 1.0;" : "return vec3(1.0);";
+            String guard = "if (" + OUTSIDE_BOUNDS + ") " + (instrumentationEnabled ? "{" + leave + "}" : leave);
+            String replacement = source.substring(0, insertion) + guard + source.substring(insertion);
+            edits.add(new Edit(name, source, replacement));
         }
+    }
 
-        private boolean hasBoundsGuard() {
-            if (!hasCoordinateParameter()) {
-                return false;
-            }
-            final String normalized = body.toLowerCase(Locale.ROOT);
-            final String coordinate = coordinateName().toLowerCase(Locale.ROOT);
-            return normalized.contains("shadowbounds")
-                || normalized.contains("issampleinshadowmap")
-                || normalized.contains("abs(" + coordinate + ".x)")
-                || (normalized.contains(coordinate + ".x>")
-                    && normalized.contains(coordinate + ".x<")
-                    && normalized.contains(coordinate + ".y>")
-                    && normalized.contains(coordinate + ".y<"));
+    private static boolean matchesHelper(boolean sample2x2, String resultType, String[] types, String body) {
+        if (sample2x2) {
+            return resultType.equals("float") && types.length == 2
+                && types[0].equals("sampler2D") && types[1].equals("vec3")
+                && body.contains(RESOLUTION)
+                && (body.contains("texture") || body.contains("shadow2D") || body.contains("getShadow"));
         }
+        return resultType.equals("vec3") && types.length == 3
+            && types[0].equals("vec3") && types[1].equals("float") && types[2].equals("float")
+            && (body.contains("shadowtex") || body.contains("shadow2D") || body.contains("texture"));
+    }
 
-        private boolean isSupportedPcfBody() {
-            if (!List.of("float", "vec3").contains(returnType)) {
-                return false;
-            }
-            if ("texture2DShadow2x2".equals(name)) {
-                return parameters.size() == 2
-                    && "sampler2D".equals(parameters.get(0).type())
-                    && "vec3".equals(parameters.get(1).type())
-                    && "shadowPos".equals(coordinateName())
-                    && "float".equals(returnType)
-                    && body.contains("shadowMapResolution")
-                    && (body.contains("texture") || body.contains("shadow2D") || body.contains("getShadow"));
-            }
-            return parameters.size() == 3
-                && "vec3".equals(parameters.get(0).type())
-                && "float".equals(parameters.get(1).type())
-                && "float".equals(parameters.get(2).type())
-                && "shadowPos".equals(coordinateName())
-                && "vec3".equals(returnType)
-                && (body.contains("shadowtex") || body.contains("shadow2D") || body.contains("texture"));
-        }
-
-        private String coordinateName() {
-            if (hasCoordinateParameter()) {
-                return parameters.get(coordinateIndex()).name();
-            }
-            throw new IllegalStateException("PCF helper has no shadow coordinate parameter: " + name);
-        }
-
-        private boolean hasCoordinateParameter() {
-            return parameters.size() > coordinateIndex();
-        }
-
-        private int coordinateIndex() {
-            return "texture2DShadow2x2".equals(name) ? 1 : 0;
-        }
-
+    private static boolean checksBounds(String body, String coordinate) {
+        String lowerBody = body.toLowerCase(Locale.ROOT);
+        String coord = coordinate.toLowerCase(Locale.ROOT);
+        // Packs use either a bounds helper, a centered X test, or explicit comparisons on both axes.
+        return lowerBody.contains("shadowbounds") || lowerBody.contains("issampleinshadowmap")
+            || lowerBody.contains("abs(" + coord + ".x)")
+            || (lowerBody.contains(coord + ".x>") && lowerBody.contains(coord + ".x<")
+                && lowerBody.contains(coord + ".y>") && lowerBody.contains(coord + ".y<"));
     }
 }

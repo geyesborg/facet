@@ -95,7 +95,7 @@ class K3RetreatContractTest {
                 "gpuCull resolves through the K3 device rule, not an unconditional default");
         assertTrue(frontend.contains(
                         "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
-                "hiZ resolves through the K3 device rule, not an unconditional default");
+                "hiZ resolves through the K3 device rule now that Everything Culling consumes it");
         assertTrue(frontend.contains("context.deviceType()"),
                 "the resolution reads the selected device's type from the context");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.gpuCull\", \"true\")"),
@@ -109,10 +109,13 @@ class K3RetreatContractTest {
     @Test
     void retreatKeepsTheCpuFallbackAndBothReadoutSeats() throws IOException {
         String frontend = read(FRONTEND);
-        String cull = window(frontend, "public synchronized void recordCullDispatch", 400);
+        // The window grew past 400 when A-9 (q-facet-v040-0153) put its indirect-count
+        // guard comment and condition ahead of the disarm call; the seat itself is
+        // unchanged (the guard still disarms to the CPU visible-set path first).
+        String cull = window(frontend, "public synchronized void recordCullDispatch", 1000);
         assertTrue(cull.contains("drawStage.disarmIndirect();"),
                 "with the cull off, the dispatch seat still disarms to the CPU visible-set path");
-        String hiZ = window(frontend, "public synchronized void recordHiZBuild", 400);
+        String hiZ = window(frontend, "public synchronized LongConsumer recordHiZBuild", 400);
         assertTrue(hiZ.contains("if (!this.hiZ"),
                 "the Hi-Z build still early-returns on its switch, so the S3 span reads zero instead of vanishing");
         assertTrue(frontend.contains("recordTerrainPassIndirect") && frontend.contains("recordTerrainPass"),

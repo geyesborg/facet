@@ -1,0 +1,266 @@
+package org.soutalab.facet.vulkan.hud;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract for {@link HudCacheRuntime}: the OFF guarantee, the measured cycle drive the forge
+ * controller performs, and the invalidation census. Device-free: the scheduler seat is bound
+ * through the test hook, so no target is ever created and allocatedBytes must read 0 throughout.
+ */
+class HudCacheRuntimeContractTest {
+
+    @BeforeEach
+    void setUp() {
+        HudCacheRuntime.resetForTest();
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000L, 4));
+    }
+
+    @AfterEach
+    void tearDown() {
+        HudCacheRuntime.resetForTest();
+    }
+
+    @Test
+    void disabledRuntimeIsFullyInert() {
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 12));
+        HudCacheRuntime.onFrameEnd(5_000L);
+        HudCacheRuntime.Snapshot snapshot = HudCacheRuntime.snapshot();
+        assertFalse(snapshot.enabled());
+        assertEquals(0L, snapshot.allocatedBytes());
+        assertEquals(0L, snapshot.cyclesCompleted());
+        assertEquals(0L, snapshot.framesHeaded());
+        assertFalse(HudCacheRuntime.presentable());
+    }
+
+    @Test
+    void enabledCyclesFlipOnlyAtCycleEnd() {
+        HudCacheRuntime.configure(true, 20);
+        // 2000 groups at the scheduler's 1us fallback cost against the runtime's 1.5ms budget:
+        // the partition needs two passes, so the first pass end must not flip the faces.
+        HudPassPartition.Range first = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(first);
+        int frontBefore = HudCacheRuntime.snapshot().frontFace();
+        HudCacheRuntime.onFrameEnd(9_000L);
+        assertEquals(0L, HudCacheRuntime.snapshot().cyclesCompleted(),
+                "a multi-pass cycle must not flip before its last pass");
+        HudPassPartition.Range second = HudCacheRuntime.onFrameHead(854, 480, 2000);
+        assertNotNull(second);
+        HudCacheRuntime.onFrameEnd(9_000L);
+        HudCacheRuntime.Snapshot done = HudCacheRuntime.snapshot();
+        assertTrue(done.cyclesCompleted() >= 1L, "cycle completes once its passes are filed");
+        assertEquals(frontBefore == HudCacheTarget.FRONT ? HudCacheTarget.BACK : HudCacheTarget.FRONT,
+                done.frontFace(), "the front face flips when the cycle completes");
+    }
+
+    @Test
+    void invalidateRestartsAndIsCounted() {
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.VANILLA);
+        HudCacheRuntime.Snapshot snapshot = HudCacheRuntime.snapshot();
+        assertEquals(1L, snapshot.invalidations());
+        assertEquals(HudScheduler.StartReason.INVALIDATED, snapshot.lastStartReason());
+        // The next head starts a fresh cycle immediately (zero frames of delay).
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+    }
+
+    @Test
+    void refreshHzIsClampedToTheRulingRange() {
+        HudCacheRuntime.configure(true, 500);
+        assertEquals(60, HudCacheRuntime.snapshot().refreshHz());
+        HudCacheRuntime.configure(true, 1);
+        assertEquals(10, HudCacheRuntime.snapshot().refreshHz());
+    }
+
+    @Test
+    void recorderFeedMovesTheHintAndClassCounters() {
+        HudCacheRuntime.noteGuiFrameGroups(23);
+        assertEquals(23, HudCacheRuntime.groupCountHint());
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.OVER);
+        HudCacheRuntime.noteGuiGroupClass(HudGroupClass.Category.DEPTH);
+        assertEquals(2L, HudCacheRuntime.groupsClassified());
+        assertEquals(1L, HudCacheRuntime.groupsCacheable());
+        assertTrue(HudCacheRuntime.hudCacheLine().contains("groupsClassified=2"));
+    }
+
+    @Test
+    void compositeGateStaysClosedUntilTheRecorderSeatExists() {
+        assertFalse(HudCacheRuntime.compositeWired(),
+                "no composite seat registered yet; compositeWired must be false");
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "the skip gate must stay closed without a bound composite seat");
+    }
+
+    /** Device-free slab + image backing so contract tests can exercise allocated targets and composite seats. */
+    private static HudCacheTarget allocatedFakeTarget(int width, int height) {
+        TransientAttachmentSlab slab = new TransientAttachmentSlab(new TransientAttachmentSlab.Backing() {
+            private long next = 0x1000L;
+            @Override public long allocate(long bytes) { long h = next; next += 0x1000L; return h; }
+            @Override public void free(long handle) {}
+        });
+        HudCacheTarget.Backing backing = new HudCacheTarget.Backing() {
+            private long next = 1L;
+            @Override public long createImage(int f, int w, int h, boolean d) { return next++; }
+            @Override public long createView(long img, int f, boolean d) { return 1000L + img; }
+            @Override public void destroyView(long v) {}
+            @Override public void destroyImage(long img) {}
+            @Override public long memorySize(long img) { return (long) width * height * 4L; }
+            @Override public int memoryAlignment(long img) { return 256; }
+            @Override public void bindImage(long img, long mem, long off) {}
+        };
+        HudCacheTarget target = new HudCacheTarget(backing, slab, 44, 130);
+        target.allocate(width, height, 44, 130);
+        return target;
+    }
+
+    private static final class RecordingCompositeSeat implements HudCacheRuntime.CompositeSeat {
+        final List<Boolean> redirects = new ArrayList<>();
+        final List<Integer> compositedFaces = new ArrayList<>();
+
+        @Override
+        public void setHudCacheRedirect(boolean active) {
+            this.redirects.add(active);
+        }
+
+        @Override
+        public void compositeHudCacheFront(HudCacheTarget target, int frontFace) {
+            this.compositedFaces.add(frontFace);
+        }
+    }
+
+    @Test
+    void unwiredCompositeNeverOpensElementSkipEvenWhenPresentable() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        HudCacheRuntime.configure(true, 20);
+
+        // Complete one full cycle so a front face is allocated and presentable.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        assertTrue(HudCacheRuntime.presentable(), "front face is complete and allocated");
+
+        // Next frame is a HIT frame (no cycle due), yet no composite seat is registered.
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertFalse(HudCacheRuntime.compositeWired());
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "(i) element skip must NEVER open when composite seat is unwired");
+    }
+
+    @Test
+    void elementSkipOpensOnlyWhenCompositeWiredPresentableAndHitFrame() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        assertTrue(HudCacheRuntime.compositeWired());
+        HudCacheRuntime.configure(true, 20);
+
+        // Frame 1: MISS frame (first cycle) -> not presentable yet, skip closed, redirect works.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.rebuilding());
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "cannot skip on a MISS frame or before first cycle completes");
+        assertTrue(HudCacheRuntime.consumeBackFaceClear(), "first pass of rebuild frame clears back face");
+        assertFalse(HudCacheRuntime.consumeBackFaceClear(), "subsequent pass in same frame loads back face");
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.onFrameEnd(4_000L);
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(List.of(true, false), seat.redirects,
+                "redirect turns on for cached elements and flushes off before cycle flip");
+        assertEquals(1, seat.compositedFaces.size());
+        assertEquals(HudCacheRuntime.snapshot().frontFace(), seat.compositedFaces.get(0));
+
+        // Frame 2: HIT frame (no invalidation/refresh) -> presentable + wired + not rebuilding => skip opens!
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertFalse(HudCacheRuntime.rebuilding());
+        assertTrue(HudCacheRuntime.presentable());
+        assertTrue(HudCacheRuntime.canSkipCachedElements(),
+                "(ii) element skip opens on a HIT frame when composite is wired and front face is presentable");
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(2, seat.compositedFaces.size());
+
+        // Frame 3: Invalidate -> MISS frame again => skip closes so elements rebuild into back face.
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.VANILLA);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertTrue(HudCacheRuntime.rebuilding());
+        assertFalse(HudCacheRuntime.canSkipCachedElements(),
+                "skip must close on a MISS frame so cached elements redraw into back face");
+
+        // Unregistering the seat closes compositeWired and skip immediately.
+        HudCacheRuntime.onFrameEnd(4_000L);
+        HudCacheRuntime.unregisterCompositeSeat(seat);
+        assertFalse(HudCacheRuntime.compositeWired());
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+    }
+
+    @Test
+    void frontFaceDoesNotSwapBeforeMultiPassCycleCompletes() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 1_500_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        HudCacheRuntime.configure(true, 20);
+
+        // Complete an initial 1-pass cycle so frontFace is valid and known.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        HudCacheRuntime.onFrameEnd(4_000L);
+        int stableFront = HudCacheRuntime.snapshot().frontFace();
+        int rebuildBack = HudCacheRuntime.backFace();
+        assertTrue(HudCacheRuntime.presentable());
+
+        // Start a multi-pass cycle (2000 groups against 1.5ms budget -> 2 passes).
+        HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.VANILLA);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.onFrameEnd(9_000L);
+        HudCacheRuntime.compositeFrontIfReady();
+
+        // After pass 1 of 2: frontFace MUST NOT have flipped to the half-built back face.
+        assertEquals(stableFront, HudCacheRuntime.snapshot().frontFace(),
+                "(iii) front face must not swap before the cycle's final pass completes");
+        assertEquals(List.of(stableFront), seat.compositedFaces,
+                "composite must present the previous complete front face, never the half-built back face");
+
+        // Pass 2 of 2 completes -> now frontFace flips to rebuildBack and composite presents it.
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 2000));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.onFrameEnd(9_000L);
+        HudCacheRuntime.compositeFrontIfReady();
+        assertEquals(rebuildBack, HudCacheRuntime.snapshot().frontFace());
+        assertEquals(List.of(stableFront, rebuildBack), seat.compositedFaces);
+    }
+
+    @Test
+    void disabledRuntimeNeverRedirectsOrCompositesEvenWhenWired() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        RecordingCompositeSeat seat = new RecordingCompositeSeat();
+        HudCacheRuntime.registerCompositeSeat(seat);
+        // Leave useHudCache=false (default).
+
+        assertNull(HudCacheRuntime.onFrameHead(854, 480, 12));
+        HudCacheRuntime.setRedirectToBackFace(true);
+        HudCacheRuntime.setRedirectToBackFace(false);
+        HudCacheRuntime.onFrameEnd(5_000L);
+        HudCacheRuntime.compositeFrontIfReady();
+
+        assertFalse(HudCacheRuntime.rebuilding());
+        assertFalse(HudCacheRuntime.canSkipCachedElements());
+        assertTrue(seat.redirects.isEmpty(), "(iv) OFF must never trigger target redirect");
+        assertTrue(seat.compositedFaces.isEmpty(), "(iv) OFF must never trigger composite");
+        assertEquals(0L, HudCacheRuntime.compositesRecorded());
+        assertEquals(0L, HudCacheRuntime.redirectTransitions());
+    }
+}

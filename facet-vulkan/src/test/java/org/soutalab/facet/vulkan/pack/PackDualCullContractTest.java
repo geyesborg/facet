@@ -83,9 +83,16 @@ class PackDualCullContractTest {
     }
 
     private static TerrainDrawStage stage(TerrainWorld world,
-                                            List<TerrainDrawStage.DrawCommand> drawn) {
+                                            List<Integer> drawnSlots) {
+        // The packed DrawSink form: each command record is four ints
+        // (vertexCount, firstQuad, sectionSlot, general flag); this helper keeps
+        // only the section slots, which is all the assertions below read.
         return new TerrainDrawStage(world, new TerrainCullStage(world),
-                (cmd, kind, commands) -> drawn.addAll(commands));
+                (stream, kind, packed, offset, count) -> {
+                    for (int index = 0; index < count; index++) {
+                        drawnSlots.add(packed[(offset + index) * 4 + 2]);
+                    }
+                });
     }
 
     /** A frustum that contains everything: every plane is (0,0,0,1). */
@@ -277,7 +284,7 @@ class PackDualCullContractTest {
     @Test
     void mainAndShadowPassesCullWithTheirOwnFrustum() {
         TerrainWorld world = worldWithTwoSections();
-        List<TerrainDrawStage.DrawCommand> drawn = new ArrayList<>();
+        List<Integer> drawn = new ArrayList<>();
         TerrainDrawStage stage = stage(world, drawn);
         // Main view sees only section slot 0 (blocks x 0..16); shadow view only slot 1
         // (blocks x 160..176). Both sections sit at y 64..80, z 0..16.
@@ -294,21 +301,30 @@ class PackDualCullContractTest {
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID,
                 program(TerrainPassKind.MAIN_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(0, drawn.get(0).sectionSlot(), "the main pass draws the main frustum's section");
+        assertEquals(0, drawn.get(0).intValue(), "the main pass draws the main frustum's section");
 
         drawn.clear();
-        stage.prepareShadowView(new CameraPose(168, 230, 8, 180, -90),
+        // The shadow pose sits above the sections with the light travelling
+        // down and toward -x (yaw 90, pitch 20), so the fixture's +Y quads face
+        // the light: shadow SOLID face-bucket culling keeps only faces opposing
+        // the light direction, and this test judges frustum separation, not
+        // face culling. The -x travel also matters under the unified shadow
+        // culling (q-facet-v040-0119): slot 1's shadow is swept along the light
+        // direction by the shadow distance, and only a light with an -x
+        // component lets it reach the main view at x 0..16 - a straight-down
+        // light would (correctly) sweep-cull slot 1 from the shadow pass.
+        stage.prepareShadowView(new CameraPose(168, 230, 8, 90, 20),
                 boxFrustum(-16, -174, -16, 16, -142, 16), 160.0f, 1L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID,
                 program(TerrainPassKind.SHADOW_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(1, drawn.get(0).sectionSlot(), "the shadow pass draws the shadow frustum's section");
+        assertEquals(1, drawn.get(0).intValue(), "the shadow pass draws the shadow frustum's section");
 
         drawn.clear();
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID,
                 program(TerrainPassKind.MAIN_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(0, drawn.get(0).sectionSlot(),
+        assertEquals(0, drawn.get(0).intValue(),
                 "preparing the shadow view must not move the main pass onto the shadow frustum");
     }
 

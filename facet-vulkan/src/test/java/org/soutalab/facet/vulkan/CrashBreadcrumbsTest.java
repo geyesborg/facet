@@ -59,41 +59,35 @@ class CrashBreadcrumbsTest {
                         CrashBreadcrumbs.FLUSH_ENTRY_OTHER, 5L, 0x10L));
         assertEquals("flush-entry kind=kind-99 groups=5 target=0x10",
                 CrashBreadcrumbs.describe(CrashBreadcrumbs.FLUSH_ENTRY, 99L, 5L, 0x10L));
-        // The window-pass describe carries the framebuffer's creation generation as its fourth number;
-        // the three-number form reads the generation as 0 (not a cache-stamped handle).
+    }
+
+    @Test
+    void windowPassDescriptionCarriesTheAttachmentSignature() {
         long extent = (3440L << 32) | 1369L;
-        assertEquals("window-pass renderPass=0x2a framebuffer=0x10 extent=3440x1369 fbGen=3",
-                CrashBreadcrumbs.describe(CrashBreadcrumbs.WINDOW_PASS, 0x2aL, 0x10L, extent, 3L));
-        assertEquals("window-pass renderPass=0x2a framebuffer=0x10 extent=3440x1369 fbGen=0",
-                CrashBreadcrumbs.describe(CrashBreadcrumbs.WINDOW_PASS, 0x2aL, 0x10L, extent));
+        long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 3, 130);
+        assertEquals("window-pass colorView=0x2a depthView=0x10 extent=3440x1369"
+                        + " colorFormat=37 colorCount=3 depthFormat=130",
+                CrashBreadcrumbs.describe(CrashBreadcrumbs.WINDOW_PASS, 0x2aL, 0x10L, extent, signature));
     }
 
     @Test
-    void windowPassLineWithGenerationCarriesFbGen() {
-        // hs-gen-1: the five-number write-through line appends the framebuffer generation to the pinned
-        // four-number form, so a recycled handle value is distinguishable from the live framebuffer.
-        assertEquals("facet last window-pass seq=7 renderPass=0x2a framebuffer=0x10 extent=3440x1369 fbGen=3\n",
-                CrashBreadcrumbs.windowPassLine(7L, 0x2aL, 0x10L, (3440L << 32) | 1369L, 3L));
-    }
-
-    @Test
-    void windowPassGenerationOnlyChangeRewritesTheLine(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+    void windowPassAttachmentSignatureChangeRewritesTheLine(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
-        // hs-gen-1: the generation is part of the write-through tuple - the same handle value and extent
-        // at a new generation is a different window and must rewrite immediately, not ride the heartbeat.
         java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
         CrashBreadcrumbs.windowPassFileForTest = file;
         try {
             long extent = (1920L << 32) | 1080L;
-            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, 1L);
+            long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             String first = java.nio.file.Files.readString(file);
-            assertTrue(first.contains("fbGen=1"), first);
-            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, 1L);
+            assertTrue(first.contains("colorCount=1"), first);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             assertEquals(first, java.nio.file.Files.readString(file),
                     "an unchanged tuple inside the interval is not rewritten");
-            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, 2L);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent,
+                    Lane2ImmediateRecorder.facet$immediateTargetKey(37, 2, 130));
             String changed = java.nio.file.Files.readString(file);
-            assertTrue(changed.contains("fbGen=2"), changed);
+            assertTrue(changed.contains("colorCount=2"), changed);
         } finally {
             CrashBreadcrumbs.windowPassFileForTest = null;
         }
@@ -101,35 +95,36 @@ class CrashBreadcrumbsTest {
 
     @Test
     void windowPassLineCarriesTheBeginArguments() {
-        // Item 536: the write-through line is read next to an hs_err after a native AV, so it names the same
-        // three numbers the ring's WINDOW_PASS describe does, plus the sequence of the window in the session.
-        assertEquals("facet last window-pass seq=7 renderPass=0x2a framebuffer=0x10 extent=3440x1369\n",
-                CrashBreadcrumbs.windowPassLine(7L, 0x2aL, 0x10L, (3440L << 32) | 1369L));
+        long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+        assertEquals("facet last window-pass seq=7 colorView=0x2a depthView=0x10 extent=3440x1369"
+                        + " colorFormat=37 colorCount=1 depthFormat=130\n",
+                CrashBreadcrumbs.windowPassLine(7L, 0x2aL, 0x10L, (3440L << 32) | 1369L, signature));
     }
 
     @Test
     void windowPassNotesWriteThroughTheLatestTuple(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
         // Item 536: the ring is dumped only at a device loss, so a process-killing AV inside
-        // vkCmdBeginRenderPass takes the fatal window's begin arguments with it. The write-through file must
+        // vkCmdBeginRendering takes the fatal window's begin arguments with it. The write-through file must
         // hold the latest tuple after each change, and an unchanged tuple inside the heartbeat interval must
         // not be rewritten (the sequence number in the line would move if it were).
         java.nio.file.Path file = dir.resolve("facet-last-window-pass.log");
         CrashBreadcrumbs.windowPassFileForTest = file;
         try {
             long extent = (1920L << 32) | 1080L;
-            CrashBreadcrumbs.note3(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent);
+            long signature = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             String first = java.nio.file.Files.readString(file);
-            assertTrue(first.contains("renderPass=0xaaaa"), first);
-            assertTrue(first.contains("framebuffer=0xbbbb"), first);
+            assertTrue(first.contains("colorView=0xaaaa"), first);
+            assertTrue(first.contains("depthView=0xbbbb"), first);
             assertTrue(first.contains("extent=1920x1080"), first);
-            CrashBreadcrumbs.note3(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xaaaaL, 0xbbbbL, extent, signature);
             assertEquals(first, java.nio.file.Files.readString(file),
                     "an unchanged tuple inside the interval is not rewritten");
-            CrashBreadcrumbs.note3(CrashBreadcrumbs.WINDOW_PASS, 0xccccL, 0xddddL, extent);
+            CrashBreadcrumbs.note4(CrashBreadcrumbs.WINDOW_PASS, 0xccccL, 0xddddL, extent, signature);
             String changed = java.nio.file.Files.readString(file);
-            assertTrue(changed.contains("renderPass=0xcccc"), changed);
-            assertTrue(changed.contains("framebuffer=0xdddd"), changed);
+            assertTrue(changed.contains("colorView=0xcccc"), changed);
+            assertTrue(changed.contains("depthView=0xdddd"), changed);
         } finally {
             CrashBreadcrumbs.windowPassFileForTest = null;
         }
@@ -140,7 +135,6 @@ class CrashBreadcrumbsTest {
         int[] codes = {CrashBreadcrumbs.WINDOW, CrashBreadcrumbs.TERRAIN_PASS, CrashBreadcrumbs.CHAIN_PAIR,
                 CrashBreadcrumbs.TEXTURE_UPLOAD, CrashBreadcrumbs.RAW_WRITE, CrashBreadcrumbs.PRESENT,
                 CrashBreadcrumbs.COALESCED_COPY, CrashBreadcrumbs.FRAMEBUFFER_BIND, CrashBreadcrumbs.WINDOW_PASS,
-                CrashBreadcrumbs.FRAME_CACHE_HIT, CrashBreadcrumbs.FRAME_CACHE_MISS,
                 CrashBreadcrumbs.PIPELINE_CREATE, CrashBreadcrumbs.MODEL_REPLAY, CrashBreadcrumbs.IMMEDIATE_GROUP,
                 CrashBreadcrumbs.RAW_FBO, CrashBreadcrumbs.DEFERRED_UPLOAD,
                 CrashBreadcrumbs.DEFERRED_UPLOAD_PATCHED_LEVELS, CrashBreadcrumbs.DEFERRED_TRANSITION,

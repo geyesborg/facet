@@ -13,10 +13,10 @@ import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
+import org.soutalab.facet.vulkan.TestInstances;
 import org.soutalab.facet.vulkan.VulkanContext;
 import org.soutalab.facet.vulkan.VulkanHostBuffer;
 import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -50,12 +50,6 @@ class Lane1StreamContractTest {
     /** FRAME_SLOTS is property-clamped to 1..4; the cursor array is sized for the max. */
     private static final int CURSOR_SLOTS = 4;
 
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
-    }
-
     private static void setField(Object target, Class<?> owner, String name, Object value)
             throws Exception {
         Field field = owner.getDeclaredField(name);
@@ -79,7 +73,7 @@ class Lane1StreamContractTest {
         constructor.setAccessible(true);
         VulkanContext context = constructor.newInstance();
         setField(context, VulkanContext.class, "device",
-                unsafe().allocateInstance(VkDevice.class));
+                TestInstances.allocate(VkDevice.class));
         return context;
     }
 
@@ -87,8 +81,7 @@ class Lane1StreamContractTest {
      *  draw stage (built by the real {@code rebuildDrawStage}, so the sink under test is the
      *  one production registers). */
     private static Lane1TerrainFrontend newFrontend(VulkanContext context) throws Exception {
-        Lane1TerrainFrontend frontend = (Lane1TerrainFrontend) unsafe()
-                .allocateInstance(Lane1TerrainFrontend.class);
+        Lane1TerrainFrontend frontend = TestInstances.allocate(Lane1TerrainFrontend.class);
         TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
         setField(frontend, Lane1TerrainFrontend.class, "context", context);
@@ -164,6 +157,16 @@ class Lane1StreamContractTest {
     }
 
     @Test
+    void executorCommandBufferWrapperIsReusedAcrossDraws() throws Exception {
+        VulkanContext context = testContext();
+        Lane1TerrainFrontend frontend = newFrontend(context);
+        Lane1CommandStream stream = executorStream(context, program -> { }, 7L, 1);
+        org.junit.jupiter.api.Assertions.assertSame(stream.commandBuffer(), frontend.commandBufferFor(stream));
+        callSinkDraw(frontend, stream);
+        org.junit.jupiter.api.Assertions.assertSame(stream.commandBuffer(), frontend.commandBufferFor(stream));
+    }
+
+    @Test
     void sinkResetKeysOnThePresentedFrameId() throws Exception {
         VulkanContext context = testContext();
         Lane1TerrainFrontend frontend = newFrontend(context);
@@ -191,13 +194,13 @@ class Lane1StreamContractTest {
         Class<?> shellClass = Class.forName(
                 "org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend$ShellStream");
         Constructor<?> shellConstructor = shellClass.getDeclaredConstructor(
-                Lane1TerrainFrontend.class, VkCommandBuffer.class, long.class, int.class,
+                Lane1TerrainFrontend.class, VkCommandBuffer.class, int.class, int.class, int.class,
                 int.class);
         shellConstructor.setAccessible(true);
         VkCommandBuffer dummyBuffer =
-                (VkCommandBuffer) unsafe().allocateInstance(VkCommandBuffer.class);
+                (VkCommandBuffer) TestInstances.allocate(VkCommandBuffer.class);
         VulkanCommandStream shell = (VulkanCommandStream) shellConstructor.newInstance(
-                frontend, dummyBuffer, 0L, 1, 0);
+                frontend, dummyBuffer, 0, 0, 1, 0);
 
         assertEquals(1, shell.frameSlot(), "the shell stream presents its construction slot");
         assertEquals(33L, shell.frameId(),
@@ -210,7 +213,7 @@ class Lane1StreamContractTest {
     void seatValuesAreStoredAndCleared() throws Exception {
         VulkanContext context = testContext();
         VkCommandBuffer dummyBuffer =
-                (VkCommandBuffer) unsafe().allocateInstance(VkCommandBuffer.class);
+                (VkCommandBuffer) TestInstances.allocate(VkCommandBuffer.class);
         ActiveRenderTargets targets = new ActiveRenderTargets(
                 List.of(new ActiveRenderTargets.RenderTargetView(7L, 44,
                         ActiveRenderTargets.LoadOp.LOAD, ActiveRenderTargets.StoreOp.STORE)),

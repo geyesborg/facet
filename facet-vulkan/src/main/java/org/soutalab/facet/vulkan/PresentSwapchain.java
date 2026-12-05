@@ -62,6 +62,14 @@ final class PresentSwapchain {
     private long reusableSurface;
     private long reusableSurfaceWindow;
 
+    /**
+     * A surface-lost drop is waiting for its recreation: set by the drop, cleared by the creation
+     * that lands. While it stands, a creation that stops on the in-use result is waiting for the
+     * window the system is still tearing down, not refused (see
+     * {@link VulkanSwapchain#creationWaitsForWindow(boolean, boolean)}).
+     */
+    private boolean surfaceRecreationPending;
+
     /** A request is owned by the window, not the replaceable swapchain wrapper. */
     private void releaseSwapchainForRebuild() {
         funnel.pendingPresentedDumps.addAll(funnel.swapchain.takePendingPresentedImageDumps());
@@ -85,13 +93,19 @@ final class PresentSwapchain {
      * <p>
      * The counterpart of {@link #releaseSwapchainForRebuild()} for a lost surface: the handover exists because a
      * surface belongs to its window, but a lost surface is dead - adopting it would rebuild every new swapchain on
-     * the same dead handle and fail forever (bughunt LANE-05 #5). {@code delete()} destroys the surface with the
-     * swapchain, and the creation below builds a fresh one from the window.
+     * the same dead handle and fail forever (bughunt LANE-05 #5). The recreation teardown
+     * ({@link VulkanSwapchain#deleteForSurfaceRecreation()}) destroys the surface with the swapchain even when the
+     * queue drain cannot be confirmed - the plain {@code delete()} preserves both behind this discarded reference
+     * in that case, and a preserved surface stays connected to the window, so the recreation below could only ever
+     * be refused as in use. The creation below builds a fresh surface from the window, and until it lands the
+     * recreation is pending: an in-use answer in that window is the lost window still being torn down, not a
+     * refusal (the 2026-12-03 15:03 run, where 124 such answers inside one second reached the escalation).
      */
     private void dropSwapchainAndSurface() {
         funnel.pendingPresentedDumps.addAll(funnel.swapchain.takePendingPresentedImageDumps());
-        funnel.swapchain.delete();
+        funnel.swapchain.deleteForSurfaceRecreation();
         funnel.swapchain = null;
+        this.surfaceRecreationPending = true;
         funnel.seenDumpWriteSerialByName.clear();
     }
 
@@ -273,11 +287,33 @@ final class PresentSwapchain {
         funnel.swapchain = VulkanSwapchain.create(frame.context, window, framebufferWidth, framebufferHeight, reasons, adopt,
                 creationOutcome);
         if (funnel.swapchain != null) {
+            this.surfaceRecreationPending = false;
             funnel.swapchainCreationEscalation.recordSuccess();
             org.soutalab.facet.vulkan.FacetFramePacing.setFifoPacing(funnel.swapchain.presentModeIsFifo());
         }
         forwardPendingPresentedDumps();
         if (funnel.swapchain == null) {
+            if (org.soutalab.facet.vulkan.VulkanSwapchain.creationWaitsForWindow(creationOutcome.windowInUse,
+                    this.surfaceRecreationPending)) {
+                // A wait, not a refused creation, for the same reason as the surface-size wait below:
+                // the surface-lost teardown has released everything this process holds on the window,
+                // so the in-use result names the window itself, which the system is still tearing
+                // down (the 2026-12-03 15:03 run: the app paused, the surface was lost, and every
+                // recreation attempt inside the same second answered in-use with the EGL release
+                // reporting its surface already dead). Feeding those answers to the escalation
+                // crashed the process about a second after the surface loss, before the window
+                // could come back; the frame is skipped, creation is retried on the next present,
+                // and the escalation is left untouched.
+                funnel.presentSkipReason = "window still in use after the surface loss";
+                if (!funnel.pendingPresentedDumps.isEmpty()) {
+                    // Held, as on the other wait path: the next successful creation still serves the request.
+                    frame.reports.record("presented-image dump held while swapchain creation waits for the window: "
+                            + funnel.pendingPresentedDumps + " (" + reasons + ")");
+                }
+                frame.reports.record("swapchain creation waiting: the window is still in use after the surface loss: "
+                        + reasons);
+                return false;
+            }
             if (creationOutcome.awaitingSurfaceSize) {
                 // A wait, not a refused creation: the surface pins a 0x0 extent (a minimised window, or one
                 // mid-resize), so no caller could have created a swapchain against it and nothing about the
@@ -556,84 +592,6 @@ final class PresentSwapchain {
             frame.reports.record("swapchain probe failed at " + step + ": " + funnel.describe(error) + " [" + where + "]" + arguments);
         }
     }
-
-    /** The window begin struct reused across frames: its contents change only when the pass, framebuffer or extent do. */
-    private org.lwjgl.vulkan.VkRenderPassBeginInfo cachedWindowBegin;
-    private org.lwjgl.vulkan.VkRect2D cachedWindowBeginArea;
-    private long cachedWindowBeginPass;
-    private long cachedWindowBeginFramebuffer;
-    private int cachedWindowBeginWidth = -1;
-    private int cachedWindowBeginHeight = -1;
-    private boolean cachedWindowBeginValid;
-
-    /** Frees the cached window-begin struct and its render area; called by the backend's {@code delete()}. */
-    void freeCachedWindowBegin() {
-        if (this.cachedWindowBegin != null) {
-            this.cachedWindowBegin.free();
-            this.cachedWindowBegin = null;
-        }
-        if (this.cachedWindowBeginArea != null) {
-            this.cachedWindowBeginArea.free();
-            this.cachedWindowBeginArea = null;
-        }
-    }
-
-    /**
-     * {@return the window's render-pass begin info}, reusing the struct and its render area while the pass, the
-     * framebuffer and the extent stay the same. Every window used to calloc a begin struct and a rectangle and fill
-     * them: thirty windows a frame, each about 3 us of the measured winBeginPass span including the caller's vkCmd.
-     */
-    org.lwjgl.vulkan.VkRenderPassBeginInfo facet$windowBeginInfo(long renderPass, long framebuffer,
-                                                                          int width, int height) {
-        if (this.cachedWindowBegin == null) {
-            // calloc, not malloc: the rebuild below writes every field of the begin info except pNext, and malloc
-            // memory is not zeroed, so a malloc'd struct handed the driver whatever the reused heap block last held
-            // as its pNext chain. A non-zero garbage pNext makes the driver walk a bogus extension chain inside
-            // vkCmdBeginRenderPass - the biyu_bu v0.3.2 crash (GTX 1650 Ti / 581.29, first splash flush at frame=0,
-            // nvoglv64.dll reading address -1) is that shape. The area rect is calloc'd for the same reason, even
-            // though both of its fields are rewritten: the cost is once per process, the failure mode is not worth
-            // re-deriving if a field is ever added.
-            this.cachedWindowBegin = org.lwjgl.vulkan.VkRenderPassBeginInfo.calloc();
-            this.cachedWindowBeginArea = org.lwjgl.vulkan.VkRect2D.calloc();
-            this.cachedWindowBeginValid = false;
-        }
-        // Compared field by field, not by a hash: two different framebuffers whose hash collided would have recorded a
-        // pass against the wrong one, and a device loss on a loaded world is exactly what that costs.
-        if (!this.cachedWindowBeginValid || renderPass != this.cachedWindowBeginPass
-                || framebuffer != this.cachedWindowBeginFramebuffer
-                || width != this.cachedWindowBeginWidth || height != this.cachedWindowBeginHeight) {
-            org.lwjgl.vulkan.VkRect2D area = this.cachedWindowBeginArea;
-            area.offset().set(0, 0);
-            area.extent().set(width, height);
-            this.cachedWindowBegin.sType$Default().pNext(0L).renderPass(renderPass).framebuffer(framebuffer)
-                    .renderArea(area);
-            // The chain-pair pass clears its depth attachment, so it needs a clear value for it: the count must cover
-            // the highest attachment index with a CLEAR load op (VUID-VkRenderPassBeginInfo-clearValueCount-00902,
-            // which the first leg of this change reported 20 times before this line existed). The frame pass loads
-            // both attachments, so it needs none - and passing none is what it has always done.
-            int chainColors = funnel.chainPairRenderPassColorCount(renderPass);
-            if (chainColors > 0) {
-                if (this.cachedWindowClearValues == null) {
-                    this.cachedWindowClearValues = org.lwjgl.vulkan.VkClearValue.calloc(9);
-                }
-                // The colour attachments load, so their values are ignored; the depth - at the index the colour
-                // count puts it - is cleared to the far plane.
-                this.cachedWindowClearValues.get(chainColors).depthStencil().depth(1.0f).stencil(0);
-                this.cachedWindowBegin.clearValueCount(chainColors + 1).pClearValues(this.cachedWindowClearValues);
-            } else {
-                this.cachedWindowBegin.clearValueCount(0).pClearValues(null);
-            }
-            this.cachedWindowBeginPass = renderPass;
-            this.cachedWindowBeginFramebuffer = framebuffer;
-            this.cachedWindowBeginWidth = width;
-            this.cachedWindowBeginHeight = height;
-            this.cachedWindowBeginValid = true;
-        }
-        return this.cachedWindowBegin;
-    }
-
-    /** The clear values the chain-pair pass' begin needs (depth only); allocated on first use. */
-    private org.lwjgl.vulkan.VkClearValue.Buffer cachedWindowClearValues;
 
     /**
      * Presents this frame's content from Vulkan, and says whether it reached the queue.
@@ -924,7 +882,7 @@ final class PresentSwapchain {
                     && funnel.frameTarget.colorImage() != 0L) {
                 funnel.skyPresentProbeLines++;
                 int[] presentFramePixels = seatOwner.facet$readImageRectangle(funnel.frameTarget.colorImage(), 0, 0,
-                        funnel.targetWidth, funnel.targetHeight);
+                        funnel.targetWidth, funnel.targetHeight, funnel.frameTarget.colorImageLayout());
                 System.out.println("[Facet] FACET_SKY_PRESENT_PROBE present=" + (seatOwner.framePresentedFromVulkan + 1)
                         + " frame=" + frame.frameId
                         + " skyDraws=" + funnel.skyDrawsThisFrame
@@ -937,8 +895,8 @@ final class PresentSwapchain {
                 funnel.lastPresentResult = funnel.swapchain.presentImage(funnel.frameTarget.colorImage(),
                         presentSourceLayout, funnel.targetWidth, funnel.targetHeight,
                         org.lwjgl.vulkan.VK10.VK_NULL_HANDLE, org.lwjgl.vulkan.VK10.VK_NULL_HANDLE,
-                        org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
-                funnel.frameTarget.noteColorImageLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+                        GllessFrameTarget.COLOR_RENDER_LAYOUT);
+                funnel.frameTarget.noteColorImageLayout(GllessFrameTarget.COLOR_RENDER_LAYOUT);
             }
             long presentImageNanos = System.nanoTime() - presentImageStartedNanos;
             this.swapPointImageNanos += presentImageNanos;
@@ -1296,12 +1254,17 @@ final class PresentSwapchain {
         // Which image this name stands for decides the layout a descriptor from it declares: a pair image is attached
         // by a pass that declares GENERAL, and pair images stay in GENERAL, so it must declare GENERAL too.
         GllessFrameTarget offTarget = funnel.offTargetTarget();
-        // The native main attachment also stays in GENERAL. Treating only auxiliary pairs this way let its
-        // published sampler move the main image to SHADER_READ_ONLY behind the native target owner's back;
-        // the next world/menu acquisition then disagreed with the wrapper's remembered layout.
-        published.notePairImage((funnel.frameTarget instanceof GllessFrameTarget && image == funnel.frameTarget.colorImage())
-                || (offTarget != null && (offTarget.isChainPairColorImage(image)
-                || image == offTarget.offTargetColorImage())));
+        // The frame image is NOT pair-marked: the pair mark is the standing GENERAL declaration, and it is
+        // only true for images that rest in GENERAL. Since the frame colour image came to rest in
+        // COLOR_ATTACHMENT_OPTIMAL, a GENERAL declaration for its published name is a falsehood the first
+        // window that samples the name exposes (VUID-vkCmdDraw-None-09600: descriptor GENERAL, image in the
+        // render layout, and the walk's pair arm serving no transition). Unmarked, the name is a normal
+        // sampled name: its descriptor declares SHADER_READ_ONLY_OPTIMAL and the walk's sampling side
+        // serves that transition, like every other published texture. The owner's own acquire names the
+        // tracked layout it restores from, so a sampling move in between is the same lag every published
+        // name's owner already lives with.
+        published.notePairImage(offTarget != null && (offTarget.isChainPairColorImage(image)
+                || image == offTarget.offTargetColorImage()));
         if (offTarget != null) {
             long owner = offTarget.chainPairIdentityForImage(image);
             if (owner != Long.MIN_VALUE) {
@@ -1428,8 +1391,7 @@ final class PresentSwapchain {
      * <p>
      * The sampling side always does: it is the direction that has to cover every name a draw in the pass might sample,
      * and that set is not known at the walk. The attach side only has to visit the names whose image the pass is about
-     * to attach - the hand-back exists to satisfy {@code VUID-vkCmdBeginRenderPass-initialLayout-00900} for that one
-     * image - so a name over another image is skipped. {@code attachImage == 0} means the caller did not name an
+     * to attach, so the hand-back skips names over other images. {@code attachImage == 0} means the caller did not name an
      * image, and the walk keeps its old, unconditional behaviour.
      * <p>
      * Static and package-private so the rule is testable without a device: the walk itself needs a GPU, but "which
@@ -1571,8 +1533,7 @@ final class PresentSwapchain {
      * The same walk, narrowed on the attach side to the names that stand for the image the pass is about to attach.
      * <p>
      * The hand-back exists for one reason: the pass declares {@code GENERAL} for attachment 0, so every published name
-     * whose image that pass attaches has to be moved back before {@code vkCmdBeginRenderPass}
-     * ({@code VUID-vkCmdBeginRenderPass-initialLayout-00900}). A name published over a <em>different</em> image is not
+     * whose image that pass attaches has to be moved back before dynamic rendering begins. A name published over a <em>different</em> image is not
      * attached by this pass and is not moved by it, so handing it back is a transition nothing asked for - and the walk
      * that records it runs once per off-target window, over every published name (38 at the end of the measured run).
      * <p>
@@ -1641,8 +1602,7 @@ final class PresentSwapchain {
             }
             // The sampling side must not move an image (color OR depth) that this pass is about to attach: the pass
             // declares GENERAL for color attachments and DEPTH_STENCIL_ATTACHMENT_OPTIMAL for depth attachments, so
-            // transitioning it to SHADER_READ_ONLY_OPTIMAL right before vkCmdBeginRenderPass causes
-            // VUID-vkCmdBeginRenderPass-initialLayout-00900.
+            // it must stay in the declared attachment layout until the window closes.
             if (!general && (funnel.passAttachedColorImage != 0L || funnel.passAttachedDepthImage != 0L)) {
                 if (publishedImageHandleValue != 0L
                         && funnel.facet$passAttachesImage(publishedImageHandleValue)) {

@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -41,8 +42,8 @@ class LandedFixGuardContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java";
     private static final String SWAPCHAIN =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java";
-    private static final String FRAMEBUFFER_CACHE =
-            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramebufferCache.java";
+    private static final String IMMEDIATE_RECORDER =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative));
@@ -117,8 +118,12 @@ class LandedFixGuardContractTest {
         String block = backend.substring(fallback, fallback + 3000);
         assertTrue(block.contains("this.passAttachedColorImage = this.frameTarget.colorImage();"),
                 "the attached colour image goes back to the frame's");
-        assertTrue(block.contains("passRenderPass = renderPass;"),
-                "the render pass goes back to the frame's - the pair's pass clears and discards depth");
+        assertTrue(block.contains("passColorFormat = this.context.facet$frameColorFormat();")
+                        && block.contains("passColorCount = 1;")
+                        && block.contains("passColorViews.put(0, this.frameTarget.colorView());")
+                        && block.contains("passDepthView = this.frameTarget.depthStencilView();")
+                        && block.contains("discardDepth = false;"),
+                "the dynamic rendering pass state goes back to the frame's - the pair's pass clears and discards depth");
         assertTrue(block.contains("passWidth = this.targetWidth;")
                         && block.contains("passHeight = this.targetHeight;"),
                 "the pass extent goes back to the frame's, so the fallback's draws are not clipped"
@@ -213,7 +218,7 @@ class LandedFixGuardContractTest {
      * code named the owned image field at all four sites, so the borrowed image was never moved out
      * of the layout the lender handed it in (the 09600 family around swapchain images in
      * run-s1bgra2-agera) while the owned image collected transitions for draws it never received.
-     * {@code FramebufferCacheRotationTest} pins the companion cache fix behaviourally; the target's
+     * {@code FramebufferCacheRotationTest} checks the current view reaches the native attachment info; the target's
      * sites are device-bound, so they are pinned here by shape. The slice ends at the Pair class:
      * a pair's own {@code this.colorImage} is a different field and stays as it is.
      * <p>
@@ -228,6 +233,11 @@ class LandedFixGuardContractTest {
      * barrier that orders the masked colour draw and the masked hand-back barrier, both in
      * {@code GllessFrameTarget}'s frame region. They are counted, not exempted, for the same
      * reason: both name the borrow-aware image, which is the discipline.
+     * <p>
+     * The colour-layout conversion added one more, taking the count to seven: the bootstrap's
+     * return barrier, which moves the image from the transfer layout the clear needs back to
+     * the render layout it rests in ({@code vkCmdClearColorImage} does not accept the
+     * attachment layout). It names the borrow-aware image like the rest.
      */
     @Test
     void theFrameLayoutBarriersAndClearActOnTheBorrowAwareImage() throws IOException {
@@ -235,11 +245,11 @@ class LandedFixGuardContractTest {
         int pair = target.indexOf("private final class Pair {");
         assertTrue(pair >= 0, "the Pair class bounds the frame target's own region");
         String frameRegion = target.substring(0, pair);
-        assertEquals(6, count(frameRegion, ".image(colorImage())"),
+        assertEquals(7, count(frameRegion, ".image(colorImage())"),
                 "the acquire/release, clear-to-transfer and transfer-to-attachment barriers,"
-                        + " the sampling bootstrap's initial transition and the masked clear's"
-                        + " pre-draw and hand-back barriers all name the borrow-aware colour"
-                        + " image");
+                        + " the sampling bootstrap's initial transition and return barriers and"
+                        + " the masked clear's pre-draw and hand-back barriers all name the"
+                        + " borrow-aware colour image");
         assertEquals(0, count(frameRegion, ".image(this.colorImage)"),
                 "no frame-image barrier names the owned image field directly");
         assertTrue(frameRegion.contains("vkCmdClearColorImage(command, colorImage(),"),
@@ -248,21 +258,12 @@ class LandedFixGuardContractTest {
                 "the game clear must not clear the owned image behind a live borrow");
     }
 
-    /**
-     * Stage 2 borrow-lifetime fix (defect A), the source half: {@code FramebufferCache.frame} must
-     * take its answer from the (pass, view) map alone. The last-entry memo's only remaining role is
-     * being forgotten when its entry is retired; a lookup shaped like the inherited one - memo
-     * first for same-pass requests - is what stranded a retired entry under its own key and handed
-     * its destroyed handle to a later request. The behaviour is pinned by
-     * {@code FramebufferCacheRotationTest}; this pins that the memo lookup does not come back.
-     */
     @Test
-    void theFrameCacheAnswersFromTheMapAlone() throws IOException {
-        String cache = read(FRAMEBUFFER_CACHE);
-        assertEquals(0, count(cache, "? this.lastFrameEntry"),
-                "frame() must not answer same-pass requests from the last-entry memo");
-        assertTrue(cache.contains("byView.get(colorView)"),
-                "frame() answers from the entry stored under the requested view's own key");
+    void theWindowReadsTheBorrowAwareViewForEachBegin() throws IOException {
+        String recorder = read(IMMEDIATE_RECORDER);
+        assertTrue(recorder.contains("passColorViews.put(0, this.frameTarget.colorView())"));
+        assertTrue(recorder.contains("facet$windowRenderingInfo(stack, passColorViews.limit(passColorCount)"));
+        assertFalse(recorder.contains("FramebufferCache"));
     }
 
     /**

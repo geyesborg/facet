@@ -14,15 +14,13 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-03 (52 direct reads plus the probes switch
-     * itself in {@link #REGISTERED_PROPERTIES}): the R-287 dump instruments had added four
-     * unregistered direct reads ({@code indirectGateDump}/{@code lightLevelDump} and their
-     * limits) that the contract test never caught, because the scan reads other modules'
-     * sources - not task inputs - so the test only re-runs when facet-core itself changes.
-     * The ceiling's bite is the registration requirement, and it applies to every new
-     * direct read from here.
+     * Pinned at the measured tree state of 2026-12-05 (G5 Phase 7): 69 prior keys plus
+     * {@code facet.vulkan.bindless} (Bindless Slice 1+2 kill switch): 70 keys, and the ceiling
+     * moves with the count. Raised to 72 on 2026-12-05 for the quickbench corpus capture
+     * switches ({@code facet.quickbench.capture} / {@code facet.quickbench.captureMax},
+     * q-facet-v040-0198).
      */
-    public static final int MAX_DIRECT_PROPERTIES = 53;
+    public static final int MAX_DIRECT_PROPERTIES = 72;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -37,11 +35,14 @@ public final class FacetDebugFlags {
             // Operational & user-facing switches
             "facet.allowCompetitors",
             "facet.dynamicLights",
+            "facet.luxColoredLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
+            "facet.vulkan.shadowCache",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
             "facet.terrain.greedy",
@@ -50,6 +51,7 @@ public final class FacetDebugFlags {
             "facet.spirvCache.enabled",
             // Active test / script / verification-traps switches
             "facet.debug.bindlessSlotDump",
+            "facet.debug.drawDiagnostics",
             "facet.debug.faceTableWatch",
             "facet.debug.flickerArm",
             "facet.debug.flickerDump",
@@ -74,8 +76,11 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackPoints",
             "facet.debug.packAttachmentReadbackRegions",
             "facet.debug.packAttachmentReadbackTargets",
+            "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
+            "facet.quickbench.capture",
+            "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",
@@ -87,7 +92,20 @@ public final class FacetDebugFlags {
             "facet.vulkan.passSplit",
             "facet.vulkan.presentMarker",
             "facet.vulkan.recordsDedicatedPool",
-            "facet.vulkan.terrainToBoundTarget"
+            "facet.vulkan.terrainToBoundTarget",
+            "facet.vulkan.terrainCensusLog",
+            // External leg / script switches read through named constants
+            "facet.debug.atlasPoisonCells",
+            "facet.debug.atlasPoisonRepeat",
+            "facet.debug.lane1SinkTrace",
+            "facet.debug.ltCacheProbe",
+            "facet.debug.sampledTexelCapture",
+            "facet.patch.census",
+            "facet.patch.file",
+            "facet.vulkan.atlasWriteJournal",
+            "facet.vulkan.depthFormat",
+            "facet.vulkan.diagnostics",
+            "facet.vulkan.hideExternalFdExtensions"
     );
 
     private FacetDebugFlags() {

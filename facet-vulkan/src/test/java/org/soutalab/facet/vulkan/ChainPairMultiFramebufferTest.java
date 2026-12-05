@@ -1,129 +1,47 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.system.MemoryStack;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.lwjgl.vulkan.VK10.*;
 
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
-
-/**
- * A chain-pair framebuffer must declare as many attachments as the render pass it is created for:
- * the pass's colour count plus its depth (VUID-VkFramebufferCreateInfo-attachmentCount-00876).
- * <p>
- * The pack terrain path builds its pass for the target's colour count
- * ({@code frameVariantRenderPass(targetColors, ...)}) and ensures that many colour targets on the
- * pair, but fetched the framebuffer through the one-colour cache entry, which builds two
- * attachments whatever the pass declares - a two-colour target asked for a three-attachment
- * framebuffer and got a two-attachment one, and the driver faulted after the validation errors.
- * The window path already splits its ask by count ({@code chainPairMulti} for several targets);
- * the pack path's ask must split the same way, and the one-colour ask must keep the legacy entry
- * and its shape exactly.
- * <p>
- * Creating a framebuffer needs a device, so what is pinned here is the split's decision and the
- * wiring's shape: which entry serves which count, that the multi entry assembles exactly the
- * asked number of colour views ahead of the depth, and that the legacy entry still builds over a
- * single colour view.
- */
 class ChainPairMultiFramebufferTest {
-
     @Test
-    void oneColourAsksStayOnTheLegacyEntry() {
-        assertFalse(Lane2ImmediateRecorder.facet$chainPairMultiTarget(0));
-        assertFalse(Lane2ImmediateRecorder.facet$chainPairMultiTarget(1),
-                "one colour target is the legacy chain pair's own shape");
-    }
-
-    @Test
-    void multiColourAsksGoToTheMultiEntry() {
-        assertTrue(Lane2ImmediateRecorder.facet$chainPairMultiTarget(2),
-                "two colour targets need a three-attachment framebuffer");
-        assertTrue(Lane2ImmediateRecorder.facet$chainPairMultiTarget(3));
-        assertTrue(Lane2ImmediateRecorder.facet$chainPairMultiTarget(8), "the pack ledger's full width");
-    }
-
-
-    @Test
-    void theIdentityCountedAskDispatchesByCount() throws IOException {
-        String body = methodSlice(backendSource(),
-                "long ensureChainPairFramebuffer(long identity, long renderPass, int colorCount) {", 2200);
-        assertTrue(body.contains("framebufferCache().chainPair(identity, renderPass, glless, this.targetWidth,"),
-                "a one-colour ask on an explicit identity delegates to the legacy entry for that identity");
-        assertTrue(body.contains("framebufferCache().chainPairMulti(identity, renderPass, glless, colorCount,"),
-                "a multi-colour ask on an explicit identity goes to the multi-target entry with its count");
-    }
-
-    @Test
-    void theCountedAskDispatchesByCount() throws IOException {
-        String body = methodSlice(backendSource(),
-                "long ensureChainPairFramebuffer(long renderPass, int colorCount) {", 2200);
-        assertTrue(body.contains("return ensureChainPairFramebuffer(renderPass);"),
-                "a one-colour ask delegates to the legacy entry");
-        assertTrue(body.contains("framebufferCache().chainPairMulti(renderPass, glless, colorCount,"),
-                "a multi-colour ask goes to the multi-target entry with its count");
-    }
-
-    @Test
-    void theLegacyEntryKeepsItsSingleColourShape() throws IOException {
-        String body = methodSlice(backendSource(),
-                "long ensureChainPairFramebuffer(long renderPass) {", 600);
-        assertTrue(body.contains("framebufferCache().chainPair(renderPass, glless, this.targetWidth,"),
-                "the uncounted ask still serves the one-colour entry");
-        assertFalse(body.contains(".chainPairMulti(renderPass"),
-                "the legacy entry does not grow a multi-target branch");
-        String cacheBody = methodSlice(cacheSource(),
-                "long chainPair(long renderPass, GllessFrameTarget glless", 3200);
-        assertTrue(cacheBody.contains(
-                "create(renderPass, glless.chainPairColorView(identity), glless.chainPairDepthView(identity),"),
-                "the legacy cache entry still builds over the pair's single colour view and its depth");
-    }
-
-    @Test
-    void theMultiEntryBuildsTheAskedCountPlusDepth() throws IOException {
-        String body = methodSlice(cacheSource(),
-                "long chainPairMulti(long renderPass, GllessFrameTarget glless", 3000);
-        assertTrue(body.contains("long[] colorViews = new long[colorCount];"),
-                "the multi entry assembles exactly the asked number of colour views");
-        assertTrue(body.contains("colorViews[slot] = glless.chainPairColorViewAt(identity, slot);"),
-                "each slot takes the pair's own view for that slot");
-        assertTrue(body.contains("create(renderPass, colorViews, glless.chainPairDepthView(identity),"),
-                "the framebuffer is created over those views and the pair's depth");
-        String createBody = methodSlice(cacheSource(),
-                "private long create(long renderPass, long[] colorViews", 1600);
-        assertTrue(createBody.contains("stack.mallocLong(colorViews.length + 1)"),
-                "creation declares the colour views plus one depth attachment");
-    }
-
-    private static String backendSource() throws IOException {
-        return Files.readString(findRepoFile(
-                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java"));
-    }
-
-    private static String cacheSource() throws IOException {
-        return Files.readString(findRepoFile(
-                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FramebufferCache.java"));
-    }
-
-    /** A slice of one method, from its signature, long enough to cover the lines this pin reads. */
-    private static String methodSlice(String source, String signature, int length) {
-        int start = source.indexOf(signature);
-        assertTrue(start >= 0, "cannot find " + signature);
-        return source.substring(start, Math.min(source.length(), start + length));
-    }
-
-    private static Path findRepoFile(String repoRelative) {
-        Path direct = Paths.get(repoRelative);
-        if (Files.exists(direct)) {
-            return direct;
+    void chainWindowsDeclareEveryLiveColorViewInSlotOrder() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var views = stack.longs(100, 101, 102, 103, 104, 105, 106, 107);
+            for (int count = 1; count <= 8; count++) {
+                var info = Lane2ImmediateRecorder.facet$windowRenderingInfo(stack,
+                        views.limit(count), 200, VK_FORMAT_D32_SFLOAT_S8_UINT, 256, 128, true);
+                assertEquals(count, info.colorAttachmentCount());
+                assertEquals(256, info.renderArea().extent().width());
+                assertEquals(128, info.renderArea().extent().height());
+                for (int slot = 0; slot < count; slot++) {
+                    var color = info.pColorAttachments().get(slot);
+                    assertEquals(100L + slot, color.imageView());
+                    assertEquals(VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT, color.imageLayout());
+                    assertEquals(VK_ATTACHMENT_LOAD_OP_LOAD, color.loadOp());
+                    assertEquals(VK_ATTACHMENT_STORE_OP_STORE, color.storeOp());
+                }
+                assertEquals(200, info.pDepthAttachment().imageView());
+            }
         }
-        Path fromModule = Paths.get("..").resolve(repoRelative);
-        if (Files.exists(fromModule)) {
-            return fromModule;
+    }
+
+    @Test
+    void pairWindowsDeclareThePairLayoutForEverySlot() {
+        // The production begin site passes the attached image's own layout: a chain-pair window's images
+        // rest in GENERAL, and declaring the frame layout for them is VUID-vkCmdBeginRendering-09592.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            var views = stack.longs(100, 101, 102);
+            var info = Lane2ImmediateRecorder.facet$windowRenderingInfo(stack,
+                    views.limit(3), 200, VK_FORMAT_D32_SFLOAT_S8_UINT, 256, 128, true, false,
+                    VK_IMAGE_LAYOUT_GENERAL);
+            assertEquals(3, info.colorAttachmentCount());
+            for (int slot = 0; slot < 3; slot++) {
+                assertEquals(VK_IMAGE_LAYOUT_GENERAL, info.pColorAttachments().get(slot).imageLayout());
+            }
         }
-        throw new IllegalStateException("cannot locate " + repoRelative + " from "
-                + Paths.get("").toAbsolutePath());
     }
 }

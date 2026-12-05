@@ -113,6 +113,8 @@ final class InstanceDataStore {
 
     /** Where the record shaders read the bindless array index, as float bits. */
     private static final int ARRAY_INDEX_OFFSET = 216;
+    /** Where 2-texture bindless shaders read the lightmap's bindless array index, as float bits. */
+    private static final int LIGHTMAP_INDEX_OFFSET = 220;
 
     /**
      * The slice source the store carves record slices from; the seam that lets the store be
@@ -663,6 +665,18 @@ final class InstanceDataStore {
      *         no slice, or the slice cannot grow to hold the record
      */
     int record(ByteBuffer pushBlock, int arrayIndex) {
+        return record(pushBlock, arrayIndex, -1);
+    }
+
+    /**
+     * Appends one draw record with optional bindless diffuse and lightmap array indices.
+     *
+     * @param pushBlock          the family's push block (at least {@link #MIN_BLOCK_BYTES} bytes)
+     * @param arrayIndex         the bindless diffuse texture index stored as float bits at offset 216, or -1
+     * @param lightmapArrayIndex the bindless lightmap index stored as float bits at offset 220, or -1
+     * @return the record's index in the slot, or -1 on refusal
+     */
+    int record(ByteBuffer pushBlock, int arrayIndex, int lightmapArrayIndex) {
         if (pushBlock == null || pushBlock.capacity() < MIN_BLOCK_BYTES) {
             this.refusalsBlock++;
             return -1;
@@ -683,6 +697,9 @@ final class InstanceDataStore {
         MemoryUtil.memSet(target + copy, 0, RECORD_BYTES - copy);
         if (arrayIndex >= 0) {
             MemoryUtil.memPutFloat(target + ARRAY_INDEX_OFFSET, Float.intBitsToFloat(arrayIndex));
+        }
+        if (lightmapArrayIndex >= 0) {
+            MemoryUtil.memPutFloat(target + LIGHTMAP_INDEX_OFFSET, Float.intBitsToFloat(lightmapArrayIndex));
         }
         int written = this.records[slot]++;
         this.recordsWritten++;

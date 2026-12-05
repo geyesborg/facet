@@ -144,7 +144,7 @@ class ShaderFrameStateFeederCelestialTest {
         Vector3f lightDir = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, -40.0f);
         float distance = state.shadowDistance;
         CameraPose pose = ShaderFrameStateFeeder.shadowCameraPose(
-                state.cameraPosition, lightDir, distance);
+                state.cameraPosition, lightDir, ShaderFrameStateFeeder.SHADOW_CAMERA_DISTANCE);
         FrustumPlanes frustum = environmentShadowFrustum(state, 0.15f, -40.0f);
 
         // The player, relative to the pose (the culling stage's convention): inside.
@@ -369,17 +369,67 @@ class ShaderFrameStateFeederCelestialTest {
     @Test
     void shadowViewCarriesTheEyeToTheOrigin() {
         // The composed view is rotation * translation by -eye: the shadow
-        // camera position (lightDir * distance) lands on the origin, and the
-        // world origin lands at (0, 0, -distance) on the view axis.
+        // camera position (lightDir * SHADOW_CAMERA_DISTANCE) lands on the
+        // origin, and the world origin lands at (0, 0, -SHADOW_CAMERA_DISTANCE)
+        // on the view axis regardless of shadowDistance.
         ShaderFrameState state = new ShaderFrameState();
+        state.shadowDistance = 256.0f;
         state.shadowIntervalSize = 0.0f;
         state.sunPathRotation = -40.0f;
         ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
         Vector3f light = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, -40.0f);
-        Vector3f eye = new Vector3f(light).mul(state.shadowDistance);
+        Vector3f eye = new Vector3f(light).mul(ShaderFrameStateFeeder.SHADOW_CAMERA_DISTANCE);
         assertVec(state.shadowModelView.transformPosition(new Vector3f(eye)), 0f, 0f, 0f, 1e-3f);
         assertVec(state.shadowModelView.transformPosition(new Vector3f()),
-                0f, 0f, -state.shadowDistance, 1e-3f);
+                0f, 0f, -ShaderFrameStateFeeder.SHADOW_CAMERA_DISTANCE, 1e-3f);
+    }
+
+    @Test
+    void shadowViewRetreatMatchesIrisConventionForBslLightShafts() {
+        // BSL v10.1.8 (High shadowDistance=256, Ultra shadowDistance=512, default
+        // shadowNearPlane=0.05, shadowFarPlane=256) tests IsSampleInShadowmap:
+        //   shadowPos.z = (ndc.z * 0.2) * 0.5 + 0.5 < 0.5  (i.e. ndc.z < 0).
+        // With Iris's fixed -100 shadow camera retreat, the player and sunward
+        // raymarch samples stay inside shadowPos.z < 0.5 and inside the shadow
+        // culling frustum, so cave ceilings/walls occlude light shafts instead of
+        // falling back to unoccluded sunlight (vec3(1.0)).
+        for (float shadowDistance : new float[] {128.0f, 192.0f, 256.0f, 512.0f}) {
+            ShaderFrameState state = new ShaderFrameState();
+            state.shadowDistance = shadowDistance;
+            state.shadowNearPlane = 0.05f;
+            state.shadowFarPlane = 256.0f;
+            state.shadowIntervalSize = 0.0f;
+            state.sunPathRotation = -40.0f;
+            state.celestialAngle = 0.15f;
+            state.cameraPosition.set(100.0, 40.0, -200.0);
+            ShaderFrameStateFeeder.fillCelestialAndShadow(state, 0.15f);
+
+            Vector3f light = ShaderFrameStateFeeder.shadowLightDirectionWorld(0.15f, -40.0f);
+            Matrix4f shadowMvp = new Matrix4f(state.shadowProjection).mul(state.shadowModelView);
+
+            // Player origin and sunward cave raymarch samples (0..90 blocks toward sun)
+            // must all yield distorted shadowPos.z < 0.5 so IsSampleInShadowmap passes.
+            for (float d : new float[] {0.0f, 5.0f, 20.0f, 60.0f, 90.0f}) {
+                Vector3f sampleWorld = new Vector3f(light).mul(d);
+                Vector3f ndc = shadowMvp.transformPosition(sampleWorld);
+                float distortedZ = (ndc.z * 0.2f) * 0.5f + 0.5f;
+                assertTrue(distortedZ < 0.5f,
+                        "distortedZ=" + distortedZ + " >= 0.5 at shadowDistance=" + shadowDistance
+                                + ", d=" + d + " (would fail BSL IsSampleInShadowmap)");
+            }
+
+            // The culling frustum around shadowCameraOf(state) must contain the player
+            // even at shadowDistance = 256 and 512 (never clipped by farPlane = 256).
+            ShaderFrameStateFeeder.ShadowCamera cam = ShaderFrameStateFeeder.shadowCameraOf(state);
+            double relX = state.cameraPosition.x - cam.pose().x();
+            double relY = state.cameraPosition.y - cam.pose().y();
+            double relZ = state.cameraPosition.z - cam.pose().z();
+            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                assertTrue(cam.frustum().signedDistance(plane, relX, relY, relZ) >= 0.0f,
+                        "player outside shadow frustum plane " + plane
+                                + " at shadowDistance=" + shadowDistance);
+            }
+        }
     }
 
     /** The environment's composition: projection * the view rotation only (T0-4c). */

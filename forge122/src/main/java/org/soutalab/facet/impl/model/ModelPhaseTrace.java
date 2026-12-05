@@ -70,6 +70,8 @@ public final class ModelPhaseTrace {
 
     private static long bakeCallStart;
     private static long bakeNanos;
+    /** The last completed reload's whole-model time, so the entry measurement is readable on demand. */
+    private static long lastModelTotalNanos;
     private static int bakeCalls;
     private static long setupMs;
     private static boolean spriteSetOpen;
@@ -87,6 +89,8 @@ public final class ModelPhaseTrace {
         modelOpen = false;
         pendingStitchMs = -1L;
         pendingStitchCalls = 0;
+        bakeNanos = 0L;
+        lastModelTotalNanos = 0L;
     }
 
     public static boolean isModelOpen() {
@@ -94,7 +98,7 @@ public final class ModelPhaseTrace {
     }
 
     private static void noteThread() {
-        THREADS.add(Thread.currentThread().getId());
+        THREADS.add(Thread.currentThread().threadId());
     }
 
     private static long toMs(long nanos) {
@@ -150,7 +154,9 @@ public final class ModelPhaseTrace {
         if (!ENABLED || !modelOpen) {
             return;
         }
-        long totalMs = toMs(System.nanoTime() - modelStartNanos);
+        long totalNanos = System.nanoTime() - modelStartNanos;
+        lastModelTotalNanos = totalNanos;
+        long totalMs = toMs(totalNanos);
         long heapAfter = ManagementFactory.getMemoryMXBean().getHeapMemoryUsage().getUsed();
         modelOpen = false;
         long bakeMs = toMs(bakeNanos);
@@ -179,13 +185,28 @@ public final class ModelPhaseTrace {
         System.out.println("[Facet] FACET_MODEL_PHASE reload=" + n + " phase=stitch ms=" + stitchMs
                 + " sprites=" + stitchSprites + " insideModelTotal=" + stitchInside);
         System.out.println("[Facet] FACET_MODEL_PHASE reload=" + n + " phase=bake ms=" + bakeMs
-                + " bakeModelCalls=" + bakeCalls + " distinctModels=" + distinctModels);
+                + " bakeModelCalls=" + bakeCalls + " distinctModels=" + distinctModels
+                + " bakeShare=" + String.format(java.util.Locale.ROOT, "%.3f",
+                        ModelBakePolicy.bakeShare(bakeNanos, totalNanos)));
         System.out.println("[Facet] FACET_MODEL_PHASE reload=" + n + " phase=stateStore ms=" + stateStoreMs
                 + " states=" + stateStoreStates + " distinctModels=" + distinctModels);
         System.out.println("[Facet] FACET_MODEL_PHASE reload=" + n + " phase=registry ms=" + registryMs
                 + " of=modelTotal");
         System.out.println("[Facet] FACET_MODEL_PHASE reload=" + n + " phase=unattributed ms=" + unattributed
                 + " of=modelTotal");
+    }
+
+    /**
+     * The last completed reload's bake-phase nanoseconds (0 when the instrument is off or no
+     * reload has finished): the entry measurement #429 section 6b's gate consumes.
+     */
+    public static long lastBakeNanos() {
+        return bakeNanos;
+    }
+
+    /** The last completed reload's whole-model nanoseconds, the denominator of the bake share. */
+    public static long lastModelTotalNanos() {
+        return lastModelTotalNanos;
     }
 
     public static void blocksBegin() {

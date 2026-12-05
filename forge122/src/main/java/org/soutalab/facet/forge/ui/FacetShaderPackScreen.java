@@ -51,6 +51,7 @@ public class FacetShaderPackScreen extends GuiScreen {
     private final Deque<OptionMenuElementScreen> screenStack = new ArrayDeque<>();
     private final List<Row> rows = new ArrayList<>();
     private int scrollOffset;
+    private final ShaderPackFiles shaderPackFiles = new ShaderPackFiles();
 
     private record Row(int x, int y, int w, int h, String label, String value, boolean selected,
                        boolean changed, Runnable action) {
@@ -61,6 +62,22 @@ public class FacetShaderPackScreen extends GuiScreen {
 
     public FacetShaderPackScreen(GuiScreen parent) {
         this.parent = parent;
+    }
+
+    ShaderPackFiles shaderPackFiles() {
+        return this.shaderPackFiles;
+    }
+
+    @Override
+    public void updateScreen() {
+        if (this.shaderPackFiles.update()) {
+            scrollOffset = 0;
+        }
+    }
+
+    @Override
+    public void onGuiClosed() {
+        this.shaderPackFiles.clearDrops();
     }
 
     private ShaderPackRuntime runtime() {
@@ -125,6 +142,15 @@ public class FacetShaderPackScreen extends GuiScreen {
         int y = top + HEADER_HEIGHT - scrollOffset;
         int contentBottom = bottom - FOOTER_HEIGHT;
 
+        y = addRow(px, pw, y, contentBottom, I18n.format("facet.options.shaders.files.open"), "",
+                false, false, this.shaderPackFiles::openFolder);
+        for (String line : fontRenderer.listFormattedStringToWidth(this.shaderPackFiles.message(), pw - 32)) {
+            if (y >= top + HEADER_HEIGHT && y + 10 <= contentBottom) {
+                drawString(fontRenderer, line, px + 16, y, TEXT_MUTED);
+            }
+            y += 10;
+        }
+
         // Pack list.
         y = addRow(px, pw, y, contentBottom, I18n.format("facet.options.shaders.off"), "",
                 active == null, false, () -> ShaderPackAccess.selectPack(""));
@@ -134,8 +160,11 @@ public class FacetShaderPackScreen extends GuiScreen {
                     () -> ShaderPackAccess.selectPack(pack));
         }
         if (packs.isEmpty()) {
-            drawString(fontRenderer, I18n.format("facet.options.shaders.none"),
-                    px + 12, y + 5, TEXT_MUTED);
+            if (y >= top + HEADER_HEIGHT && y + ROW_HEIGHT <= contentBottom) {
+                drawString(fontRenderer, fontRenderer.trimStringToWidth(
+                        I18n.format("facet.options.shaders.none"), pw - 24),
+                        px + 12, y + 5, TEXT_MUTED);
+            }
             y += ROW_HEIGHT;
         }
 
@@ -243,7 +272,7 @@ public class FacetShaderPackScreen extends GuiScreen {
 
     private int addRow(int px, int pw, int y, int contentBottom, String label, String value,
                        boolean selected, boolean changed, Runnable action) {
-        if (y + ROW_HEIGHT >= HEADER_HEIGHT + 12 && y <= contentBottom) {
+        if (y >= HEADER_HEIGHT + 12 && y + ROW_HEIGHT <= contentBottom) {
             int x = px + 8;
             int w = pw - 16;
             drawRect(x, y, x + w, y + ROW_HEIGHT - 2, selected ? BG_ROW_SELECTED : BG_ROW);

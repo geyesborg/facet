@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 
@@ -58,7 +57,7 @@ class ModelGeometryCacheTeardownTest {
 
     /** A built mesh's shape: counts set, buffers owned elsewhere. {@code delete()} leaves the counts standing. */
     private static VulkanDynamicMesh mesh() throws Exception {
-        VulkanDynamicMesh mesh = (VulkanDynamicMesh) unsafe().allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         setField(VulkanDynamicMesh.class, mesh, "indexCount", Integer.valueOf(6));
         setField(VulkanDynamicMesh.class, mesh, "vertexCount", Integer.valueOf(4));
         return mesh;
@@ -80,12 +79,6 @@ class ModelGeometryCacheTeardownTest {
         it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap<VulkanDynamicMesh> table =
                 (it.unimi.dsi.fastutil.ints.Int2ObjectLinkedOpenHashMap<VulkanDynamicMesh>) field.get(cache);
         table.put(listId, mesh);
-    }
-
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
     }
 
     private static void setField(Class<?> owner, Object target, String name, Object value) throws Exception {

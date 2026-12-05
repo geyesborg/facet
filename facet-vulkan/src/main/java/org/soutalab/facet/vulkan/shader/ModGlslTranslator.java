@@ -89,6 +89,35 @@ public final class ModGlslTranslator {
     /** A non-sampler uniform's place in the std140 block. */
     public record UniformMember(String name, String type, int arrayLength, int offset, int size) { }
 
+    /** One member of a lowered struct type: its GLSL type, name and array length (0 = not an array). */
+    private record StructMember(String type, String name, int arrayLength) { }
+
+    /**
+     * A global-scope struct definition extracted from a stage body on the direct route and
+     * hoisted into the common header, so the packed loose-uniform block - which is emitted
+     * BEFORE the body - can name the type. {@code text} is the definition's normalised
+     * spelling, re-emitted verbatim in the header.
+     */
+    private record StructDef(String name, List<StructMember> members, String text) { }
+
+    /** A struct type's std140 geometry: alignment, padded size, and each member's offset within it. */
+    private record StructLayout(int align, int size, int[] memberOffsets) { }
+
+    /**
+     * A global struct definition: {@code struct Name { ... }}, an optional declarator run
+     * (group 3 - a definition carrying one is outside the lowered shape and refuses), and
+     * the closing semicolon. The member body excludes braces: GLSL does not nest a struct
+     * definition inside another, so a body with a brace in it is not this shape at all.
+     */
+    private static final Pattern STRUCT_DEFINITION = Pattern.compile(
+            "(?<![\\w.])struct\\s+(\\w+)\\s*\\{([^{}]*)\\}\\s*([^;]*);");
+    /** One struct member declaration: optional precision, type, name, optional sized array. */
+    private static final Pattern STRUCT_MEMBER = Pattern.compile(
+            "^\\s*(?:(?:lowp|mediump|highp)\\s+)?(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(\\d+)\\s*\\])?\\s*$");
+
+    /** The most leaf uniforms one struct-typed uniform may expand into in the reported interface. */
+    private static final int MAX_STRUCT_LEAF_UNIFORMS = 4096;
+
     /** A sampler uniform, its Vulkan descriptor binding, and its initial GLSL 430 texture unit. */
     public record SamplerBinding(String name, String type, int binding, int initialUnit) {
         public SamplerBinding(String name, String type, int binding) {
@@ -160,10 +189,17 @@ public final class ModGlslTranslator {
      * run the parse filed {@code writeonly} as the type and the image as an unknown uniform (C4-01). The run
      * accepts the {@code facet_r_} spellings too: the reserved-word rename runs before this parse and rewrites
      * the qualifier words themselves, and the stored form is normalised back to the source's own spelling.
+     * The memory-qualifier run is captured on BOTH sides of the storage qualifier (groups 3 and 5): GLSL
+     * leaves qualifier order free, and packs write the image seat both ways - {@code uniform writeonly
+     * image2D} and {@code writeonly uniform uimage3D} (Complementary's voxelization images). Accepting only
+     * the post-storage seat made the parse start at the {@code uniform} inside the other spelling, extracting
+     * the declaration's tail and leaving the renamed qualifier token behind as a bare identifier.
      */
     private static final Pattern DECLARATION = Pattern.compile(
             "(?<![\\w.])(?:layout\\s*\\(([^)]*)\\)\\s*)?"
                     + "(?:(flat|smooth|noperspective|centroid)\\s+)?"
+                    + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)"
                     + "(attribute|varying|uniform)\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                     + "((?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*)(\\w+)\\s+([^;{}]+);");
@@ -221,17 +257,20 @@ public final class ModGlslTranslator {
                     + "(\\w+)\\s+([^;{}]+);");
     private static final Pattern MAIN = Pattern.compile("\\bvoid\\s+main\\s*\\(\\s*(?:void)?\\s*\\)");
     private static final Pattern LAID_OUT_IMAGE = Pattern.compile(
-            "layout\\s*\\(([^)]*)\\)\\s*uniform\\s+"
+            "layout\\s*\\(([^)]*)\\)\\s*"
+                    + "(?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
+                    + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
+                    + "uniform\\s+"
                     + "(?:(?:(?:readonly|writeonly|coherent|volatile|restrict)"
                     + "|facet_r_(?:readonly|writeonly|coherent|volatile|restrict))\\s+)*"
                     + "(?:[iu]?image\\w+)\\s+(\\w+)");
     private static final Pattern RESERVED_WORDS_PATTERN = Pattern.compile(
-            "\\b(?:texture|sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
+            "\\b(?:texture|sample|sampler|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
     /** The same list for a source of the modern dialect ({@code #version} 300+): there {@code texture} is the
      * built-in function the source is calling, not a name it chose, so it is not renamed. */
     private static final Pattern RESERVED_WORDS_MODERN_PATTERN = Pattern.compile(
-            "\\b(?:sample|buffer|shared|input|output|filter|image|active|common|partition|patch|"
+            "\\b(?:sample|sampler|buffer|shared|input|output|filter|image|active|common|partition|patch|"
                     + "resource|subroutine|precise|coherent|restrict|readonly|writeonly|superp)\\b");
     private static final Pattern VERSION_NUMBER = Pattern.compile("^\\s*#\\s*version\\s+(\\d+)", Pattern.MULTILINE);
     private static final Pattern FRAG_COLOR_PATTERN = Pattern.compile("\\bgl_FragColor\\b");
@@ -501,11 +540,28 @@ public final class ModGlslTranslator {
      * field reference into a record read. A field the block-rename pass
      * claimed (its name collided with an in/out) has all its references
      * under the renamed spelling, so that spelling gets a define of its own.
+     * Only the fields this program carries as uniform members
+     * ({@code carriedDrawFields} - the ones the partition below removed from
+     * its block) get a define: a field the program supplies itself (the
+     * entity patcher localizes {@code currentRenderedItemId} into a plain
+     * global assigned from the per-vertex attribute) keeps its own meaning,
+     * and a whole-source define of its name would expand inside that
+     * global's declaration and assignment instead.
      */
     private static void appendDrawSupplyHeader(StringBuilder common,
-                                               Map<String, String> uniformBlockRenames) {
-        common.append(PackDrawData.headerGlsl());
+                                               Map<String, String> uniformBlockRenames,
+                                               Set<String> carriedDrawFields) {
+        Set<String> defined = new HashSet<>();
+        for (String planName : carriedDrawFields) {
+            if (!uniformBlockRenames.containsKey(planName)) {
+                defined.add(planName);
+            }
+        }
+        common.append(PackDrawData.headerGlsl(defined));
         for (PackDrawData.Field field : PackDrawData.FIELDS) {
+            if (!carriedDrawFields.contains(field.planName())) {
+                continue;
+            }
             String renamed = uniformBlockRenames.get(field.planName());
             if (renamed != null) {
                 common.append("#define ").append(renamed)
@@ -548,7 +604,11 @@ public final class ModGlslTranslator {
         }
         computeSource = withoutNulTerminator(computeSource, "compute");
         String body = renameReserved(strip(computeSource), modernDialect(computeSource));
-        body = renameBuiltinCollidingFunctions(body, dialectVersion(computeSource));
+        body = renameBuiltinCollidingFunctions(body);
+        // The compute entry is a direct route, so struct definitions are extracted and
+        // hoisted exactly as on the direct pair route (see extractStructDefinitions).
+        Map<String, StructDef> structDefs = new LinkedHashMap<>();
+        body = extractStructDefinitions(body, structDefs, "compute");
         // A laid-out image's format qualifier rides the ImageBinding to the
         // re-declared header below (C4-01): the declaration is re-emitted
         // from the binding, so the format survives the trip instead of
@@ -593,6 +653,7 @@ public final class ModGlslTranslator {
             body = renameUniformReferences(body, decls, uniformBlockRenames);
         }
         List<UniformMember> members = new ArrayList<>();
+        List<UniformMember> reportedUniforms = new ArrayList<>();
         Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
         List<SamplerBinding> samplers = new ArrayList<>();
         int offset = 0;
@@ -614,9 +675,15 @@ public final class ModGlslTranslator {
                 }
                 continue;
             }
-            int[] layout = std140(d.type, d.arrayLength);
+            if (structDefs.containsKey(d.type) && d.initializer != null) {
+                throw new IllegalArgumentException("struct uniform " + d.name
+                        + " carries an initializer, which is not lowered");
+            }
+            int[] layout = std140(d.type, d.arrayLength, structDefs);
             offset = align(offset, layout[0]);
-            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
+            members.add(member);
+            reportMember(reportedUniforms, member, structDefs);
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -646,6 +713,9 @@ public final class ModGlslTranslator {
                 lowerShadowCalls(guardFractionalPow(body)), shadowSamplers));
 
         StringBuilder common = new StringBuilder();
+        for (StructDef def : structDefs.values()) {
+            common.append(def.text()).append('\n');
+        }
         if (!members.isEmpty()) {
             common.append("layout(set = 0, binding = 0, std140) uniform FacetModUniforms {\n");
             for (UniformMember m : members) {
@@ -671,7 +741,7 @@ public final class ModGlslTranslator {
             common.append(image.type).append(' ').append(glslName(image.name)).append(";\n");
         }
         String lowered = "#version 450\n" + common + body;
-        return new Result(lowered, null, List.of(), Collections.unmodifiableList(members), blockSize,
+        return new Result(lowered, null, List.of(), Collections.unmodifiableList(reportedUniforms), blockSize,
                 Collections.unmodifiableList(samplers), Collections.unmodifiableList(images),
                 List.of(), 0, true, Collections.unmodifiableMap(uniformDefaults), null, null,
                 List.of(), List.of(), Collections.unmodifiableList(blocks), null);
@@ -752,10 +822,23 @@ public final class ModGlslTranslator {
         String fragment = renameReserved(strip(fragmentSource), modernDialect(fragmentSource));
         String geometry = geometrySource == null ? null
                 : renameReserved(strip(geometrySource), modernDialect(geometrySource));
-        vertex = renameBuiltinCollidingFunctions(vertex, dialectVersion(vertexSource));
-        fragment = renameBuiltinCollidingFunctions(fragment, dialectVersion(fragmentSource));
+        vertex = renameBuiltinCollidingFunctions(vertex);
+        fragment = renameBuiltinCollidingFunctions(fragment);
         if (geometry != null) {
-            geometry = renameBuiltinCollidingFunctions(geometry, dialectVersion(geometrySource));
+            geometry = renameBuiltinCollidingFunctions(geometry);
+        }
+        // Struct-typed loose uniforms (Albedo's `uniform Light lights[100]`) lower only on
+        // the direct route: their definitions are extracted from every stage body here and
+        // hoisted into the common header the block is emitted from, and the layout walk
+        // below resolves the type through them. On the pack route and the extraction route
+        // the definitions stay in the body and a struct type keeps refusing in std140,
+        // exactly as before - the pack plan has no leaf-expanded supply shape for them.
+        Map<String, StructDef> structDefs = new LinkedHashMap<>();
+        if (direct) {
+            String[] bodies = extractStructDefinitions(vertex, fragment, geometry, structDefs);
+            vertex = bodies[0];
+            fragment = bodies[1];
+            geometry = bodies[2];
         }
         // A laid-out image's format qualifier rides the ImageBinding to the
         // re-declared header below (C4-01), exactly as on the compute entry:
@@ -835,6 +918,14 @@ public final class ModGlslTranslator {
             }
         }
         List<UniformMember> members = new ArrayList<>();
+        // The interface the supply side resolves against: identical to members except that a
+        // struct-typed member is reported as its leaf expansion (lights[0].color and friends),
+        // because a guest supplies a struct uniform leaf by leaf - Albedo resolves a location
+        // per leaf name - and no single location names the whole struct. The block itself
+        // keeps the one struct member; only the report expands. Struct types exist only on
+        // the direct route (structDefs is empty elsewhere), where none of the passes below
+        // re-seat members, so the expansion's offsets stay the block's offsets.
+        List<UniformMember> reportedUniforms = new ArrayList<>();
         Map<String, float[]> uniformDefaults = new LinkedHashMap<>();
         List<SamplerBinding> samplers = new ArrayList<>();
         int offset = 0;
@@ -861,9 +952,15 @@ public final class ModGlslTranslator {
                 }
                 continue;
             }
-            int[] layout = std140(d.type, d.arrayLength);
+            if (structDefs.containsKey(d.type) && d.initializer != null) {
+                throw new IllegalArgumentException("struct uniform " + d.name
+                        + " carries an initializer, which is not lowered");
+            }
+            int[] layout = std140(d.type, d.arrayLength, structDefs);
             offset = align(offset, layout[0]);
-            members.add(new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]));
+            UniformMember member = new UniformMember(glName(d.name), d.type, d.arrayLength, offset, layout[1]);
+            members.add(member);
+            reportMember(reportedUniforms, member, structDefs);
             if (d.initializer != null) {
                 uniformDefaults.put(glName(d.name), constantInitializer(d));
             }
@@ -925,7 +1022,7 @@ public final class ModGlslTranslator {
                     if (!carried.add(name)) {
                         continue;
                     }
-                    int[] layout = std140(member.type, member.arrayLength);
+                    int[] layout = std140(member.type, member.arrayLength, structDefs);
                     repackedOffset = align(repackedOffset, layout[0]);
                     resolved.add(new UniformMember(name, member.type, member.arrayLength,
                             repackedOffset, layout[1]));
@@ -992,7 +1089,7 @@ public final class ModGlslTranslator {
                     name = canonical;
                     declared.add(canonical);
                 }
-                int[] layout = std140(standard.getValue(), 0);
+                int[] layout = std140(standard.getValue(), 0, structDefs);
                 offset = align(offset, layout[0]);
                 members.add(new UniformMember(name, standard.getValue(), 0, offset, layout[1]));
                 offset += layout[1];
@@ -1017,7 +1114,7 @@ public final class ModGlslTranslator {
                 PackUniformLayout.UniformField field = packLayout.fieldNamed(member.name)
                         .orElseThrow(() -> new IllegalArgumentException(
                                 "uniform " + member.name + " is not a field of the pack plan layout"));
-                int[] memberStd140 = std140(member.type, member.arrayLength);
+                int[] memberStd140 = std140(member.type, member.arrayLength, structDefs);
                 if (field.sizeBytes() != memberStd140[1]) {
                     throw new IllegalArgumentException("uniform " + member.name + " is declared as "
                             + member.type + " (" + memberStd140[1] + " bytes) but the pack plan layout carries it as "
@@ -1056,7 +1153,15 @@ public final class ModGlslTranslator {
                     "the window supply lowering requires the pack plan layout");
         }
         boolean drawSupply = windowSupply && packLayout != null;
+        Set<String> carriedDrawFields = Set.of();
         if (drawSupply) {
+            Set<String> carried = new HashSet<>();
+            for (UniformMember member : members) {
+                if (PackDrawData.isDrawField(member.name())) {
+                    carried.add(member.name());
+                }
+            }
+            carriedDrawFields = carried;
             members = withoutDrawFields(members);
         }
         int blockSize = packLayout != null ? packLayout.blockSizeBytes() : align(offset, 16);
@@ -1140,7 +1245,7 @@ public final class ModGlslTranslator {
                         glsmExtracted.add(m);
                         continue;
                     }
-                    int[] layout = std140(m.type(), m.arrayLength());
+                    int[] layout = std140(m.type(), m.arrayLength(), structDefs);
                     keptOffset = align(keptOffset, layout[0]);
                     kept.add(new UniformMember(m.name(), m.type(), m.arrayLength(), keptOffset, layout[1]));
                     keptOffset += layout[1];
@@ -1290,6 +1395,9 @@ public final class ModGlslTranslator {
         fragment = blockStages[1];
 
         StringBuilder common = new StringBuilder();
+        for (StructDef def : structDefs.values()) {
+            common.append(def.text()).append('\n');
+        }
         if (!images.isEmpty()) {
             // An image the source spelled a format for keeps it in the header
             // below (C4-01); one it declared bare is re-declared formatless,
@@ -1334,7 +1442,7 @@ public final class ModGlslTranslator {
         }
 
         if (drawSupply) {
-            appendDrawSupplyHeader(common, uniformBlockRenames);
+            appendDrawSupplyHeader(common, uniformBlockRenames, carriedDrawFields);
         }
 
         // GLSM stage 1 headers: the shared per-frame block rides in the common header (both stages
@@ -1550,111 +1658,14 @@ public final class ModGlslTranslator {
         // vertex-to-fragment path no longer exists once a geometry stage sits
         // between them, and there is no honest value to synthesize into an
         // already-emitted vertex) are refusals, not guesses.
-        String geometryText = null;
-        if (geometry != null) {
-            Map<String, Declaration> geometryIns = new LinkedHashMap<>();
-            Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
-            for (Declaration d : geometryDecls) {
-                if ("geomin".equals(d.qualifier)) {
-                    geometryIns.put(d.name, d);
-                } else if ("geomout".equals(d.qualifier)) {
-                    geometryOuts.put(d.name, d);
-                }
-            }
-            for (Declaration d : geometryIns.values()) {
-                Declaration v = vertexVaryings.get(d.name);
-                if (v == null) {
-                    throw new IllegalArgumentException(
-                            "geometry input " + d.name + " has no vertex output of the same name");
-                }
-                if (d.arrayLength == 0) {
-                    throw new IllegalArgumentException("geometry input " + d.name
-                            + " is not declared as an array over the primitive's vertices");
-                }
-                if (v.arrayLength != 0) {
-                    throw new IllegalArgumentException("varying " + d.name + " is an array of "
-                            + v.arrayLength + " in the vertex stage; an arrayed varying through a "
-                            + "geometry stage is not lowered");
-                }
-                if (!v.type.equals(d.type)) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " is declared as "
-                            + d.type + " and the vertex output as " + v.type);
-                }
-                if (!effectiveInterpolation(v).equals(effectiveInterpolation(d))) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " is "
-                            + effectiveInterpolation(d) + " and the vertex output is "
-                            + effectiveInterpolation(v));
-                }
-                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
-                    throw new IllegalArgumentException("geometry input " + d.name + " declares location "
-                            + d.explicitLocation + " and the vertex output sits at "
-                            + varyingLocationByName.get(d.name));
-                }
-            }
-            for (Declaration d : geometryOuts.values()) {
-                Declaration f = fragmentVaryings.get(d.name);
-                if (f == null) {
-                    continue;
-                }
-                if (!f.type.equals(d.type)) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " is declared as "
-                            + d.type + " and the fragment input as " + f.type);
-                }
-                if (!effectiveInterpolation(f).equals(effectiveInterpolation(d))) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " is "
-                            + effectiveInterpolation(d) + " and the fragment input is "
-                            + effectiveInterpolation(f));
-                }
-                if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
-                    throw new IllegalArgumentException("geometry output " + d.name + " declares location "
-                            + d.explicitLocation + " and the fragment input sits at "
-                            + varyingLocationByName.get(d.name));
-                }
-            }
-            for (Declaration f : fragmentVaryings.values()) {
-                if (!geometryOuts.containsKey(f.name)) {
-                    throw new IllegalArgumentException("fragment varying " + f.name
-                            + " is not written by the geometry stage");
-                }
-            }
-            geometry = renameMain(geometry, "geometry");
-            geometry = lowerTextureCalls(lowerModernShadowFetches(
-                    lowerShadowCalls(guardFractionalPow(geometry)), shadowSamplers));
-            // The depth remap the vertex wrapper performs (see below) belongs
-            // to the LAST vertex-processing stage: with a geometry stage
-            // present the vertex stage's outputs feed it in GL depth range,
-            // and the remap moves to the one seat every emitted vertex passes
-            // through, the EmitVertex call itself.
-            boolean emits = EMIT_VERTEX_PATTERN.matcher(geometry).find();
-            if (emits) {
-                geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
-            }
-            StringBuilder gs = new StringBuilder("#version 450\n").append(common);
-            if (emits) {
-                gs.append("void facet_emitVertex() {\n")
-                        .append("    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
-                        .append("    EmitVertex();\n}\n");
-            }
-            for (Declaration d : geometryIns.values()) {
-                gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
-                        .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
-                        .append(d.name).append("[];\n");
-            }
-            for (Declaration d : geometryOuts.values()) {
-                Integer shared = varyingLocationByName.get(d.name);
-                int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
-                int location = shared != null ? shared
-                        : claimLocation(varyingLocations, d.explicitLocation, width,
-                                "geometry output " + d.name);
-                String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
-                gs.append("layout(location = ").append(location).append(") ")
-                        .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
-                        .append(d.name).append(array).append(";\n");
-            }
-            gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
-            geometryText = gs.toString();
-        }
+        String geometryText = geometry == null ? null : buildGeometryStage(
+                geometry, geometryDecls, vertexVaryings, fragmentVaryings,
+                varyingLocationByName, varyingLocations, shadowSamplers, common);
 
+        boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
+        if (geometryText == null) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
+        }
         vs.append(vertex).append("\nvoid main() {\n")
                 .append(glsmFragmentRegion ? "    facet_v_regionOffset = facet_regionOffset();\n" : "")
                 .append("    facet_user_main();\n")
@@ -1664,7 +1675,8 @@ public final class ModGlslTranslator {
                 // keeps GL's row order (Lane2ImmediateRecorder.remapClipDepth remaps depth only). With a
                 // geometry stage the remap is the geometry stage's (see facet_emitVertex above): remapping
                 // here as well would remap the positions the geometry stage copies through a second time.
-                .append(geometryText == null
+                // Under GL_ZERO_TO_ONE (R-287 F1') guest clip z already spans [0, w], so no remap is injected.
+                .append(geometryText == null && !zeroToOne
                         ? "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n" : "")
                 .append("}\n");
         if (injectFragCoordYFlip) {
@@ -1672,7 +1684,8 @@ public final class ModGlslTranslator {
         }
         fs.append(fragment).append("\nvoid main() {\n    facet_user_main();\n}\n");
         return new Result(vs.toString(), fs.toString(), Collections.unmodifiableList(attributes),
-                Collections.unmodifiableList(members), blockSize, Collections.unmodifiableList(samplers),
+                Collections.unmodifiableList(structDefs.isEmpty() ? members : reportedUniforms), blockSize,
+                Collections.unmodifiableList(samplers),
                 Collections.unmodifiableList(images),
                 Collections.unmodifiableList(varyings), fragOutputCount, uniformsViaBuffer,
                 Collections.unmodifiableMap(uniformDefaults), null, glsmRegionMember,
@@ -1680,6 +1693,125 @@ public final class ModGlslTranslator {
                 Collections.unmodifiableList(glsmExtracted),
                 Collections.unmodifiableList(blocks),
                 geometryText);
+    }
+
+    private static String buildGeometryStage(
+            String geometry,
+            List<Declaration> geometryDecls,
+            Map<String, Declaration> vertexVaryings,
+            Map<String, Declaration> fragmentVaryings,
+            Map<String, Integer> varyingLocationByName,
+            java.util.BitSet varyingLocations,
+            java.util.Set<String> shadowSamplers,
+            StringBuilder common) {
+        Map<String, Declaration> geometryIns = new LinkedHashMap<>();
+        Map<String, Declaration> geometryOuts = new LinkedHashMap<>();
+        for (Declaration d : geometryDecls) {
+            if ("geomin".equals(d.qualifier)) {
+                geometryIns.put(d.name, d);
+            } else if ("geomout".equals(d.qualifier)) {
+                geometryOuts.put(d.name, d);
+            }
+        }
+        for (Declaration d : geometryIns.values()) {
+            Declaration v = vertexVaryings.get(d.name);
+            if (v == null) {
+                throw new IllegalArgumentException(
+                        "geometry input " + d.name + " has no vertex output of the same name");
+            }
+            if (d.arrayLength == 0) {
+                throw new IllegalArgumentException("geometry input " + d.name
+                        + " is not declared as an array over the primitive's vertices");
+            }
+            if (v.arrayLength != 0) {
+                throw new IllegalArgumentException("varying " + d.name + " is an array of "
+                        + v.arrayLength + " in the vertex stage; an arrayed varying through a "
+                        + "geometry stage is not lowered");
+            }
+            if (!v.type.equals(d.type)) {
+                throw new IllegalArgumentException("geometry input " + d.name + " is declared as "
+                        + d.type + " and the vertex output as " + v.type);
+            }
+            if (!effectiveInterpolation(v).equals(effectiveInterpolation(d))) {
+                throw new IllegalArgumentException("geometry input " + d.name + " is "
+                        + effectiveInterpolation(d) + " and the vertex output is "
+                        + effectiveInterpolation(v));
+            }
+            if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                throw new IllegalArgumentException("geometry input " + d.name + " declares location "
+                        + d.explicitLocation + " and the vertex output sits at "
+                        + varyingLocationByName.get(d.name));
+            }
+        }
+        for (Declaration d : geometryOuts.values()) {
+            Declaration f = fragmentVaryings.get(d.name);
+            if (f == null) {
+                continue;
+            }
+            if (!f.type.equals(d.type)) {
+                throw new IllegalArgumentException("geometry output " + d.name + " is declared as "
+                        + d.type + " and the fragment input as " + f.type);
+            }
+            if (!effectiveInterpolation(f).equals(effectiveInterpolation(d))) {
+                throw new IllegalArgumentException("geometry output " + d.name + " is "
+                        + effectiveInterpolation(d) + " and the fragment input is "
+                        + effectiveInterpolation(f));
+            }
+            if (d.explicitLocation >= 0 && d.explicitLocation != varyingLocationByName.get(d.name)) {
+                throw new IllegalArgumentException("geometry output " + d.name + " declares location "
+                        + d.explicitLocation + " and the fragment input sits at "
+                        + varyingLocationByName.get(d.name));
+            }
+        }
+        for (Declaration f : fragmentVaryings.values()) {
+            if (!geometryOuts.containsKey(f.name)) {
+                throw new IllegalArgumentException("fragment varying " + f.name
+                        + " is not written by the geometry stage");
+            }
+        }
+        geometry = renameMain(geometry, "geometry");
+        geometry = lowerTextureCalls(lowerModernShadowFetches(
+                lowerShadowCalls(guardFractionalPow(geometry)), shadowSamplers));
+        // The depth remap the vertex wrapper performs (see below) belongs
+        // to the LAST vertex-processing stage: with a geometry stage
+        // present the vertex stage's outputs feed it in GL depth range,
+        // and the remap moves to the one seat every emitted vertex passes
+        // through, the EmitVertex call itself.
+        boolean emits = EMIT_VERTEX_PATTERN.matcher(geometry).find();
+        if (emits) {
+            geometry = EMIT_VERTEX_PATTERN.matcher(geometry).replaceAll("facet_emitVertex()");
+        }
+        StringBuilder gs = new StringBuilder("#version 450\n").append(common);
+        boolean zeroToOne = facet$guestDepthAlreadyZeroToOne();
+        if (emits) {
+            org.soutalab.facet.vulkan.R287DepthCensus.noteTranslatorRemap(zeroToOne);
+            gs.append("void facet_emitVertex() {\n")
+                    // R-287 F1': a guest that set GL_ZERO_TO_ONE clip depth (FP2's
+                    // Reversed-Z) already emits z in [0, w]; the [-1, 1] remap would
+                    // compress it into [0.5, 1] and halve its depth range, so the
+                    // remap is skipped while the ledger is in that mode.
+                    .append(zeroToOne
+                            ? "" : "    gl_Position.z = (gl_Position.z + gl_Position.w) * 0.5;\n")
+                    .append("    EmitVertex();\n}\n");
+        }
+        for (Declaration d : geometryIns.values()) {
+            gs.append("layout(location = ").append(varyingLocationByName.get(d.name)).append(") ")
+                    .append(interpolationPrefix(d)).append("in ").append(d.type).append(' ')
+                    .append(d.name).append("[];\n");
+        }
+        for (Declaration d : geometryOuts.values()) {
+            Integer shared = varyingLocationByName.get(d.name);
+            int width = locationsFor(d.type) * Math.max(1, d.arrayLength);
+            int location = shared != null ? shared
+                    : claimLocation(varyingLocations, d.explicitLocation, width,
+                            "geometry output " + d.name);
+            String array = d.arrayLength > 0 ? "[" + d.arrayLength + "]" : "";
+            gs.append("layout(location = ").append(location).append(") ")
+                    .append(interpolationPrefix(d)).append("out ").append(d.type).append(' ')
+                    .append(d.name).append(array).append(";\n");
+        }
+        gs.append(geometry).append("\nvoid main() {\n    facet_user_main();\n}\n");
+        return gs.toString();
     }
 
     // -- the borrowed-present window-coordinate flip (P21) ---------------------------------------
@@ -1694,6 +1826,16 @@ public final class ModGlslTranslator {
             java.util.regex.Pattern.compile("\\bdFdyCoarse\\b");
     private static final java.util.regex.Pattern POINT_COORD_TOKEN =
             java.util.regex.Pattern.compile("\\bgl_PointCoord\\b");
+
+    /**
+     * R-287 F1': whether the guest's clip-depth ledger is in {@code GL_ZERO_TO_ONE}
+     * mode, in which case its clip z already spans [0, w] and the [-1, 1] to [0, 1]
+     * remap this translator injects must not run.
+     */
+    static boolean facet$guestDepthAlreadyZeroToOne() {
+        return org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+    }
 
     /** Whether a lowered fragment body reads any window coordinate the borrowed-present flip rewrites. */
     static boolean facet$fragCoordFlipReferenced(String fragmentBody) {
@@ -2259,11 +2401,16 @@ public final class ModGlslTranslator {
 
     /**
      * Words a {@code #version 110/120} source may use as names that GLSL 450 reserves (measured: GTCEu's
-     * {@code blackhole.frag} names its sampler {@code texture}). They are renamed in both stages; the reported
+     * {@code blackhole.frag} names its sampler {@code texture}; Albedo's fastlight/entitylight name theirs
+     * {@code sampler}, which 450 tokenises as the SAMPLER keyword, so the re-emitted declaration died in
+     * shaderc with "syntax error, unexpected SAMPLER"). They are renamed in both stages; the reported
      * interface keeps the GL name, because that is what {@code glGetUniformLocation} is asked for.
+     * In a modern-dialect source {@code sampler} is also the sampler-object type keyword; that one
+     * keyword position ({@code uniform sampler name;}) is guarded in {@link #renameReserved} and
+     * survives, while every name-position occurrence is renamed on both dialect patterns.
      */
-    private static final java.util.Set<String> RESERVED_IN_450 = java.util.Set.of("texture", "sample", "buffer",
-            "shared", "input", "output", "filter", "image", "active", "common", "partition", "patch", "resource",
+    private static final java.util.Set<String> RESERVED_IN_450 = java.util.Set.of("texture", "sample", "sampler",
+            "buffer", "shared", "input", "output", "filter", "image", "active", "common", "partition", "patch", "resource",
             "subroutine", "precise", "coherent", "restrict", "readonly", "writeonly", "smooth", "noperspective",
             "centroid", "flat", "layout", "superp", "in", "out");
     private static final String RENAMED = "facet_r_";
@@ -2303,10 +2450,35 @@ public final class ModGlslTranslator {
                     break;
                 }
             }
-            m.appendReplacement(sb, inHead ? m.group() : RENAMED + m.group());
+            // The one keyword position the word sampler legitimately occupies in a modern
+            // source: the sampler-object type, spelled `uniform sampler name;` (with any
+            // layout ahead of the uniform). That occurrence is grammar, not a chosen name,
+            // and renaming it would unmake the declaration; every other occurrence is a
+            // name the source chose (Albedo's `uniform sampler2D sampler;`), which 450
+            // tokenises as the SAMPLER keyword and refuses.
+            boolean samplerType = "sampler".equals(m.group())
+                    && "uniform".equals(precedingWord(source, m.start()));
+            m.appendReplacement(sb, inHead || samplerType ? m.group() : RENAMED + m.group());
         } while (m.find());
         m.appendTail(sb);
         return sb.toString();
+    }
+
+    /** The word (letters/digits/underscore run) immediately before {@code at}, skipping whitespace. */
+    private static String precedingWord(String source, int at) {
+        int end = at;
+        while (end > 0 && Character.isWhitespace(source.charAt(end - 1))) {
+            end--;
+        }
+        int start = end;
+        while (start > 0) {
+            char c = source.charAt(start - 1);
+            if (!Character.isLetterOrDigit(c) && c != '_') {
+                break;
+            }
+            start--;
+        }
+        return source.substring(start, end);
     }
 
     /**
@@ -2318,40 +2490,106 @@ public final class ModGlslTranslator {
      * refuses the pair ("overloaded functions must have the same parameter precision qualifiers", item 726).
      */
     private static final Pattern BUILTIN_COLLIDING_DEFINITION = Pattern.compile(
-            "(?<![\\w.])(?:\\w+)\\s+(round|roundEven|trunc)\\s*\\([^;{}]*\\)\\s*[{;]");
-
-    /** The {@code #version} a source declares, or 110 - the dialect an unversioned legacy source is written in. */
-    private static int dialectVersion(String source) {
-        if (source == null) {
-            return 110;
-        }
-        Matcher m = VERSION_NUMBER.matcher(source);
-        return m.find() ? Integer.parseInt(m.group(1)) : 110;
-    }
+            "(?<![\\w.])(\\w+)\\s+(round|roundEven|trunc)\\s*\\(([^;{}]*)\\)\\s*[{;]");
+    /** Words the definition pattern's return-type slot must not hold: {@code return round(x);} is a call. */
+    private static final java.util.Set<String> NOT_A_RETURN_TYPE = java.util.Set.of(
+            "return", "if", "while", "for", "else", "do", "switch", "case", "sizeof");
+    /** A call-shaped occurrence of a {@link #BUILTIN_COLLIDING_DEFINITION} name. */
+    private static final Pattern BUILTIN_COLLIDING_CALL = Pattern.compile(
+            "(?<![\\w.])(round|roundEven|trunc)\\s*\\(");
 
     /**
-     * Renames a stage's own definitions of {@link #BUILTIN_COLLIDING_DEFINITION} names - and every call to
-     * them in the same stage - to {@code facet_r_<name>}, the {@link #renameReserved} prefix. Only a
-     * pre-1.30 dialect is touched: there the name cannot be the built-in (it did not exist yet), so a
-     * definition under it is unambiguously the source's own function. At 1.30 and above a definition and a
-     * built-in call cannot be told apart mechanically, and renaming could change what a call means, so
-     * those sources keep the compiler's own verdict. A function name is not part of the uniform interface,
-     * so nothing in the reported {@code Result} changes.
+     * Renames a stage's own definitions of {@link #BUILTIN_COLLIDING_DEFINITION} names to
+     * {@code facet_r_<name>}, the {@link #renameReserved} prefix, together with the calls that can
+     * only mean those definitions: a call spelled after a definition of the same name whose
+     * top-level argument count equals that definition's parameter count. Every other call keeps
+     * the built-in's name - before the definition the name is not yet the source's function, and
+     * at a different arity it cannot resolve to it - so a call that means the built-in keeps
+     * meaning the built-in.
+     * <p>
+     * The rename used to stop at {@code #version} 130, on the ground that a 1.30+ definition and
+     * a built-in call cannot be told apart. Measured since (Albedo, q-facet-v041-0067): the
+     * direct route's modern-dialect inputs are legacy programs the GLSM transformer upgraded to
+     * {@code #version 330 core}, definitions included, and the definition alone - no call needed -
+     * already fails glslang at 450 with the precision-qualifier error above. A colliding
+     * definition therefore never survives lowering today at any version, so renaming it (and
+     * only the calls that can mean it) cannot change a program that compiles: it can only turn
+     * a refused program into the one its author wrote. A function name is not part of the
+     * uniform interface, so nothing in the reported {@code Result} changes.
      */
-    private static String renameBuiltinCollidingFunctions(String source, int version) {
-        if (version >= 130) {
+    private static String renameBuiltinCollidingFunctions(String source) {
+        // name -> (parameter count -> end offset of the earliest definition with that count;
+        // the definition pattern ends at the body's opening brace or the prototype's
+        // semicolon, so a call inside the body already counts as "after the definition").
+        Map<String, Map<Integer, Integer>> definitions = new LinkedHashMap<>();
+        List<int[]> definitionNameSpans = new ArrayList<>();
+        Matcher defs = BUILTIN_COLLIDING_DEFINITION.matcher(source);
+        while (defs.find()) {
+            if (NOT_A_RETURN_TYPE.contains(defs.group(1))) {
+                continue;
+            }
+            definitions.computeIfAbsent(defs.group(2), name -> new LinkedHashMap<>())
+                    .merge(parameterCount(defs.group(3)), defs.end(), Math::min);
+            definitionNameSpans.add(new int[]{defs.start(2), defs.end(2)});
+        }
+        if (definitions.isEmpty()) {
             return source;
         }
-        java.util.Set<String> defined = new java.util.LinkedHashSet<>();
-        Matcher m = BUILTIN_COLLIDING_DEFINITION.matcher(source);
-        while (m.find()) {
-            defined.add(m.group(1));
+        StringBuilder out = new StringBuilder(source.length() + 32);
+        int copied = 0;
+        Matcher calls = BUILTIN_COLLIDING_CALL.matcher(source);
+        while (calls.find()) {
+            Map<Integer, Integer> byArity = definitions.get(calls.group(1));
+            if (byArity == null) {
+                continue;
+            }
+            boolean rename;
+            boolean isDefinitionName = false;
+            for (int[] span : definitionNameSpans) {
+                if (span[0] == calls.start(1) && span[1] == calls.end(1)) {
+                    isDefinitionName = true;
+                    break;
+                }
+            }
+            if (isDefinitionName) {
+                rename = true;
+            } else {
+                int openParen = calls.end() - 1;
+                int closeParen = matchingParen(source, openParen);
+                if (closeParen < 0) {
+                    continue;
+                }
+                Integer definitionEnd = byArity.get(parameterCount(source.substring(openParen + 1, closeParen)));
+                rename = definitionEnd != null && calls.start() >= definitionEnd;
+            }
+            if (rename) {
+                out.append(source, copied, calls.start(1)).append(RENAMED).append(calls.group(1));
+                copied = calls.end(1);
+            }
         }
-        for (String name : defined) {
-            source = Pattern.compile("\\b" + name + "\\s*\\(").matcher(source)
-                    .replaceAll(RENAMED + name + "(");
+        out.append(source, copied, source.length());
+        return out.toString();
+    }
+
+    /** The parameter count of a definition's parameter list text (empty or {@code void} is zero). */
+    private static int parameterCount(String list) {
+        String trimmed = list.strip();
+        if (trimmed.isEmpty() || trimmed.equals("void")) {
+            return 0;
         }
-        return source;
+        int depth = 0;
+        int count = 1;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '(' || c == '[') {
+                depth++;
+            } else if (c == ')' || c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /**
@@ -3177,6 +3415,214 @@ public final class ModGlslTranslator {
     private static final int STAGE_FRAGMENT = 1;
     private static final int STAGE_GEOMETRY = 2;
 
+    /**
+     * Extracts the global-scope struct definitions of one stage body into {@code into}
+     * (keyed by name, first definition wins) and returns the body without them; the caller
+     * re-emits them in the common header, ahead of the packed uniform block that names
+     * their types. A definition is this lowering's only when it stands at global scope in
+     * unconditionally compiled text: one inside a function body is a local type and stays
+     * where it is, one inside a preprocessor conditional refuses (which branch compiles is
+     * the preprocessor's business, and hoisting either spelling would invent the other
+     * branch's type), and one carrying a declarator ({@code struct S { ... } x;}) refuses
+     * as a shape of its own. Two stages defining the same name with different members
+     * refuse: the header is shared, so there is only one type the name can mean.
+     */
+    /** The pair/geometry route's extraction over all stage bodies at once; returns {vertex, fragment, geometry}. */
+    private static String[] extractStructDefinitions(String vertex, String fragment, String geometry,
+                                                     Map<String, StructDef> into) {
+        return new String[] {
+                extractStructDefinitions(vertex, into, "vertex"),
+                extractStructDefinitions(fragment, into, "fragment"),
+                geometry == null ? null : extractStructDefinitions(geometry, into, "geometry")};
+    }
+
+    private static String extractStructDefinitions(String source, Map<String, StructDef> into, String stage) {
+        byte[] activity = conditionalActivity(source);
+        Matcher m = STRUCT_DEFINITION.matcher(source);
+        StringBuilder rest = new StringBuilder();
+        while (m.find()) {
+            if (onPreprocessorLine(source, m.start()) || braceDepth(source, m.start()) != 0) {
+                m.appendReplacement(rest, Matcher.quoteReplacement(m.group()));
+                continue;
+            }
+            if (activity[m.start()] != REGION_ACTIVE) {
+                throw new IllegalArgumentException("struct " + m.group(1)
+                        + " is defined inside a conditional region of the " + stage
+                        + " stage, which is not lowered");
+            }
+            if (!m.group(3).isBlank()) {
+                throw new IllegalArgumentException("struct " + m.group(1) + " is defined with a declarator ("
+                        + m.group(3).strip() + "), which is not lowered");
+            }
+            StructDef def = parseStructDef(m.group(1), m.group(2));
+            StructDef seen = into.putIfAbsent(def.name(), def);
+            if (seen != null && !seen.members().equals(def.members())) {
+                throw new IllegalArgumentException("struct " + def.name()
+                        + " is defined with different members across the program's stages");
+            }
+            m.appendReplacement(rest, "");
+        }
+        m.appendTail(rest);
+        return rest.toString();
+    }
+
+    /** Parses one struct definition's member body and rebuilds the definition in normalised spelling. */
+    private static StructDef parseStructDef(String name, String body) {
+        List<StructMember> members = new ArrayList<>();
+        for (String part : body.split(";")) {
+            if (part.isBlank()) {
+                continue;
+            }
+            Matcher mm = STRUCT_MEMBER.matcher(part);
+            if (!mm.matches()) {
+                throw new IllegalArgumentException("struct " + name
+                        + " has a member declaration that is not lowered: " + part.strip());
+            }
+            int length = mm.group(3) == null ? 0 : Integer.parseInt(mm.group(3));
+            if (mm.group(3) != null && length <= 0) {
+                throw new IllegalArgumentException("struct " + name + " member " + mm.group(2)
+                        + " declares an array of size " + length + ", which is not lowered");
+            }
+            members.add(new StructMember(mm.group(1), mm.group(2), length));
+        }
+        if (members.isEmpty()) {
+            throw new IllegalArgumentException("struct " + name + " declares no members, which is not lowered");
+        }
+        StringBuilder text = new StringBuilder("struct ").append(name).append(" {\n");
+        for (StructMember member : members) {
+            text.append("    ").append(member.type()).append(' ').append(member.name());
+            if (member.arrayLength() > 0) {
+                text.append('[').append(member.arrayLength()).append(']');
+            }
+            text.append(";\n");
+        }
+        text.append("};");
+        return new StructDef(name, List.copyOf(members), text.toString());
+    }
+
+    /** The brace depth of {@code offset} in {@code text}: 0 is global scope. */
+    private static int braceDepth(String text, int offset) {
+        int depth = 0;
+        for (int i = 0; i < offset; i++) {
+            char c = text.charAt(i);
+            if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+            }
+        }
+        return depth;
+    }
+
+    /**
+     * The std140 geometry of the struct type {@code name}: each member sits at the first
+     * offset at or after the previous member's end that its own alignment allows, the
+     * struct's alignment is the largest member alignment rounded up to a multiple of 16,
+     * and its size is the end of the last member rounded up to that alignment - so
+     * {@code Light} (vec4, vec3, vec3, float) is 48 bytes with its members at 0, 16, 32
+     * and 44. A member whose type is itself a struct recurses; a cycle refuses.
+     */
+    private static StructLayout structLayout(String name, Map<String, StructDef> structs,
+                                             java.util.Set<String> visiting) {
+        StructDef def = structs.get(name);
+        if (def == null) {
+            throw new IllegalArgumentException("uniform type " + name + " is not lowered");
+        }
+        if (!visiting.add(name)) {
+            throw new IllegalArgumentException("struct " + name + " is recursive, which is not lowered");
+        }
+        try {
+            int[] offsets = new int[def.members().size()];
+            int offset = 0;
+            int maxAlign = 0;
+            for (int i = 0; i < def.members().size(); i++) {
+                StructMember member = def.members().get(i);
+                int[] layout = std140(member.type(), member.arrayLength(), structs, visiting);
+                offset = align(offset, layout[0]);
+                offsets[i] = offset;
+                offset += layout[1];
+                maxAlign = Math.max(maxAlign, layout[0]);
+            }
+            int structAlign = align(Math.max(maxAlign, 4), 16);
+            return new StructLayout(structAlign, align(offset, structAlign), offsets);
+        } finally {
+            visiting.remove(name);
+        }
+    }
+
+    /** Records one block member in the reported interface: a struct-typed member as its leaf expansion, any other as itself. */
+    private static void reportMember(List<UniformMember> reported, UniformMember member,
+                                     Map<String, StructDef> structs) {
+        if (structs.containsKey(member.type())) {
+            expandStructLeaves(reported, member, structs);
+        } else {
+            reported.add(member);
+        }
+    }
+
+    /** The leaf count one struct-typed uniform expands into (arrays multiply, nested structs recurse). */
+    private static int structLeafCount(String type, int arrayLength, Map<String, StructDef> structs,
+                                       java.util.Set<String> visiting) {
+        StructDef def = structs.get(type);
+        if (def == null) {
+            throw new IllegalArgumentException("uniform type " + type + " is not lowered");
+        }
+        if (!visiting.add(type)) {
+            throw new IllegalArgumentException("struct " + type + " is recursive, which is not lowered");
+        }
+        try {
+            int perElement = 0;
+            for (StructMember member : def.members()) {
+                perElement += structs.containsKey(member.type())
+                        ? structLeafCount(member.type(), member.arrayLength(), structs, visiting)
+                        : 1;
+            }
+            return perElement * Math.max(1, arrayLength);
+        } finally {
+            visiting.remove(type);
+        }
+    }
+
+    /**
+     * Appends the leaf expansion of one struct-typed block member to {@code out}: one
+     * reported member per scalar/vector/matrix leaf, named the way the guest names it
+     * ({@code lights[3].heading}), at the block offset the std140 geometry assigns it.
+     * A member array of a plain type stays one reported member with its array length,
+     * exactly as a plain uniform array reports; a member of struct type recurses.
+     */
+    private static void expandStructLeaves(List<UniformMember> out, UniformMember member,
+                                           Map<String, StructDef> structs) {
+        int leaves = structLeafCount(member.type(), member.arrayLength(), structs, new java.util.HashSet<>());
+        if (leaves > MAX_STRUCT_LEAF_UNIFORMS) {
+            throw new IllegalArgumentException("struct uniform " + member.name() + " expands to " + leaves
+                    + " leaf uniforms, over the limit of " + MAX_STRUCT_LEAF_UNIFORMS);
+        }
+        expandStructLeaves(out, member.name(), member.type(), member.arrayLength(), member.offset(), structs);
+    }
+
+    private static void expandStructLeaves(List<UniformMember> out, String name, String type, int arrayLength,
+                                           int baseOffset, Map<String, StructDef> structs) {
+        StructLayout layout = structLayout(type, structs, new java.util.HashSet<>());
+        StructDef def = structs.get(type);
+        int stride = arrayLength > 0 ? align(Math.max(layout.size(), 16), 16) : layout.size();
+        for (int i = 0, elements = Math.max(1, arrayLength); i < elements; i++) {
+            String prefix = arrayLength > 0 ? name + "[" + i + "]" : name;
+            int elementBase = baseOffset + i * stride;
+            for (int j = 0; j < def.members().size(); j++) {
+                StructMember member = def.members().get(j);
+                String leafName = prefix + "." + member.name();
+                int leafOffset = elementBase + layout.memberOffsets()[j];
+                if (structs.containsKey(member.type())) {
+                    expandStructLeaves(out, leafName, member.type(), member.arrayLength(), leafOffset, structs);
+                } else {
+                    int[] layoutOfLeaf = std140(member.type(), member.arrayLength(), structs);
+                    out.add(new UniformMember(leafName, member.type(), member.arrayLength(),
+                            leafOffset, layoutOfLeaf[1]));
+                }
+            }
+        }
+    }
+
     private static String removeDeclarations(String source, List<Declaration> out, boolean vertexStage) {
         return removeDeclarations(source, out, vertexStage ? STAGE_VERTEX : STAGE_FRAGMENT);
     }
@@ -3213,14 +3659,17 @@ public final class ModGlslTranslator {
                 }
             }
             String interpolation = m.group(2) == null ? "" : m.group(2);
-            String qualifier = m.group(3);
+            String qualifier = m.group(4);
             // The reserved-word rename runs before this parse and rewrites
             // the qualifier words themselves (writeonly -> facet_r_writeonly:
-            // they are GLSL reserved words), so the run accepts both
-            // spellings and the stored form is the source's own.
-            String memoryQualifiers = m.group(4).replace("facet_r_", "").strip();
-            String type = m.group(5);
-            for (String declarator : splitDeclarators(m.group(6))) {
+            // they are GLSL reserved words), so the runs accept both
+            // spellings and the stored form is the source's own. The memory
+            // run is captured on both sides of the storage qualifier (groups
+            // 3 and 5) and merged in source order.
+            String memoryQualifiers = ((m.group(3) == null ? "" : m.group(3)) + (m.group(5) == null ? "" : m.group(5)))
+                    .replace("facet_r_", "").strip();
+            String type = m.group(6);
+            for (String declarator : splitDeclarators(m.group(7))) {
                 Matcher d = DECLARATOR.matcher(declarator);
                 if (!d.matches()) {
                     throw new IllegalArgumentException("unparsed declaration: " + m.group(0).strip());
@@ -4334,6 +4783,29 @@ public final class ModGlslTranslator {
 
     /** {@return {alignment, size}} of a std140 member. Arrays round every element up to 16 bytes. Public for the pack-state layout walk. */
     public static int[] std140(String type, int arrayLength) {
+        return std140(type, arrayLength, Map.of());
+    }
+
+    /**
+     * As {@link #std140(String, int)}, with the struct types the direct route extracted:
+     * a type naming one of them takes the struct's own geometry (see {@link #structLayout}),
+     * and an array of it strides by the struct size. With no structs - every route but the
+     * direct one - a struct type refuses in the switch below, as it always has.
+     */
+    private static int[] std140(String type, int arrayLength, Map<String, StructDef> structs) {
+        return std140(type, arrayLength, structs, new java.util.HashSet<>());
+    }
+
+    private static int[] std140(String type, int arrayLength, Map<String, StructDef> structs,
+                                java.util.Set<String> visiting) {
+        if (structs.containsKey(type)) {
+            StructLayout layout = structLayout(type, structs, visiting);
+            if (arrayLength > 0) {
+                int stride = align(Math.max(layout.size(), 16), 16);
+                return new int[] {16, stride * arrayLength};
+            }
+            return new int[] {layout.align(), layout.size()};
+        }
         int align;
         int size;
         switch (type) {

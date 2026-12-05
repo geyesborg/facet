@@ -55,22 +55,28 @@ class PackToggleDirectivesContractTest {
         assertTrue(directives.getShadowDirectives().shouldRenderPlayer());
         assertEquals(Optional.of(ParticleRenderingSettings.MIXED),
                 directives.getParticleRenderingSettings());
-        assertEquals(ShadowCullState.SAFE_ZONE,
-                directives.getShadowDirectives().getCullingState());
+        assertTrue(directives.getShadowDirectives().isSafeZoneRequested(),
+                "shadow.culling=reversed asks for the unified pass's safe zone");
         assertFalse(directives.shouldUseFrustumCulling());
     }
 
     @Test
-    void shadowCullingValueFormsMapToTheirStates(@TempDir Path tempDir) throws IOException {
-        assertEquals(ShadowCullState.ADVANCED,
-                directives(tempDir, "shadow.culling = true\n")
-                        .getShadowDirectives().getCullingState());
-        assertEquals(ShadowCullState.DISTANCE,
-                directives(tempDir, "shadow.culling = false\n")
-                        .getShadowDirectives().getCullingState());
-        assertEquals(ShadowCullState.DEFAULT,
-                directives(tempDir, "")
-                        .getShadowDirectives().getCullingState());
+    void shadowCullingValueFormsMapToTheSafeZoneRequest(@TempDir Path tempDir) throws IOException {
+        // The grammar folds into one boolean (ruling q-facet-v040-0119):
+        // {reversed, safe_zone, false} request the safe zone, {true,
+        // undeclared} do not - and every form parses without an error (I-5).
+        assertFalse(directives(tempDir, "shadow.culling = true\n")
+                .getShadowDirectives().isSafeZoneRequested());
+        assertTrue(directives(tempDir, "shadow.culling = false\n")
+                .getShadowDirectives().isSafeZoneRequested());
+        assertTrue(directives(tempDir, "shadow.culling = reversed\n")
+                .getShadowDirectives().isSafeZoneRequested());
+        assertTrue(directives(tempDir, "shadow.culling = safe_zone\n")
+                .getShadowDirectives().isSafeZoneRequested());
+        assertFalse(directives(tempDir, "")
+                .getShadowDirectives().isSafeZoneRequested());
+        assertTrue(directives(tempDir, "frustum.culling = true\n").shouldUseFrustumCulling());
+        assertFalse(directives(tempDir, "frustum.culling = false\n").shouldUseFrustumCulling());
     }
 
     @Test

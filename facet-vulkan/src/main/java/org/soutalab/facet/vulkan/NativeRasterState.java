@@ -95,21 +95,44 @@ public final class NativeRasterState {
 
     // Raw mod GL raster setters, connected directly to this owner (the former NativeRasterAdapter
     // indirection was removed in E4-b2): the transformer rewrites the LWJGL natives onto these.
+    // Each setter also forwards to the GLSM / Lane 3 executor seat (mirroring DirectGlCaptureEntry's
+    // E4-c dual-write) so changes issued during a Lane 3 excursion (e.g. FP2's colorMask(false,...)
+    // in renderTransparentStencilPass and blendFuncSeparate in renderTransparentFragmentPass) reach
+    // DirectGlStateTracker instead of only updating Lane 2's NativeRasterState.
     public static void glBlendFunc(int source, int destination) {
+        org.soutalab.facet.glcompat.GLSMBlend.glBlendFunc(source, destination);
         current().blendFunc(source, destination, source, destination);
     }
     public static void glBlendFuncSeparate(int sourceRgb, int destinationRgb, int sourceAlpha, int destinationAlpha) {
+        org.soutalab.facet.glcompat.GLSMBlend.glBlendFuncSeparate(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
         current().blendFunc(sourceRgb, destinationRgb, sourceAlpha, destinationAlpha);
     }
-    public static void glBlendEquation(int equation) { current().blendEquation(equation, equation); }
-    public static void glBlendEquationSeparate(int rgb, int alpha) { current().blendEquation(rgb, alpha); }
+    public static void glBlendEquation(int equation) {
+        org.soutalab.facet.glcompat.GLSMBlend.glBlendEquation(equation);
+        current().blendEquation(equation, equation);
+    }
+    public static void glBlendEquationSeparate(int rgb, int alpha) {
+        org.soutalab.facet.glcompat.GLSMBlend.glBlendEquationSeparate(rgb, alpha);
+        current().blendEquation(rgb, alpha);
+    }
     public static void glColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
+        org.soutalab.facet.glcompat.GLSMBlend.glColorMask(red, green, blue, alpha);
         current().colorMask((red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0));
     }
-    public static void glCullFace(int face) { current().cullFace(face); }
-    public static void glFrontFace(int face) { current().frontFace(face); }
-    public static void glPolygonOffset(float factor, float units) { current().polygonOffset(factor, units); }
+    public static void glCullFace(int face) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glCullFace(face);
+        current().cullFace(face);
+    }
+    public static void glFrontFace(int face) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glFrontFace(face);
+        current().frontFace(face);
+    }
+    public static void glPolygonOffset(float factor, float units) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glPolygonOffset(factor, units);
+        current().polygonOffset(factor, units);
+    }
     public static void glScissor(int x, int y, int width, int height) {
+        org.soutalab.facet.glcompat.GLSMRasterizer.glScissor(x, y, width, height);
         current().noteScissorCall();
         current().scissor(x, y, width, height);
     }

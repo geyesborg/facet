@@ -134,6 +134,64 @@ public final class SlabAllocator {
 
     private boolean deleted;
 
+    /** Per-site allocation census for this allocator (see {@link #allocate(long, long, String)}). */
+    private final SiteCensus siteCensus = new SiteCensus();
+
+    /** {@return per-site live/allocated/released counts as summary text, sites sorted by live bytes}. */
+    public String siteCensusSummary() {
+        return this.siteCensus.summary();
+    }
+
+    /**
+     * Allocation/release accounting keyed by caller site. Device-less and allocation-free in steady
+     * state (one small entry per distinct site), so the contract tests can pin its truth table and a
+     * leg's pool summary can name the site whose live count grows monotonically.
+     */
+    static final class SiteCensus {
+        private final java.util.Map<String, long[]> bySite = new java.util.TreeMap<String, long[]>();
+
+        void noteAllocate(String site, long sizeBytes) {
+            long[] counts = this.bySite.computeIfAbsent(site, key -> new long[4]);
+            counts[0]++;
+            counts[1] += sizeBytes;
+        }
+
+        void noteRelease(String site, long sizeBytes) {
+            long[] counts = this.bySite.computeIfAbsent(site, key -> new long[4]);
+            counts[2]++;
+            counts[3] += sizeBytes;
+        }
+
+        /** Live (allocated minus released) allocation count for {@code site}; 0 when unseen. */
+        long liveCount(String site) {
+            long[] counts = this.bySite.get(site);
+            return counts == null ? 0L : counts[0] - counts[2];
+        }
+
+        /** Live bytes for {@code site}; 0 when unseen. */
+        long liveBytes(String site) {
+            long[] counts = this.bySite.get(site);
+            return counts == null ? 0L : counts[1] - counts[3];
+        }
+
+        String summary() {
+            StringBuilder text = new StringBuilder("[");
+            boolean first = true;
+            for (java.util.Map.Entry<String, long[]> entry : this.bySite.entrySet()) {
+                if (!first) {
+                    text.append(' ');
+                }
+                first = false;
+                long[] counts = entry.getValue();
+                text.append(entry.getKey()).append(":live=").append(counts[0] - counts[2])
+                        .append(",liveBytes=").append(counts[1] - counts[3])
+                        .append(",allocs=").append(counts[0])
+                        .append(",releases=").append(counts[2]);
+            }
+            return text.append(']').toString();
+        }
+    }
+
     /**
      * Creates an allocator over one memory type. No device memory is allocated yet: slabs are created lazily, the
      * first time the ledger needs one.
@@ -204,6 +262,24 @@ public final class SlabAllocator {
      *                               slab cannot be allocated, or after {@link #delete()}
      */
     public SlabAllocation allocate(long sizeBytes, long alignment) {
+        return allocate(sizeBytes, alignment, "unspecified");
+    }
+
+    /**
+     * {@link #allocate(long, long)} with the allocation attributed to a caller {@code site} in the
+     * per-site census ({@link #siteCensusSummary()}): the census counts allocations and releases per
+     * site, so a pool that grows monotonically can be attributed to the site whose live count grows
+     * with it (the R2 slab-exhaustion seat hunt, 2026-12-04: the aggregate census showed +4,096 bytes
+     * per refusal cycle but could not name the leaking site).
+     */
+    public SlabAllocation allocate(long sizeBytes, long alignment, String site) {
+        SlabAllocation allocation = allocateInternal(sizeBytes, alignment);
+        allocation.site = site == null || site.isEmpty() ? "unspecified" : site;
+        this.siteCensus.noteAllocate(allocation.site, allocation.size());
+        return allocation;
+    }
+
+    private SlabAllocation allocateInternal(long sizeBytes, long alignment) {
         requireLive();
         if (sizeBytes <= 0L) {
             throw new IllegalArgumentException("sizeBytes must be positive, was " + sizeBytes);
@@ -309,6 +385,7 @@ public final class SlabAllocator {
             throw new IllegalStateException("This SlabAllocation has already been released.");
         }
         allocation.released = true;
+        this.siteCensus.noteRelease(allocation.site, allocation.size());
         if (allocation.fixed != null) {
             this.fixedPool.freeDeferred(allocation.fixed, timelineValue);
         } else if (allocation.pooled != null) {
@@ -693,6 +770,13 @@ public final class SlabAllocator {
         private final SlabPool.Allocation pooled;
         private final FixedPagePool.Allocation fixed;
         private boolean released;
+        /** Caller site this allocation is attributed to in the owner's census. */
+        private String site = "unspecified";
+
+        /** The caller site this allocation is attributed to (see {@link SlabAllocator.SiteCensus}). */
+        public String site() {
+            return this.site;
+        }
 
         SlabAllocation(SlabAllocator owner, SlabRecord record, SlabPool.Allocation pooled) {
             this(owner, record, pooled, null);

@@ -126,8 +126,4 @@ public final class DefaultVertexFormat {
             LIGHT_ELEMENT,
             NORMAL_ELEMENT);
 
-    // Duplicate of POSITION_TEXTURE_COLOR
-    @Deprecated
-    public static final VertexFormat POSITION_COLOR_TEXTURE = POSITION_TEXTURE_COLOR;
-
 }

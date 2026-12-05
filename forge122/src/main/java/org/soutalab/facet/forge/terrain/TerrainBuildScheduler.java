@@ -46,8 +46,8 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     }
 
     public TerrainBuildScheduler(int meshThreads) {
-        if (meshThreads < 2) {
-            throw new IllegalArgumentException("the mesher pool keeps at least 2 threads: " + meshThreads);
+        if (meshThreads < 1) {
+            throw new IllegalArgumentException("the mesher pool keeps at least 1 thread: " + meshThreads);
         }
         this.meshThreads = meshThreads;
 
@@ -120,6 +120,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 byte[][] scratch = lightRuleScratch.get();
                 snapshot.applyRenderLightRule(scratch[0], scratch[1]);
                 meshers.get().mesh(snapshot, data, options, out);
+                out.prepareTranslucentMeta();
             } catch (RuntimeException | Error failure) {
                 // A build that throws after the checkout returns its buffers here
                 // (BH7-2): the future completes exceptionally and the drain has no
@@ -145,6 +146,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     /** Returns buffers to the pool after the consumer has copied the geometry out. */
     public void releaseBuffers(MeshBuffers buffers) {
         if (buffers != null) {
+            buffers.clearTranslucentMeta();
             bufferPool.offer(buffers);
         }
     }

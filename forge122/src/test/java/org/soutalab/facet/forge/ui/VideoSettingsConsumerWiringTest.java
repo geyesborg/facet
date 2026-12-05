@@ -37,6 +37,7 @@ class VideoSettingsConsumerWiringTest {
             "showF3Panel", "f3FullSummary", "f3SectionRefreshFrames", "periodicLogs",
             "diagnostics", "passSplit", "tickPercentiles", "logLinesPerTag", "validationLayers",
             "enabled", "zoomFactor", "smoothZoom", "cinematicCamera",
+            "lodEnabled", "lodDistanceChunks", "lodCacheLimitMiB",
             "shaderPack", "shaderPackOptionOverrides");
 
     /** Fields edited through the shader pack section rather than an option entry. */

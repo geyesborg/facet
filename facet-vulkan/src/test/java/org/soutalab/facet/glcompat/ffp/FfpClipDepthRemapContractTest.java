@@ -1,6 +1,7 @@
 package org.soutalab.facet.glcompat.ffp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -8,7 +9,10 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.function.Predicate;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.ClipControlState;
 
 /**
  * The clip-depth contract of the FFP vertex shader (seam census C-1): every other
@@ -35,6 +39,16 @@ final class FfpClipDepthRemapContractTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/glcompat/ffp/Uniforms.java";
     private static final String TRANSLATOR_SOURCE =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModGlslTranslator.java";
+
+    @BeforeEach
+    void resetClipControl() {
+        ClipControlState.current().resetForTest();
+    }
+
+    @AfterEach
+    void resetClipControlAfter() {
+        ClipControlState.current().resetForTest();
+    }
 
     @Test
     void everyVariantRemapsExactlyOnceAsTheLastStatementOfMain() {
@@ -83,6 +97,32 @@ final class FfpClipDepthRemapContractTest {
                 "the projection is still uploaded as tracked, unmodified");
         assertTrue(uniforms.contains("proj.mul(mv, mvpMatrix);"),
                 "the MVP is still the plain projection * modelView product");
+    }
+
+    @Test
+    void zeroToOneSkipsFfpClipDepthRemap() {
+        String plain = VertexShaderGenerator.generate(VertexKey.fromPacked(0L));
+        assertTrue(plain.contains(REMAP_STATEMENT), "default mode keeps the FFP remap");
+
+        assertTrue(ClipControlState.current().clipControl(
+                ClipControlState.LOWER_LEFT, ClipControlState.ZERO_TO_ONE));
+        String zto = VertexShaderGenerator.generate(VertexKey.fromPacked(0L));
+        assertFalse(zto.contains(REMAP_STATEMENT), "ZERO_TO_ONE: the FFP remap is skipped");
+    }
+
+    @Test
+    void vertexKeyZeroToOneBitSeparatesCacheSlots() {
+        VertexKey neg = VertexKey.fromPacked(VertexKey.withClipDepthZeroToOne(0L, false));
+        VertexKey zto = VertexKey.fromPacked(VertexKey.withClipDepthZeroToOne(0L, true));
+        assertFalse(neg.clipDepthZeroToOne());
+        assertTrue(zto.clipDepthZeroToOne());
+        assertFalse(neg.pack() == zto.pack(),
+                "ShaderCache keys must differ between NEGATIVE_ONE_TO_ONE and ZERO_TO_ONE");
+
+        // Even with ClipControlState reset to NEGATIVE_ONE_TO_ONE, generating from the ZERO_TO_ONE key skips remap.
+        ClipControlState.current().resetForTest();
+        assertFalse(VertexShaderGenerator.generate(zto).contains(REMAP_STATEMENT));
+        assertTrue(VertexShaderGenerator.generate(neg).contains(REMAP_STATEMENT));
     }
 
     @Test

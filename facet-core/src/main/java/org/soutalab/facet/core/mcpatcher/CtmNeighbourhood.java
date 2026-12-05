@@ -1,0 +1,85 @@
+package org.soutalab.facet.core.mcpatcher;
+
+/**
+ * The 8-neighbour connection judgement for {@code method=ctm} (47 tiles),
+ * plus the smaller face-plane masks the other connecting methods use.
+ *
+ * <p>The mask is taken in the plane of the face being drawn, clockwise
+ * from the top: {@code N, NE, E, SE, S, SW, W, NW} in bits 0..7, where
+ * "top" is the face's local up direction. A diagonal neighbour only
+ * changes the picture when both of its adjacent edge neighbours also
+ * connect, so the mask is first <em>reduced</em> by clearing such
+ * unsupported corners — the 256 raw masks collapse to exactly 47
+ * reduced masks. The reduced masks map to the slot order used by
+ * MCPatcher and OptiFine CTM sheets.</p>
+ */
+public final class CtmNeighbourhood {
+
+    public static final int N = 1 << 0;
+    public static final int NE = 1 << 1;
+    public static final int E = 1 << 2;
+    public static final int SE = 1 << 3;
+    public static final int S = 1 << 4;
+    public static final int SW = 1 << 5;
+    public static final int W = 1 << 6;
+    public static final int NW = 1 << 7;
+
+    // N, NE, E, SE, S, SW, W, NW bits, indexed by the pack's tiles= slot.
+    private static final int[] MASK_BY_SLOT = {
+            0, 4, 68, 64, 20, 80, 21, 84, 87, 93, 245, 215,
+            16, 28, 124, 112, 5, 65, 69, 81, 213, 117, 125, 95,
+            17, 31, 255, 241, 29, 116, 23, 92, 247, 223, 119, 221,
+            1, 7, 199, 193, 71, 209, 197, 113, 253, 127, 85
+    };
+    private static final int[] TILE_INDEX = new int[256];
+
+    static {
+        for (int slot = 0; slot < MASK_BY_SLOT.length; slot++) {
+            TILE_INDEX[MASK_BY_SLOT[slot]] = slot;
+        }
+    }
+
+    private CtmNeighbourhood() {
+    }
+
+    /** Clears a corner bit unless both edge neighbours adjacent to it are set. */
+    public static int reduce(int mask) {
+        int m = mask & 0xFF;
+        if ((m & NE) != 0 && (m & (N | E)) != (N | E)) {
+            m &= ~NE;
+        }
+        if ((m & SE) != 0 && (m & (S | E)) != (S | E)) {
+            m &= ~SE;
+        }
+        if ((m & SW) != 0 && (m & (S | W)) != (S | W)) {
+            m &= ~SW;
+        }
+        if ((m & NW) != 0 && (m & (N | W)) != (N | W)) {
+            m &= ~NW;
+        }
+        return m;
+    }
+
+    /** Tile index 0..46 for {@code method=ctm} from a raw 8-neighbour mask. */
+    public static int tileIndex47(int mask) {
+        return TILE_INDEX[reduce(mask)];
+    }
+
+    public static int distinctTiles() {
+        return MASK_BY_SLOT.length;
+    }
+
+    /** Compact source tile at one quarter of the sprite, in TL, TR, BL, BR order. */
+    public static int compactTile(int slot, int quadrant) {
+        int mask = MASK_BY_SLOT[slot];
+        boolean left = (quadrant & 1) == 0;
+        boolean top = (quadrant & 2) == 0;
+        boolean horizontal = (mask & (left ? W : E)) != 0;
+        boolean vertical = (mask & (top ? N : S)) != 0;
+        int corner = top ? (left ? NW : NE) : (left ? SW : SE);
+        if (horizontal && vertical) {
+            return (mask & corner) != 0 ? 1 : 4;
+        }
+        return horizontal ? 3 : vertical ? 2 : 0;
+    }
+}

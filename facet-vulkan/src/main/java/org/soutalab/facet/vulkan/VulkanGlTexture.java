@@ -382,6 +382,15 @@ public final class VulkanGlTexture {
      */
     private int deepestOwnLevel;
     /**
+     * Whether any level above a patch producer's depth holds defined content for this image: a chain
+     * generated here by the whole-image blit ({@link #recordMipChain}), or producer levels applied
+     * through a reach-setting path ({@link #setSamplerReach}). Reset with the other content facts when
+     * the image is recreated or destroyed. A mirror filled only by patches has this false, which is what
+     * keeps the default sampler reach - justified in its own comment by a generated chain - from
+     * governing content no chain was ever generated for.
+     */
+    private boolean mipChainDefined;
+    /**
      * Which levels a DirectGL guest wrote directly, one flag per level, through
      * {@link #uploadGuestMipLevel} (BH11-5). The patch path's provenance cannot
      * answer for these writes - a guest glTexImage2D at level 3 is not a patch,
@@ -455,6 +464,9 @@ public final class VulkanGlTexture {
      *       reaches;</li>
      *   <li>a mirror whose chain was generated here keeps {@link #SAMPLER_MAX_LOD_DEFAULT}, because a deeper read
      *       would sample averages no producer wrote (measured at 8.77% against 0.21-0.28%).</li>
+     *   <li>a mirror filled only by patches holds no level above the producer's depth and no generated
+     *       chain, so neither basis above applies to it: when its level-0 coverage completes, its reach
+     *       is set to the producer's depth (see {@link #lowerReachToPatchDepth}).</li>
      * </ul>
      * {@code GL_TEXTURE_MAX_LEVEL} is the ceiling when a GL context exists; under the stub the parameter is not
      * recorded, so the deepest captured level is the whole answer there.
@@ -1239,8 +1251,10 @@ public final class VulkanGlTexture {
     public static VulkanGlTexture shareExternalDepth(VulkanContext context, long image, long view, int width,
             int height, int declaredLayout, boolean nearestFilter, boolean nearestMinFilter,
             boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp) {
+        int depthAspect = GllessFrameTarget.facet$depthAspectMask(
+                VulkanDepthFormat.chosen(context.physicalDevice()));
         return shareExternalInternal(context, image, view, width, height, declaredLayout,
-                VK_IMAGE_ASPECT_DEPTH_BIT, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV,
+                depthAspect, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV,
                 compareEnable, compareOp);
     }
 
@@ -2244,6 +2258,23 @@ public final class VulkanGlTexture {
         if (this.fullContentArrived && this.deepestOwnLevel > 0) {
             setSamplerReach(this.deepestOwnLevel);
         }
+        if (this.fullContentArrived && this.deepestOwnLevel == 0 && !this.mipChainDefined
+                && this.samplerMaxLod > 0) {
+            // N07's case, acted on. The coverage above completed a mirror whose producer only ever
+            // supplied level 0, as patches: no chain was generated here (the whole-image path is the
+            // only place that generates one) and no captured or guest levels were applied, so level 1
+            // holds no producer's content - yet the default reach, whose stated basis is a generated
+            // chain, would let the sampler read it. The terrain atlas on the Amethyst route is filled
+            // exactly this way (announcement-skip establishment, depth-1 sprite patches; the run's
+            // FACET_MIRROR_PATCH census counts reachUnwritten growing per patch), and its grazing
+            // faces sampled the undefined level as flat near-white on Mali, where the readback route's
+            // unwritten levels read as zeros and darkened instead (the grass-seam-dots case the lane1
+            // reach contract was written for). The reach for patch-only content is the producer's own
+            // depth, 0 - the value the frontend contract already names for a shallow image. This is
+            // not the lowering setSamplerReach refuses: no reach was ever justified for this content,
+            // so nothing justified is shrunk; the default simply never applied to it.
+            lowerReachToPatchDepth();
+        }
         // The image no longer holds what the last full upload put there, so the hash identifying that content is stale. Without
         // this a later full upload of the same pixels is skipped as a duplicate and the patch survives in a texture that should
         // have been replaced wholesale (audit A06).
@@ -2381,6 +2412,7 @@ public final class VulkanGlTexture {
         }
         this.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         this.lastBlitGeneration = this.generation;
+        this.mipChainDefined = true;
         for (int level = 1; level < this.mipLevels; level++) {
             MipLevelWriteCensus.noteWrite(level, (long) Math.max(1, this.width >> level)
                     * Math.max(1, this.height >> level) * BYTES_PER_PIXEL);
@@ -3163,6 +3195,10 @@ public final class VulkanGlTexture {
      * wrote - is served by the caller only ever passing a level it has content for.
      */
     private void setSamplerReach(int maxLod) {
+        // Every caller passes a level it has content for (the game's captured levels, a per-level
+        // upload, a patch that supplied its own chain), so reaching this method at all is the record
+        // that levels above a shallow patch's depth are defined for this image.
+        this.mipChainDefined = true;
         int wanted = Math.max(0, Math.min(maxLod, Math.max(1, this.mipLevels) - 1));
         if (wanted <= this.samplerMaxLod) {
             return;
@@ -3189,6 +3225,34 @@ public final class VulkanGlTexture {
         System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=" + wanted + " imageLevels=" + this.mipLevels
                 + " (the mirror holds the game's own levels 0.." + wanted + "; a generated chain keeps the default "
                 + SAMPLER_MAX_LOD_DEFAULT + ")");
+    }
+
+    /**
+     * Sets this mirror's reach to the patch producer's depth (level 0) when nothing ever defined a
+     * level above it; see the call in {@link #uploadPatchedLevels}. Mirrors {@link #setSamplerReach}'s
+     * sampler recreation and generation bump, so a descriptor keyed on the old sampler is rebuilt
+     * against the new one.
+     */
+    private void lowerReachToPatchDepth() {
+        int reachWas = this.samplerMaxLod;
+        this.samplerMaxLod = 0;
+        if (this.sampler != 0L) {
+            long createdSampler;
+            try {
+                createdSampler = createSamplerHandle();
+            } catch (RuntimeException failure) {
+                // As in setSamplerReach: leave the reach at the value the live sampler was built
+                // with, so the state never claims a clamp the sampler does not hold.
+                this.samplerMaxLod = reachWas;
+                throw failure;
+            }
+            retireSampler();
+            this.sampler = createdSampler;
+        }
+        this.generation++;
+        System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=0 (patch-only supply: no"
+                + " generated chain and no producer levels above 0, so the default reach would"
+                + " sample an undefined level)");
     }
 
     /**
@@ -3403,7 +3467,7 @@ public final class VulkanGlTexture {
             // offset arithmetic lives in exactly one place, and `memory` stays 0 - the ownership record
             // is imageAllocation, which the destroy path releases back to the pool.
             SlabAllocator imageAllocator = context.facet$deviceLocalImageSlabs(requirements.memoryTypeBits());
-            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment());
+            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureImage");
             imageAllocator.bindImage(image, imageAllocation);
             if (org.soutalab.facet.vulkan.VulkanAllocationFault.shouldFail("VulkanGlTexture:afterBind")) {
                 // After the bind, so the cleanup has an image AND its memory to release. The two sites above fire
@@ -3454,6 +3518,7 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[this.mipLevels];
         this.levelLastWrite = new long[this.mipLevels];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         // Same for the coverage bitmap: a recreated image has no tiles written yet, and inheriting the old bitmap
         // would call a partially uploaded replacement complete on its first patch.
         this.level0Coverage = null;
@@ -3610,6 +3675,7 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[0];
         this.levelLastWrite = new long[0];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         this.levelLayouts = new int[0];
         VkDevice device = context.device();
         if (view != 0L) {
@@ -4872,7 +4938,7 @@ public final class VulkanGlTexture {
             // an invalidate, and the mapping is the slab's persistent one - stagingAddress is the slab
             // mapping plus this allocation's offset, stable for the allocation's whole life.
             SlabAllocator stagingAllocator = context.facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment());
+            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureStaging");
             stagingAllocator.bindBuffer(stagingBuffer, stagingAllocation);
             stagingMemory = stagingAllocation.deviceMemory();
             stagingAddress = stagingAllocator.mappedAddress(stagingAllocation);

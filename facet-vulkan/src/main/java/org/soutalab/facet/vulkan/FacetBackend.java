@@ -69,6 +69,35 @@ public interface FacetBackend {
     }
 
     /**
+     * {@return whether the given section is visible according to the shared Hi-Z occlusion
+     * pyramid (Everything Culling Step 2, ledger R-19 / R-173)}. Conservative default: true.
+     */
+    default boolean facet$isSectionOcclusionVisible(int sx, int sy, int sz) {
+        return true;
+    }
+
+    /**
+     * Queries whether an individual Lane 2 entity or block entity AABB is visible according to
+     * the shared Hi-Z occlusion pyramid and enqueues it for the next GPU batch test (Everything
+     * Culling Step 3, ledger R-173). Conservative default: true.
+     */
+    default boolean facet$queryBoxOcclusionVisible(long objectKey,
+                                                   double minX, double minY, double minZ,
+                                                   double maxX, double maxY, double maxZ,
+                                                   double vx, double vy, double vz) {
+        return true;
+    }
+
+    /**
+     * Notes that the contents of the given section changed, so block entities currently
+     * reported occluded inside it are pulled due for an occlusion retest (issue #429
+     * section 1: block entities retest on nearby block changes as well as on their
+     * interval). Conservative default: no-op.
+     */
+    default void facet$noteOcclusionNeighborhoodChanged(int sx, int sy, int sz) {
+    }
+
+    /**
      * Hands the Lane 1 store the active pack's terrain vertex requirements
      * (diagnosis T1-2): which auxiliary columns the resident sections carry.
      * The forge driver pushes them when a pack activates, changes or
@@ -89,6 +118,61 @@ public interface FacetBackend {
      */
     default void facet$lane1DrawLayer(int layerOrdinal, float[] projection, float[] modelView,
                                         double cameraX, double cameraY, double cameraZ) {
+    }
+
+    /**
+     * Hands the frame's mod-supplied coloured light sources to the terrain path
+     * (Colored Lux integration, q-facet-v041-0062): lights another mod has already
+     * gathered for this frame, republished through that mod's own public API and
+     * consumed by Facet's native terrain light grid - the same seat Facet's own
+     * dynamic lights (item 326) feed, never the GL converter (v0.4.0 condition 2:
+     * the converter is for mods that draw through GL, and terrain is not one).
+     * <p>
+     * {@code packed} carries {@code count} records of 8 floats each, in world
+     * space: x, y, z, radius (blocks), red, green, blue, intensity. The backend
+     * copies what it keeps; the caller may reuse the array on the next frame.
+     * A count of 0 clears the seat, so a supplier that stops publishing takes
+     * its lights with it. The default backend keeps no seat and ignores this.
+     */
+    default void facet$setColoredLightSources(float[] packed, int count) {
+    }
+
+    // ---------------------------------------------------------------- Lane 4 distant LOD (v0.4.1)
+
+    /** Configures Lane 4 enabled flag, LOD distance in chunks, and near render distance in chunks. */
+    default void facet$lane4Configure(boolean enabled, int lodDistanceChunks, int nearRenderDistanceChunks) {
+    }
+
+    /** Updates whether the camera is underground/fully occluded (skips Lane 4 draw & depth clear). */
+    default void facet$lane4SetUndergroundOccluded(boolean occluded) {
+    }
+
+    /** Uploads one meshed Lane 4 LOD tile into the independent Lane 4 GPU slab. */
+    default boolean facet$lane4UploadTile(
+            org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw raw) {
+        return false;
+    }
+
+    /** Updates the 16-bit Lane 1 near-overlap mask for a resident Lane 4 tile without re-uploading. */
+    default void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+    }
+
+    /** Removes one Lane 4 tile from the GPU slab (timeline-deferred free). */
+    default void facet$lane4RemoveTile(int lodLevel, int tileX, int tileZ) {
+    }
+
+    /** Clears all resident Lane 4 GPU tiles (e.g. on world/dimension change). */
+    default void facet$lane4ClearWorld() {
+    }
+
+    /** Returns the Lane 4 {@link org.soutalab.facet.core.lod.PackLodDriver} for PackFrameExecutor, or null. */
+    default org.soutalab.facet.core.lod.PackLodDriver facet$lane4PackDriver() {
+        return null;
+    }
+
+    /** One-line Lane 4 diagnostics summary for the F3 overlay; empty when Lane 4 is inactive. */
+    default String facet$lane4DiagnosticsSummary() {
+        return "";
     }
 
         

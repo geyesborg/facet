@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VK10;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -67,10 +68,31 @@ class TerrainDepthFuncContractTest {
     @Test
     void lane1FrontendBakesLessOrEqual() throws IOException {
         String frontend = read(FRONTEND);
-        assertTrue(frontend.contains(".depthCompareOp(VK10.VK_COMPARE_OP_LESS_OR_EQUAL)"),
+        assertTrue(frontend.contains("VK10.VK_COMPARE_OP_LESS_OR_EQUAL"),
                 "the Lane 1 terrain pipeline bakes LESS_OR_EQUAL, the vanilla terrain compare");
         assertFalse(frontend.contains(".depthCompareOp(VK10.VK_COMPARE_OP_LESS)"),
                 "the LESS call must not return to the Lane 1 terrain seat");
+    }
+
+    @Test
+    void lane1FrontendFlipsCompareUnderZeroToOne() {
+        // R-287 residual seat 1: under GL_ZERO_TO_ONE (FP2 ReversedZ, depth
+        // cleared to 0.0) the terrain compare must be GREATER_OR_EQUAL - the
+        // exact dual of LEQUAL, so coplanar later draws still win - and shadow
+        // kinds must stay forward.
+        org.junit.jupiter.api.Assertions.assertEquals(
+                VK10.VK_COMPARE_OP_GREATER_OR_EQUAL, Lane1TerrainFrontend.depthCompareOp(true));
+        org.junit.jupiter.api.Assertions.assertEquals(
+                VK10.VK_COMPARE_OP_LESS_OR_EQUAL, Lane1TerrainFrontend.depthCompareOp(false));
+        assertTrue(Lane1TerrainFrontend.isReversedDepth(
+                org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID.ordinal(),
+                org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE));
+        assertFalse(Lane1TerrainFrontend.isReversedDepth(
+                org.soutalab.facet.core.shader.TerrainPassKind.SHADOW_SOLID.ordinal(),
+                org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE));
+        assertFalse(Lane1TerrainFrontend.isReversedDepth(
+                org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID.ordinal(),
+                org.soutalab.facet.vulkan.ClipControlState.NEGATIVE_ONE_TO_ONE));
     }
 
     @Test

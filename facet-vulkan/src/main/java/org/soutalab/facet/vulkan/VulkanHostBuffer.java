@@ -89,6 +89,26 @@ public final class VulkanHostBuffer {
     private SlabAllocator.SlabAllocation allocation;
     private long mapped = 0L;
     private long size;
+    /** Slab-census site: the first caller class outside this class, captured at construction. */
+    private final String allocationSite;
+
+    /**
+     * {@return the slab-census site for a new host buffer}: the simple class name of the first stack
+     * frame outside {@code VulkanHostBuffer} itself, so the allocator's per-site census attributes a
+     * host-visible allocation to the subsystem that created the buffer (frame arena, dynamic mesh,
+     * DirectGl sink, Lane 1 frontend, ...) rather than to this generic wrapper.
+     */
+    private static String captureAllocationSite() {
+        return StackWalker.getInstance().walk(frames -> frames
+                .filter(frame -> !frame.getClassName().equals(VulkanHostBuffer.class.getName()))
+                .findFirst()
+                .map(frame -> {
+                    String name = frame.getClassName();
+                    int dot = name.lastIndexOf('.');
+                    return dot < 0 ? name : name.substring(dot + 1);
+                })
+                .orElse("VulkanHostBuffer"));
+    }
 
     /**
      * @param context    owning context; the buffer must be deleted before the context is
@@ -119,6 +139,7 @@ public final class VulkanHostBuffer {
         this.usageFlags = usageFlags;
         this.arenaOwned = arenaOwned;
         this.size = VulkanContext.alignUp4(sizeBytes);
+        this.allocationSite = captureAllocationSite();
         create();
     }
 
@@ -348,7 +369,8 @@ public final class VulkanHostBuffer {
             // offset arithmetic lives in exactly one place - the same shape VulkanBuffer uses for its
             // device-local slabs. The mapped address is the slab's persistent mapping plus the offset.
             SlabAllocator allocator = this.context.facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            this.allocation = allocator.allocate(requirements.size(), requirements.alignment());
+            this.allocation = allocator.allocate(requirements.size(), requirements.alignment(),
+                    "hostBuffer:" + this.allocationSite);
             allocator.bindBuffer(this.handle, this.allocation);
             this.mapped = allocator.mappedAddress(this.allocation);
         }

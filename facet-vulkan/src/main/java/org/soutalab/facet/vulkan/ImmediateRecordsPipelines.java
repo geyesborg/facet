@@ -13,8 +13,8 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
  * creation dispatch the prepare branches and the pipeline prewarm's creation actions share,
  * moved out of {@link Lane2ImmediateRecorder} when the per-group forms were deleted. The
  * branch key is the backend's own fold ({@code facet$immediateBranchKey}: the prepared key
- * folded with the pass mix, the line bit preserved), so an entry built under one pass never
- * answers under another (the R-06 format-axis contract), and the caches are concurrent
+ * folded with the target formats and color count, preserving topology bits), so an entry
+ * for one attachment signature never answers under another (the R-06 format-axis contract), and the caches are concurrent
  * because the prewarm compiler thread runs the same creation path the render thread does -
  * the particle family's cache already had to be, for exactly that reason.
  *
@@ -32,8 +32,8 @@ import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 final class ImmediateRecordsPipelines {
     private final Lane2ImmediateRecorder b;
 
-    // The branch key folds the prepared key with the pass, not with the format, so two
-    // textured variants sharing a state and a pass would fold to the same key: the textured
+    // The branch key folds the prepared key with the target signature, so two
+    // textured variants sharing a state and target would fold to the same key: the textured
     // family keeps one cache per variant, as the backend's dispatch did. The colour family's
     // three forms share one cache because the topology bits are part of the key itself.
     private final ConcurrentHashMap<Long, VulkanImmediateTextureRecordsPipeline> texturePipelines =
@@ -74,6 +74,18 @@ final class ImmediateRecordsPipelines {
      */
     private final ConcurrentHashMap<VulkanImmediateTextureRecordsPipeline,
             VulkanImmediateTextureRecordsPipeline> textureArrayPipelines =
+            new ConcurrentHashMap<>();
+    /** Bindless array twins of BLOCK record-reading pipelines, keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateBlockRecordsPipeline,
+            VulkanImmediateBlockRecordsPipeline> blockArrayPipelines =
+            new ConcurrentHashMap<>();
+    /** Bindless array twins of PARTICLE record-reading pipelines, keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateParticleRecordsPipeline,
+            VulkanImmediateParticleRecordsPipeline> particleArrayPipelines =
+            new ConcurrentHashMap<>();
+    /** Bindless array twins of ITEM record-reading pipelines (unlit and lit), keyed by the records twin they mirror. */
+    private final ConcurrentHashMap<VulkanImmediateItemRecordsPipeline,
+            VulkanImmediateItemRecordsPipeline> itemArrayPipelines =
             new ConcurrentHashMap<>();
 
     ImmediateRecordsPipelines(Lane2ImmediateRecorder backend) {
@@ -152,7 +164,10 @@ final class ImmediateRecordsPipelines {
      *
      * @return the built pipeline, or null when the factory declined
      */
-    Object facet$createPipeline(int format, long key, int[] state, long pass, int targetColors) {
+    Object facet$createPipeline(int format, long key, int[] state, long targetKey) {
+        int colorFormat = Lane2ImmediateRecorder.facet$targetColorFormat(targetKey);
+        int depthFormat = Lane2ImmediateRecorder.facet$targetDepthFormat(targetKey);
+        int targetColors = Lane2ImmediateRecorder.facet$targetColorCount(targetKey);
         if (format == VulkanImmediateFormats.PARTICLE) {
             // BH-07: the colour-blend state is the batch's own, like every other family's. This one used to assert
             // (SRC_ALPHA, ONE_MINUS_SRC_ALPHA) for the RGB pair and the family default for alpha whatever the capture
@@ -167,9 +182,9 @@ final class ImmediateRecordsPipelines {
             if (!b.facet$ensureDrawRecords()) {
                 return null;
             }
-            return facet$recordsParticlePipeline(format, key, pass,
+            return facet$recordsParticlePipeline(format, key, targetKey,
                     Lane2ImmediateRecorder.facet$blendState(state),
-                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), targetColors);
+                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]));
         }
         // Every family's only form reads the draw records now, so the store is ensured for all
         // of them, where the per-group forms needed it only for their twins.
@@ -181,21 +196,21 @@ final class ImmediateRecordsPipelines {
             // The lit bit only: the per-group lit/unlit census stays at the prepare branch, which
             // runs per group, while this creation path runs per distinct state.
             boolean itemLit = state.length > 8 && state[8] != 0;
-            return VulkanImmediateItemRecordsPipeline.create(b.context, pass,
+            return VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
                     state[3] != 0, state[4] != 0, state[5],
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), itemLit,
                     recordsLayout, targetColors);
         }
         if (format == VulkanImmediateFormats.BLOCK) {
-            return VulkanImmediateBlockRecordsPipeline.create(b.context, pass,
+            return VulkanImmediateBlockRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
                     state[3] != 0, state[4] != 0, state[5],
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                     recordsLayout, targetColors);
         }
         if (format == VulkanImmediateFormats.POSITION_COLOR_TEXGEN) {
-            return VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, pass,
+            return VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
                     state[3] != 0, state[4] != 0, state[5],
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
@@ -216,47 +231,47 @@ final class ImmediateRecordsPipelines {
             VulkanColorBlendState colorBlend = Lane2ImmediateRecorder.facet$blendState(state);
             return format == VulkanImmediateFormats.COMBINE4
                     ? VulkanImmediateTextureRecordsPipeline.createForCombine4(
-                    b.context, pass, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp,
+                    b.context, colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp,
                     recordsLayout, targetColors)
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL_FLOAT
                     ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormalFloat(b.context,
-                    pass, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout,
+                    colorFormat, depthFormat, colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout,
                     targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_NORMAL
-                    ? VulkanImmediateTextureRecordsPipeline.createForPositionNormal(b.context, pass,
+                    ? VulkanImmediateTextureRecordsPipeline.createForPositionNormal(b.context, colorFormat, depthFormat,
                     colorBlend, positionNormalDepthTest, state[4] != 0, state[5], compareOp, recordsLayout,
                     targetColors, state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_NORMAL
-                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormal(b.context, pass,
+                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTexNormal(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION_TEX_COLOR_NORMAL
-                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTexColorNormal(b.context, pass,
+                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTexColorNormal(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION
-                    ? VulkanImmediateTextureRecordsPipeline.createForPosition(b.context, pass,
+                    ? VulkanImmediateTextureRecordsPipeline.createForPosition(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
                     : format == VulkanImmediateFormats.POSITION_TEX
-                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTex(b.context, pass,
+                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTex(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
-                    : VulkanImmediateTextureRecordsPipeline.create(b.context, pass,
+                    : VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors);
         }
         boolean lineBatch = (key & Lane2ImmediateRecorder.LINE_KEY_BIT) != 0;
         boolean pointBatch = (key & Lane2ImmediateRecorder.POINT_KEY_BIT) != 0;
         VulkanColorBlendState colorBlend = Lane2ImmediateRecorder.facet$blendState(state);
         return pointBatch
-                ? VulkanImmediateColourRecordsPipeline.createForPoints(b.context, pass, colorBlend,
+                ? VulkanImmediateColourRecordsPipeline.createForPoints(b.context, colorFormat, depthFormat, colorBlend,
                         state[3] != 0, state[4] != 0, state[5],
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors)
                 : lineBatch
-                ? VulkanImmediateColourRecordsPipeline.createForLines(b.context, pass, colorBlend,
+                ? VulkanImmediateColourRecordsPipeline.createForLines(b.context, colorFormat, depthFormat, colorBlend,
                         state[3] != 0, state[4] != 0, state[5],
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors)
-                : VulkanImmediateColourRecordsPipeline.create(b.context, pass, colorBlend,
+                : VulkanImmediateColourRecordsPipeline.create(b.context, colorFormat, depthFormat, colorBlend,
                         state[3] != 0, state[4] != 0, state[5],
                         Lane2ImmediateRecorder.facet$vkCompareOp(state[7]),
                         recordsLayout, targetColors);
@@ -270,26 +285,98 @@ final class ImmediateRecordsPipelines {
      * The particle family's twin access: unlike the other families the particle family has no per-group
      * original to twin from - since Stage 5 S5-3 its record-reading form is its only form - so the state
      * arrives as the creation arguments the backend's particle branch already computes, and the cache key
-     * is the backend's branch key (the prepared key folded with the pass mix), derived here through the
-     * same pass-keyed fold every branch cache read uses (the R-06 format-axis contract: an entry built
-     * under one pass never answers under another). The depth test, depth write and cull arguments are the
+     * combines the prepared key with the attachment signature using the same fold as every branch.
+     * The depth test, depth write and cull arguments are the
      * family's asserted constants (BH-07 leaves them as the family asserted them: depth test on, depth
      * writes off, no culling); the blend state is the batch's captured own, handed down by the caller,
      * and the colour count with it.
      */
-    VulkanImmediateParticleRecordsPipeline facet$recordsParticlePipeline(int format, long key, long pass,
-            VulkanColorBlendState colorBlend, int depthCompareOp, int colorAttachments) {
-        long branchKey = Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, pass);
+    VulkanImmediateParticleRecordsPipeline facet$recordsParticlePipeline(int format, long key, long targetKey,
+            VulkanColorBlendState colorBlend, int depthCompareOp) {
+        long branchKey = Lane2ImmediateRecorder.facet$immediateBranchKey(format, key, targetKey);
         VulkanImmediateParticleRecordsPipeline twin =
                 this.particlePipelines.get(Long.valueOf(branchKey));
         if (twin == null) {
             if (b.drawRecords == null) {
                 return null;
             }
-            twin = VulkanImmediateParticleRecordsPipeline.create(b.context, pass, colorBlend,
+            int colorFormat = Lane2ImmediateRecorder.facet$targetColorFormat(targetKey);
+            int depthFormat = Lane2ImmediateRecorder.facet$targetDepthFormat(targetKey);
+            int colorAttachments = Lane2ImmediateRecorder.facet$targetColorCount(targetKey);
+            twin = VulkanImmediateParticleRecordsPipeline.create(b.context, colorFormat, depthFormat, colorBlend,
                     true, false, VulkanCullState.NONE, depthCompareOp,
                     b.drawRecords.descriptorSetLayout(), colorAttachments);
             this.particlePipelines.put(Long.valueOf(branchKey), twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of a BLOCK records pipeline, built on first use}, or null
+     * when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateBlockRecordsPipeline facet$arrayBlockPipelineForBatch(
+            VulkanImmediateBlockRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateBlockRecordsPipeline twin = this.blockArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateBlockRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.blockArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of a PARTICLE records pipeline, built on first use}, or
+     * null when no array layout is offered, the pipeline is already an array twin, or creation fails.
+     */
+    VulkanImmediateParticleRecordsPipeline facet$arrayParticlePipelineForBatch(
+            VulkanImmediateParticleRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateParticleRecordsPipeline twin = this.particleArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateParticleRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.particleArrayPipelines.put(recordsTwin, twin);
+        }
+        return twin;
+    }
+
+    /**
+     * {@return the bindless array twin of an ITEM records pipeline (unlit or lit), built on first
+     * use}, or null when no array layout is offered, the pipeline is already an array twin, or
+     * creation fails.
+     */
+    VulkanImmediateItemRecordsPipeline facet$arrayItemPipelineForBatch(
+            VulkanImmediateItemRecordsPipeline recordsTwin, long arraySetLayout) {
+        if (recordsTwin == null || arraySetLayout == VK_NULL_HANDLE
+                || !recordsTwin.facet$bindlessArrayEligible()) {
+            return null;
+        }
+        VulkanImmediateItemRecordsPipeline twin = this.itemArrayPipelines.get(recordsTwin);
+        if (twin == null) {
+            try {
+                twin = VulkanImmediateItemRecordsPipeline.createArrayLike(recordsTwin,
+                        arraySetLayout);
+            } catch (RuntimeException | LinkageError error) {
+                return null;
+            }
+            this.itemArrayPipelines.put(recordsTwin, twin);
         }
         return twin;
     }
@@ -323,7 +410,6 @@ final class ImmediateRecordsPipelines {
         }
         return twin;
     }
-
     /** {@return the particle pipelines' summed descriptor-set count, for the backend's descriptor census}. */
     long facet$particleSetsCreated() {
         long total = 0;
@@ -367,6 +453,21 @@ final class ImmediateRecordsPipelines {
             released++;
         }
         this.textureArrayPipelines.clear();
+        for (VulkanImmediateBlockRecordsPipeline pipeline : this.blockArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.blockArrayPipelines.clear();
+        for (VulkanImmediateParticleRecordsPipeline pipeline : this.particleArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.particleArrayPipelines.clear();
+        for (VulkanImmediateItemRecordsPipeline pipeline : this.itemArrayPipelines.values()) {
+            pipeline.delete();
+            released++;
+        }
+        this.itemArrayPipelines.clear();
         for (VulkanImmediateColourRecordsPipeline pipeline : this.colourPipelines.values()) {
             pipeline.delete();
             released++;

@@ -704,6 +704,42 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void toRawRePreparesTranslucentMetaAfterPostBuildAppend() throws Exception {
+        // q-facet-v041-0031: the build task prepares the translucent reduction on the
+        // worker thread, but the drain may still append to the buffers afterwards
+        // (LittleTiles appends on the render thread, before toRaw). A translucent-layer
+        // append must invalidate the prepared reduction - the raw carrier rejects a
+        // centroid array whose length disagrees with the final counts - and toRaw must
+        // re-prepare against the final counts instead of handing over the stale one.
+        MeshBuffers buffers = new MeshBuffers();
+        buffers.reset(false, true);
+        float[] positions = new float[12];
+        int[] uv = new int[4];
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
+        buffers.prepareTranslucentMeta();
+        assertEquals(3, buffers.translucentMeta().centroids().length);
+
+        buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
+        assertNull(buffers.translucentMeta(), "translucent general append invalidates");
+        SectionGeometryRaw raw = toRaw(buffers);
+        assertEquals(6, raw.preparedTranslucent().centroids().length,
+                "re-prepared against the appended counts");
+
+        PackedAxisQuad quad = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 3, 0, 0, 15, 15,
+                255, 0, 0, 0, 0);
+        buffers.addAxisQuad(2, quad, (short) 0, 1000, 1001, 0.10f, 0.11f);
+        assertNull(buffers.translucentMeta(), "translucent axis append invalidates");
+        assertEquals(9, toRaw(buffers).preparedTranslucent().centroids().length);
+
+        // Appends on other layers leave the prepared reduction untouched.
+        var prepared = buffers.translucentMeta();
+        buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
+        buffers.addAxisQuad(1, quad, (short) 0, 1100, 1101, 0.30f, 0.31f);
+        assertSame(prepared, buffers.translucentMeta());
+        assertSame(prepared, toRaw(buffers).preparedTranslucent());
+    }
+
+    @Test
     void toRawCarriesTheCornerLightColumnInStoreLayout() throws Exception {
         // R-107, ruling #15648 condition 1: the driver's toRaw handoff must carry the
         // per-corner light column into the raw carrier, in the store's layout - every
@@ -720,13 +756,16 @@ class FacetTerrainDriverTest {
         buffers.addGeneralQuad(0, positions, 1, 0, 0, 0, uv, 255, 2000, 2001, 0.40f, 0.41f);
         buffers.addGeneralQuad(2, positions, 1, 0, 0, 0, uv, 255, 2200, 2201, 0.50f, 0.51f);
 
+        buffers.prepareTranslucentMeta();
         SectionGeometryRaw raw = toRaw(buffers);
+        assertSame(buffers.translucentMeta(), raw.preparedTranslucent());
         assertEquals(3, raw.axisQuadCount());
         assertEquals(2, raw.generalQuadCount());
         // earlyS7: the column rides per layer, as references to the buffers' own light
         // arrays - no concatenated copy is materialised on the upload path.
         assertTrue(raw.hasCornerLight(), "the carrier holds the light column");
         for (int layer = 0; layer < 3; layer++) {
+            assertSame(buffers.generalWords(layer), raw.generalWords()[layer]);
             assertSame(buffers.axisLightArray(layer), raw.axisLight()[layer],
                     "axis light layer " + layer + " is the buffers' own array");
             assertSame(buffers.generalLightArray(layer), raw.generalLight()[layer],
@@ -828,6 +867,31 @@ class FacetTerrainDriverTest {
     }
 
     @Test
+    void pickNearestBuildsPrefersInFrustumSectionsOverNearerOffFrustumOnes() {
+        // D-7 (q-facet-v040-0152): with a frustum predicate, a farther visible
+        // section takes the frame's slots ahead of nearer sections behind the
+        // camera; off-frustum sections still fill the slots the view does not
+        // need, nearest first among themselves.
+        LongOpenHashSet dirty = new LongOpenHashSet();
+        dirty.add(sectionKey(0, 0, 0)); // nearest, off-frustum
+        dirty.add(sectionKey(1, 0, 0)); // near, off-frustum
+        dirty.add(sectionKey(6, 0, 0)); // far, in frustum
+        dirty.add(sectionKey(4, 0, 0)); // mid, in frustum
+        long[] keys = new long[12];
+        double[] distances = new double[12];
+        java.util.function.LongPredicate inFrustum =
+                k -> k == sectionKey(6, 0, 0) || k == sectionKey(4, 0, 0);
+        int picks = FacetTerrainDriver.pickNearestBuilds(dirty, new Long2LongOpenHashMap(),
+                new LongOpenHashSet(), 100L, 8, 8, 8, 3, keys, distances,
+                inFrustum);
+        assertEquals(3, picks);
+        assertEquals(sectionKey(4, 0, 0), keys[0], "nearest visible first");
+        assertEquals(sectionKey(6, 0, 0), keys[1], "then the farther visible one");
+        assertEquals(sectionKey(0, 0, 0), keys[2],
+                "the nearest off-frustum section fills the leftover slot");
+    }
+
+    @Test
     void pickNearestBuildsMatchesTheSortedWalkOracle() {
         // The oracle is the old form: every schedulable key, stable-sorted by distance
         // over the set's own iteration order, first `limit` taken. Random sections on a
@@ -862,7 +926,9 @@ class FacetTerrainDriverTest {
                     oracleDistance(coords.get(a), camX, camY, camZ),
                     oracleDistance(coords.get(b), camX, camY, camZ)));
             Long2LongOpenHashMap starvedPrimitive = new Long2LongOpenHashMap();
-            starved.forEach(starvedPrimitive::put);
+            // Not starvedPrimitive::put as a method reference: sourced from a
+            // Map<Long, Long>, it would bind the deprecated boxed put(Long, Long).
+            starved.forEach((key, until) -> starvedPrimitive.put(key.longValue(), until.longValue()));
             long[] keys = new long[12];
             double[] distances = new double[12];
             int picks = FacetTerrainDriver.pickNearestBuilds(dirty, starvedPrimitive,

@@ -1,9 +1,16 @@
 package org.soutalab.facet.forge.terrain;
 
+import it.unimi.dsi.fastutil.bytes.ByteArrayList;
+import it.unimi.dsi.fastutil.floats.FloatArrayList;
+import it.unimi.dsi.fastutil.ints.IntArrayList;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
+import org.soutalab.facet.core.mcpatcher.CtmFaceUvRewriter;
+import org.soutalab.facet.core.mcpatcher.McPatcherPackScanner;
+import org.soutalab.facet.core.mcpatcher.PackResourceSource;
+import org.soutalab.facet.core.mcpatcher.TileRef;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -58,14 +65,24 @@ class SectionMesherTest {
             int[] quadUvs = null;
             /** Per-quad cull facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadCullFaces = null;
+            /** Per-quad AO layer facing (TerrainDirs index), parallel to quads; null = all -1. */
+            int[] quadLayerFaces = null;
             float ao = 1.0f;
             boolean translucent = false;
             int emission = 0;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
             int[] quadNormals = null;
+            /** Per-quad signed-duplicate mark (#429 section 10); null = none. */
+            boolean[] quadDuplicates = null;
         }
 
         final Row[] rows = new Row[16];
+        TerrainCtm ctm;
+
+        @Override
+        public TerrainCtm terrainCtm() {
+            return ctm;
+        }
 
         Stub() {
             for (int i = 0; i < rows.length; i++) {
@@ -234,6 +251,12 @@ class SectionMesherTest {
         }
 
         @Override
+        public boolean generalQuadDuplicate(int state, int quadIndex) {
+            boolean[] duplicates = rows[state].quadDuplicates;
+            return duplicates != null && quadIndex < duplicates.length && duplicates[quadIndex];
+        }
+
+        @Override
         public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
             System.arraycopy(rows[state].quads[quadIndex], 0, out.positions, 0, 12);
             out.normalPacked = rows[state].quadNormals != null
@@ -247,6 +270,8 @@ class SectionMesherTest {
             System.arraycopy(uvs, 0, out.uvPacked, 0, 4);
             out.cullFace = rows[state].quadCullFaces != null
                     ? rows[state].quadCullFaces[quadIndex] : -1;
+            out.layerFace = rows[state].quadLayerFaces != null
+                    ? rows[state].quadLayerFaces[quadIndex] : -1;
         }
     }
 
@@ -278,6 +303,60 @@ class SectionMesherTest {
             }
         }
         return found;
+    }
+
+    @Test
+    void ctmResolvesOriginalFacesAcrossTheApronAndCarriesPackedUv() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 15, 5, 5, STONE);
+        set(snap, 16, 5, 5, STONE); // east apron, connects on the south face
+        set(snap, 4, 5, 5, MODEL);
+        int[] uv = {GeneralQuad.packUv(0.25f, 0.5f), GeneralQuad.packUv(0.75f, 0.5f),
+                GeneralQuad.packUv(0.75f, 1.0f), GeneralQuad.packUv(0.25f, 1.0f)};
+        stub.rows[MODEL].quadUvs = uv;
+        stub.rows[MODEL].quadCullFaces = new int[]{TerrainDirs.UP};
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "axis.properties", ("matchTiles=axis\nfaces=south\nconnect=block\n"
+                        + "method=ctm\ntiles=0-46\n").getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                root + "model.properties", ("matchTiles=model\nfaces=up\nmethod=fixed\ntiles=model_tile\n")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        int modelTexture = stub.rows[MODEL].quadTexture;
+        stub.ctm = new TerrainCtm(rules, i -> i == 10 ? "minecraft:blocks/axis"
+                : i == modelTexture ? "minecraft:blocks/model" : null,
+                i -> "state_" + i, i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "1.png"), new TerrainCtm.Tile(50, 3),
+                        TileRef.sprite(root + "model_tile.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers mesh = mesh(snap, stub, MesherOptions.PACK_OFF);
+        var changed = quadsWithTexture(mesh, TerrainLayer.SOLID.ordinal(), 50);
+        assertEquals(1, changed.size());
+        assertEquals(2, changed.getFirst().axis());
+        assertFalse(changed.getFirst().negativeFacing());
+        assertEquals(3, changed.getFirst().cellU());
+        assertEquals(4, quadsWithTexture(mesh, TerrainLayer.SOLID.ordinal(), 10).size());
+        var model = mesh.generalLayerList(TerrainLayer.SOLID.ordinal()).getFirst();
+        assertEquals(51, model.textureIndex());
+        org.junit.jupiter.api.Assertions.assertArrayEquals(CtmFaceUvRewriter.carryLocal(uv), model.uvPacked());
+    }
+
+    @Test
+    void overlayCtmAddsCutoutAfterTheSolidBase() throws java.io.IOException {
+        Stub stub = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 6, 6, 6, STONE);
+        String root = "assets/minecraft/optifine/ctm/";
+        var rules = McPatcherPackScanner.scan(PackResourceSource.ofMap(java.util.Map.of(
+                root + "overlay.properties", ("matchBlocks=stone\nfaces=up\nmethod=overlay_ctm\n"
+                        + "tiles=0-46\n").getBytes(java.nio.charset.StandardCharsets.UTF_8)))).index();
+        stub.ctm = new TerrainCtm(rules, i -> null, i -> "minecraft:stone", i -> 0, i -> null,
+                java.util.Map.of(TileRef.sprite(root + "0.png"), new TerrainCtm.Tile(51, 4)));
+        MeshBuffers out = mesh(snap, stub, MesherOptions.PACK_OFF);
+        assertEquals(6, quadsWithTexture(out, TerrainLayer.SOLID.ordinal(), 10).size());
+        var overlays = quadsWithTexture(out, TerrainLayer.CUTOUT.ordinal(), 51);
+        assertEquals(1, overlays.size());
+        assertEquals(1, overlays.getFirst().axis());
+        assertEquals(7, overlays.getFirst().minY());
     }
 
     @Test
@@ -325,6 +404,14 @@ class SectionMesherTest {
         boolean mergedTop = top.stream().anyMatch(q -> q.axis() == 1 && !q.negativeFacing()
                 && q.extentU() == 2 && q.extentV() == 1);
         assertTrue(mergedTop, "the two top faces must greedy-merge into one 2x1 quad");
+    }
+
+    @Test
+    void emptyExposureMaskCanSkipGreedyMeshing() {
+        long[] mask = new long[92];
+        assertFalse(SectionMesher.hasExposedFaces(mask));
+        mask[mask.length - 1] = Long.MIN_VALUE;
+        assertTrue(SectionMesher.hasExposedFaces(mask));
     }
 
     @Test
@@ -389,6 +476,94 @@ class SectionMesherTest {
         assertTrue(tops.stream().anyMatch(q -> q.alpha() == 128 && q.extentU() == 1));
     }
 
+    /** The UP quads of the y=0 stone row built by the corner-key tests (corner plane y=1). */
+    private static List<PackedAxisQuad> rowTops(MeshBuffers out) {
+        List<PackedAxisQuad> tops = new ArrayList<>();
+        for (int i = 0; i < out.axisCount(0); i++) {
+            PackedAxisQuad q = out.axisQuad(0, i);
+            if (q.axis() == 1 && !q.negativeFacing() && q.minY() == 1) {
+                tops.add(q);
+            }
+        }
+        return tops;
+    }
+
+    @Test
+    void greedyMergeStopsAtCornerAoBoundary() {
+        // A row of four stone tops under uniform flat light and texture. A stone in
+        // the air layer east of the row lowers only the easternmost top face's corner
+        // AO (its east corners average the occluder's 0.2 in place of air's 1.0). The
+        // flat merge keys agree across the whole row, so without the corner key all
+        // four tops would merge and the GPU would stretch that one face's darkening
+        // across the merged rectangle - the terrace banding seat
+        // (DIAG-BANDING-SEAT-2026-12-03).
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        set(snap, 8, 1, 4, STONE);
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tops = rowTops(out);
+        assertEquals(2, tops.size(),
+                "the corner-AO-different end face must not merge with the uniform row");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 3),
+                "the three uniform faces still merge together");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 1),
+                "the AO-different face stays a unit quad");
+
+        // Control: the same row with no occluder has uniform corner fields on every
+        // face and merges into a single quad, exactly as before the corner key.
+        WorldSectionSnapshot flat = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(flat, x, 0, 4, STONE);
+        }
+        List<PackedAxisQuad> flatTops = rowTops(mesh(flat, new Stub(), MesherOptions.PACK_OFF));
+        assertEquals(1, flatTops.size(), "uniform corner fields must still merge");
+        assertEquals(4, flatTops.get(0).extentU());
+    }
+
+    @Test
+    void greedyMergeStopsAtCornerLightBoundary() {
+        // Darken only the east edge cell of the easternmost top face (the snapshot
+        // cell above the empty cell east of the row): no face's flat light, texture
+        // or tint changes, but that face's east corner sky sums drop from 60 to 52,
+        // so the corner key must split it off the merge.
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        snap.skyLight()[WorldSectionSnapshot.index(9, 2, 5)] = 7;
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        List<PackedAxisQuad> tops = rowTops(out);
+        assertEquals(2, tops.size(),
+                "the corner-light-different end face must not merge with the uniform row");
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 3));
+        assertTrue(tops.stream().anyMatch(q -> q.extentU() == 1));
+    }
+
+    @Test
+    void greedyCornerFieldsMatchUnitFacesAtRectangleCorners() {
+        WorldSectionSnapshot snap = snapshot();
+        for (int x = 4; x < 8; x++) {
+            set(snap, x, 0, 4, STONE);
+        }
+        snap.skyLight()[WorldSectionSnapshot.index(9, 2, 5)] = 7;
+        MeshBuffers greedy = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        MeshBuffers singles = mesh(snap, new Stub(), MesherOptions.PACK_OFF.withGreedyEnabled(false));
+        assertEquals(3, greedy.axisQuad(0, upFaceIndex(greedy, 4, 4)).extentU());
+        assertEquals(1, greedy.axisQuad(0, upFaceIndex(greedy, 7, 4)).extentU());
+        for (int start : new int[]{4, 7}) {
+            int mergedIndex = upFaceIndex(greedy, start, 4);
+            int width = greedy.axisQuad(0, mergedIndex).extentU();
+            for (int corner = 0; corner < 4; corner++) {
+                int x = start + (corner & 1) * (width - 1);
+                int singleIndex = upFaceIndex(singles, x, 4);
+                assertEquals(cornerField(singles, 0, singleIndex, false, corner),
+                        cornerField(greedy, 0, mergedIndex, false, corner));
+            }
+        }
+    }
+
     @Test
     void greedyStopsAtTextureAndLightBoundaries() {
         WorldSectionSnapshot snap = snapshot();
@@ -414,9 +589,18 @@ class SectionMesherTest {
             }
         }
         // Darken the sky light of the cells above the eastern half's top faces.
+        // The darkened slab spans the full snapshot width in z and the east apron
+        // column, so every corner sample a dark-half face takes is dark too: each
+        // half is corner-uniform in its interior, and only the two columns beside
+        // the light boundary carry mixed corner fields.
         for (int x = 8; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
                 dark.skyLight()[WorldSectionSnapshot.index(x + 1, 2, z + 1)] = 7;
+            }
+        }
+        for (int sx = 9; sx < WorldSectionSnapshot.SIZE; sx++) {
+            for (int sz = 0; sz < WorldSectionSnapshot.SIZE; sz++) {
+                dark.skyLight()[WorldSectionSnapshot.index(sx, 2, sz)] = 7;
             }
         }
         MeshBuffers byLight = mesh(dark, new Stub(), MesherOptions.PACK_OFF);
@@ -427,7 +611,11 @@ class SectionMesherTest {
                 darkTops++;
             }
         }
-        assertEquals(2, darkTops, "different face light must not merge");
+        // No quad crosses the light boundary. Under the corner merge key the two
+        // boundary columns (whose unit corner fields mix lit and dark samples)
+        // also split off their uniform interiors, so the floor emits 4 tops:
+        // lit interior, lit boundary column, dark boundary column, dark interior.
+        assertEquals(4, darkTops, "different face light must not merge");
     }
 
     /** Total face area (in unit faces) of one texture's quads in a layer - greedy-proof counting. */
@@ -646,6 +834,11 @@ class SectionMesherTest {
         stub.rows[STONE2].texture = 10;
         stub.rows[STONE2].emission = 3;
         WorldSectionSnapshot snap = snapshot();
+        // Saturate the block light so the corner fields of both cubes agree (the
+        // corner sampler floors the block channel at the face block's own
+        // emission, which would otherwise split the pair on the corner merge key
+        // and hide the emission key's own effect, which is what this test is for).
+        java.util.Arrays.fill(snap.blockLight(), (byte) 15);
         set(snap, 8, 8, 8, STONE);
         set(snap, 9, 8, 8, STONE2);
         MeshBuffers merged = mesh(snap, stub, MesherOptions.PACK_OFF);
@@ -781,6 +974,30 @@ class SectionMesherTest {
         assertEquals(2, out.generalCount(0));
         assertEquals(SectionMesher.tintFlags(0x002244), out.generalQuad(0, 0).flags());
         assertEquals(SectionMesher.tintFlags(0xAA6644), out.generalQuad(0, 1).flags());
+    }
+
+    @Test
+    void bakedEntityTextureChoosesCutoutIndependentlyOfBlockLayer() {
+        Stub data = new Stub();
+        WorldSectionSnapshot snap = snapshot();
+        int cutoutCell = WorldSectionSnapshot.index(2, 2, 2);
+        int solidCell = WorldSectionSnapshot.index(4, 2, 2);
+        FloatArrayList positions = new FloatArrayList(data.rows[MODEL].quads[0]);
+        IntArrayList meta = new IntArrayList(new int[]{60, GeneralQuad.packNormal(0, 1, 0), -1, 0xFFFF});
+        IntArrayList uvs = new IntArrayList(GeneralQuad.FULL_SPRITE_UV_PACKED);
+        ByteArrayList noFace = new ByteArrayList(new byte[]{-1});
+
+        snap.setBeCellQuads(cutoutCell, positions, meta, uvs, noFace, noFace, true);
+        snap.setBeCellQuads(solidCell, positions, meta, uvs, noFace, noFace, false);
+        MeshBuffers out = mesh(snap, data, MesherOptions.PACK_OFF);
+        assertEquals(1, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+        assertEquals(1, out.generalCount(TerrainLayer.SOLID.ordinal()));
+
+        snap.fill(0, 0, 0);
+        snap.setBeCellQuads(cutoutCell, positions, meta, uvs, noFace, noFace, false);
+        out = mesh(snap, data, MesherOptions.PACK_OFF);
+        assertEquals(0, out.generalCount(TerrainLayer.CUTOUT.ordinal()));
+        assertEquals(1, out.generalCount(TerrainLayer.SOLID.ordinal()));
     }
 
     @Test
@@ -933,6 +1150,49 @@ class SectionMesherTest {
         assertEquals(12, aoStep(cornerField(out, 0, i, false, 2)));
         assertEquals(15, aoStep(cornerField(out, 0, i, false, 1)));
         assertEquals(15, aoStep(cornerField(out, 0, i, false, 3)));
+    }
+
+    @Test
+    void ceilingOverhangDoesNotDarkenUnoccludedWallCorner() {
+        // Regression for MC-138211-style darkening under ceilings/canopies:
+        // floor block at (8,8,8) UP face (face cell F = (9,10,9) in snapshot) has one
+        // opaque wall neighbour on the west edge (7,9,8) while north (8,9,7) and
+        // west-north diagonal (7,9,7) are open air, AND an opaque ceiling two blocks
+        // above at y=10 (snapshot y=11). The diagonal must still be sampled (eb is
+        // translucent), so the west-north corner stays at AO step 12 (0.8) instead of
+        // double-counting the west wall down to step 9 (0.6).
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 7, 9, 8, STONE);
+        // Opaque ceiling at y=10 (two blocks above the floor's UP face).
+        for (int cx = 7; cx <= 9; cx++) {
+            for (int cz = 7; cz <= 9; cz++) {
+                set(snap, cx, 10, cz, STONE);
+            }
+        }
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        int i = upFaceIndex(out, 8, 8);
+        assertEquals(12, aoStep(cornerField(out, 0, i, false, 0)),
+                "west-north corner must not double-count the west wall under a ceiling");
+        assertEquals(12, aoStep(cornerField(out, 0, i, false, 2)),
+                "west-south corner must match symmetrically");
+        assertEquals(15, aoStep(cornerField(out, 0, i, false, 1)));
+        assertEquals(15, aoStep(cornerField(out, 0, i, false, 3)));
+    }
+
+    @Test
+    void opaqueLCornerBlocksDiagonalLightLeakEvenUnderOpenSky() {
+        // When both tangent edge cells (west and north) are opaque stone, the diagonal
+        // cell behind the L-corner must be blocked (diagUsed=false) even when the cells
+        // above the wall are open air: AO averages (1.0 + 0.2 + 0.2 + 0.2)/4 = 0.4 -> step 6.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, STONE);
+        set(snap, 7, 9, 8, STONE);
+        set(snap, 8, 9, 7, STONE);
+        MeshBuffers out = mesh(snap, new Stub(), MesherOptions.PACK_OFF);
+        int i = upFaceIndex(out, 8, 8);
+        assertEquals(6, aoStep(cornerField(out, 0, i, false, 0)),
+                "L-corner with two opaque edges must block diagonal air behind the wall");
     }
 
     @Test

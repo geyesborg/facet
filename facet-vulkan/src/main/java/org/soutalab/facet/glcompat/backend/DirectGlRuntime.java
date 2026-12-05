@@ -208,6 +208,9 @@ final class DirectGlRuntime {
                 if (program.sinkHandle != 0L) {
                     this.sink.shaderOps().destroyProgram(program.sinkHandle);
                 }
+                if (program.altSinkHandle != 0L) {
+                    this.sink.shaderOps().destroyProgram(program.altSinkHandle);
+                }
             }
         }
     }

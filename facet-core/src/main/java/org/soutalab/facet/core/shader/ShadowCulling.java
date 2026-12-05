@@ -1,42 +1,35 @@
 package org.soutalab.facet.core.shader;
 
-import java.util.Objects;
-
 /**
- * The pack's shadow-pass culling directives in core form, the plan's carrier
- * from the compiler to the terrain culling seat: the {@code shadow.culling}
- * mode, the {@code frustum.culling} switch and the reversed mode's safe-zone
- * radius (the pack's {@code voxelDistance} shadow constant).
+ * The pack's shadow-pass culling in core form, the plan's carrier from the
+ * compiler to the terrain culling seats: a single parameter, the safe-zone
+ * radius (the pack's {@code voxelDistance} shadow constant, armed only when
+ * the pack's {@code shadow.culling} grammar asks for the safe zone).
  *
- * <p>The mode meanings are the grammar's: {@link Mode#ADVANCED} ({@code
- * shadow.culling=true}) additionally culls casters that cannot cast a shadow
- * into the main view frustum; {@link Mode#DISTANCE} ({@code shadow.culling=false})
- * culls nothing inside the shadow distance; {@link Mode#SAFE_ZONE} ({@code
- * shadow.culling=reversed}) never culls within {@code voxelDistance} of the
- * player and keeps the shadow-frustum culling outside it; {@link Mode#DEFAULT}
- * (undeclared) is the engine's standard shadow-frustum culling. The {@code
- * frustumCulling} switch ({@code frustum.culling}, default on) turns every
- * frustum test in the shadow pass off when false, whatever the mode.
+ * <p>The shadow pass runs one unified, mode-free visibility predicate for
+ * every pack (design ruling q-facet-v040-0119): a section is visible when it
+ * passes the shadow-distance gate and either lies within
+ * {@code safeZoneRadius} of the main pose (the player) - the safe-zone OR
+ * bypass, which overrides both frustum tests - or it intersects both the
+ * shadow camera's frustum and the main frustum swept along the light
+ * direction by the shadow distance. The grammar still accepts every
+ * {@code shadow.culling} / {@code frustum.culling} value it ever did; the
+ * compiler folds them into this one parameter, and no value switches the
+ * unified pass off.
  */
-public record ShadowCulling(Mode mode, boolean frustumCulling, float voxelDistance) {
+public record ShadowCulling(float safeZoneRadius) {
 
-    /** The {@code shadow.culling} mode in core form. */
-    public enum Mode {
-        DEFAULT,
-        ADVANCED,
-        DISTANCE,
-        SAFE_ZONE
-    }
-
-    /** The undeclared shape: standard shadow-frustum culling, frustum culling on. */
-    public static final ShadowCulling DEFAULTS = new ShadowCulling(Mode.DEFAULT, true, 0.0f);
+    /** The undeclared shape: no safe zone, the unified pass at full strength. */
+    public static final ShadowCulling DEFAULTS = new ShadowCulling(0.0f);
 
     public ShadowCulling {
-        Objects.requireNonNull(mode, "mode");
+        if (!(safeZoneRadius > 0.0f) || !Float.isFinite(safeZoneRadius)) {
+            safeZoneRadius = 0.0f;
+        }
     }
 
-    /** Whether any frustum-based culling runs in the shadow pass at all. */
-    public boolean cullingActive() {
-        return frustumCulling && mode != Mode.DISTANCE;
+    /** Whether the safe-zone OR bypass is armed. */
+    public boolean hasSafeZone() {
+        return safeZoneRadius > 0.0f;
     }
 }

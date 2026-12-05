@@ -6,9 +6,8 @@ import net.minecraft.util.text.ITextComponent;
 import net.minecraft.util.text.TextComponentString;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
+import org.soutalab.facet.vulkan.TestInstances;
 
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -137,10 +136,7 @@ class SignTextCacheTest {
 
     private static FontRenderer fixedWidthFont(int charWidth) {
         try {
-            Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-            theUnsafe.setAccessible(true);
-            Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-            FixedWidthFont font = (FixedWidthFont) unsafe.allocateInstance(FixedWidthFont.class);
+            FixedWidthFont font = TestInstances.allocate(FixedWidthFont.class);
             font.charWidth = charWidth;
             return font;
         } catch (ReflectiveOperationException e) {

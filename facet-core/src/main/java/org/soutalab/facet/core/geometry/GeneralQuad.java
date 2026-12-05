@@ -40,6 +40,7 @@ import java.util.Arrays;
 public final class GeneralQuad {
 
     public static final long BYTE_SIZE = 84L;
+    public static final int WORD_COUNT = (int) (BYTE_SIZE / Integer.BYTES);
 
     /** Byte offset of the first per-corner packed UV word. */
     public static final long UV_PACKED_OFFSET = 64L;
@@ -179,15 +180,40 @@ public final class GeneralQuad {
         return ((packed >>> 16) & 0xFFFF) / 32768.0f;
     }
 
-    /** Packs a unit normal into the 10/10/10 signed form {@link #normalPacked()} carries. */
+    /**
+     * Packs a normal into the 10/10/10 signed form {@link #normalPacked()} carries. The packed
+     * form is a direction, so the input is normalised first: a normal's meaning is its direction
+     * alone, and suppliers do not guarantee unit length. Baked model quads carry byte normals
+     * whose {@code -128} code decodes to {@code -128/127 = -1.007874} - a legitimate "fully
+     * negative" component in the byte encoding (GL tolerates it; the byte range is asymmetric) -
+     * and baker output in general may be unnormalised or slightly over length. Rejecting such
+     * input would crash the whole terrain build over one quad, so this method never throws: a
+     * zero-length or non-finite input has no direction at all and falls back to the canonical
+     * up normal {@code (0, 1, 0)} (the same never-poison-the-word philosophy as {@link #packUv}).
+     */
     public static int packNormal(float x, float y, float z) {
+        double lengthSq = (double) x * x + (double) y * y + (double) z * z;
+        if (!(lengthSq > 0.0) || !Double.isFinite(lengthSq)) {
+            x = 0.0f;
+            y = 1.0f;
+            z = 0.0f;
+        } else if (lengthSq != 1.0) {
+            double invLength = 1.0 / Math.sqrt(lengthSq);
+            x = (float) (x * invLength);
+            y = (float) (y * invLength);
+            z = (float) (z * invLength);
+        }
         return packNormalComponent(x) | (packNormalComponent(y) << 10) | (packNormalComponent(z) << 20);
     }
 
     private static int packNormalComponent(float value) {
+        // Callers arrive via packNormal already normalised, so this clamp only absorbs
+        // float rounding at the quantisation boundary; it must never throw on data.
         int scaled = Math.round(value * 511.0f);
-        if (scaled < -511 || scaled > 511) {
-            throw new IllegalArgumentException("normal component " + value + " is outside -1..1");
+        if (scaled < -511) {
+            scaled = -511;
+        } else if (scaled > 511) {
+            scaled = 511;
         }
         return scaled & 0x3FF;
     }

@@ -35,6 +35,18 @@ class SectionQuadCensusTest {
     }
 
     @Test
+    void captureGateRequiresAParsedSection() {
+        try {
+            SectionQuadCensus.setWatchedForTest("malformed");
+            assertFalse(SectionQuadCensus.hasWatchedSections());
+            SectionQuadCensus.setWatchedForTest("malformed;14,3,12");
+            assertTrue(SectionQuadCensus.hasWatchedSections());
+        } finally {
+            SectionQuadCensus.resetWatchedForTest();
+        }
+    }
+
+    @Test
     void slabStampAndPathRenderAndClear() {
         SectionQuadCensus.setWatchedForTest("14,3,12;13,2,13");
         try {

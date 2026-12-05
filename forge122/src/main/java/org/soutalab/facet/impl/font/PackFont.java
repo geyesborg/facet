@@ -1,0 +1,147 @@
+package org.soutalab.facet.impl.font;
+
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.util.List;
+import java.util.Properties;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.MemoryCacheImageInputStream;
+
+/** Resource-pack bitmap font data in normalized units of an eight-pixel glyph cell. */
+public final class PackFont {
+    private static final int GRID = 16;
+    private static final int MAX_SHEET_EDGE = 2048;
+    private static final int MAX_PROPERTIES_BYTES = 16 * 1024;
+
+    @FunctionalInterface
+    public interface Resources {
+        InputStream open(String path) throws IOException;
+    }
+
+    public record Page(String path, BufferedImage image, Metrics metrics) {}
+
+    public static final class Metrics {
+        private final float[] ink;
+        private final int[] advances;
+        private final boolean linear;
+
+        private Metrics(float[] ink, int[] advances, boolean linear) {
+            this.ink = ink;
+            this.advances = advances;
+            this.linear = linear;
+        }
+
+        public float inkWidth(int index) {
+            return ink[index];
+        }
+
+        public int space() {
+            return advances[32];
+        }
+
+        public boolean linear() {
+            return linear;
+        }
+
+        public void install(int[] vanillaWidths) {
+            System.arraycopy(advances, 0, vanillaWidths, 0, advances.length);
+        }
+    }
+
+    private PackFont() {}
+
+    /** The first readable alternate wins. Its own sidecar supplies the advances and optional filter. */
+    public static Page load(String vanillaPath, Resources resources) {
+        if (!vanillaPath.startsWith("textures/font/") || !vanillaPath.endsWith(".png")) return null;
+        String relative = vanillaPath.substring("textures/".length());
+        for (String path : List.of("mcpatcher/" + relative, "optifine/" + relative, vanillaPath)) {
+            BufferedImage image = image(resources, path);
+            if (image == null) continue;
+            boolean alternate = !path.equals(vanillaPath);
+            Properties properties = properties(resources, path.substring(0, path.length() - 4) + ".properties");
+            Metrics metrics = metrics(image, properties, alternate);
+            return new Page(path, image, metrics);
+        }
+        return null;
+    }
+
+    static Metrics metrics(BufferedImage image, Properties properties, boolean alternate) {
+        int[] overrides = new int[GRID * GRID];
+        java.util.Arrays.fill(overrides, -1);
+        boolean hasOverrides = false;
+        for (String key : properties.stringPropertyNames()) {
+            if (!key.startsWith("width.")) continue;
+            try {
+                int index = Integer.parseInt(key.substring("width.".length()));
+                float width = Float.parseFloat(properties.getProperty(key).strip());
+                if (index >= 0 && index < overrides.length && Float.isFinite(width) && width >= 0 && width <= 64) {
+                    overrides[index] = Math.round(width);
+                    hasOverrides = true;
+                }
+            } catch (NumberFormatException ignored) {
+                // One bad entry does not discard the rest of the font.
+            }
+        }
+        boolean hd = image.getWidth() > 128;
+        String blur = properties.getProperty("blur", "").strip();
+        boolean blurOn = blur.equalsIgnoreCase("true") || blur.equalsIgnoreCase("on");
+        boolean blurOff = blur.equalsIgnoreCase("false") || blur.equalsIgnoreCase("off");
+        if (!alternate && !hd && !hasOverrides && !blurOn) return null;
+        boolean linear = !blurOff && (hd || blurOn);
+        int cell = image.getWidth() / GRID;
+        float[] ink = new float[GRID * GRID];
+        int[] advances = new int[ink.length];
+        for (int index = 0; index < ink.length; index++) {
+            int x = index % GRID * cell;
+            int y = index / GRID * cell;
+            int right = 0;
+            for (int row = 0; row < cell; row++) {
+                for (int col = right; col < cell; col++) {
+                    if ((image.getRGB(x + col, y + row) >>> 24) != 0) right = col + 1;
+                }
+            }
+            float measured = right * 8.0F / cell;
+            ink[index] = Math.min(measured, 7.99F);
+            advances[index] = overrides[index] >= 0 ? overrides[index] : index == 32 ? 4 : Math.round(measured) + 1;
+        }
+        return new Metrics(ink, advances, linear);
+    }
+
+    private static BufferedImage image(Resources resources, String path) {
+        try (InputStream in = resources.open(path)) {
+            if (in == null) return null;
+            try (var imageInput = new MemoryCacheImageInputStream(in)) {
+                var readers = ImageIO.getImageReaders(imageInput);
+                if (!readers.hasNext()) return null;
+                ImageReader reader = readers.next();
+                try {
+                    reader.setInput(imageInput, true, true);
+                    int width = reader.getWidth(0);
+                    if (width != reader.getHeight(0) || width < GRID || width > MAX_SHEET_EDGE || width % GRID != 0) {
+                        return null;
+                    }
+                    return reader.read(0);
+                } finally {
+                    reader.dispose();
+                }
+            }
+        } catch (IOException | RuntimeException invalid) {
+            return null;
+        }
+    }
+
+    private static Properties properties(Resources resources, String path) {
+        Properties properties = new Properties();
+        try (InputStream in = resources.open(path)) {
+            if (in != null) {
+                byte[] bytes = in.readNBytes(MAX_PROPERTIES_BYTES + 1);
+                if (bytes.length <= MAX_PROPERTIES_BYTES) properties.load(new java.io.ByteArrayInputStream(bytes));
+            }
+        } catch (IOException | RuntimeException invalid) {
+            properties.clear();
+        }
+        return properties;
+    }
+}

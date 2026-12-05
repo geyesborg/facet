@@ -76,7 +76,20 @@ public final class TerrainSectionStore {
 
     private static final long AXIS_ALIGNMENT = PackedAxisQuad.BYTE_SIZE;
     private static final long GENERAL_ALIGNMENT = GeneralQuad.BYTE_SIZE;
-    private static final long AUX_ALIGNMENT = 2L;
+    // D-5 aux residual (q-facet-v040-0189): the mc_Entity column is allocated
+    // 4-byte aligned with its size rounded up to a 4-byte multiple, like every
+    // other aux column already is (light 8 B/quad @4, mid 8 B/quad @8,
+    // mid-block 16 B/quad @4). That puts every aux range inside the
+    // DeviceLocalSlabSpace transient-staging discipline, so the aux slab no
+    // longer needs a persistent CPU shadow mirror; the at-most-one padding
+    // short at the tail of an odd quad count is never read (the shaders read
+    // exactly totalQuadCount ids) and uploads as the fallback entity id 0.
+    private static final long AUX_ALIGNMENT = 4L;
+
+    /** The slab allocation size for an mc_Entity column of {@code rawBytes} (see AUX_ALIGNMENT). */
+    private static long auxAllocBytes(long rawBytes) {
+        return (rawBytes + 3L) & ~3L;
+    }
     private static final long LIGHT_ALIGNMENT = 4L;
     private static final long MID_ALIGNMENT = 8L;
     private static final long MID_BLOCK_ALIGNMENT = 4L;
@@ -95,6 +108,20 @@ public final class TerrainSectionStore {
 
     /** Bumped on every residency change; the frontend gates its descriptor rewrite on it. */
     private long generation;
+    /**
+     * Fixed ring buffer of recent residency mutations (S-4 shadow map reuse): records the
+     * section coordinates of each upload/removal so callers can distinguish near-camera
+     * block edits from distant chunk arrivals during high-speed flight without allocating.
+     */
+    private static final int CHANGE_RING_SIZE = 256;
+    private static final int CHANGE_RING_MASK = CHANGE_RING_SIZE - 1;
+    /** Half-diagonal of a 16x16x16 section (8 * sqrt(3)), added to section-center distance checks. */
+    private static final double SECTION_HALF_DIAGONAL = 8.0 * Math.sqrt(3.0);
+    private final long[] changeRingGen = new long[CHANGE_RING_SIZE];
+    private final int[] changeRingX = new int[CHANGE_RING_SIZE];
+    private final int[] changeRingY = new int[CHANGE_RING_SIZE];
+    private final int[] changeRingZ = new int[CHANGE_RING_SIZE];
+    private int changeRingCursor;
     /**
      * Bumped only when an upload or removal touches a section that carries translucent
      * quads before or after the change (W2): the draw stage's translucent re-sort keys
@@ -121,6 +148,8 @@ public final class TerrainSectionStore {
         final long key;
         SectionDesc desc;
         final LayerRange[] layers = new LayerRange[LAYER_COUNT];
+        /** Per-face axis quad counts for SOLID (0..5) and CUTOUT (6..11): +X,-X,+Y,-Y,+Z,-Z. */
+        final int[] axisFaceCounts = new int[12];
         short[] mcEntityIds; // retained so a later requirements change can materialize the column (G-5)
         float[] midTexCoords; // retained so a later requirements change can materialize the column (Q8)
         int[] midBlock; // retained so a later requirements change can materialize the column
@@ -398,6 +427,14 @@ public final class TerrainSectionStore {
 
                     @Override
                     public void writeGeneral(MemorySegment segment, int layer, int quadCursor, int count) {
+                        if (count == 0) {
+                            return;
+                        }
+                        if (raw.generalWords() != null) {
+                            MemorySegment.copy(raw.generalWords()[layer], 0, segment, ValueLayout.JAVA_INT,
+                                    (long) quadCursor * GeneralQuad.BYTE_SIZE, count * GeneralQuad.WORD_COUNT);
+                            return;
+                        }
                         float[] positions = raw.generalPositions()[layer];
                         int[] meta = raw.generalMeta()[layer];
                         for (int i = 0; i < count; i++) {
@@ -411,6 +448,9 @@ public final class TerrainSectionStore {
 
                     @Override
                     public TranslucentMeta translucentMeta() {
+                        if (raw.preparedTranslucent() != null) {
+                            return raw.preparedTranslucent();
+                        }
                         return TerrainSectionStore.translucentMeta(
                                 raw.axisWords()[LAYER_TRANSLUCENT],
                                 raw.axisCounts()[LAYER_TRANSLUCENT],
@@ -452,6 +492,7 @@ public final class TerrainSectionStore {
         boolean wantsAux = requirements.needsAuxiliaryColumn() && mcEntityIds.length == quadTotal
                 && quadTotal > 0;
         long auxBytes = wantsAux ? quadTotal * 2L : 0L;
+        long auxAllocBytes = auxAllocBytes(auxBytes);
         long lightBytes = (long) quadTotal * LIGHT_BYTES_PER_QUAD;
         boolean wantsMid = requirements.needsMidTexCoordColumn()
                 && midTexCoords.length == quadTotal * 2
@@ -472,7 +513,7 @@ public final class TerrainSectionStore {
         try {
             axisOffset = axisBytes == 0L ? 0L : axisRegion.allocate(axisBytes, AXIS_ALIGNMENT);
             generalOffset = generalBytes == 0L ? 0L : generalRegion.allocate(generalBytes, GENERAL_ALIGNMENT);
-            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+            auxOffset = auxBytes == 0L ? -1L : auxRegion.allocate(auxAllocBytes, AUX_ALIGNMENT);
             lightOffset = lightBytes == 0L ? 0L : auxRegion.allocate(lightBytes, LIGHT_ALIGNMENT);
             midOffset = midBytes == 0L ? -1L : auxRegion.allocate(midBytes, MID_ALIGNMENT);
             midBlockOffset = midBlockBytes == 0L ? -1L
@@ -509,7 +550,7 @@ public final class TerrainSectionStore {
                 generalRegion.releaseDeferred(generalOffset, generalBytes, timelineValue);
             }
             if (auxBytes > 0L && auxOffset >= 0L) {
-                auxRegion.releaseDeferred(auxOffset, auxBytes, timelineValue);
+                auxRegion.releaseDeferred(auxOffset, auxAllocBytes, timelineValue);
             }
             if (lightBytes > 0L && lightOffset >= 0L) {
                 auxRegion.releaseDeferred(lightOffset, lightBytes, timelineValue);
@@ -529,13 +570,13 @@ public final class TerrainSectionStore {
         Resident resident = new Resident(key);
         resident.axisBytes = axisBytes;
         resident.generalBytes = generalBytes;
-        resident.auxBytes = auxBytes;
+        resident.auxBytes = auxAllocBytes;
         resident.lightBytes = lightBytes;
         resident.midBytes = midBytes;
         resident.midBlockBytes = midBlockBytes;
-        resident.mcEntityIds = mcEntityIds;
-        resident.midTexCoords = midTexCoords;
-        resident.midBlock = midBlock;
+        resident.mcEntityIds = mcEntityIds == null ? null : mcEntityIds.clone();
+        resident.midTexCoords = midTexCoords == null ? null : midTexCoords.clone();
+        resident.midBlock = midBlock == null ? null : midBlock.clone();
 
         MemorySegment axisSegment = axisBytes == 0L ? null : axisSpace.segment(axisOffset, axisBytes);
         MemorySegment generalSegment = generalBytes == 0L ? null
@@ -551,6 +592,9 @@ public final class TerrainSectionStore {
                 writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
                 axisCursor += axisCounts[layer];
                 generalCursor += generalCounts[layer];
+            }
+            if (generalBytes > 0L) {
+                generalSpace.flushRange(generalOffset, generalBytes);
             }
         } finally {
             FramePassTimings.end("stSlabWrite");
@@ -587,31 +631,54 @@ public final class TerrainSectionStore {
             SectionQuadCensus.noteSlabShape(sectionX, sectionY, sectionZ, shapeAggregation);
         }
         FramePassTimings.begin("stSlabWrite");
-        int mcEntityBase = SectionDesc.NO_AUXILIARY;
-        if (auxOffset >= 0L) {
-            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
-            MemorySegment.copy(mcEntityIds, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
-                    mcEntityIds.length);
-            mcEntityBase = (int) (auxOffset / 2L);
-        }
         int lightDataBase = 0;
+        MemorySegment lightSegment = null;
         if (lightBytes > 0L) {
-            MemorySegment lightSegment = auxSpace.segment(lightOffset, lightBytes);
+            lightSegment = auxSpace.segment(lightOffset, lightBytes);
             lightWriter.writeLight(lightSegment);
             lightDataBase = (int) (lightOffset / 4L);
         }
+        // 6-direction face bucketing for SOLID & CUTOUT axis quads (coarse backface culling):
+        // reorder axis quads (and parallel light / aux arrays) by face (+X,-X,+Y,-Y,+Z,-Z).
+        if (axisSegment != null) {
+            for (int layer = 0; layer < LAYER_TRANSLUCENT; layer++) {
+                LayerRange lr = resident.layers[layer];
+                if (lr != null && lr.axisQuadCount() > 0) {
+                    bucketAxisQuadsByFace(axisSegment, lightSegment, lr.axisQuadOffset(),
+                            lr.axisQuadCount(), layer, resident.axisFaceCounts,
+                            resident.mcEntityIds, resident.midTexCoords, resident.midBlock);
+                }
+            }
+            if (axisBytes > 0L) {
+                axisSpace.flushRange(axisOffset, axisBytes);
+            }
+        }
+        if (lightSegment != null) {
+            auxSpace.flushRange(lightOffset, lightBytes);
+        }
+        int mcEntityBase = SectionDesc.NO_AUXILIARY;
+        if (auxOffset >= 0L) {
+            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
+            MemorySegment.copy(resident.mcEntityIds, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
+                    resident.mcEntityIds.length);
+            auxSpace.flushRange(auxOffset, auxAllocBytes);
+            mcEntityBase = (int) (auxOffset / 2L);
+        }
+
         int midTexCoordBase = SectionDesc.NO_MID_TEXCOORD;
         if (midOffset >= 0L) {
             MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
-            MemorySegment.copy(midTexCoords, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
-                    midTexCoords.length);
+            MemorySegment.copy(resident.midTexCoords, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
+                    resident.midTexCoords.length);
+            auxSpace.flushRange(midOffset, midBytes);
             midTexCoordBase = (int) (midOffset / 8L);
         }
         int midBlockBase = SectionDesc.NO_MID_BLOCK;
         if (midBlockOffset >= 0L) {
             MemorySegment midBlockSegment = auxSpace.segment(midBlockOffset, midBlockBytes);
-            MemorySegment.copy(midBlock, 0, midBlockSegment, ValueLayout.JAVA_INT, 0L,
-                    midBlock.length);
+            MemorySegment.copy(resident.midBlock, 0, midBlockSegment, ValueLayout.JAVA_INT, 0L,
+                    resident.midBlock.length);
+            auxSpace.flushRange(midBlockOffset, midBlockBytes);
             midBlockBase = (int) (midBlockOffset / 4L);
         }
         FramePassTimings.end("stSlabWrite");
@@ -620,6 +687,7 @@ public final class TerrainSectionStore {
                 midTexCoordBase, midBlockBase);
 
         generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 sampling instrument Part C: the store generation this residency was
             // established under, so the census can print it against the generation the
@@ -655,6 +723,7 @@ public final class TerrainSectionStore {
         // the residency whether or not this call found the section in the map.
         SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
         generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
         cachedDescriptors = null;
         cachedSnapshot = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
@@ -701,12 +770,14 @@ public final class TerrainSectionStore {
                     short[] ids = resident.mcEntityIds;
                     if (ids != null && ids.length != 0 && ids.length == resident.desc.totalQuadCount()) {
                         long auxBytes = ids.length * 2L;
-                        long auxOffset = auxRegion.allocate(auxBytes, AUX_ALIGNMENT);
+                        long auxAllocBytes = auxAllocBytes(auxBytes);
+                        long auxOffset = auxRegion.allocate(auxAllocBytes, AUX_ALIGNMENT);
                         if (auxOffset >= 0L) {
-                            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxBytes);
+                            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
                             MemorySegment.copy(ids, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
                                     ids.length);
-                            resident.auxBytes = auxBytes;
+                            auxSpace.flushRange(auxOffset, auxAllocBytes);
+                            resident.auxBytes = auxAllocBytes;
                             resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
                             sortedPut(resident);
                         }
@@ -732,6 +803,7 @@ public final class TerrainSectionStore {
                             MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
                             MemorySegment.copy(values, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
                                     values.length);
+                            auxSpace.flushRange(midOffset, midBytes);
                             resident.midBytes = midBytes;
                             resident.desc = withMid(resident.desc, (int) (midOffset / 8L));
                             sortedPut(resident);
@@ -758,6 +830,7 @@ public final class TerrainSectionStore {
                             MemorySegment segment = auxSpace.segment(offset, bytes);
                             MemorySegment.copy(values, 0, segment, ValueLayout.JAVA_INT, 0L,
                                     values.length);
+                            auxSpace.flushRange(offset, bytes);
                             resident.midBlockBytes = bytes;
                             resident.desc = withMidBlock(resident.desc, (int) (offset / 4L));
                             sortedPut(resident);
@@ -793,9 +866,14 @@ public final class TerrainSectionStore {
         return sortedCount;
     }
 
-    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot). */
-    public synchronized void writeLayerRanges(MemorySegment segment) {
+    record LayerRangeCapacity(int axisQuads, int generalQuads) {}
+
+    /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot)
+     * and returns the largest draw in each stream. */
+    public synchronized LayerRangeCapacity writeLayerRanges(MemorySegment segment) {
         long offset = 0L;
+        int axisQuads = 0;
+        int generalQuads = 0;
         for (int i = 0; i < sortedCount; i++) {
             LayerRange[] ranges = sortedResidents[i].layers;
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
@@ -808,8 +886,11 @@ public final class TerrainSectionStore {
                 segment.set(ValueLayout.JAVA_INT, offset + 8, range.generalQuadOffset());
                 segment.set(ValueLayout.JAVA_INT, offset + 12, range.generalQuadCount());
                 offset += 16;
+                axisQuads = Math.max(axisQuads, range.axisQuadCount());
+                generalQuads = Math.max(generalQuads, range.generalQuadCount());
             }
         }
+        return new LayerRangeCapacity(axisQuads, generalQuads);
     }
 
     /** Snapshot of the resident descriptors, in key order - the cull stage's CPU-side input. */
@@ -830,7 +911,130 @@ public final class TerrainSectionStore {
     public record ResidentSnapshot(long generation, long translucentGeneration,
                                    SectionDesc[] descs, LayerRange[][] layers,
                                    float[][] translucentCentroids,
-                                   boolean[] translucentCoplanar) {
+                                   boolean[] translucentCoplanar,
+                                   int[][] axisFaceCounts) {
+    }
+
+    // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).
+    private byte[] bucketFaces = new byte[0];
+    private int[] bucketDstOf = new int[0];
+    private long[] bucketTmpAxis = new long[0];
+    private int[] bucketTmpLight = new int[0];
+    private short[] bucketTmpEntity = new short[0];
+    private float[] bucketTmpMid = new float[0];
+    private int[] bucketTmpMidBlock = new int[0];
+
+    /**
+     * Stable O(N) 6-bucket counting sort of axis quads in {@code [quadStart, quadStart + count)}
+     * by facing direction ({@code 0=+X, 1=-X, 2=+Y, 3=-Y, 4=+Z, 5=-Z}), keeping parallel
+     * per-quad light and auxiliary columns in exact lockstep.
+     */
+    private void bucketAxisQuadsByFace(MemorySegment axisSegment, MemorySegment lightSegment,
+                                       int quadStart, int count, int layer,
+                                       int[] outFaceCounts, short[] mcEntityIds,
+                                       float[] midTexCoords, int[] midBlock) {
+        int baseIdx = layer * 6;
+        int[] counts = new int[6];
+        if (bucketFaces.length < count) {
+            bucketFaces = new byte[count];
+            bucketDstOf = new int[count];
+        }
+        byte[] faces = bucketFaces;
+        int distinct = 0;
+        for (int i = 0; i < count; i++) {
+            int word0 = axisSegment.get(ValueLayout.JAVA_INT, (long) (quadStart + i) * 16L);
+            int axis = (word0 >>> 18) & 3;
+            int neg = (word0 >>> 20) & 1;
+            int face = Math.min(5, axis * 2 + neg);
+            faces[i] = (byte) face;
+            if (counts[face]++ == 0) {
+                distinct++;
+            }
+        }
+        System.arraycopy(counts, 0, outFaceCounts, baseIdx, 6);
+        if (distinct <= 1) {
+            return;
+        }
+        int[] offsets = new int[6];
+        int sum = 0;
+        for (int f = 0; f < 6; f++) {
+            offsets[f] = sum;
+            sum += counts[f];
+        }
+        int[] dstOf = bucketDstOf;
+        for (int i = 0; i < count; i++) {
+            dstOf[i] = offsets[faces[i]]++;
+        }
+        if (bucketTmpAxis.length < count * 2) {
+            bucketTmpAxis = new long[count * 2];
+        }
+        long[] tmpAxis = bucketTmpAxis;
+        for (int i = 0; i < count; i++) {
+            long srcOff = (long) (quadStart + i) * 16L;
+            int d = dstOf[i] * 2;
+            tmpAxis[d] = axisSegment.get(ValueLayout.JAVA_LONG, srcOff);
+            tmpAxis[d + 1] = axisSegment.get(ValueLayout.JAVA_LONG, srcOff + 8L);
+        }
+        for (int i = 0; i < count; i++) {
+            long dstOff = (long) (quadStart + i) * 16L;
+            axisSegment.set(ValueLayout.JAVA_LONG, dstOff, tmpAxis[i * 2]);
+            axisSegment.set(ValueLayout.JAVA_LONG, dstOff + 8L, tmpAxis[i * 2 + 1]);
+        }
+        if (lightSegment != null) {
+            if (bucketTmpLight.length < count * 2) {
+                bucketTmpLight = new int[count * 2];
+            }
+            int[] tmpLight = bucketTmpLight;
+            for (int i = 0; i < count; i++) {
+                long srcOff = (long) (quadStart + i) * 8L;
+                int d = dstOf[i] * 2;
+                tmpLight[d] = lightSegment.get(ValueLayout.JAVA_INT, srcOff);
+                tmpLight[d + 1] = lightSegment.get(ValueLayout.JAVA_INT, srcOff + 4L);
+            }
+            for (int i = 0; i < count; i++) {
+                long dstOff = (long) (quadStart + i) * 8L;
+                lightSegment.set(ValueLayout.JAVA_INT, dstOff, tmpLight[i * 2]);
+                lightSegment.set(ValueLayout.JAVA_INT, dstOff + 4L, tmpLight[i * 2 + 1]);
+            }
+        }
+        if (mcEntityIds != null && quadStart + count <= mcEntityIds.length) {
+            if (bucketTmpEntity.length < count) {
+                bucketTmpEntity = new short[count];
+            }
+            short[] tmp = bucketTmpEntity;
+            for (int i = 0; i < count; i++) {
+                tmp[dstOf[i]] = mcEntityIds[quadStart + i];
+            }
+            System.arraycopy(tmp, 0, mcEntityIds, quadStart, count);
+        }
+        if (midTexCoords != null && (quadStart + count) * 2 <= midTexCoords.length) {
+            if (bucketTmpMid.length < count * 2) {
+                bucketTmpMid = new float[count * 2];
+            }
+            float[] tmp = bucketTmpMid;
+            for (int i = 0; i < count; i++) {
+                int s = (quadStart + i) * 2;
+                int d = dstOf[i] * 2;
+                tmp[d] = midTexCoords[s];
+                tmp[d + 1] = midTexCoords[s + 1];
+            }
+            System.arraycopy(tmp, 0, midTexCoords, quadStart * 2, count * 2);
+        }
+        if (midBlock != null && (quadStart + count) * 4 <= midBlock.length) {
+            if (bucketTmpMidBlock.length < count * 4) {
+                bucketTmpMidBlock = new int[count * 4];
+            }
+            int[] tmp = bucketTmpMidBlock;
+            for (int i = 0; i < count; i++) {
+                int s = (quadStart + i) * 4;
+                int d = dstOf[i] * 4;
+                tmp[d] = midBlock[s];
+                tmp[d + 1] = midBlock[s + 1];
+                tmp[d + 2] = midBlock[s + 2];
+                tmp[d + 3] = midBlock[s + 3];
+            }
+            System.arraycopy(tmp, 0, midBlock, quadStart * 4, count * 4);
+        }
     }
 
     /**
@@ -845,15 +1049,17 @@ public final class TerrainSectionStore {
             LayerRange[][] layers = new LayerRange[sortedCount][];
             float[][] centroids = new float[sortedCount][];
             boolean[] coplanar = new boolean[sortedCount];
+            int[][] faceCounts = new int[sortedCount][];
             for (int i = 0; i < sortedCount; i++) {
                 Resident resident = sortedResidents[i];
                 descs[i] = resident.desc;
                 layers[i] = resident.layers;
                 centroids[i] = resident.translucentCentroids;
                 coplanar[i] = resident.translucentCoplanar;
+                faceCounts[i] = resident.axisFaceCounts;
             }
             cachedSnapshot = new ResidentSnapshot(generation, translucentGeneration,
-                    descs, layers, centroids, coplanar);
+                    descs, layers, centroids, coplanar, faceCounts);
         }
         return cachedSnapshot;
     }
@@ -922,6 +1128,51 @@ public final class TerrainSectionStore {
         return generation;
     }
 
+    private void recordSectionChange(int sectionX, int sectionY, int sectionZ) {
+        int slot = changeRingCursor & CHANGE_RING_MASK;
+        changeRingGen[slot] = generation;
+        changeRingX[slot] = sectionX;
+        changeRingY[slot] = sectionY;
+        changeRingZ[slot] = sectionZ;
+        changeRingCursor = (changeRingCursor + 1) & CHANGE_RING_MASK;
+    }
+
+    /**
+     * Whether any section uploaded or removed strictly after {@code sinceGeneration} has a
+     * bounding sphere intersecting the sphere of {@code radiusBlocks} around
+     * {@code (camX, camY, camZ)}. Conservatively returns {@code true} if more than
+     * {@link #CHANGE_RING_SIZE} mutations occurred since {@code sinceGeneration}.
+     */
+    public synchronized boolean hasChangeWithin(long sinceGeneration,
+                                                double camX, double camY, double camZ,
+                                                double radiusBlocks) {
+        if (generation == sinceGeneration) {
+            return false;
+        }
+        long delta = generation - sinceGeneration;
+        if (delta < 0L || delta > CHANGE_RING_SIZE) {
+            return true;
+        }
+        double limit = Math.max(0.0, radiusBlocks) + SECTION_HALF_DIAGONAL;
+        double limitSq = limit * limit;
+        for (int i = 1; i <= (int) delta; i++) {
+            int slot = (changeRingCursor - i) & CHANGE_RING_MASK;
+            if (changeRingGen[slot] <= sinceGeneration) {
+                continue;
+            }
+            double cx = changeRingX[slot] * 16.0 + 8.0;
+            double cy = changeRingY[slot] * 16.0 + 8.0;
+            double cz = changeRingZ[slot] * 16.0 + 8.0;
+            double dx = cx - camX;
+            double dy = cy - camY;
+            double dz = cz - camZ;
+            if (dx * dx + dy * dy + dz * dz <= limitSq) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * The per-layer ranges of a resident section, WITHOUT the defensive copy
      * {@link #layerRanges} makes: the draw stage reads them on the render thread inside the
@@ -948,7 +1199,7 @@ public final class TerrainSectionStore {
      * The translucent ordering data of one upload: the BH-02 per-quad centroids plus
      * the W2 coplanar flag, reduced from the upload's own CPU-side arrays.
      */
-    private record TranslucentMeta(float[] centroids, boolean coplanar) {
+    public record TranslucentMeta(float[] centroids, boolean coplanar) {
         private static final TranslucentMeta EMPTY = new TranslucentMeta(new float[0], true);
     }
 
@@ -990,13 +1241,7 @@ public final class TerrainSectionStore {
         }
         float[] centroids = new float[(axisCount + generalCount) * 3];
         PlaneTracker plane = new PlaneTracker();
-        if (axisCount > 0) {
-            MemorySegment words = MemorySegment.ofArray(axisWords);
-            for (int i = 0; i < axisCount; i++) {
-                axisCentroid(PackedAxisQuad.readFrom(words,
-                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
-            }
-        }
+        reduceRawAxis(axisWords, axisCount, centroids, plane);
         for (int i = 0; i < generalCount; i++) {
             int base = i * 12;
             generalCentroid(generalPositions[base], generalPositions[base + 1],
@@ -1008,6 +1253,38 @@ public final class TerrainSectionStore {
                     centroids, (axisCount + i) * 3, plane);
         }
         return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    /** Reduces a completed worker mesh before publishing it to the upload thread. */
+    public static TranslucentMeta reducePackedTranslucent(int[] axisWords, int axisCount,
+                                                         int[] generalWords, int generalCount) {
+        if (axisCount + generalCount == 0) {
+            return TranslucentMeta.EMPTY;
+        }
+        float[] centroids = new float[(axisCount + generalCount) * 3];
+        PlaneTracker plane = new PlaneTracker();
+        reduceRawAxis(axisWords, axisCount, centroids, plane);
+        for (int i = 0; i < generalCount; i++) {
+            int base = i * GeneralQuad.WORD_COUNT;
+            generalCentroid(Float.intBitsToFloat(generalWords[base]),
+                    Float.intBitsToFloat(generalWords[base + 1]), Float.intBitsToFloat(generalWords[base + 2]),
+                    Float.intBitsToFloat(generalWords[base + 3]), Float.intBitsToFloat(generalWords[base + 4]),
+                    Float.intBitsToFloat(generalWords[base + 5]), Float.intBitsToFloat(generalWords[base + 6]),
+                    Float.intBitsToFloat(generalWords[base + 7]), Float.intBitsToFloat(generalWords[base + 8]),
+                    Float.intBitsToFloat(generalWords[base + 9]), Float.intBitsToFloat(generalWords[base + 10]),
+                    Float.intBitsToFloat(generalWords[base + 11]), centroids, (axisCount + i) * 3, plane);
+        }
+        return new TranslucentMeta(centroids, plane.coplanar());
+    }
+
+    private static void reduceRawAxis(int[] axisWords, int axisCount, float[] centroids, PlaneTracker plane) {
+        if (axisCount > 0) {
+            MemorySegment words = MemorySegment.ofArray(axisWords);
+            for (int i = 0; i < axisCount; i++) {
+                axisCentroid(PackedAxisQuad.readFrom(words,
+                        (long) i * PackedAxisQuad.BYTE_SIZE), centroids, i * 3, plane);
+            }
+        }
     }
 
     /**

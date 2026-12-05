@@ -2334,7 +2334,7 @@ public final class FacetGllessHint {
     private static volatile int lastMatrixMode = 5888;
 
     /** The GlStateManager multMatrix kind, so its mirrored call is not applied twice. */
-    public static final int MATRIX_MULT = 6;
+    public static final int MATRIX_MULT = 9;
     private static int hintMatrixDumps;
 
     public static void glMatrixMode(int mode) {
@@ -2380,6 +2380,92 @@ public final class FacetGllessHint {
     public static void glRotated(double angle, double x, double y, double z) {
         var backend = rawMatrix(MATRIX_ROTATE);
         if (backend != null) backend.rotate((float) angle, (float) x, (float) y, (float) z);
+    }
+
+    /**
+     * R-287: raw {@code nglMultMatrixf}/{@code nglMultMatrixd}/{@code nglLoadMatrixf}/{@code nglLoadMatrixd}
+     * routes for glless mode. Under {@code GL_ZERO_TO_ONE} on {@code GL_PROJECTION}, a guest such as FP2's
+     * {@code MatrixHelper.reversedZ} installs its reversed-Z projection with a raw {@code GL11.glMultMatrix},
+     * which never passes through {@code GlStateManager} or {@code DirectGlCaptureEntry.SEM_MULT_MATRIX} in
+     * glless mode. Outside {@code ZERO_TO_ONE} or {@code GL_PROJECTION} (or inside {@code Project.gluPerspective}
+     * or {@code GlStateManager.multMatrix}), this route is a no-op so forward-Z single-owner invariants stay intact.
+     */
+    public static void glMultMatrixf(long address) {
+        applyRawProjectionMatrix(address, false, false);
+    }
+
+    public static void glMultMatrixd(long address) {
+        applyRawProjectionMatrix(address, true, false);
+    }
+
+    public static void glLoadMatrixf(long address) {
+        applyRawProjectionMatrix(address, false, true);
+    }
+
+    public static void glLoadMatrixd(long address) {
+        applyRawProjectionMatrix(address, true, true);
+    }
+
+    private static void applyRawProjectionMatrix(long address, boolean isDouble, boolean load) {
+        var backend = load ? org.soutalab.facet.vulkan.FacetBackends.current() : rawMatrix(MATRIX_MULT);
+        if (address == 0L) {
+            return;
+        }
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                != org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            return;
+        }
+        org.soutalab.facet.vulkan.lane2.Lane2StateMirror mirror =
+                org.soutalab.facet.vulkan.lane2.Lane2StateMirror.current();
+        if (mirror.matrixMode() != 0x1701
+                || Boolean.TRUE.equals(org.soutalab.facet.vulkan.lane2.Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.get())) {
+            return;
+        }
+        if (!load && backend == null && org.soutalab.facet.vulkan.FacetBackends.current() != null) {
+            // Skipped by rawMatrix(MATRIX_MULT): came from GlStateManager.multMatrix which already mirrored it.
+            return;
+        }
+        if (isDouble) {
+            java.nio.DoubleBuffer doubles = org.lwjgl.system.MemoryUtil.memDoubleBuffer(address, 16);
+            float[] floats = new float[16];
+            for (int i = 0; i < 16; i++) {
+                floats[i] = (float) doubles.get(i);
+            }
+            if (load) {
+                org.soutalab.facet.glcompat.GLSMMatrices.glLoadMatrix(doubles.duplicate());
+                if (backend != null) {
+                    backend.loadIdentity();
+                    backend.multiplyMatrix(java.nio.FloatBuffer.wrap(floats));
+                } else {
+                    mirror.immediate().loadMatrix(floats);
+                }
+            } else {
+                org.soutalab.facet.glcompat.GLSMMatrices.glMultMatrix(doubles.duplicate());
+                if (backend != null) {
+                    backend.multiplyMatrix(java.nio.FloatBuffer.wrap(floats));
+                } else {
+                    mirror.immediate().multiplyMatrix(floats);
+                }
+            }
+        } else {
+            java.nio.FloatBuffer floats = org.lwjgl.system.MemoryUtil.memFloatBuffer(address, 16);
+            if (load) {
+                org.soutalab.facet.glcompat.GLSMMatrices.glLoadMatrix(floats.duplicate());
+                if (backend != null) {
+                    backend.loadIdentity();
+                    backend.multiplyMatrix(floats);
+                } else {
+                    mirror.immediate().loadMatrixBuffer(floats);
+                }
+            } else {
+                org.soutalab.facet.glcompat.GLSMMatrices.glMultMatrix(floats.duplicate());
+                if (backend != null) {
+                    backend.multiplyMatrix(floats);
+                } else {
+                    mirror.immediate().multiplyMatrixBuffer(floats);
+                }
+            }
+        }
     }
 
     /**
@@ -3354,6 +3440,34 @@ public final class FacetGllessHint {
     public static void glClearDepth(double depth) {
         org.soutalab.facet.vulkan.FramebufferClearState.current()
                 .clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+    }
+
+    public static void glClearStencil(int s) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glClearStencil(s);
+    }
+
+    public static void glStencilFunc(int func, int ref, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilFunc(func, ref, mask);
+    }
+
+    public static void glStencilFuncSeparate(int face, int func, int ref, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilFuncSeparate(face, func, ref, mask);
+    }
+
+    public static void glStencilOp(int sfail, int dpfail, int dppass) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilOp(sfail, dpfail, dppass);
+    }
+
+    public static void glStencilOpSeparate(int face, int sfail, int dpfail, int dppass) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilOpSeparate(face, sfail, dpfail, dppass);
+    }
+
+    public static void glStencilMask(int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilMask(mask);
+    }
+
+    public static void glStencilMaskSeparate(int face, int mask) {
+        org.soutalab.facet.glcompat.GLSMDepthStencilAlpha.glStencilMaskSeparate(face, mask);
     }
 
     /** Returns the live mirrored state with the component count implied by pname, not one scalar zero. */

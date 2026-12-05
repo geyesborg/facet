@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import org.lwjgl.system.MemoryStack;
+import org.soutalab.facet.vulkan.hal.VulkanDynamicRendering;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
 import org.lwjgl.vulkan.VkGraphicsPipelineCreateInfo;
@@ -72,7 +73,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
     public static final int VERTEX_BYTES = 28;
 
     private final VulkanContext context;
-    private final long renderPass;
+    private final int colorFormat;
+    private final int depthFormat;
     /**
      * How many colour attachments the pass this pipeline is built against attaches. The blend state is
      * replicated once per attachment when the pipeline is created - the mod-program multi-target form,
@@ -129,24 +131,32 @@ public final class VulkanImmediateParticleRecordsPipeline {
     private final int cull;
     /** The Vulkan compare op the mirrored {@code glDepthFunc} mapped to. */
     private final int depthCompareOp;
+    /** The records set layout, owned by {@link InstanceDataStore}; retained so array twins can mirror it. */
+    private final long recordsLayout;
+    /** Whether this instance is the bindless array twin (set 0 = shared BindlessDescriptorArray). */
+    private boolean arrayRecords;
+    /** The borrowed bindless descriptor set layout (set 0) when {@link #arrayRecords} is true. */
+    private long arrayLayout = VK_NULL_HANDLE;
 
-    private VulkanImmediateParticleRecordsPipeline(VulkanContext context, long renderPass,
+    private VulkanImmediateParticleRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat,
                                                    VulkanColorBlendState colorBlend,
                                                    boolean depthTest, boolean depthWrite, int cull,
-                                                   int depthCompareOp) {
+                                                   int depthCompareOp, long recordsSetLayout) {
         this.context = context;
-        this.renderPass = renderPass;
+        this.colorFormat = colorFormat;
+        this.depthFormat = depthFormat;
         this.colorBlend = colorBlend;
         this.depthTest = depthTest;
         this.depthWrite = depthWrite;
         this.cull = cull;
         this.depthCompareOp = depthCompareOp;
+        this.recordsLayout = recordsSetLayout;
     }
 
     /** Creates a pipeline for straight-alpha blending, which is what most of vanilla's immediate content uses. */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                                                                 long recordsSetLayout) {
-        return create(context, renderPass, VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
+        return create(context, colorFormat, depthFormat, VulkanColorBlendState.legacy(), true, false, VulkanCullState.NONE,
                 VK_COMPARE_OP_LESS_OR_EQUAL, recordsSetLayout);
     }
 
@@ -158,10 +168,10 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * set 1 beside this family's own pair layout at set 0; it must be a live handle, because a pipeline
      * built without it could never be bound with the records set the vertex stage reads.
      */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout) {
-        return create(context, renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+        return create(context, colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
                 recordsSetLayout, 1);
     }
 
@@ -169,11 +179,11 @@ public final class VulkanImmediateParticleRecordsPipeline {
      * The multi-target form: built against a pass attaching {@code colorAttachments} colour targets,
      * with the blend state replicated for each.
      */
-    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, long renderPass,
+    public static VulkanImmediateParticleRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
                             int depthCompareOp, long recordsSetLayout, int colorAttachments) {
-        if (context == null || renderPass == VK_NULL_HANDLE) {
-            throw new IllegalArgumentException("context and renderPass must be set");
+        if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
+            throw new IllegalArgumentException("context and color format must be set");
         }
         if (colorBlend == null) {
             throw new IllegalArgumentException("colorBlend must be set");
@@ -182,7 +192,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
             throw new IllegalArgumentException("recordsSetLayout must be set");
         }
         VulkanImmediateParticleRecordsPipeline result = new VulkanImmediateParticleRecordsPipeline(context,
-                renderPass, colorBlend, depthTest, depthWrite, cull, depthCompareOp);
+                colorFormat, depthFormat, colorBlend, depthTest, depthWrite, cull, depthCompareOp,
+                recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: roll back partial layout/pool handles if pipeline creation fails.
         try {
@@ -194,6 +205,40 @@ public final class VulkanImmediateParticleRecordsPipeline {
             throw error;
         }
         return result;
+    }
+
+    /**
+     * Creates the bindless array twin of an already-built particle records pipeline: copies every
+     * fixed-function carrier (pass, blend, depth, cull, compare op, records layout, colour
+     * attachments) and replaces set 0 with the shared {@code arraySetLayout} so both particle
+     * texture and lightmap are sampled by index from the draw record (offsets 216 / 220). No
+     * per-pipeline descriptor pool or layout is allocated.
+     */
+    public static VulkanImmediateParticleRecordsPipeline createArrayLike(
+            VulkanImmediateParticleRecordsPipeline like, long arraySetLayout) {
+        if (like == null || arraySetLayout == VK_NULL_HANDLE) {
+            throw new IllegalArgumentException("like and arraySetLayout must be set");
+        }
+        VulkanImmediateParticleRecordsPipeline result = new VulkanImmediateParticleRecordsPipeline(like.context,
+                like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite, like.cull,
+                like.depthCompareOp, like.recordsLayout);
+        result.colorAttachments = like.colorAttachments;
+        result.arrayRecords = true;
+        result.arrayLayout = arraySetLayout;
+        try {
+            result.createPipelineLayout(like.recordsLayout);
+            result.createPipeline();
+        } catch (RuntimeException | LinkageError error) {
+            VulkanImmediateTextureRecordsPipeline.BUILD_ROLLBACKS.incrementAndGet();
+            result.delete();
+            throw error;
+        }
+        return result;
+    }
+
+    /** {@return whether this pipeline is eligible to spawn a bindless array twin}. */
+    public boolean facet$bindlessArrayEligible() {
+        return !this.arrayRecords;
     }
 
     public int vertexBytes() {
@@ -525,57 +570,66 @@ public final class VulkanImmediateParticleRecordsPipeline {
 
     private void createPipelineLayout(long recordsSetLayout) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
-                    org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(2, stack);
-            binding.get(0).binding(0)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
-            binding.get(1).binding(1)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(1)
-                    .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
-            org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo layoutInfo =
-                    org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default()
-                            .pBindings(binding);
-            LongBuffer layoutHandle = stack.mallocLong(1);
-            check(vkCreateDescriptorSetLayout(this.context.device(), layoutInfo, null, layoutHandle),
-                    "vkCreateDescriptorSetLayout(immediate textured)");
-            this.descriptorSetLayout = layoutHandle.get(0);
-            org.lwjgl.vulkan.VkDescriptorPoolSize.Buffer poolSize =
-                    org.lwjgl.vulkan.VkDescriptorPoolSize.calloc(1, stack);
-            poolSize.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)// The per-type count is what caps the pool: maxSets alone was raised and had no effect, because 128
-                            // combined-image-sampler descriptors at two per set is 64 sets however large maxSets is. The two
-                            // are now sized together.
-                            .descriptorCount(8192 * 2);
-            // One set per distinct texture the frame binds; the pool refuses beyond that and the caller then refuses
-            // the batch rather than drawing with the wrong image.
-            org.lwjgl.vulkan.VkDescriptorPoolCreateInfo poolInfo =
-                    org.lwjgl.vulkan.VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
-                            // Sized for a session rather than for a scene: the set is cached per texture view and nothing
-                            // evicted it, so 64 was reached in ordinary play and every later allocation failed - which is why
-                            // the particle family, with the most distinct views, was taken and then dropped. The cache now
-                            // evicts its eldest entries (DESCRIPTOR_CACHE_LIMIT) and the completion-gated free hands the
-                            // retired sets back, so the pool's size is headroom rather than a lifetime bound. FREE is what
-                            // lets a retired set return individually; without it a pool only ever fills.
-                            .flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
-                            .maxSets(8192).pPoolSizes(poolSize);
-            LongBuffer poolHandle = stack.mallocLong(1);
-            check(vkCreateDescriptorPool(this.context.device(), poolInfo, null, poolHandle),
-                    "vkCreateDescriptorPool(immediate textured)");
-            this.descriptorPool = poolHandle.get(0);
-            org.lwjgl.vulkan.VkDescriptorSetAllocateInfo allocate =
-                    org.lwjgl.vulkan.VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
-                            .descriptorPool(this.descriptorPool)
-                            .pSetLayouts(stack.longs(this.descriptorSetLayout));
-            LongBuffer setHandle = stack.mallocLong(1);
-            check(vkAllocateDescriptorSets(this.context.device(), allocate, setHandle),
-                    "vkAllocateDescriptorSets(immediate textured)");
-            this.descriptorSet = setHandle.get(0);
-            // No push range: the state block rides the record at set 1, so the layout is the pair layout
-            // this class owns at set 0 and the record store's layout at set 1, in that order.
+            long set0Layout;
+            if (this.arrayRecords) {
+                if (this.arrayLayout == VK_NULL_HANDLE) {
+                    throw new IllegalStateException("the array particle pipeline needs the bindless set layout");
+                }
+                set0Layout = this.arrayLayout;
+            } else {
+                org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
+                        org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(2, stack);
+                binding.get(0).binding(0)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                        .descriptorCount(1)
+                        .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+                binding.get(1).binding(1)
+                        .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+                        .descriptorCount(1)
+                        .stageFlags(VK_SHADER_STAGE_FRAGMENT_BIT);
+                org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo layoutInfo =
+                        org.lwjgl.vulkan.VkDescriptorSetLayoutCreateInfo.calloc(stack).sType$Default()
+                                .pBindings(binding);
+                LongBuffer layoutHandle = stack.mallocLong(1);
+                check(vkCreateDescriptorSetLayout(this.context.device(), layoutInfo, null, layoutHandle),
+                        "vkCreateDescriptorSetLayout(immediate textured)");
+                this.descriptorSetLayout = layoutHandle.get(0);
+                org.lwjgl.vulkan.VkDescriptorPoolSize.Buffer poolSize =
+                        org.lwjgl.vulkan.VkDescriptorPoolSize.calloc(1, stack);
+                poolSize.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)// The per-type count is what caps the pool: maxSets alone was raised and had no effect, because 128
+                                // combined-image-sampler descriptors at two per set is 64 sets however large maxSets is. The two
+                                // are now sized together.
+                                .descriptorCount(8192 * 2);
+                // One set per distinct texture the frame binds; the pool refuses beyond that and the caller then refuses
+                // the batch rather than drawing with the wrong image.
+                org.lwjgl.vulkan.VkDescriptorPoolCreateInfo poolInfo =
+                        org.lwjgl.vulkan.VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
+                                // Sized for a session rather than for a scene: the set is cached per texture view and nothing
+                                // evicted it, so 64 was reached in ordinary play and every later allocation failed - which is why
+                                // the particle family, with the most distinct views, was taken and then dropped. The cache now
+                                // evicts its eldest entries (DESCRIPTOR_CACHE_LIMIT) and the completion-gated free hands the
+                                // retired sets back, so the pool's size is headroom rather than a lifetime bound. FREE is what
+                                // lets a retired set return individually; without it a pool only ever fills.
+                                .flags(VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT)
+                                .maxSets(8192).pPoolSizes(poolSize);
+                LongBuffer poolHandle = stack.mallocLong(1);
+                check(vkCreateDescriptorPool(this.context.device(), poolInfo, null, poolHandle),
+                        "vkCreateDescriptorPool(immediate textured)");
+                this.descriptorPool = poolHandle.get(0);
+                org.lwjgl.vulkan.VkDescriptorSetAllocateInfo allocate =
+                        org.lwjgl.vulkan.VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
+                                .descriptorPool(this.descriptorPool)
+                                .pSetLayouts(stack.longs(this.descriptorSetLayout));
+                LongBuffer setHandle = stack.mallocLong(1);
+                check(vkAllocateDescriptorSets(this.context.device(), allocate, setHandle),
+                        "vkAllocateDescriptorSets(immediate textured)");
+                this.descriptorSet = setHandle.get(0);
+                set0Layout = this.descriptorSetLayout;
+            }
+            // No push range: the state block rides the record at set 1, so the layout is set 0
+            // (pair layout or shared bindless array) and the record store's layout at set 1.
             VkPipelineLayoutCreateInfo create = VkPipelineLayoutCreateInfo.calloc(stack).sType$Default()
-                    .pSetLayouts(stack.longs(this.descriptorSetLayout, recordsSetLayout));
+                    .pSetLayouts(stack.longs(set0Layout, recordsSetLayout));
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreatePipelineLayout(this.context.device(), create, null, handle),
                     "vkCreatePipelineLayout(immediate)");
@@ -585,8 +639,12 @@ public final class VulkanImmediateParticleRecordsPipeline {
 
     private void createPipeline() {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            ByteBuffer vertexCode = SpirvShaders.load(SpirvShaders.IMMEDIATE_PARTICLE_RECORDS_VERTEX);
-            ByteBuffer fragmentCode = SpirvShaders.load(SpirvShaders.IMMEDIATE_PARTICLE_RECORDS_FRAGMENT);
+            ByteBuffer vertexCode = SpirvShaders.load(this.arrayRecords
+                    ? SpirvShaders.IMMEDIATE_PARTICLE_ARRAY_VERTEX
+                    : SpirvShaders.IMMEDIATE_PARTICLE_RECORDS_VERTEX);
+            ByteBuffer fragmentCode = SpirvShaders.load(this.arrayRecords
+                    ? SpirvShaders.IMMEDIATE_PARTICLE_ARRAY_FRAGMENT
+                    : SpirvShaders.IMMEDIATE_PARTICLE_RECORDS_FRAGMENT);
             long vertexModule = VK_NULL_HANDLE;
             long fragmentModule = VK_NULL_HANDLE;
             try {
@@ -690,8 +748,8 @@ public final class VulkanImmediateParticleRecordsPipeline {
                         .pColorBlendState(blend)
                         .pDynamicState(dynamic)
                         .layout(this.pipelineLayout)
-                        .renderPass(this.renderPass)
-                        .subpass(0);
+                        .pNext(VulkanDynamicRendering.pipelineRenderingInfo(stack,
+                                this.colorFormat, blendCount, this.depthFormat).address());
                 LongBuffer pipelineHandle = stack.mallocLong(1);
                 check(VulkanContext.createGraphicsPipelines(this.context.device(), create, pipelineHandle, "immediate-particle-records"),
                         "vkCreateGraphicsPipelines(immediate)");

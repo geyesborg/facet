@@ -28,7 +28,7 @@ import org.soutalab.facet.core.DebugProps;
  *   is grep-verifiable: one {@code noteBarrier} per {@code vkCmdPipelineBarrier} invocation outside
  *   imports and comments), so the key covers the whole module on Arm A; Arm B counts at its own
  *   call sites the same way.</li>
- *   <li>{@code fboSwitches}: one per {@code vkCmdBeginRenderPass} - the point where the bound
+ *   <li>{@code fboSwitches}: one per {@code vkCmdBeginRendering} - the point where the bound
  *   framebuffer actually changes - wired at every render-pass begin in the module the same way.</li>
  * </ul>
  *

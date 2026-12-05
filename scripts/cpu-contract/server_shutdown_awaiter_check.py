@@ -7,7 +7,7 @@ that otherwise hangs client shutdown. The check is plain JDK (the production cla
 that throws AssertionError), and until now nothing ran it: it was referenced by no script, no
 workflow and no test, and the production class has no JUnit coverage either (roam-hunt-4).
 
-This wrapper only compiles the two files and propagates the exit code. It needs a JDK 21 javac
+This wrapper only compiles the two files and propagates the exit code. It needs a JDK 25 javac
 (JAVA_HOME, or javac on PATH), which is why the workflow runs it after setup-java.
 """
 import os

@@ -114,6 +114,13 @@ public interface PackFrameEnvironment {
                         List<ShadowBlockEntity> blockEntities, boolean translucentPhase);
 
         /**
+         * Accounts for this frame's shadow-eligible capture inputs when the S-4 shadow
+         * map cache reuses the previous shadow map and skips the shadow pass outright.
+         */
+        default void skipShadowForCacheReuse() {
+        }
+
+        /**
          * The sky inside the gbuffer stage, ahead of every terrain kind (the opaque side,
          * before TRANSLUCENT): the seat the Sol ruling (SOL-LANE2WINDOWS-RULING-2026-11-29)
          * found empty - sky programs compiled but nothing emitted sky geometry into them.

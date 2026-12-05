@@ -103,12 +103,6 @@ public class VertexFormat {
         }
     }
 
-    // Deprecated, will always return true
-    @Deprecated
-    public boolean canWriteQuads() {
-        return true;
-    }
-
     public final void writeQuads(List<ModelQuadViewMutable> quads, ByteBuffer out) {
         final int size = quads.size();
         if (out.remaining() < this.getVertexSize() * size) throw new IllegalArgumentException(

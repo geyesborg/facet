@@ -16,11 +16,18 @@ import org.taumc.glsl.grammar.GLSLParser;
  * renamed before removal because {@code removeVariable} deletes the last declaration with a given name, which
  * can be a pack local inside a function. The id then becomes a local assigned from the flat varying the vertex
  * stage writes.</p>
+ *
+ * <p>{@code currentRenderedItemId} is deliberately NOT one of the names here: since P0-4 it is owned
+ * exclusively by the per-draw {@code PackDrawData} SSBO (the window lowering redirects the surviving uniform
+ * at the draw record), and the vertex repack carries no rendered-item id at all - the {@code ENTITY_INFO}
+ * vector's {@code .z} seat is written as the none value unconditionally, so a localization routed there
+ * would read {@code -1} forever while the real per-draw value sat unused in the record. The two name sets
+ * (this patcher's attribute-fed ids, the draw record's fields) must stay disjoint.</p>
  */
 class EntityPatcher {
 
-    private static final String[] ID_NAMES = { "entityId", "blockEntityId", "currentRenderedItemId" };
-    private static final String[] ID_COMPONENTS = { ".x", ".y", ".z" };
+    private static final String[] ID_NAMES = { "entityId", "blockEntityId" };
+    private static final String[] ID_COMPONENTS = { ".x", ".y" };
 
     public static void patchEntityId(Transformer transformer, AttributeParameters parameters) {
         final String geometryIn = parameters.hasTesselation ? "iris_entityInfoTES" : "iris_entityInfo";

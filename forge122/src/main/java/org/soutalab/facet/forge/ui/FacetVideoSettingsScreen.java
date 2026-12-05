@@ -87,6 +87,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     private final List<RowLayout> visibleRows = new ArrayList<>();
     private final List<PackRow> packRows = new ArrayList<>();
+    private final ShaderPackFiles shaderPackFiles = new ShaderPackFiles();
 
     private record RowLayout(OptionEntry<?> entry, int x, int y, int w, int h, int controlX, int controlW) {
         boolean contains(int mx, int my) {
@@ -138,21 +139,22 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     /**
      * Height of the shader pack section's content for a given number of packs on disk:
-     * the status block, one row per pack plus the Off row, and the editor button row.
+     * the status and file help lines, the folder button, one row per pack plus Off,
+     * and room for the editor button or empty-list message.
      */
     static int packContentHeight(int packCount) {
-        return packContentHeight(packCount, 1);
+        return packContentHeight(packCount, 2);
     }
 
     /**
-     * As above, with the pack status text wrapped to the given number of lines:
+     * As above, with the status and file help wrapped to the given total number of lines:
      * the status block grows by one text line per extra wrapped line, so the
      * scrollable height the layout reserves always matches what is drawn.
      */
-    static int packContentHeight(int packCount, int statusLines) {
-        int y = 4 + 26 + Math.max(0, statusLines - 1) * 10;
+    static int packContentHeight(int packCount, int textLines) {
+        int y = 4 + 16 + Math.max(2, textLines) * 10;
         y += (packCount + 1) * (ROW_HEIGHT + ROW_GAP);
-        y += ROW_HEIGHT + ROW_GAP + 4;
+        y += 2 * (ROW_HEIGHT + ROW_GAP) + 4;
         return y;
     }
 
@@ -344,8 +346,21 @@ public class FacetVideoSettingsScreen extends GuiScreen {
     @Override
     public void onGuiClosed() {
         Keyboard.enableRepeatEvents(false);
+        this.shaderPackFiles.clearDrops();
         this.draggingSlider = null;
         this.draggingSidebarScrollbar = false;
+    }
+
+    ShaderPackFiles shaderPackFiles() {
+        return this.pages.get(this.activePageIndex).getKind() == OptionPage.Kind.SHADER_PACKS
+                ? this.shaderPackFiles : null;
+    }
+
+    @Override
+    public void updateScreen() {
+        if (shaderPackFiles() != null && this.shaderPackFiles.update()) {
+            this.scrollOffset = 0;
+        }
     }
 
     public List<OptionPage> getPages() {
@@ -358,6 +373,7 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
     public void selectPage(int index) {
         if (index >= 0 && index < this.pages.size() && index != this.activePageIndex) {
+            this.shaderPackFiles.clearDrops();
             this.activePageIndex = index;
             this.scrollOffset = 0;
             this.draggingSlider = null;
@@ -398,11 +414,8 @@ public class FacetVideoSettingsScreen extends GuiScreen {
                 for (OptionEntry<?> entry : group.getOptions()) {
                     if (entry.hasChanged()) {
                         flags.addAll(entry.getFlags());
-                        if (entry.getTarget() == ConfigTarget.VANILLA) {
-                            dirtyVanilla = true;
-                        } else {
-                            dirtyFacet = true;
-                        }
+                        dirtyVanilla |= entry.getTarget() == ConfigTarget.VANILLA;
+                        dirtyFacet |= entry.getTarget() == ConfigTarget.FACET;
                         entry.apply();
                     }
                 }
@@ -427,6 +440,14 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         if (client.world != null) {
             if (flags.contains(OptionFlag.REQUIRES_RENDERER_RELOAD)) {
                 client.renderGlobal.loadRenderers();
+            } else if (flags.contains(OptionFlag.REQUIRES_MESH_THREADS_UPDATE)
+                    && !flags.contains(OptionFlag.REQUIRES_RENDERER_UPDATE)) {
+                // Thread-count-only change (D-4): resize the build pool without the
+                // full terrain reload reload() would run.
+                FacetTerrainDriver driver = FacetTerrainDriver.instanceNullable();
+                if (driver != null) {
+                    driver.onMeshThreadsChanged();
+                }
             } else if (flags.contains(OptionFlag.REQUIRES_RENDERER_UPDATE)) {
                 // Renderer-affecting settings changed: reload the terrain driver
                 // explicitly. This used to poke RenderGlobal.setDisplayListEntitiesDirty
@@ -449,8 +470,9 @@ public class FacetVideoSettingsScreen extends GuiScreen {
     private int activeContentHeight() {
         OptionPage page = this.pages.get(this.activePageIndex);
         if (page.getKind() == OptionPage.Kind.SHADER_PACKS) {
-            int statusLines = this.fontRenderer == null
-                    ? 1 : Math.max(1, packStatusLines(paneWidth(this.width) - 8).size());
+            int contentWidth = paneWidth(this.width) - 8;
+            int statusLines = this.fontRenderer == null ? 2
+                    : packStatusLines(contentWidth).size() + packFileLines(contentWidth).size();
             return packContentHeight(ShaderPackAccess.runtime().availablePacks().size(), statusLines);
         }
         return contentHeight(page);
@@ -464,6 +486,10 @@ public class FacetVideoSettingsScreen extends GuiScreen {
     /** The pack status text, wrapped to the pack pane's content width. */
     private List<String> packStatusLines(int contentWidth) {
         return wrap(packStateText(), contentWidth);
+    }
+
+    private List<String> packFileLines(int contentWidth) {
+        return wrap(this.shaderPackFiles.message(), contentWidth);
     }
 
     private int panelHeight() {
@@ -623,7 +649,8 @@ public class FacetVideoSettingsScreen extends GuiScreen {
 
             for (OptionEntry<?> entry : group.getOptions()) {
                 if (rowFullyVisible(y, ROW_HEIGHT, top, bottom)) {
-                    int controlW = Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
+                    int controlW = entry instanceof ToggleOption ? 50
+                            : Math.min(CONTROL_WIDTH, Math.max(120, contentWidth / 3));
                     int controlX = rowX + contentWidth - controlW - 6;
                     RowLayout layout = new RowLayout(entry, rowX, y, contentWidth, ROW_HEIGHT, controlX, controlW);
                     this.visibleRows.add(layout);
@@ -653,10 +680,17 @@ public class FacetVideoSettingsScreen extends GuiScreen {
         }
 
         int labelMaxW = Math.max(40, layout.controlX() - layout.x() - 12);
-        String label = this.fontRenderer.trimStringToWidth(entry.getName(), labelMaxW);
-        int textY = layout.y() + (layout.h() - this.fontRenderer.FONT_HEIGHT) / 2;
+        int fontHeight = this.fontRenderer.FONT_HEIGHT;
         int labelColor = !enabled ? TEXT_DISABLED : (changed ? TEXT_CHANGED : TEXT_PRIMARY);
-        this.fontRenderer.drawStringWithShadow(label, layout.x() + 8, textY, labelColor);
+        String name = entry.getName();
+        List<String> labels = entry instanceof ToggleOption && this.fontRenderer.getStringWidth(name) > labelMaxW
+                ? this.fontRenderer.listFormattedStringToWidth(name, labelMaxW)
+                : List.of(this.fontRenderer.trimStringToWidth(name, labelMaxW));
+        int lineCount = Math.min(labels.size(), layout.h() / fontHeight);
+        int textY = layout.y() + (layout.h() - lineCount * fontHeight) / 2;
+        for (int i = 0; i < lineCount; i++) {
+            this.fontRenderer.drawStringWithShadow(labels.get(i), layout.x() + 8, textY + i * fontHeight, labelColor);
+        }
 
         if (entry instanceof SliderOption slider) {
             drawSliderControl(slider, layout.controlX(), layout.y(), layout.controlW(), layout.h(), enabled);
@@ -750,6 +784,15 @@ public class FacetVideoSettingsScreen extends GuiScreen {
             y += 10;
         }
         y += 5;
+
+        y = addPackRow(rowX, y, contentWidth, I18n.format("facet.options.shaders.files.open"),
+                false, mouseX, mouseY, top, bottom, this.shaderPackFiles::openFolder);
+        for (String line : packFileLines(contentWidth)) {
+            if (rowFullyVisible(y, 10, top, bottom)) {
+                this.fontRenderer.drawStringWithShadow(line, rowX + 4, y, TEXT_MUTED);
+            }
+            y += 10;
+        }
 
         ShaderPackRuntime runtime = ShaderPackAccess.runtime();
         y = addPackRow(rowX, y, contentWidth, I18n.format("facet.options.shaders.off"),

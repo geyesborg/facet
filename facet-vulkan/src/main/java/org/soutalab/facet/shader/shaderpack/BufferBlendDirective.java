@@ -1,100 +1,95 @@
 package org.soutalab.facet.shader.shaderpack;
 
 import org.soutalab.facet.shader.ShaderLogger;
-import org.soutalab.facet.shader.model.GlBlendState;
 import org.soutalab.facet.shader.model.BlendModeFunction;
 import org.soutalab.facet.shader.model.BufferBlendInformation;
+import org.soutalab.facet.shader.model.GlBlendState;
 
-import java.util.Optional;
-
-/**
- * A parsed per-buffer blend directive ({@code blend.<program>.<buffer> = <value>}) from shaders.properties.
- *
- * <p>The regular shaders.properties evaluation and {@link IrisEraBufferBlendAdopter} both turn these directives into
- * {@link BufferBlendInformation}; parsing them in one place guarantees that an adopted directive means exactly what it
- * would have meant had the environment evaluation found it.
- *
- * @param key         the full properties key, e.g. {@code blend.gbuffers_water.colortex3}; kept for diagnostics
- * @param value       the raw properties value, {@code off} or four {@link BlendModeFunction} names; kept for diagnostics
- * @param program     the program the directive applies to, e.g. {@code gbuffers_water}
- * @param information the color attachment index and its blend state ({@code null} for {@code off}), as consumed by
- *                    the render pipelines
- */
+/** One attachment-specific blend override from shaders.properties. */
 record BufferBlendDirective(String key, String value, String program, BufferBlendInformation information) {
 	private static final String PREFIX = "blend.";
+	private static final String COLOR_TARGET = "colortex";
+	private static final int UNKNOWN_FACTOR = -1;
 
-	/**
-	 * Returns whether {@code key} names a per-buffer blend directive ({@code blend.<program>.<buffer>}) rather than a
-	 * program-wide one ({@code blend.<program>}).
-	 */
 	static boolean isPerBufferKey(String key) {
-		return key.startsWith(PREFIX) && key.indexOf('.', PREFIX.length()) != -1;
+		return targetSeparator(key) >= 0;
 	}
 
-	/**
-	 * Parses a per-buffer blend directive. The buffer is {@code colortexN} or a legacy name ({@code gcolor} through
-	 * {@code gaux4}); the value is {@code off} or {@code <srcRGB> <dstRGB> <srcAlpha> <dstAlpha>}. A buffer that does
-	 * not resolve to an index fails exactly like upstream Iris with a {@code RuntimeException}. The blend function
-	 * names deliberately deviate from upstream: an unknown name (or a token count other than four) logs a named
-	 * warning and returns {@code null} so the caller drops just this directive, instead of aborting the whole pack
-	 * load with a {@code NoSuchElementException} the way upstream does.
-	 */
 	static BufferBlendDirective parse(String key, String value) {
-		if (!isPerBufferKey(key)) {
+		int separator = targetSeparator(key);
+		if (separator < 0) {
 			throw new IllegalArgumentException("Not a per-buffer blend directive: " + key);
 		}
 
-		final String[] parts = key.substring(PREFIX.length()).split("\\.");
-		int index = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(parts[1]);
+		int nextDot = key.indexOf('.', separator + 1);
+		String target = key.substring(separator + 1, nextDot < 0 ? key.length() : nextDot);
+		int targetIndex = resolveTarget(target);
 
-		if (index == -1 && parts[1].startsWith("colortex")) {
-			final String id = parts[1].substring("colortex".length());
+		GlBlendState blend = null;
+		if (!value.equals("off")) {
+			blend = parseFactors(key, value);
+			if (blend == null) {
+				return null;
+			}
+		}
 
+		return new BufferBlendDirective(key, value, key.substring(PREFIX.length(), separator),
+			new BufferBlendInformation(targetIndex, blend));
+	}
+
+	int index() {
+		return information.getIndex();
+	}
+
+	private static int targetSeparator(String key) {
+		return key.startsWith(PREFIX) ? key.indexOf('.', PREFIX.length()) : -1;
+	}
+
+	private static int resolveTarget(String target) {
+		int index = PackRenderTargetDirectives.LEGACY_RENDER_TARGETS.indexOf(target);
+		if (index == -1 && target.startsWith(COLOR_TARGET)) {
 			try {
-				index = Integer.parseInt(id);
+				index = Integer.parseInt(target, COLOR_TARGET.length(), target.length(), 10);
 			} catch (NumberFormatException e) {
 				throw new RuntimeException("Failed to parse buffer blend!", e);
 			}
 		}
-
 		if (index == -1) {
 			throw new RuntimeException("Failed to parse buffer blend! index = " + index);
 		}
+		return index;
+	}
 
-		if ("off".equals(value)) {
-			return new BufferBlendDirective(key, value, parts[0], new BufferBlendInformation(index, null));
-		}
-
-		final String[] modeArray = value.split(" ");
-
-		if (modeArray.length != 4) {
-			ShaderLogger.LOGGER.warn("Ignoring per-buffer blend directive '{}': expected 4 blend functions but got {}: {}", key, modeArray.length, value);
+	private static GlBlendState parseFactors(String key, String value) {
+		String[] factors = value.split(" ");
+		if (factors.length != 4) {
+			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': expected four factors, found {} in '{}'",
+				key, factors.length, value);
 			return null;
 		}
 
-		final int[] modes = new int[modeArray.length];
-
-		int i = 0;
-		for (String modeName : modeArray) {
-			final Optional<BlendModeFunction> mode = BlendModeFunction.fromString(modeName);
-
-			if (!mode.isPresent()) {
-				ShaderLogger.LOGGER.warn("Ignoring per-buffer blend directive '{}': unknown blend function {}: {}", key, modeName, value);
-				return null;
-			}
-
-			modes[i] = mode.get().getGlId();
-			i++;
+		int srcRgb = factorId(key, factors[0]);
+		if (srcRgb == UNKNOWN_FACTOR) {
+			return null;
 		}
-
-		return new BufferBlendDirective(key, value, parts[0],
-			new BufferBlendInformation(index, new GlBlendState(modes[0], modes[1], modes[2], modes[3])));
+		int dstRgb = factorId(key, factors[1]);
+		if (dstRgb == UNKNOWN_FACTOR) {
+			return null;
+		}
+		int srcAlpha = factorId(key, factors[2]);
+		if (srcAlpha == UNKNOWN_FACTOR) {
+			return null;
+		}
+		int dstAlpha = factorId(key, factors[3]);
+		return dstAlpha == UNKNOWN_FACTOR ? null : new GlBlendState(srcRgb, dstRgb, srcAlpha, dstAlpha);
 	}
 
-	/**
-	 * The color attachment index the directive applies to, after resolving legacy buffer names.
-	 */
-	int index() {
-		return information.getIndex();
+	private static int factorId(String key, String name) {
+		BlendModeFunction factor = BlendModeFunction.fromString(name).orElse(null);
+		if (factor == null) {
+			ShaderLogger.LOGGER.warn("Dropping blend directive '{}': unknown factor '{}'", key, name);
+			return UNKNOWN_FACTOR;
+		}
+		return factor.getGlId();
 	}
 }

@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -115,9 +114,7 @@ class BugHunt3RecorderContractTest {
     // ------------------------------------------------------------------ harness
 
     private static Lane2ImmediateRecorder newBackend() throws Exception {
-        Unsafe unsafe = unsafe();
-        Lane2ImmediateRecorder backend =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
         setField(backend, "targetRegistry", new RenderTargetRegistry());
         setField(backend, "immediateStatistics", new ImmediateStatistics());
         setField(backend, "fontBatch", new FontBatch());
@@ -127,8 +124,8 @@ class BugHunt3RecorderContractTest {
         // E7: the frame state lives on the FrameCoordinator the funnel points at; the
         // flush path reads the current frame id through it.
         setField(backend, "frame",
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class));
-        // allocateInstance skips the field initialisers, so the count cache starts at
+                TestInstances.allocate(FrameCoordinator.class));
+        // Unconstructed allocation skips the field initialisers, so the count cache starts at
         // 0/0/0 here - a state the real backend never has (its initialisers set
         // MIN_VALUE / -1). Installed by hand, as in GroupQueueMutationStampTest.
         setField(backend, "cachedCountTarget", Long.valueOf(Long.MIN_VALUE));
@@ -138,19 +135,13 @@ class BugHunt3RecorderContractTest {
 
     /** A group for {@code target} whose mesh is non-empty, which is what {@code countGroupsForTarget} requires. */
     private static ImmediateGroup group(long target) throws Exception {
-        VulkanDynamicMesh mesh = (VulkanDynamicMesh) unsafe().allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         setField(mesh, "indexCount", Integer.valueOf(6));
         setField(mesh, "vertexCount", Integer.valueOf(4));
         ImmediateGroup group = ImmediateGroup.obtain(mesh, new float[16], new float[16],
                 VulkanImmediateFormats.ITEM, 7, 11L, null, target);
         group.batches = 1;
         return group;
-    }
-
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
     }
 
     private static void setField(Object target, String name, Object value) throws Exception {
