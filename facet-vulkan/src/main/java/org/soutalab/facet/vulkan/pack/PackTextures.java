@@ -89,6 +89,23 @@ final class PackTextures implements AutoCloseable {
      */
     private final java.util.Set<String> lightmapMarkerNames = new java.util.HashSet<>();
     private TextureImage fallback;
+
+    /**
+     * Monotonic version of everything descriptor resolution can read from
+     * this manager (U-2): the custom texture tables, the lightmap marker
+     * names, the lazily created fallback / companion / placeholder images
+     * and the sampler cache. Bumped at every mutation of those, so a
+     * resolution stamp taken before the mutation can never match after it.
+     */
+    private long textureVersion;
+
+    long textureVersion() {
+        return textureVersion;
+    }
+
+    private void noteTextureMutation() {
+        textureVersion++;
+    }
     private TextureImage flatNormals;
     private TextureImage zeroSpecular;
 
@@ -222,6 +239,7 @@ final class PackTextures implements AutoCloseable {
             fallback = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return fallback;
     }
@@ -241,6 +259,7 @@ final class PackTextures implements AutoCloseable {
             flatNormals = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{(byte) 128, (byte) 128, (byte) 0xFF, (byte) 0xFF},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return flatNormals;
     }
@@ -256,6 +275,7 @@ final class PackTextures implements AutoCloseable {
             zeroSpecular = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{0, 0, 0, 0},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return zeroSpecular;
     }
@@ -333,6 +353,7 @@ final class PackTextures implements AutoCloseable {
                 throw new IllegalStateException("vkCreateSampler failed: " + result);
             }
             samplers.put(key, handle.get(0));
+            noteTextureMutation();
             return handle.get(0);
         }
     }
@@ -372,6 +393,7 @@ final class PackTextures implements AutoCloseable {
             // the host bridge at parse time; the name stays unregistered and
             // the binding falls to the fallback, as it did before the bridge.
         }
+        noteTextureMutation();
     }
 
     TextureImage custom(String name) {
@@ -430,6 +452,7 @@ final class PackTextures implements AutoCloseable {
         customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
                 size, size, 1, proceduralNoiseRgba(size),
                 VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(true, false), null));
+        noteTextureMutation();
     }
 
     /**
@@ -540,6 +563,7 @@ final class PackTextures implements AutoCloseable {
         }
         TextureImage created = createStoragePlaceholder(shape);
         storagePlaceholders.put(shape, created);
+        noteTextureMutation();
         return created;
     }
 
@@ -563,6 +587,7 @@ final class PackTextures implements AutoCloseable {
                 new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
                 shape.vkFormat(), new TextureFilteringData(false, true), null);
         typedFallbacks.put(shape, created);
+        noteTextureMutation();
         return created;
     }
 
@@ -1141,6 +1166,7 @@ final class PackTextures implements AutoCloseable {
 
     @Override
     public void close() {
+        noteTextureMutation();
         VkDevice device = context.device();
         for (long sampler : samplers.values()) {
             vkDestroySampler(device, sampler, null);
