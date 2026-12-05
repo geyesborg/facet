@@ -120,6 +120,14 @@ public final class OcclusionCullManager {
     private long censusSectionTests;
     private long censusSectionGpuOccluded;
     private long censusActiveFrames;
+    // Hi-Z discrimination counters (q-facet-v040-0321): censusActiveFrames only counts
+    // frames where occlusion actually ran (hiZActive && !hiZGuarded), so a run where the
+    // Hi-Z pyramid never became active - or stayed guarded the whole time - was invisible
+    // in the census line even though tests kept accumulating. These two count the raw
+    // onFrameBegin inputs independently of the occlusionActive verdict, so a leg can tell
+    // "Hi-Z never active" / "always guarded" apart from "active but nothing occluded".
+    private long censusHiZActiveFrames;
+    private long censusHiZGuardedFrames;
 
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
@@ -150,6 +158,12 @@ public final class OcclusionCullManager {
         this.camSectionY = Math.floorDiv((int) Math.floor(camY), 16);
         this.camSectionZ = Math.floorDiv((int) Math.floor(camZ), 16);
         this.occlusionActive = hiZActive && !hiZGuarded;
+        if (hiZActive) {
+            censusHiZActiveFrames++;
+        }
+        if (hiZGuarded) {
+            censusHiZGuardedFrames++;
+        }
         if (this.occlusionActive) {
             long activeFrame = ++this.censusActiveFrames;
             if (censusDue(activeFrame)) {
@@ -201,6 +215,8 @@ public final class OcclusionCullManager {
         censusSectionTests = 0L;
         censusSectionGpuOccluded = 0L;
         censusActiveFrames = 0L;
+        censusHiZActiveFrames = 0L;
+        censusHiZGuardedFrames = 0L;
     }
 
     /** Active frames between FACET_OCCLUSION_CENSUS prints after the first one. */
@@ -242,6 +258,7 @@ public final class OcclusionCullManager {
                         + " sectionVerdicts=%d sectionOccluded=%d"
                         + " boxTests=%d boxGpuOccluded=%d"
                         + " sectionTests=%d sectionGpuOccluded=%d"
+                        + " hiZActiveFrames=%d hiZGuardedFrames=%d"
                         + " trackedBoxes=%d occludedBoxes=%d"
                         + " trackedSections=%d occludedSections=%d",
                 currentFrameId,
@@ -249,6 +266,7 @@ public final class OcclusionCullManager {
                 censusSectionVerdicts, censusSectionOccluded,
                 censusBoxTests, censusBoxGpuOccluded,
                 censusSectionTests, censusSectionGpuOccluded,
+                censusHiZActiveFrames, censusHiZGuardedFrames,
                 boxOccludedStreak.size(), occludedBoxes,
                 sectionOccludedStreak.size(), occludedSections);
     }
