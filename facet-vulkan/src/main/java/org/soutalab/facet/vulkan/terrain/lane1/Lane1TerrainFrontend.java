@@ -59,6 +59,7 @@ import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
 import org.soutalab.facet.vulkan.FrameCoordinator;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.soutalab.facet.vulkan.FrameImageTarget;
 import org.soutalab.facet.vulkan.FrameSubmissionScheduler;
 import org.soutalab.facet.vulkan.GllessFrameTarget;
@@ -157,12 +158,28 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * already disarms to when the dispatch cannot arm). An explicit
      * facet.lane1.gpuCull / facet.lane1.hiZ property wins in either direction;
      * every other device type (and an unreported type) keeps the historical on.
+     *
+     * Pack axis (GPUCULL-STATIC-2026-12-05, q-facet-v040-0282): the cull's
+     * break-even is its fixed machinery cost (Hi-Z build + occlusion test +
+     * indirect recording) against the draw work it avoids, and the measured
+     * pair splits on scene draw weight - light BSL frames gain from off
+     * (-12.0%), heavy Complementary frames lose (+3.0%). A vanilla frame has
+     * no pack passes at all, so it sits further down the light side than BSL:
+     * on non-integrated devices the default now follows whether a shader
+     * pack is active (pack on -> on, vanilla -> off). The integrated retreat
+     * above is unchanged and outranks the pack axis. Hi-Z resolves through
+     * this same rule with its own explicit property, so its default tracks
+     * the gpuCull resolution (measured: the Hi-Z path is part of the GPU
+     * cull path, not an independent knob).
      */
-    static boolean facet$gpuFeatureDefault(String explicitValue, int deviceType) {
+    static boolean facet$gpuFeatureDefault(String explicitValue, int deviceType, boolean packActive) {
         if (explicitValue != null) {
             return DebugProps.parse(explicitValue, false);
         }
-        return deviceType != VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+            return false;
+        }
+        return packActive;
     }
 
     private final boolean gpuCull;
@@ -408,10 +425,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     public Lane1TerrainFrontend(VulkanContext context) {
         this.context = context;
+        boolean packActive = ShaderPackRuntime.builtInPackActive();
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
-                context.deviceType());
+                context.deviceType(), packActive);
         this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
-                context.deviceType());
+                context.deviceType(), packActive);
         this.computeQueue = this.gpuCull && supportsCompute(context);
         // VulkanSlabSpace wraps VulkanHostBuffer, which prefers HOST_CACHED system RAM rather
         // than DEVICE_LOCAL VRAM. On any discrete GPU (both DGPU_STAGED and DGPU_REBAR), use

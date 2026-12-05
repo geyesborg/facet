@@ -22,7 +22,8 @@ import static org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU;
  * integrated GPUs the Lane 1 GPU cull dispatch and the Hi-Z build default off and
  * the CPU visible-set path carries the frame. The retreat is a default, not a
  * removal: the explicit properties keep winning in both directions, every other
- * device type keeps the historical default on, the CPU fallback the dispatch
+ * device type follows the pack axis added by GPUCULL-STATIC-2026-12-05
+ * (pack active -> on, vanilla -> off), the CPU fallback the dispatch
  * disarms to stays wired, and both K3 readout spans (S1_cull_lightgrid /
  * S3_hiz) keep their seats so the post-retreat remeasure can still read them.
  * The frontend seats are device-bound, so the wiring is pinned by source
@@ -64,27 +65,83 @@ class K3RetreatContractTest {
         return text.substring(at, Math.min(text.length(), at + length));
     }
 
+    /** Every device class the resolution distinguishes, including unreported. */
+    private static final int[] DEVICE_TYPES = {
+            VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+            VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
+            VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU,
+            VK_PHYSICAL_DEVICE_TYPE_CPU,
+            VK_PHYSICAL_DEVICE_TYPE_OTHER,
+            -1,
+    };
+
+    /**
+     * The full resolution matrix (device type x pack active x explicit),
+     * restated independently of the implementation: an explicit property
+     * wins in both directions; without one, an integrated GPU is off (the
+     * K3 retreat) regardless of the pack axis; every other device class
+     * follows the pack axis (pack active -> on, vanilla -> off).
+     */
+    @Test
+    void resolutionMatrixIsFullyPinned() {
+        String[] explicits = {null, "true", "false"};
+        for (int deviceType : DEVICE_TYPES) {
+            for (boolean packActive : new boolean[]{false, true}) {
+                for (String explicit : explicits) {
+                    boolean expected = explicit != null
+                            ? Boolean.parseBoolean(explicit)
+                            : deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && packActive;
+                    boolean actual = Lane1TerrainFrontend.facet$gpuFeatureDefault(explicit, deviceType, packActive);
+                    if (expected) {
+                        assertTrue(actual, "deviceType=" + deviceType + " packActive=" + packActive
+                                + " explicit=" + explicit);
+                    } else {
+                        assertFalse(actual, "deviceType=" + deviceType + " packActive=" + packActive
+                                + " explicit=" + explicit);
+                    }
+                }
+            }
+        }
+    }
+
     @Test
     void gpuFeaturesDefaultOffOnlyOnIntegratedGpus() {
-        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
-                "the K3 retreat: an integrated GPU defaults the GPU cull / Hi-Z off");
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU));
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU));
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_CPU),
+        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, true),
+                "the K3 retreat: an integrated GPU defaults the GPU cull / Hi-Z off even with a pack active");
+        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, false));
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true));
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, true));
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_CPU, true),
                 "only the integrated class retreats; a CPU-type device is not the measured seat");
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_OTHER));
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, -1),
-                "an unreported device type keeps the historical default on");
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, VK_PHYSICAL_DEVICE_TYPE_OTHER, true));
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, -1, true),
+                "an unreported device type follows the pack axis like every non-integrated class");
+    }
+
+    @Test
+    void vanillaDefaultsOffPackDefaultsOnOutsideIntegrated() {
+        // GPUCULL-STATIC-2026-12-05: the cull's fixed machinery cost only pays
+        // back under pack draw weight; a vanilla frame defaults the GPU path off.
+        for (int deviceType : DEVICE_TYPES) {
+            if (deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+                continue;
+            }
+            assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, deviceType, false),
+                    "vanilla defaults off on deviceType=" + deviceType);
+            assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault(null, deviceType, true),
+                    "an active pack defaults on on deviceType=" + deviceType);
+        }
     }
 
     @Test
     void explicitPropertyWinsInBothDirections() {
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, false),
                 "an explicit on re-arms the GPU path on an integrated GPU (measurement legs rely on it)");
-        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault("false", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
-                "an explicit off still disables the GPU path on a discrete GPU");
-        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault("false", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU));
-        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU));
+        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault("false", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, true),
+                "an explicit off still disables the GPU path on a discrete GPU even with a pack active");
+        assertFalse(Lane1TerrainFrontend.facet$gpuFeatureDefault("false", VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, true));
+        assertTrue(Lane1TerrainFrontend.facet$gpuFeatureDefault("true", VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, false),
+                "an explicit on re-arms the GPU path for a vanilla frame on a discrete GPU");
     }
 
     @Test
@@ -98,6 +155,10 @@ class K3RetreatContractTest {
                 "hiZ resolves through the K3 device rule now that Everything Culling consumes it");
         assertTrue(frontend.contains("context.deviceType()"),
                 "the resolution reads the selected device's type from the context");
+        assertTrue(frontend.contains("ShaderPackRuntime.builtInPackActive()"),
+                "the resolution reads the pack-active axis from the published pack state");
+        assertTrue(frontend.contains("context.deviceType(), packActive);"),
+                "both switches resolve with the same pack-active snapshot, so the Hi-Z default tracks gpuCull");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.gpuCull\", \"true\")"),
                 "the pre-retreat unconditional-on static default is gone");
         assertFalse(frontend.contains("System.getProperty(\"facet.lane1.hiZ\", \"true\")"),
