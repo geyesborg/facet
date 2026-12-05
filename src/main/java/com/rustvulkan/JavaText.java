@@ -69,6 +69,7 @@ public final class JavaText {
         recording = new java.util.ArrayList<>();
         recordingTextures = new java.util.HashSet<>();
         recordingSegment = segment;
+        countOps = new int[8];
     }
 
     /** The segment finished recording; {@code keep} false discards it (the
@@ -78,6 +79,7 @@ public final class JavaText {
             if (keep) {
                 KEPT.put(recordingSegment, recording);
                 KEPT_TEXTURES.put(recordingSegment, recordingTextures);
+                KEPT_OPS.put(recordingSegment, countOps);
             } else {
                 KEPT.remove(recordingSegment);
                 KEPT_TEXTURES.remove(recordingSegment);
@@ -85,6 +87,7 @@ public final class JavaText {
         }
         recording = null;
         recordingTextures = null;
+        countOps = null;
     }
 
     /** Re-emits a kept segment at the current point of the frame. */
@@ -93,6 +96,10 @@ public final class JavaText {
         if (calls == null) {
             return;
         }
+        int[] expected = KEPT_OPS.get(segment);
+        int[] saved = countOps;
+        int[] got = new int[8];
+        countOps = got;
         replaying = true;
         try {
             for (Runnable call : calls) {
@@ -100,6 +107,13 @@ public final class JavaText {
             }
         } finally {
             replaying = false;
+            countOps = saved;
+        }
+        if (expected != null && !java.util.Arrays.equals(expected, got) && replayMismatches < 8) {
+            replayMismatches++;
+            System.err.println("[javagui] replay mismatch segment=" + segment + " calls=" + calls.size()
+                    + " recordedOps=" + java.util.Arrays.toString(expected)
+                    + " replayedOps=" + java.util.Arrays.toString(got));
         }
     }
 
@@ -109,15 +123,30 @@ public final class JavaText {
      * {@link #textureInvalidated}). Without the Java renderer, retention is
      * the Rust renderer's alone. */
     public static boolean canKeep(int segment) {
-        // Not every GUI path the Java renderer draws goes through these emitters
-        // yet (the minimap and HEI flickered behind an open inventory on kept
-        // frames), so the Java renderer redraws every frame until replay covers
-        // them all.
         return pipeline == null || (REPLAY_COMPLETE && KEPT.containsKey(segment));
     }
 
-    /** Flip once every Java GUI emission path is logged for replay. */
-    private static final boolean REPLAY_COMPLETE = false;
+    /** Kept segments replay by default; {@code gui.replay=false} in
+     * rustvulkan-dev.properties redraws the GUI every frame instead (A/B aid),
+     * and {@link #replayMismatches} reports a replay that emitted different ops. */
+    private static final boolean REPLAY_COMPLETE = devFlag("gui.replay", true);
+
+    private static boolean devFlag(String key, boolean fallback) {
+        java.util.Properties properties = new java.util.Properties();
+        try (java.io.FileInputStream in = new java.io.FileInputStream("rustvulkan-dev.properties")) {
+            properties.load(in);
+            return Boolean.parseBoolean(properties.getProperty(key, String.valueOf(fallback)));
+        } catch (java.io.IOException | IllegalArgumentException ignored) {
+            return fallback;
+        }
+    }
+
+    // Diagnostic: instances per op type produced while recording a segment vs
+    // while replaying it. A shortfall names the op type whose emission bypasses
+    // the call log. Bounded: the first 8 mismatches are logged.
+    private static int[] countOps;
+    private static final java.util.Map<Integer, int[]> KEPT_OPS = new java.util.HashMap<>();
+    private static int replayMismatches;
 
     /** JavaTextures dropped {@code glId}: a kept segment drawing with it would
      * replay without its pixels, so it is discarded and re-records next frame. */
@@ -228,6 +257,9 @@ public final class JavaText {
     }
 
     private static void op(int type, int start, int tex, int tex1) {
+        if (countOps != null && type < countOps.length) {
+            countOps[type]++;
+        }
         if (openType == type && openTex == tex && openTex1 == tex1 && ops > 0) {
             opCount[ops - 1]++;
             return;
@@ -472,10 +504,12 @@ public final class JavaText {
             // Only the vertices this call reads: callers hand over shared
             // multi-megabyte buffers, and copying them whole per redraw ran
             // the heap out.
-            int bytes = (int) Math.min(data.remaining(), (long) vertexCount * stride);
+            // mesh() reads vertex v at absolute offset v * stride (the buffer's
+            // position is ignored), so the copy starts at offset 0 as well.
+            int bytes = (int) Math.min(data.limit(), (long) vertexCount * stride);
             java.nio.ByteBuffer copy = java.nio.ByteBuffer.allocate(bytes).order(data.order());
             java.nio.ByteBuffer src = data.duplicate();
-            src.limit(src.position() + bytes);
+            src.position(0).limit(bytes);
             copy.put(src).flip();
             int[] el = elements == null ? null : elements.clone();
             float[] mvc = mv == null ? null : mv.clone();
@@ -624,7 +658,7 @@ public final class JavaText {
                         + pj[8 + r] * mv[c * 4 + 2] + pj[12 + r] * mv[c * 4 + 3];
             }
         }
-        op(4, target.meshCount(), glTexture, tex1);
+        int meshStart = target.meshCount();
         // Depth-state key for the pipeline variants: ordinal(GL func - 0x200)
         // in bits 0-2, write bit 3, test bit 4. GL_DEPTH_TEST is flag bit 2,
         // depth-write bit 4; test off means the depth-off pipeline either way.
@@ -642,8 +676,14 @@ public final class JavaText {
                 | blendOrdinal(bf3) << 12
                 | ((glFlags & 8) == 0 ? 1 << 16 : 0)
                 | (((glFlags >> 9) & 0xf) << 17);
-        target.mesh(scratch, vertexCount, mvp, modulation, drawMode, scissored, sx, sy, sw, sh,
-                true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef);
+        // The op is recorded only for an accepted mesh: a full batch rejects it,
+        // and an op past the batch would index beyond the pipeline's arrays.
+        if (target.mesh(scratch, vertexCount, mvp, modulation, drawMode, scissored, sx, sy, sw, sh,
+                true, vx, vy, vw, vh, depthKey, blendKey, alphaFuncOut, alphaRef)) {
+            op(4, meshStart, glTexture, tex1);
+        } else {
+            meshSkipped++;
+        }
     }
 
     /** 4-bit ordinal for a GL blend factor: 0/1 = ZERO/ONE, 2-10 = the
