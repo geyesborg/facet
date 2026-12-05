@@ -2738,7 +2738,9 @@ public final class PackFrameExecutor implements AutoCloseable {
      * window draw ring's and the dummy's handles, the environment's four
      * outside-plan supplies (atlas, lightmap, normals, specular - the only
      * names {@code env.texture} can answer), and, for a program with terrain
-     * fetch bindings, this slot's fetch buffer handles. Any change to a
+     * fetch bindings, this slot's fetch buffer handles and ranges (the fetch
+     * write carries {@code range.range()} alongside the handle, so a
+     * capacity-only change must move the stamp too). Any change to a
      * resolved write moves at least one component, so an equal stamp means
      * resolution would reproduce the cached snapshot exactly.
      */
@@ -2764,10 +2766,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 stamp = stamp * 31 + 0x5eedL;
             } else {
                 stamp = stamp * 31 + fetchBuffers.descs().buffer();
+                stamp = stamp * 31 + fetchBuffers.descs().range();
                 stamp = stamp * 31 + fetchBuffers.axisQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().range();
                 stamp = stamp * 31 + fetchBuffers.generalQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().range();
                 stamp = stamp * 31 + fetchBuffers.auxColumn().buffer();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().range();
                 stamp = stamp * 31 + fetchBuffers.textureRects().buffer();
+                stamp = stamp * 31 + fetchBuffers.textureRects().range();
             }
         }
         return stamp;
