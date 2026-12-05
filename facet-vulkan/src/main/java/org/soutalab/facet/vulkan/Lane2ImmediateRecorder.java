@@ -4000,12 +4000,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * passes with this on and off, so the property stays covered.
      */
     /**
-     * How many indices a window may hold before the accept path flushes it. 32768 since 2026-11-06: two same-jar A/Bs
-     * against 8192 (l10flush 4 pairs: p50 0.941, p95 0.937; l26flush 5 pairs: p50 0.988, p95 0.995, p99 0.995, tick
-     * frame 0.977) moved every percentile the same way and none the other - the GUI's font runs filled 8192 several
-     * times a frame and each fill opened a window.
+     * How many transient indices a window may hold before the accept path flushes it.
+     * Raised from 32768 to 131072 now that transient geometry writes into the multi-MiB per-frame linear ring
+     * (FrameRing) and retained groups (such as clouds) are exempt from this counter.
      */
-    static final int IMMEDIATE_FLUSH_INDICES = 32768;
+    static final int IMMEDIATE_FLUSH_INDICES = 131072;
 
 
     /**
@@ -10959,10 +10958,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupPointSize = offerPointSize;
                 this.currentGroupLineWidth = drawnLineWidth;
 
-                // Flight A1: the group's accounting stamp is decided here, where the retained offer is in
-                // hand - a retained offer always opens its own group (the split predicate above), so this is
-                // the one place the accept addition below and the close-side stamp take the same fact from.
-                this.currentGroupIndexFlushExempt = false;
+                // Flight A1: a retained group binds its own persistent device mesh from RetainedGeometryCache
+                // and consumes zero bytes of the transient frame ring / arena, so its indices must not trip
+                // the transient window flush cap (clouds alone crossed 32768 every frame in vanilla fly).
+                this.currentGroupIndexFlushExempt = retained != null;
                 this.currentGroupViewportValues = currentViewport();
                 this.currentPreparedImmediate = prepared;
                 System.arraycopy(this.glProjection, 0, this.currentGroupProjection, 0, 16);
