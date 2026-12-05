@@ -28,6 +28,22 @@ public final class JavaTerrain {
     private static TerrainPipeline pipeline;
     private static com.rustvulkan.javagpu.SkyPipeline sky;
 
+    private static com.rustvulkan.javagpu.CloudPipeline clouds;
+    /** The solid layer started this frame: clouds recorded later draw after the
+     * terrain (camera above the clouds), earlier ones before it, as in vanilla. */
+    private static boolean terrainBegun;
+
+    public static void attachClouds(com.rustvulkan.javagpu.CloudPipeline target) {
+        clouds = target;
+    }
+
+    /** RenderGlobal.renderClouds HEAD: true when the Java clouds replace vanilla's. */
+    public static boolean replaceClouds(float partialTicks, int pass, double x, double y, double z, int ticks) {
+        return clouds != null && pipeline != null && enabled()
+                && net.minecraft.client.Minecraft.getMinecraft().gameSettings.shouldRenderClouds() != 0
+                && JavaClouds.replace(partialTicks, pass, x, y, z, ticks, !terrainBegun);
+    }
+
     public static void attachSky(com.rustvulkan.javagpu.SkyPipeline target) {
         sky = target;
     }
@@ -99,6 +115,7 @@ public final class JavaTerrain {
         FogCapture.snapshot(FOG);
         target.beginFrame(MVP, mv, FOG);
         frameOpen = true;
+        terrainBegun = true;
         atlasId = 0;
         // Vanilla keeps the lightmap's CPU copy (updateLightmap writes it every
         // frame): upload it straight, no GL readback.
@@ -205,7 +222,16 @@ public final class JavaTerrain {
             skyTarget.draw(pass, JavaSky.frame(), JavaSky.MVP, JavaSky.MV, JavaSky.FOG,
                     JavaTextures.viewFor(JavaSky.sunTexture), JavaTextures.viewFor(JavaSky.moonTexture));
         }
+        if (clouds != null && JavaClouds.beforeTerrain) {
+            clouds.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
+        }
         target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
+        com.rustvulkan.javagpu.CloudPipeline cloudTarget = clouds;
+        if (cloudTarget != null && !JavaClouds.beforeTerrain) {
+            cloudTarget.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
+        }
+        terrainBegun = false;
+        JavaClouds.beginFrame();
         long now = System.nanoTime();
         if (now >= nextLog) {
             nextLog = now + 10_000_000_000L;

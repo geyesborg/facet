@@ -296,6 +296,13 @@ public abstract class RenderGlobalMixin {
     @Inject(method = "renderClouds(FIDDD)V", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$skipClouds(float partialTicks, int pass, double x, double y, double z,
             CallbackInfo ci) {
+        if (Minecraft.getMinecraft().world.provider.isSurfaceWorld()
+                && Minecraft.getMinecraft().world.provider.getCloudRenderer() == null
+                && com.rustvulkan.JavaTerrain.replaceClouds(partialTicks, pass, x, y, z,
+                        ((RenderGlobalAccessor) (Object) this).getRvCloudTickCounter())) {
+            ci.cancel();
+            return;
+        }
         if (EntityCapture.vanillaOff("clouds")
                 && Minecraft.getMinecraft().world.provider.isSurfaceWorld()
                 && Minecraft.getMinecraft().world.provider.getCloudRenderer() == null) {

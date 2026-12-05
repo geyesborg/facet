@@ -44,6 +44,12 @@ public final class JavaTextures {
     private static TerrainPipeline terrainPipeline;
     private static SkyPipeline skyPipeline;
 
+    private static CloudPipeline cloudPipeline;
+
+    public static void attachClouds(CloudPipeline clouds) {
+        cloudPipeline = clouds;
+    }
+
     public static void attachSky(SkyPipeline sky) {
         skyPipeline = sky;
     }
@@ -387,6 +393,9 @@ public final class JavaTextures {
         }
         if (skyPipeline != null) {
             skyPipeline.forgetTextures();
+        }
+        if (cloudPipeline != null) {
+            cloudPipeline.forgetTextures();
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);
