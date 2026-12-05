@@ -126,7 +126,8 @@ public final class LodTileMesher {
                 int off = grid.offsets[colIdx];
                 int len = grid.lengths[colIdx];
                 int xBit = 1 << x;
-                int highestOpaqueBelowWater = 0;
+                int lastOpaqueTop = 0;
+                int floorBelowWater = 0;
 
                 for (int i = 0; i < len; i++) {
                     long span = grid.spans[off + i];
@@ -140,14 +141,17 @@ public final class LodTileMesher {
                         for (int y = y0; y <= y1; y++) {
                             scratch.waterBits[y * TILE_WIDTH + z] |= xBit;
                         }
+                        // Record the highest opaque surface strictly below this water span so
+                        // bridges, overhangs, or tree canopies above the water never overwrite it.
+                        floorBelowWater = lastOpaqueTop;
                     } else {
                         for (int y = y0; y <= y1; y++) {
                             scratch.opaqueBits[y * TILE_WIDTH + z] |= xBit;
                         }
-                        highestOpaqueBelowWater = y1;
+                        lastOpaqueTop = y1;
                     }
                 }
-                scratch.waterFloorY[colIdx] = (byte) highestOpaqueBelowWater;
+                scratch.waterFloorY[colIdx] = (byte) floorBelowWater;
             }
         }
 
@@ -303,8 +307,22 @@ public final class LodTileMesher {
             for (int bandStart = (minY & ~63); bandStart <= maxY; bandStart += 64) {
                 int bandEnd = Math.min(maxY, bandStart + 63);
                 int bandH = bandEnd - bandStart + 1;
+                boolean hasExposed = false;
+                for (int y = bandStart; y <= bandEnd && !hasExposed; y++) {
+                    int rowBase = y * TILE_WIDTH;
+                    for (int z = 0; z < TILE_WIDTH; z++) {
+                        int op = scratch.opaqueBits[rowBase + z];
+                        if ((op & xBit) != 0 && (adjBit == 0 || (op & adjBit) == 0)) {
+                            hasExposed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!hasExposed) {
+                    continue;
+                }
                 boolean any = false;
-                Arrays.fill(scratch.vertKey, 0L);
+                Arrays.fill(scratch.vertKey, 0, bandH * TILE_WIDTH, 0L);
 
                 for (int y = bandStart; y <= bandEnd; y++) {
                     int yLocal = y - bandStart;
@@ -339,8 +357,17 @@ public final class LodTileMesher {
             for (int bandStart = (minY & ~63); bandStart <= maxY; bandStart += 64) {
                 int bandEnd = Math.min(maxY, bandStart + 63);
                 int bandH = bandEnd - bandStart + 1;
+                int bandExposed = 0;
+                for (int y = bandStart; y <= bandEnd; y++) {
+                    int op = scratch.opaqueBits[y * TILE_WIDTH + z];
+                    int adjOp = (adjZ >= 0 && adjZ < TILE_WIDTH) ? scratch.opaqueBits[y * TILE_WIDTH + adjZ] : 0;
+                    bandExposed |= op & ~adjOp;
+                }
+                if (bandExposed == 0) {
+                    continue;
+                }
                 boolean any = false;
-                Arrays.fill(scratch.vertKey, 0L);
+                Arrays.fill(scratch.vertKey, 0, bandH * TILE_WIDTH, 0L);
 
                 for (int y = bandStart; y <= bandEnd; y++) {
                     int yLocal = y - bandStart;
