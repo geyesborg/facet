@@ -1041,14 +1041,23 @@ public final class PackFrameExecutor implements AutoCloseable {
             shadowReuse.applyRebasedShadowMatrices(frameState);
         }
         try {
+            // V040-FINAL-PLAN §2.2 P0: pack all built-in, custom, harvested, and weather
+            // uniforms once per frame into the GBUFFER slice, then copy and patch only the
+            // stage-relative matrix/vector fields for SHADOW and FULLSCREEN slices.
+            java.lang.foreign.MemorySegment gbufferSegment =
+                    uniforms.stageSegment(slot, PackStageSlice.GBUFFER);
+            pack.terrainPrograms().updateFrameUniforms(gbufferSegment, ctx, PackStageSlice.GBUFFER);
+            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferSegment,
+                    env.weather());
             for (PackStageSlice slice : PackStageSlice.values()) {
+                if (slice == PackStageSlice.GBUFFER) {
+                    continue;
+                }
                 if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
                     continue;
                 }
-                java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
-                pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
-                PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
-                        env.weather());
+                java.lang.foreign.MemorySegment sliceSegment = uniforms.stageSegment(slot, slice);
+                pack.terrainPrograms().patchStageUniforms(sliceSegment, gbufferSegment, ctx, slice);
             }
         } finally {
             if (reuseShadowThisFrame) {
