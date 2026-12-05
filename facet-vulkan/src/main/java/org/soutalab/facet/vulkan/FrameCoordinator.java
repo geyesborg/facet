@@ -958,6 +958,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // buffer could elide its push and be drawn with whatever the previous recording left, which is the shape
             // of a draw that is issued, counted and leaves no pixels. The sky plane is exactly that first draw.
             VulkanPushCache.SHARED.invalidate();
+            // K-7: the converter sink's dynamic-state ledger has the same shape - it is
+            // keyed by the buffer's address, which this reused buffer keeps across the
+            // reset - so the recording-begin seat invalidates it explicitly too, rather
+            // than leaving the elision's safety to the bracket-reopen discipline alone.
+            DirectGlFrameBridge.invalidateConverterDynamicState();
             this.commandState.begin();
             // A fresh recording begins: a new recording epoch (INV-2c).
             this.funnel.recordingEpoch++;
