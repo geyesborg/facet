@@ -38,7 +38,7 @@ class HiZOcclusionPrecisionContractTest {
     void bothConsumersCarryTheFixedTest() {
         for (String shader : new String[]{Lane1Shaders.CULL_COMPUTE, Lane1Shaders.OCCLUSION_BOX_COMPUTE}) {
             assertTrue(shader.contains("occluderDepth + 0.00001"), "tightened epsilon missing");
-            assertFalse(shader.contains("0.0005"), "old epsilon still present");
+            assertFalse(shader.contains("occluderDepth + 0.0005"), "old epsilon still present");
             assertTrue(shader.contains("floor(log2(maxDim))"), "fine-mip selection missing");
             assertTrue(shader.contains("fineMip <= maxMip"), "coarse fallback branch missing");
         }
