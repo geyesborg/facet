@@ -6,8 +6,10 @@ import org.lwjgl.vulkan.VK10;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VK13;
 import org.lwjgl.vulkan.VkBufferMemoryBarrier;
+import org.lwjgl.vulkan.VkBufferMemoryBarrier2;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
+import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkDescriptorBufferInfo;
 import org.lwjgl.vulkan.VkDescriptorImageInfo;
 import org.lwjgl.vulkan.VkDescriptorPoolCreateInfo;
@@ -500,6 +502,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.drawStage.setDescriptorSupply(this::supplyFrameDescriptors);
         this.drawStage.setMainCullDispatcher(this::recordMainCullDispatchFromWorld);
         this.drawStage.setShadowCullDispatcher(this::recordShadowCullDispatchFromWorld);
+        this.drawStage.setDualCullDispatcher(this::recordDualCullDispatchFromWorld);
         this.drawStage.setMainViewProjConsumer(this::preparePackMainViewProj);
         this.drawStage.setPackHiZBuilder(this::recordPackHiZBuild);
         this.drawStage.setFaceBucketCulling(true);
@@ -1423,22 +1426,26 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdFillBuffer(commandBuffer, boxCullBits[slot].buffer(), 0,
                         OcclusionCullManager.BOX_BITS_BYTES, 0);
             }
-            VkBufferMemoryBarrier.Buffer reset = VkBufferMemoryBarrier.calloc(
+            VkBufferMemoryBarrier2.Buffer reset = VkBufferMemoryBarrier2.calloc(
                     1 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0), stack);
-            bufferBarrier(reset.get(0), counters, COUNTER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+            int resetIdx = 0;
+            bufferBarrier2(reset.get(resetIdx++), counters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
             if (this.hiZ) {
-                bufferBarrier(reset.get(1), visibleBits, SECTION_BITS_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                bufferBarrier2(reset.get(resetIdx++), visibleBits, SECTION_BITS_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
             }
             if (boxCount > 0) {
-                bufferBarrier(reset.get(2), boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES,
-                        VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                        VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
+                bufferBarrier2(reset.get(resetIdx), boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
             }
-            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, null, reset, null);
-            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            recordBufferBarriers2(commandBuffer, stack, reset);
 
             if (context.hasDedicatedComputeQueue()) {
                 context.facet$flushPendingHiZSeed();
@@ -1509,14 +1516,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdDispatch(commandBuffer, (boxCount + 63) / 64, 1, 1);
             }
 
-            VkBufferMemoryBarrier.Buffer ready = VkBufferMemoryBarrier.calloc(2, stack);
-            bufferBarrier(ready.get(0), commands, CULL_COMMAND_BYTES,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            bufferBarrier(ready.get(1), counters, COUNTER_BYTES,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, null, ready, null);
-            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            VkBufferMemoryBarrier2.Buffer ready = VkBufferMemoryBarrier2.calloc(2, stack);
+            bufferBarrier2(ready.get(0), commands, CULL_COMMAND_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier2(ready.get(1), counters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            recordBufferBarriers2(commandBuffer, stack, ready);
         }
         indirectCommandBuffer = commandBuffer.address();
         indirectSlot = slot;
@@ -1654,12 +1661,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             long commands = shadowCullCommands[slot].buffer();
             long counters = shadowCullCounters[slot].buffer();
             VK10.vkCmdFillBuffer(commandBuffer, counters, 0, COUNTER_BYTES, 0);
-            VkBufferMemoryBarrier.Buffer reset = VkBufferMemoryBarrier.calloc(1, stack);
-            bufferBarrier(reset.get(0), counters, COUNTER_BYTES, VK10.VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK10.VK_ACCESS_SHADER_READ_BIT | VK10.VK_ACCESS_SHADER_WRITE_BIT);
-            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, null, reset, null);
-            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            VkBufferMemoryBarrier2.Buffer reset = VkBufferMemoryBarrier2.calloc(1, stack);
+            bufferBarrier2(reset.get(0), counters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            recordBufferBarriers2(commandBuffer, stack, reset);
 
             if (!shadowCullSetBound[slot]) {
                 long set = shadowCullProgram.sets[slot];
@@ -1681,16 +1688,329 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
             VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
 
-            VkBufferMemoryBarrier.Buffer ready = VkBufferMemoryBarrier.calloc(2, stack);
-            bufferBarrier(ready.get(0), commands, SHADOW_CULL_COMMAND_BYTES,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            bufferBarrier(ready.get(1), counters, COUNTER_BYTES,
-                    VK10.VK_ACCESS_SHADER_WRITE_BIT, VK10.VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            VK10.vkCmdPipelineBarrier(commandBuffer, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                    VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0, null, ready, null);
-            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
+            VkBufferMemoryBarrier2.Buffer ready = VkBufferMemoryBarrier2.calloc(2, stack);
+            bufferBarrier2(ready.get(0), commands, SHADOW_CULL_COMMAND_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier2(ready.get(1), counters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            recordBufferBarriers2(commandBuffer, stack, ready);
         }
         shadowIndirectCommandBuffer = commandBuffer.address();
+        shadowIndirectSlot = slot;
+        drawStage.armShadowIndirect(shadowFrameId);
+    }
+
+    /**
+     * Pack-path P1 DualCull entry (V040-FINAL-PLAN §2.2 P1): dispatches main-view and
+     * shadow-view GPU frustum culling together in a single compute batch so both views share
+     * one TRANSFER -> COMPUTE barrier and one COMPUTE -> DRAW_INDIRECT barrier (2 barriers
+     * total instead of 4, with concurrent GPU execution of main and shadow cull shaders).
+     */
+    private synchronized void recordDualCullDispatchFromWorld(long cmdHandle, int frameSlot) {
+        if (cmdHandle == VK10.VK_NULL_HANDLE) {
+            return;
+        }
+        VkCommandBuffer commandBuffer = new VkCommandBuffer(cmdHandle, context.device());
+        FrustumPlanes mainFrustum = world.mainFrustum();
+        CameraPose mainPose = world.mainPose();
+        FrustumPlanes shadowFrustum = world.shadowFrustum();
+        CameraPose shadowPose = world.shadowPose();
+        boolean mainEligible = mainFrustum != null && mainPose != null;
+        boolean shadowEligible = shadowFrustum != null && shadowPose != null;
+        if (!mainEligible) {
+            drawStage.disarmIndirect();
+            if (shadowEligible) {
+                recordShadowCullDispatch(commandBuffer, frameSlot);
+            } else {
+                drawStage.disarmShadowIndirect();
+            }
+            return;
+        }
+        long mainFrame = world.mainFrameId();
+        if (this.packViewProjFrameId != mainFrame) {
+            this.hasPrevView = false;
+            this.occlusionManager.clearWorld();
+        }
+        this.frustum = mainFrustum;
+        this.cameraSection = CameraSection.of(mainPose);
+        this.frameId = mainFrame;
+        if (!shadowEligible) {
+            drawStage.disarmShadowIndirect();
+            recordCullDispatch(commandBuffer, frameSlot);
+            return;
+        }
+        if (!canCull() || descStore != store || descCount == 0
+                || descCount * MAX_SOLID_AXIS_RUNS > maxSolidAxisIndirectCount()) {
+            drawStage.disarmIndirect();
+            drawStage.disarmShadowIndirect();
+            return;
+        }
+        int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
+        long shadowFrameId = world.shadowFrameId();
+        boolean mainAlreadyArmed = drawStage.indirectArmed(frameId) && indirectSlot == slot
+                && indirectCommandBuffer == cmdHandle;
+        boolean shadowAlreadyArmed = drawStage.shadowIndirectArmed(shadowFrameId) && shadowIndirectSlot == slot
+                && shadowIndirectCommandBuffer == cmdHandle;
+        if (mainAlreadyArmed && shadowAlreadyArmed) {
+            return;
+        }
+        if (mainAlreadyArmed) {
+            recordShadowCullDispatch(commandBuffer, frameSlot);
+            return;
+        }
+        if (shadowAlreadyArmed) {
+            recordCullDispatch(commandBuffer, frameSlot);
+            return;
+        }
+
+        if (org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections()
+                && cullRecorded[slot] && cullCommands[slot] != null && cullCounters[slot] != null
+                && (!cullCaptured[slot] || cullCaptureGeneration[slot] != store.generation())) {
+            cullCaptured[slot] = true;
+            cullCaptureGeneration[slot] = store.generation();
+            captureIssuedCullCommands(slot);
+        }
+        if (cullSectionCounts[slot] > 0 && cullVisibleBits[slot] != null) {
+            occlusionManager.drainSectionVisibility(
+                    mapped(cullVisibleBits[slot], SECTION_BITS_BYTES),
+                    cullSectionKeys[slot], cullSectionCounts[slot]);
+            cullSectionCounts[slot] = 0;
+        }
+        if (boxCullCounts[slot] > 0 && boxCullBits[slot] != null) {
+            occlusionManager.drainBoxVisibility(
+                    mapped(boxCullBits[slot], OcclusionCullManager.BOX_BITS_BYTES),
+                    boxCullKeys[slot], boxCullCounts[slot]);
+            boxCullCounts[slot] = 0;
+        }
+        uploadFrameDescriptors(slot);
+        ensureCullResources(slot);
+        ensureShadowCullResources(slot);
+        if (uploadedCullFaceCountVersions[slot] != descVersion) {
+            MemorySegment faceCounts = mapped(cullFaceCounts[slot], FACE_COUNTS_BYTES);
+            for (int i = 0; i < descCount; i++) {
+                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
+                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
+            }
+            uploadedCullFaceCountVersions[slot] = descVersion;
+        }
+        if (uploadedFaceCountVersions[slot] != descVersion) {
+            MemorySegment faceCounts = mapped(shadowCullFaceCounts[slot], FACE_COUNTS_BYTES);
+            for (int i = 0; i < descCount; i++) {
+                MemorySegment.copy(stagedFaceCounts[i], 0, faceCounts, ValueLayout.JAVA_INT,
+                        (long) i * FACE_COUNTS_PER_SECTION * Integer.BYTES, FACE_COUNTS_PER_SECTION);
+            }
+            uploadedFaceCountVersions[slot] = descVersion;
+        }
+
+        boolean hiZActive = this.hiZ && hiZValid && hasPrevView
+                && pyramid != null && pyramid.built && prevCameraSection != null;
+        MemorySegment hiZParams = mapped(cullHiZParams[slot], HIZ_PARAMS_BYTES);
+        for (int i = 0; i < 16; i++) {
+            hiZParams.set(ValueLayout.JAVA_FLOAT, (long) i * 4L, hiZActive ? prevViewProj[i] : 0.0f);
+        }
+        if (hiZActive) {
+            hiZParams.set(ValueLayout.JAVA_INT, 64L, prevCameraSection.x());
+            hiZParams.set(ValueLayout.JAVA_INT, 68L, prevCameraSection.y());
+            hiZParams.set(ValueLayout.JAVA_INT, 72L, prevCameraSection.z());
+            hiZParams.set(ValueLayout.JAVA_INT, 76L, 1);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 80L, prevCameraSection.fracX());
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 84L, prevCameraSection.fracY());
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 88L, prevCameraSection.fracZ());
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 92L, (float) Math.max(0, pyramid.levels - 1));
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 96L, (float) pyramid.width);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 100L, (float) pyramid.height);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f / Math.max(1, pyramid.width));
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f / Math.max(1, pyramid.height));
+        } else {
+            hiZParams.set(ValueLayout.JAVA_INT, 64L, 0);
+            hiZParams.set(ValueLayout.JAVA_INT, 68L, 0);
+            hiZParams.set(ValueLayout.JAVA_INT, 72L, 0);
+            hiZParams.set(ValueLayout.JAVA_INT, 76L, 0);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 80L, 0.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 84L, 0.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 88L, 0.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 92L, 0.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 96L, 1.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 100L, 1.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 104L, 1.0f);
+            hiZParams.set(ValueLayout.JAVA_FLOAT, 108L, 1.0f);
+        }
+        if (this.hiZ) {
+            System.arraycopy(stagedSectionKeys, 0, cullSectionKeys[slot], 0, descCount);
+            cullSectionCounts[slot] = descCount;
+        }
+        int boxCount = hiZActive ? occlusionManager.stageBoxQueries(
+                mapped(boxCullQueries[slot], OcclusionCullManager.BOX_BUFFER_BYTES),
+                boxCullKeys[slot], prevCamX, prevCamY, prevCamZ) : 0;
+        boxCullCounts[slot] = boxCount;
+
+        ShadowCullGpuParams.Packed shadowParams = ShadowCullGpuParams.pack(
+                mapped(shadowCullParams[slot], ShadowCullGpuParams.UBO_BYTES),
+                world.shadowCulling(),
+                shadowFrustum,
+                shadowPose,
+                mainFrustum,
+                mainPose,
+                world.shadowDistance(),
+                drawStage.shadowGateDistance());
+
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            long mainCommands = cullCommands[slot].buffer();
+            long mainCounters = cullCounters[slot].buffer();
+            long visibleBits = cullVisibleBits[slot].buffer();
+            long shadowCommands = shadowCullCommands[slot].buffer();
+            long shadowCounters = shadowCullCounters[slot].buffer();
+
+            // 1) All counter / bitset resets in one transfer batch
+            VK10.vkCmdFillBuffer(commandBuffer, mainCounters, 0, COUNTER_BYTES, 0);
+            if (this.hiZ) {
+                VK10.vkCmdFillBuffer(commandBuffer, visibleBits, 0, SECTION_BITS_BYTES, ~0);
+            }
+            if (boxCount > 0) {
+                VK10.vkCmdFillBuffer(commandBuffer, boxCullBits[slot].buffer(), 0,
+                        OcclusionCullManager.BOX_BITS_BYTES, 0);
+            }
+            VK10.vkCmdFillBuffer(commandBuffer, shadowCounters, 0, COUNTER_BYTES, 0);
+
+            int resetCount = 2 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0);
+            VkBufferMemoryBarrier2.Buffer reset = VkBufferMemoryBarrier2.calloc(resetCount, stack);
+            int resetIdx = 0;
+            bufferBarrier2(reset.get(resetIdx++), mainCounters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            if (this.hiZ) {
+                bufferBarrier2(reset.get(resetIdx++), visibleBits, SECTION_BITS_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            }
+            if (boxCount > 0) {
+                bufferBarrier2(reset.get(resetIdx++), boxCullBits[slot].buffer(),
+                        OcclusionCullManager.BOX_BITS_BYTES,
+                        VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                        VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            }
+            bufferBarrier2(reset.get(resetIdx), shadowCounters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK13.VK_ACCESS_2_SHADER_READ_BIT | VK13.VK_ACCESS_2_SHADER_WRITE_BIT);
+            recordBufferBarriers2(commandBuffer, stack, reset);
+
+            // 2) Main + box + shadow compute dispatches back-to-back in one batch
+            if (context.hasDedicatedComputeQueue()) {
+                context.facet$flushPendingHiZSeed();
+            }
+            HiZImage source = pyramid != null && pyramid.built ? pyramid : dummyDepth;
+            if (source.computeValue != 0L) {
+                waitForHiZ(source, VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                        | VK10.VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT);
+            }
+            source.toGeneral(commandBuffer, stack);
+            if (cullImages[slot] != source) {
+                long set = cullProgram.sets[slot];
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(8, stack);
+                writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
+                writes.put(1, bufferWrite(stack, set, 1, mainCommands, CULL_COMMAND_BYTES));
+                writes.put(2, bufferWrite(stack, set, 2, mainCounters, COUNTER_BYTES));
+                imageWrite(stack, writes.get(3), set, 3, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        source.fullView, hiZSampler);
+                writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+                writes.put(5, uniformBufferWrite(stack, set, 5, cullHiZParams[slot].buffer(), HIZ_PARAMS_BYTES));
+                writes.put(6, bufferWrite(stack, set, 6, visibleBits, SECTION_BITS_BYTES));
+                writes.put(7, bufferWrite(stack, set, 7, cullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
+                VK10.vkUpdateDescriptorSets(context.device(), writes, null);
+                source.retain();
+                if (cullImages[slot] != null) {
+                    cullImages[slot].release();
+                }
+                cullImages[slot] = source;
+            }
+            cullProgram.bind(commandBuffer, slot, stack);
+            ByteBuffer mainPush = stack.malloc(PUSH_BYTES);
+            for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+                for (int component = 0; component < 4; component++) {
+                    mainPush.putFloat(frustum.coefficient(plane, component));
+                }
+            }
+            mainPush.putInt(cameraSection.x()).putInt(cameraSection.y()).putInt(cameraSection.z()).putInt(descCount);
+            mainPush.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY()).putFloat(cameraSection.fracZ());
+            mainPush.putInt(MAX_SECTIONS).flip();
+            VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, mainPush);
+            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            cullRecorded[slot] = true;
+
+            if (boxCount > 0) {
+                if (boxCullImages[slot] != source) {
+                    long boxSet = boxCullProgram.sets[slot];
+                    VkWriteDescriptorSet.Buffer boxWrites = VkWriteDescriptorSet.calloc(4, stack);
+                    imageWrite(stack, boxWrites.get(0), boxSet, 0, VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                            source.fullView, hiZSampler);
+                    boxWrites.put(1, uniformBufferWrite(stack, boxSet, 1,
+                            cullHiZParams[slot].buffer(), HIZ_PARAMS_BYTES));
+                    boxWrites.put(2, bufferWrite(stack, boxSet, 2,
+                            boxCullQueries[slot].buffer(), OcclusionCullManager.BOX_BUFFER_BYTES));
+                    boxWrites.put(3, bufferWrite(stack, boxSet, 3,
+                            boxCullBits[slot].buffer(), OcclusionCullManager.BOX_BITS_BYTES));
+                    VK10.vkUpdateDescriptorSets(context.device(), boxWrites, null);
+                    source.retain();
+                    if (boxCullImages[slot] != null) {
+                        boxCullImages[slot].release();
+                    }
+                    boxCullImages[slot] = source;
+                }
+                boxCullProgram.bind(commandBuffer, slot, stack);
+                ByteBuffer boxPush = stack.malloc(Integer.BYTES);
+                boxPush.putInt(0, boxCount);
+                VK10.vkCmdPushConstants(commandBuffer, boxCullProgram.layout,
+                        VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, boxPush);
+                VK10.vkCmdDispatch(commandBuffer, (boxCount + 63) / 64, 1, 1);
+            }
+
+            if (!shadowCullSetBound[slot]) {
+                long shadowSet = shadowCullProgram.sets[slot];
+                VkWriteDescriptorSet.Buffer shadowWrites = VkWriteDescriptorSet.calloc(6, stack);
+                shadowWrites.put(0, bufferWrite(stack, shadowSet, 0, frameDescs[slot].buffer(), DESC_BYTES));
+                shadowWrites.put(1, bufferWrite(stack, shadowSet, 1, shadowCommands, SHADOW_CULL_COMMAND_BYTES));
+                shadowWrites.put(2, bufferWrite(stack, shadowSet, 2, shadowCounters, COUNTER_BYTES));
+                shadowWrites.put(3, uniformBufferWrite(stack, shadowSet, 3, shadowCullParams[slot].buffer(),
+                        ShadowCullGpuParams.UBO_BYTES));
+                shadowWrites.put(4, bufferWrite(stack, shadowSet, 4, frameRanges[slot].buffer(), RANGES_BYTES));
+                shadowWrites.put(5, bufferWrite(stack, shadowSet, 5, shadowCullFaceCounts[slot].buffer(),
+                        FACE_COUNTS_BYTES));
+                VK10.vkUpdateDescriptorSets(context.device(), shadowWrites, null);
+                shadowCullSetBound[slot] = true;
+            }
+            shadowCullProgram.bind(commandBuffer, slot, stack);
+            ByteBuffer shadowPush = shadowParams.writePushConstants(
+                    stack.malloc(ShadowCullGpuParams.PUSH_BYTES), descCount, MAX_SECTIONS);
+            VK10.vkCmdPushConstants(commandBuffer, shadowCullProgram.layout,
+                    VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, shadowPush);
+            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+
+            // 3) Single COMPUTE -> DRAW_INDIRECT barrier covering both main and shadow outputs
+            VkBufferMemoryBarrier2.Buffer ready = VkBufferMemoryBarrier2.calloc(4, stack);
+            bufferBarrier2(ready.get(0), mainCommands, CULL_COMMAND_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier2(ready.get(1), mainCounters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier2(ready.get(2), shadowCommands, SHADOW_CULL_COMMAND_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            bufferBarrier2(ready.get(3), shadowCounters, COUNTER_BYTES,
+                    VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            recordBufferBarriers2(commandBuffer, stack, ready);
+        }
+        indirectCommandBuffer = cmdHandle;
+        indirectSlot = slot;
+        drawStage.armIndirect(frameId);
+        shadowIndirectCommandBuffer = cmdHandle;
         shadowIndirectSlot = slot;
         drawStage.armShadowIndirect(shadowFrameId);
     }
@@ -1751,6 +2071,25 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         barrier.sType$Default().buffer(buffer).offset(0).size(bytes)
                 .srcQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK10.VK_QUEUE_FAMILY_IGNORED)
                 .srcAccessMask(srcAccess).dstAccessMask(dstAccess);
+    }
+
+    private static void bufferBarrier2(VkBufferMemoryBarrier2 barrier, long buffer, long bytes,
+                                       long srcStage, long srcAccess, long dstStage, long dstAccess) {
+        barrier.sType$Default()
+                .srcStageMask(srcStage).srcAccessMask(srcAccess)
+                .dstStageMask(dstStage).dstAccessMask(dstAccess)
+                .srcQueueFamilyIndex(VK13.VK_QUEUE_FAMILY_IGNORED)
+                .dstQueueFamilyIndex(VK13.VK_QUEUE_FAMILY_IGNORED)
+                .buffer(buffer).offset(0).size(bytes);
+    }
+
+    private static void recordBufferBarriers2(VkCommandBuffer commandBuffer, MemoryStack stack,
+                                              VkBufferMemoryBarrier2.Buffer barriers) {
+        VkDependencyInfo dep = VkDependencyInfo.calloc(stack)
+                .sType$Default()
+                .pBufferMemoryBarriers(barriers);
+        VK13.vkCmdPipelineBarrier2(commandBuffer, dep);
+        org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
     }
 
     @Override
