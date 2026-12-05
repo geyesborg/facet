@@ -342,25 +342,30 @@ final class PackPipelineFactory implements AutoCloseable {
         }
         VkDevice device = context.device();
         long vertexModule = shaderModule(request.vertexWords());
-        long fragmentModule = shaderModule(request.fragmentWords());
+        boolean hasFragment = request.fragmentWords() != null;
+        boolean hasGeometry = request.geometryWords() != null;
+        long fragmentModule = hasFragment ? shaderModule(request.fragmentWords()) : 0L;
         SpirvReflection.ModuleInfo vertexInfo = SpirvReflection.reflect(request.vertexWords());
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            int stageCount = request.geometryWords() != null ? 3 : 2;
+            int stageCount = 1 + (hasFragment ? 1 : 0) + (hasGeometry ? 1 : 0);
             VkPipelineShaderStageCreateInfo.Buffer stages =
                     VkPipelineShaderStageCreateInfo.calloc(stageCount, stack);
-            stages.get(0)
+            int stageIdx = 0;
+            stages.get(stageIdx++)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                     .stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(vertexModule)
                     .pName(stack.UTF8("main"));
-            stages.get(1)
-                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                    .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .module(fragmentModule)
-                    .pName(stack.UTF8("main"));
-            if (request.geometryWords() != null) {
-                stages.get(2)
+            if (hasFragment) {
+                stages.get(stageIdx++)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                        .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+                        .module(fragmentModule)
+                        .pName(stack.UTF8("main"));
+            }
+            if (hasGeometry) {
+                stages.get(stageIdx)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                         .stage(VK_SHADER_STAGE_GEOMETRY_BIT)
                         .module(shaderModule(request.geometryWords()))
@@ -457,6 +462,14 @@ final class PackPipelineFactory implements AutoCloseable {
             VkPipelineColorBlendAttachmentState.Buffer blendAttachments =
                     VkPipelineColorBlendAttachmentState.calloc(colorCount, stack);
             for (int i = 0; i < colorCount; i++) {
+                if (!hasFragment) {
+                    // Depth-only prepass pipeline: disable all colour writes while keeping
+                    // colorAttachmentCount aligned with VkPipelineRenderingCreateInfo.
+                    blendAttachments.get(i)
+                            .blendEnable(false)
+                            .colorWriteMask(0);
+                    continue;
+                }
                 AttachmentBlendSpec spec = blendSpec != null
                         ? blendSpec.forAttachment(i)
                         : AttachmentBlendSpec.opaque();
@@ -545,9 +558,13 @@ final class PackPipelineFactory implements AutoCloseable {
                 .append(" program=").append(request.cacheKey())
                 .append(" device=[").append(PackPipelineCreationLog.deviceHeader(context)).append(']')
                 .append(" stages=[vs{hash=").append(PackPipelineCreationLog.spirvHash(request.vertexWords()))
-                .append(" words=").append(request.vertexWords().length).append(" entry=main}")
-                .append(" fs{hash=").append(PackPipelineCreationLog.spirvHash(request.fragmentWords()))
-                .append(" words=").append(request.fragmentWords().length).append(" entry=main}");
+                .append(" words=").append(request.vertexWords().length).append(" entry=main}");
+        if (request.fragmentWords() != null) {
+            line.append(" fs{hash=").append(PackPipelineCreationLog.spirvHash(request.fragmentWords()))
+                    .append(" words=").append(request.fragmentWords().length).append(" entry=main}");
+        } else {
+            line.append(" fs{none}");
+        }
         if (request.geometryWords() != null) {
             line.append(" gs{hash=").append(PackPipelineCreationLog.spirvHash(request.geometryWords()))
                     .append(" words=").append(request.geometryWords().length).append(" entry=main}");

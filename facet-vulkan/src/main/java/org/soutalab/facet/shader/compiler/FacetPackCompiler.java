@@ -3231,9 +3231,12 @@ public final class FacetPackCompiler {
      * The terrain program's alpha test: the pack's {@code alphaTest.<program>}
      * override wins as declared - function and reference together, with the
      * OFF form resolving to a disabled test rather than a clamped threshold.
-     * Without an override the pass kind's default applies; the defaults keep
-     * the historical pass semantics (discard at or below the reference) by
-     * naming GREATER explicitly.
+     * Without an override the pass kind's vanilla Minecraft default applies:
+     * {@code SOLID} terrain renders with {@code GL_ALPHA_TEST} disabled
+     * ({@link AlphaTest#ALWAYS}), which removes the injected fragment
+     * {@code discard} and enables hardware Early-Z / HiZ on solid terrain
+     * (and makes front-to-back sorting effective). {@code CUTOUT} and
+     * {@code TRANSLUCENT} keep {@code GREATER} with their standard thresholds.
      */
     static AlphaTest resolveAlphaTest(Optional<AlphaTestOverride> override, TerrainPassKind kind) {
         if (override.isPresent()) {
@@ -3242,7 +3245,7 @@ public final class FacetPackCompiler {
                     : override.get().getAlphaTest();
         }
         return switch (kind) {
-            case MAIN_SOLID, SHADOW_SOLID -> new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
+            case MAIN_SOLID, SHADOW_SOLID -> AlphaTest.ALWAYS;
             case MAIN_CUTOUT, SHADOW_CUTOUT -> new AlphaTest(AlphaTestFunction.GREATER, 0.1f);
             case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> new AlphaTest(AlphaTestFunction.GREATER, 0.0001f);
         };
