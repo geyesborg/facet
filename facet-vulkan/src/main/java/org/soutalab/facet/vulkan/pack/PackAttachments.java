@@ -417,32 +417,9 @@ final class PackAttachments implements AutoCloseable {
      * and clears the set. A no-op when nothing is pending, so flush points
      * cost nothing on passes that transition nothing.
      */
-    // DIAG (q-facet-v040-0228, temporary): flush-time depthtex0 barrier trace.
-    private int diagFlushTraceCount;
-
     void flushBarriers(VkCommandBuffer cmd) {
         if (pendingBarriers.isEmpty() && !pendingMemoryBarrier) {
             return;
-        }
-        if (diagFlushTraceCount < 60) {
-            Target depth = targets.get("depthtex0");
-            if (depth != null) {
-                for (PendingBarrier b : pendingBarriers) {
-                    boolean isDepth = false;
-                    for (TargetImage img : depth.images) {
-                        if (img.image == b.image()) {
-                            isDepth = true;
-                        }
-                    }
-                    if (isDepth) {
-                        diagFlushTraceCount++;
-                        System.out.println("[Facet] FACET_VUID_DIAG flush image=0x"
-                                + Long.toHexString(b.image())
-                                + " old=" + b.oldLayout() + " new=" + b.newLayout()
-                                + " baseMip=" + b.baseMipLevel() + " levels=" + b.levelCount());
-                    }
-                }
-            }
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default();
@@ -773,12 +750,6 @@ final class PackAttachments implements AutoCloseable {
         return target != null && target.spec.pingPong();
     }
 
-    /** DIAG (q-facet-v040-0228, temporary): physical image count of a target. */
-    int diagImageCount(String name) {
-        Target target = targets.get(name);
-        return target == null ? -1 : target.images.length;
-    }
-
     long readImage(String name) {
         Target target = targets.get(name);
         return target == null ? 0L : target.read().image;
@@ -981,24 +952,8 @@ final class PackAttachments implements AutoCloseable {
     void noteReadLayout(String name, int layout) {
         Target target = targets.get(name);
         if (target != null) {
-            // DIAG (q-facet-v040-0228, temporary)
-            if ("depthtex0".equals(name)) {
-                System.out.println("[Facet] FACET_VUID_DIAG noteReadLayout depthtex0 "
-                        + target.read().layout + " -> " + layout);
-            }
             target.read().layout = layout;
         }
-    }
-
-    /** DIAG (q-facet-v040-0228, temporary): read image + tracked layout of a target. */
-    String diagState(String name) {
-        Target target = targets.get(name);
-        if (target == null) {
-            return name + "=absent";
-        }
-        return name + " readImage=0x" + Long.toHexString(target.read().image)
-                + " readLayout=" + target.read().layout
-                + " writeLayout=" + target.write().layout;
     }
 
     /** Notes a storage-image write of a target's read image (a compute pass output). */

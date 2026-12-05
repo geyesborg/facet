@@ -17,13 +17,14 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.fail;
 
 /**
- * Diagnostic for q-facet-v040-0228: does a pack whose translucent water and
- * hand-water programs sample depthtex0 produce a plan where (a) the
- * translucent G-buffer half and the hand pass declare depthtex0 as an input,
- * and (b) the depthtex0 render target spec carries pingPong=true after
- * refineColorPingPong (the PR #560 approach-A mechanism)?
+ * Contract for the depthtex0 feedback isolation (PR #560, q-facet-v040-0224):
+ * a pack whose translucent water and hand-water programs sample depthtex0
+ * must produce a plan where (a) the translucent G-buffer half and the hand
+ * pass declare depthtex0 as an input, and (b) the depthtex0 render target
+ * spec carries pingPong=true after refineColorPingPong, so the executor
+ * isolates the sampled read image from the attached write image.
  */
-class DepthFeedbackPingPongDiagTest {
+class DepthFeedbackPingPongContractTest {
 
     private static final String SIMPLE_VSH = """
             #version 120
@@ -81,7 +82,7 @@ class DepthFeedbackPingPongDiagTest {
         Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
 
         FacetPackCompiler compiler = new FacetPackCompiler();
-        StringBuilder out = new StringBuilder("DEPTH-FEEDBACK DIAG\n");
+        StringBuilder out = new StringBuilder("DEPTH-FEEDBACK PLAN\n");
         try (CompiledShaderPack compiled = compiler.compile(
                 shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
             PackExecutionPlan plan = compiled.executionPlan();

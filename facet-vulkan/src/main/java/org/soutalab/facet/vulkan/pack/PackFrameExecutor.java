@@ -1339,8 +1339,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         // from a sampler in this scope on the alternate image.
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets());
-        diagStageTrace("gbuffer:" + pass.name() + ":translucent=" + pass.translucent(),
-                pass.inputTargets(), pass.outputTargets(), alternateOutputs);
         if (pass.translucent()) {
             // The translucent half composites over the deferred-lit opaque
             // scene, which lives on the read side: a feedback target's write
@@ -1422,16 +1420,12 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void runHandStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.HandPass pass,
                               int slot, PackFrameEnvironment env) {
-        // DIAG (q-facet-v040-0228, temporary)
-        System.out.println("[Facet] FACET_VUID_DIAG hand-head " + attachments.diagState("depthtex0"));
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
         }
         List<String> alternateOutputs = alternateOutputsOf(
                 pass.outputTargets(), pass.inputTargets());
-        diagStageTrace("hand:" + pass.name(),
-                pass.inputTargets(), pass.outputTargets(), alternateOutputs);
         // The hand never clears and depth-tests against the scene the
         // translucent half produced: when depthtex0 is feedback-isolated
         // onto its alternate image (q-facet-v040-0224), the write side must
@@ -1447,8 +1441,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
         runHandWindow(cmd, load, slot, env);
-        // DIAG (q-facet-v040-0228, temporary)
-        System.out.println("[Facet] FACET_VUID_DIAG hand-tail " + attachments.diagState("depthtex0"));
         alternateOutputs.forEach(attachments::flip);
         // R-333 Plan D (hand depth echo): when the pack consumes both depthtex1
         // and depthtex2 and hand inputs exist this frame, replay hand geometry
@@ -1488,23 +1480,6 @@ public final class PackFrameExecutor implements AutoCloseable {
      * The returned list is the executor's scratch, refilled per call; both
      * stage seats consume it within their own recording, never across stages.
      */
-    // DIAG (q-facet-v040-0228, temporary): first-invocation stage plan trace.
-    private int diagStageTraceCount;
-    private final java.util.Set<String> diagProgramsPrinted = new java.util.HashSet<>();
-
-    private void diagStageTrace(String stage, List<String> inputs, List<String> outputs,
-                                List<String> alternateOutputs) {
-        if (diagStageTraceCount >= 6) {
-            return;
-        }
-        diagStageTraceCount++;
-        System.out.println("[Facet] FACET_VUID_DIAG stage=" + stage
-                + " inputs=" + inputs
-                + " outputs=" + outputs
-                + " alternate=" + alternateOutputs
-                + " depthtex0PingPong=" + attachments.pingPong("depthtex0")
-                + " depthtex0Images=" + attachments.diagImageCount("depthtex0"));
-    }
 
     private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
         List<String> alternate = alternateOutputsScratch;
@@ -1775,16 +1750,6 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         applyBarrier(cmd, barrier);
-        diagStageTrace("fullscreen:" + key, inputs, outputs,
-                flipTargets == null ? List.of() : flipTargets);
-        // DIAG (q-facet-v040-0228, temporary): tracked depthtex0 state at pass head.
-        if (diagStageTraceCount <= 40 && key.contains("composite")) {
-            System.out.println("[Facet] FACET_VUID_DIAG layout key=" + key
-                    + " depthtex0ReadImage=0x" + Long.toHexString(attachments.readImage("depthtex0"))
-                    + " depthtex0ReadLayout=" + attachments.readLayout("depthtex0")
-                    + " (DSA=" + VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                    + " SRO=" + VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL + ")");
-        }
         // Every attachment this program binds reaches its read layout here,
         // before the rendering scope opens; descriptor resolution inside the
         // scope records no transitions (the renderpass-barrier seat). The
@@ -1792,11 +1757,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         // operative truth, including storage-bound inputs the list's sampled
         // reading would have missed.
         transitionProgramInputs(cmd, key);
-        // DIAG (q-facet-v040-0228, temporary): tracked depthtex0 state after input transitions.
-        if (diagStageTraceCount <= 40 && key.contains("composite")) {
-            System.out.println("[Facet] FACET_VUID_DIAG layout-after key=" + key
-                    + " depthtex0ReadLayout=" + attachments.readLayout("depthtex0"));
-        }
         ActiveRenderTargets targets;
         if (swapchain != null) {
             targets = swapchain;
@@ -2172,9 +2132,6 @@ public final class PackFrameExecutor implements AutoCloseable {
             int h = attachments.heightOf("depthtex0");
             int fmt = attachments.formatOf("depthtex0");
             int layout = attachments.readLayout("depthtex0");
-            // DIAG (q-facet-v040-0228, temporary)
-            System.out.println("[Facet] FACET_VUID_DIAG hiz-build depthImg=0x"
-                    + Long.toHexString(depthImg) + " layoutArg=" + layout);
             if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED
                     && terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
                 // C-2a: the Hi-Z build leaves depthtex0 in SHADER_READ_ONLY_OPTIMAL
@@ -2216,17 +2173,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
-        // DIAG (q-facet-v040-0228, temporary): first-bind program/set census.
-        if (info != null && diagProgramsPrinted.add(programKey)) {
-            StringBuilder sb = new StringBuilder();
-            info.nameByBinding.forEach((b, n) -> {
-                if ("depthtex0".equals(n)) {
-                    sb.append(" depthtex0Binding=").append(b);
-                }
-            });
-            System.out.println("[Facet] FACET_VUID_DIAG program=" + programKey
-                    + " set=0x" + Long.toHexString(set) + sb);
-        }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
         if (info == null || slot < 0 || slot >= framesInFlight) {
             descriptors.writeSet(set, resolved);
