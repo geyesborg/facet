@@ -588,6 +588,30 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // record seat, per layer. A no-op unless -Dfacet.debug.lane1SinkTrace=1.
         org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteEntry(
                 this.frameCoordinator.frameId, layerOrdinal);
+        // The NullRenderer terrain gate (q-facet-v040-0243, NR-FLOOR-AUDIT-2026-12-05):
+        // this entry is the native terrain pass seat - the per-layer pass loop the
+        // GpuPassTimingReport timestamp bracket (facet$beginNamedPassTimestamp /
+        // facet$lane1PassTimingName) wraps below. The stage-0 gate refused at the
+        // terrain pass entry, the same seat as the facet.vulkan.refuseTerrainPass
+        // isolation switch, but the
+        // S2-b terrain retirement deleted the old Lane 2 seat and no caller of
+        // NullRenderer.noteTerrainPassDropped survived, so on current main the terrain
+        // passes drew straight through an armed NullRenderer and the true NR floor
+        // (all draw submission dropped) was unmeasurable: terrainPassesDropped stayed 0
+        // while the terrain GPU time remained in the frame. Refusing at the entry -
+        // ahead of the pack suppression, the capture hold and every guard - restores
+        // the stage-0 shape: the layer is counted once per offered pass and nothing
+        // records, while tick, chunk building/meshing, uploads, the frame bracket and
+        // present still run (that residue is the floor being measured). The isolation
+        // switch keeps its own refusal at the same seat without touching the NR
+        // counters. Arming is by probe token only (see NullRenderer): a bare
+        // -Dfacet.vulkan.nullRenderer=true does not arm anything.
+        if (NullRenderer.ENABLED || Lane2ImmediateRecorder.REFUSE_TERRAIN_PASS) {
+            if (NullRenderer.ENABLED) {
+                NullRenderer.noteTerrainPassDropped();
+            }
+            return;
+        }
         // The pack window's Lane 1 suppression (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
         // while the window is open the pack owns the frame target - its own terrain was
         // recorded by the pack's terrain driver, and this own-flow layer would draw the
