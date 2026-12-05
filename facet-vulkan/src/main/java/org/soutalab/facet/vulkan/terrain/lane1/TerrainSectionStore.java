@@ -912,7 +912,8 @@ public final class TerrainSectionStore {
                                    SectionDesc[] descs, LayerRange[][] layers,
                                    float[][] translucentCentroids,
                                    boolean[] translucentCoplanar,
-                                   int[][] axisFaceCounts) {
+                                   int[][] axisFaceCounts,
+                                   int[] sectionCoords) {
     }
 
     // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).
@@ -1050,16 +1051,22 @@ public final class TerrainSectionStore {
             float[][] centroids = new float[sortedCount][];
             boolean[] coplanar = new boolean[sortedCount];
             int[][] faceCounts = new int[sortedCount][];
+            int[] sectionCoords = new int[sortedCount * 3];
             for (int i = 0; i < sortedCount; i++) {
                 Resident resident = sortedResidents[i];
-                descs[i] = resident.desc;
+                SectionDesc desc = resident.desc;
+                descs[i] = desc;
                 layers[i] = resident.layers;
                 centroids[i] = resident.translucentCentroids;
                 coplanar[i] = resident.translucentCoplanar;
                 faceCounts[i] = resident.axisFaceCounts;
+                int cBase = i * 3;
+                sectionCoords[cBase] = desc.sectionX();
+                sectionCoords[cBase + 1] = desc.sectionY();
+                sectionCoords[cBase + 2] = desc.sectionZ();
             }
             cachedSnapshot = new ResidentSnapshot(generation, translucentGeneration,
-                    descs, layers, centroids, coplanar, faceCounts);
+                    descs, layers, centroids, coplanar, faceCounts, sectionCoords);
         }
         return cachedSnapshot;
     }
