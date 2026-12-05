@@ -161,6 +161,17 @@ public final class NonQuadImmediateEmitter {
         return stage(vertexData, vertexCount, bytesPerVertex, drawMode, alphaOffset, vertexOffset);
     }
 
+    /**
+     * References a single append's complete mesh. Its index expansion is already in the slot
+     * and relative to the first vertex. List modes still use the emitter's non-indexed draw.
+     */
+    public Emission residentMesh(int drawMode, long vertexOffset, int vertexCount, long indexOffset, int indexCount) {
+        if (isNonIndexedMode(drawMode)) {
+            return new Emission(vertexOffset, -1L, 0, vertexCount);
+        }
+        return new Emission(vertexOffset, indexOffset, indexCount, vertexCount);
+    }
+
     private Emission stage(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode,
             int alphaOffset, long vertexOffset) {
         if (drawMode == GL11.GL_QUADS) {

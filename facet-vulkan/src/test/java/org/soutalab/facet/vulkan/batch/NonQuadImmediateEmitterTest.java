@@ -281,6 +281,26 @@ class NonQuadImmediateEmitterTest {
     }
 
     @Test
+    void residentStripReusesVertAndIndexReservations() {
+        ByteBuffer verts = vertices(5);
+        DirectStagingRing ring = new DirectStagingRing(1, 5 * STRIDE + 9 * 4);
+        NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
+        long vertexOffset = ring.allocate(5 * STRIDE, STRIDE);
+        ring.write(vertexOffset, verts);
+        NonQuadImmediateEmitter.Emission withIndices =
+                emitter.stageResident(verts, 5, STRIDE, GL11.GL_TRIANGLE_STRIP, -1, vertexOffset);
+        assertEquals(vertexOffset, withIndices.vertexOffset);
+        assertEquals(5 * STRIDE, withIndices.indexOffset);
+        assertEquals(9, withIndices.indexCount);
+        NonQuadImmediateEmitter.Emission resident = emitter.residentMesh(GL11.GL_TRIANGLE_STRIP,
+                vertexOffset, 5, withIndices.indexOffset, withIndices.indexCount);
+        assertEquals(withIndices.vertexOffset, resident.vertexOffset);
+        assertEquals(withIndices.indexOffset, resident.indexOffset);
+        assertEquals(withIndices.indexCount, resident.indexCount);
+        assertEquals(5 * STRIDE + 9 * 4, ring.usedInCurrentSlot());
+    }
+
+    @Test
     void emissionsFollowEachOtherInTheRing() {
         DirectStagingRing ring = new DirectStagingRing(1, 1 << 16);
         NonQuadImmediateEmitter emitter = new NonQuadImmediateEmitter(ring);
