@@ -268,6 +268,14 @@ public final class JavaGpuProbe {
             boolean redrew = GuiCapture.consumeGuiRedrew();
             if (!redrew) {
                 skippedPresents++;
+                // Kept GUI segments still replay into the frame's op stream;
+                // drop it like a presented frame, or it grows every skipped frame.
+                JavaText.frameRendered();
+                textPipeline.beginFrame();
+                rectPipeline.beginFrame();
+                texRectPipeline.beginFrame();
+                itemPipeline.beginFrame();
+                meshPipeline.beginFrame();
                 return;
             }
 
