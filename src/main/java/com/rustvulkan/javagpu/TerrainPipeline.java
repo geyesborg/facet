@@ -52,7 +52,7 @@ public final class TerrainPipeline implements AutoCloseable {
     private static final int INDIRECT_BYTES = 16;
     private static final int CAMERA_BYTES = 160;
     private static final int MAX_DRAWS = 16384;
-    private static final int DRAW_BYTES = 16;
+    private static final int DRAW_BYTES = 32;
     private static final int VERTEX_BYTES = 28;
 
     private static final String WGSL = """
@@ -65,7 +65,8 @@ public final class TerrainPipeline implements AutoCloseable {
             fog_color: vec4<f32>,
         };
         @group(0) @binding(0) var<uniform> cam: Camera;
-        struct Draw { offset: vec3<f32>, base: u32 };
+        // layer: BlockRenderLayer ordinal (0 solid, 1 cutout mipped, 2 cutout, 3 translucent)
+        struct Draw { offset: vec3<f32>, base: u32, layer: u32, pad0: u32, pad1: u32, pad2: u32 };
         @group(0) @binding(1) var<storage, read> draws: array<Draw>;
         @group(0) @binding(2) var<storage, read> words: array<u32>;
         @group(1) @binding(0) var atlas: texture_2d<f32>;
@@ -79,6 +80,7 @@ public final class TerrainPipeline implements AutoCloseable {
             @location(1) luv: vec2<f32>,
             @location(2) color: vec4<f32>,
             @location(3) fog_dist: f32,
+            @location(4) @interpolate(flat) layer: u32,
         };
 
         @vertex
@@ -95,6 +97,7 @@ public final class TerrainPipeline implements AutoCloseable {
             // GL NDC z is [-w, w]; wgpu's is [0, w].
             out.clip.z = (out.clip.z + out.clip.w) * 0.5;
             out.color = unpack4x8unorm(words[w + 3u]);
+            out.layer = d.layer;
             out.uv = vec2<f32>(bitcast<f32>(words[w + 4u]), bitcast<f32>(words[w + 5u]));
             // Vanilla's lightmap texture matrix: (st + 8) / 256.
             let lm = words[w + 6u];
@@ -104,11 +107,16 @@ public final class TerrainPipeline implements AutoCloseable {
 
         @fragment
         fn fs(input: VOut) -> @location(0) vec4<f32> {
-            let t = textureSample(atlas, atlas_sam, input.uv);
+            // Vanilla draws CUTOUT with the atlas's mipmaps off (setBlurMipmap(false,
+            // false)); every other layer samples the mip chain.
+            let mipped = textureSample(atlas, atlas_sam, input.uv);
+            let base = textureSampleLevel(atlas, atlas_sam, input.uv, 0.0);
+            let t = select(mipped, base, input.layer == 2u);
             let l = textureSample(light, light_sam, input.luv);
             let c = t * input.color;
-            // Vanilla's alpha test (GREATER 0.1) trims the cutout layers.
-            if (c.a <= 0.1) {
+            // Alpha test GREATER 0.1 on the cutout and translucent layers; vanilla
+            // disables it for SOLID.
+            if (input.layer != 0u && c.a <= 0.1) {
                 discard;
             }
             var rgb = c.rgb * l.rgb;
@@ -487,7 +495,8 @@ public final class TerrainPipeline implements AutoCloseable {
     }
 
     /** Queues one visible chunk layer at its camera-relative offset. */
-    public void add(int glBuffer, float dx, float dy, float dz, boolean translucent) {
+    public void add(int glBuffer, float dx, float dy, float dz, int layer) {
+        boolean translucent = layer == 3;
         long entry = chunks.get(glBuffer);
         if (entry < 0 || drawCount >= MAX_DRAWS) {
             return;
@@ -497,6 +506,7 @@ public final class TerrainPipeline implements AutoCloseable {
         drawStaging.set(ValueLayout.JAVA_FLOAT, at + 4, dy);
         drawStaging.set(ValueLayout.JAVA_FLOAT, at + 8, dz);
         drawStaging.set(ValueLayout.JAVA_INT, at + 12, (int) (offset(entry) / 4));
+        drawStaging.set(ValueLayout.JAVA_INT, at + 16, layer);
         // Sort key: opaque before translucent, then page.
         drawPage[drawCount] = (translucent ? MAX_PAGES : 0) + page(entry);
         drawVerts[drawCount++] = vertices(entry) / 4 * 6;

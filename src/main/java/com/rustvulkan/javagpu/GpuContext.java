@@ -254,7 +254,20 @@ public final class GpuContext implements AutoCloseable {
         MemorySegment formats = WGPUSurfaceCapabilities.formats(capabilities).reinterpret(formatCount * 4L);
         MemorySegment alphaModes = WGPUSurfaceCapabilities.alphaModes(capabilities).reinterpret(alphaCount * 4L);
         MemorySegment presentModes = WGPUSurfaceCapabilities.presentModes(capabilities).reinterpret(presentCount * 4L);
+        // Vanilla's GL framebuffer stores shader output unchanged; an *Srgb
+        // surface would gamma-encode every write and wash the image out. Prefer
+        // the first non-sRGB format the surface offers.
         format = formats.get(ValueLayout.JAVA_INT, 0);
+        for (long i = 0; i < formatCount; i++) {
+            int candidate = formats.get(ValueLayout.JAVA_INT, i * 4L);
+            if (candidate != WebGPU.WGPUTextureFormat_BGRA8UnormSrgb()
+                    && candidate != WebGPU.WGPUTextureFormat_RGBA8UnormSrgb()) {
+                format = candidate;
+                break;
+            }
+        }
+        System.err.println("[rustvulkan] surface format " + format + " (first offered "
+                + formats.get(ValueLayout.JAVA_INT, 0) + ")");
         alphaMode = alphaModes.get(ValueLayout.JAVA_INT, 0);
         presentMode = WebGPU.WGPUPresentMode_Fifo();
         boolean hasFifo = false;

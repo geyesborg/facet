@@ -155,7 +155,7 @@ public final class JavaTerrain {
         BlockPos pos = chunk.getPosition();
         target.add(((VertexBufferAccessor) buffer).rvGlBufferId(),
                 (float) (pos.getX() - viewX), (float) (pos.getY() - viewY), (float) (pos.getZ() - viewZ),
-                layer == BlockRenderLayer.TRANSLUCENT);
+                layer.ordinal());
     }
 
     private static final float[] CLEAR = new float[3];
