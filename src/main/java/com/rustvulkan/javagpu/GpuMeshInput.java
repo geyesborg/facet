@@ -61,6 +61,8 @@ public final class GpuMeshInput {
     /** Minecraft.isAmbientOcclusionEnabled() at capture; the shader uses flat
      * lighting for every cell when it is off, as JavaMesher does. */
     public boolean ambientOcclusion;
+    /** EntityRenderer.anaglyphEnable at capture (job bit 3). */
+    public boolean anaglyph;
     /** Client render settings the shader does not model (whole section on CPU). */
     public String renderIneligibility;
     /** Resident mode: the Chunk objects the compile's ChunkCache held for the
@@ -100,11 +102,7 @@ public final class GpuMeshInput {
             GpuMeshTable table, int[] resolvedModelIds, boolean resident) {
         GpuMeshInput out = new GpuMeshInput(origin, resident);
         out.ambientOcclusion = net.minecraft.client.Minecraft.isAmbientOcclusionEnabled();
-        if (net.minecraft.client.renderer.EntityRenderer.anaglyphEnable) {
-            out.renderIneligibility = "anaglyph 3D colour mixing";
-        } else if (world.getWorldType() == net.minecraft.world.WorldType.DEBUG_ALL_BLOCK_STATES) {
-            out.renderIneligibility = "debug world type";
-        }
+        out.anaglyph = net.minecraft.client.renderer.EntityRenderer.anaglyphEnable;
         // Debug aid for resident-mode mismatch diagnostics: also fill the halo
         // arrays so the host-side mirrors read real data. The shader ignores
         // them while the resident bit is set.

@@ -545,8 +545,26 @@ The shader previously ignored three client-side inputs that JavaMesher honours:
   section in `GpuMeshInput.ambientOcclusion`. Job bit 2 set means every cell
   takes the flat lighter. Live validation with `ao:0` gave 637/639,
   `mismatches=0`.
-- Anaglyph 3D colour mixing and the debug world type are not modelled; they
-  set `renderIneligibility` and the section stays on the CPU mesher.
+- Anaglyph 3D (job bit 3): the shader applies JavaMesher's per-vertex mix in
+  Java float order with `nf`/`jdiv`. It is applied to model quads only, as
+  on the CPU, where fluids don't get it. Live validation with
+  `anaglyph3d:true` gave 506/512, `mismatches=0`.
+- Debug world type: no shader change needed, because model resolution already
+  happens on the host with the debug flag. It is validated in a generated
+  debug world (save `GPU Debug`): 280/286, `mismatches=0`. Validating it found
+  two real bugs:
+  - An empty table (first batch with no model quads) was bound as 4 bytes
+    while the WGSL struct array needs one record; table buffers are now
+    at least one record each.
+  - `MultipartBakedModel.getQuads` hands each part `rand, rand+1, ...`, so a
+    multipart with a weighted part (fire's alternating textures) picks a
+    position-dependent variant. Such models are now ineligible
+    ("random-part multipart"). The label must not contain the class name,
+    because `deterministicModelClass` matches on it.
+- Separate, not a mesher bug: the debug world also crashed JavaTerrain's
+  terrain draw with "Texture has been destroyed" (MultiDrawIndirect). This
+  happens in the arena renderer while validation keeps CPU output
+  authoritative.
 
 ### Design: asynchronous completion and direct arena output (proposed, not built)
 

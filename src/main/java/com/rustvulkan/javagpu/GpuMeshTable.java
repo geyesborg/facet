@@ -6,6 +6,7 @@
 package com.rustvulkan.javagpu;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -565,6 +566,15 @@ public final class GpuMeshTable {
     private static Model exportModel(int id, IBlockState state, IBakedModel model) {
         boolean ao = model.isAmbientOcclusion(state);
         String className = model.getClass().getName();
+        if (className.contains("MultipartBakedModel") && multipartHasRandomPart(model, 0)) {
+            // MultipartBakedModel.getQuads hands each part rand, rand+1, ...; a
+            // weighted part (e.g. fire's alternating textures) therefore picks a
+            // position-dependent variant that one exported quad list can't hold.
+            // The label must not match deterministicModelClass, which keys on
+            // the class name: this model is unsupported, not empty.
+            return new Model(id, ao, false, "random-part multipart",
+                    new QuadLists(), List.of());
+        }
         List<Object> weighted = weightedVariants(model);
         if (model instanceof WeightedBakedModel && weighted == null) {
             return new Model(id, ao, true, "unreadable weighted model",
@@ -896,6 +906,47 @@ public final class GpuMeshTable {
                     }
                     return null;
                 });
+    }
+
+    /** True when any selectable part of a multipart model is a weighted model
+     * with more than one variant (or a nested multipart that has one). An
+     * unreadable part map is conservatively treated as random. */
+    private static boolean multipartHasRandomPart(IBakedModel model, int depth) {
+        if (depth > 4) {
+            return true;
+        }
+        try {
+            for (Class<?> type = model.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+                for (Field field : type.getDeclaredFields()) {
+                    if (!Map.class.isAssignableFrom(field.getType()) || Modifier.isStatic(field.getModifiers())) {
+                        continue;
+                    }
+                    field.setAccessible(true);
+                    Object value = field.get(model);
+                    if (!(value instanceof Map)) {
+                        continue;
+                    }
+                    for (Object part : ((Map<?, ?>) value).values()) {
+                        if (!(part instanceof IBakedModel)) {
+                            continue;
+                        }
+                        IBakedModel partModel = (IBakedModel) part;
+                        List<Object> variants = weightedVariants(partModel);
+                        if (partModel instanceof WeightedBakedModel && (variants == null || variants.size() > 1)) {
+                            return true;
+                        }
+                        if (partModel.getClass().getName().contains("MultipartBakedModel")
+                                && multipartHasRandomPart(partModel, depth + 1)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+            }
+        } catch (Throwable t) {
+            return true;
+        }
+        return true;
     }
 
     @SuppressWarnings("unchecked")

@@ -1118,6 +1118,16 @@ fn emit_quad(cl: CellLight, qi: u32, cell: u32, layer: u32, cx: u32, cy: u32, cz
             cg *= d;
             cb *= d;
         }
+        // Job bit 3: EntityRenderer.anaglyphEnable. JavaMesher's per-vertex mix,
+        // in Java float order: ((r*30 + g*59) + b*11) / 100, (r*3 + g*7) / 10, ...
+        if (job.reserved & 8u) != 0u {
+            let ar = cr;
+            let ag = cg;
+            let ab = cb;
+            cr = jdiv((nf(ar * 30.0) + nf(ag * 59.0)) + nf(ab * 11.0), 100.0);
+            cg = jdiv(nf(ar * 3.0) + nf(ag * 7.0), 10.0);
+            cb = jdiv(nf(ar * 3.0) + nf(ab * 7.0), 10.0);
+        }
         let fx = f32(cx) + px;
         let fy = f32(cy) + py;
         let fz = f32(cz) + pz;

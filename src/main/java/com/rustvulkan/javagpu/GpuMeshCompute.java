@@ -57,6 +57,10 @@ public final class GpuMeshCompute implements AutoCloseable {
     private static final int SORTED_WORDS = 4 + SORT_CAP * 28;
     private static final int JOB_WORDS = 8;
     private static final int MAX_BATCH = 8;
+    /** WGSL struct sizes: GpuFacts (6 x vec4), GpuModel (16 x vec4), GpuQuad (28 words + 3 x vec4). */
+    private static final long FACT_RECORD_BYTES = 96L;
+    private static final long MODEL_RECORD_BYTES = 256L;
+    private static final long QUAD_RECORD_BYTES = 160L;
     private static final long BATCH_COLLECT_NS = 500_000L;
     private static final long WAIT_TIMEOUT_NS = 5_000_000_000L;
 
@@ -372,9 +376,12 @@ public final class GpuMeshCompute implements AutoCloseable {
         destroyBuffer(factsBuffer);
         destroyBuffer(modelsBuffer);
         destroyBuffer(quadsBuffer);
-        factsBytes = Math.max(4L, (long) packed.facts.length * 4L);
-        modelsBytes = Math.max(4L, (long) packed.models.length * 4L);
-        quadsBytes = Math.max(4L, (long) packed.quads.length * 4L);
+        // At least one record each: WGSL runtime-sized struct arrays reject a
+        // binding smaller than one element, which an empty table (e.g. a first
+        // batch with no model quads yet) would otherwise produce.
+        factsBytes = Math.max(FACT_RECORD_BYTES, (long) packed.facts.length * 4L);
+        modelsBytes = Math.max(MODEL_RECORD_BYTES, (long) packed.models.length * 4L);
+        quadsBytes = Math.max(QUAD_RECORD_BYTES, (long) packed.quads.length * 4L);
         factsBuffer = createBuffer(factsBytes, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh facts table");
         modelsBuffer = createBuffer(modelsBytes, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh model table");
         quadsBuffer = createBuffer(quadsBytes, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh quad table");
@@ -790,7 +797,9 @@ public final class GpuMeshCompute implements AutoCloseable {
         // Bit 1: resident mode — halo states/light read from the section store.
         // Bit 2: smooth lighting disabled — every cell uses the flat lighter.
         jobStaging.set(ValueLayout.JAVA_INT, 28, (request.input.resident ? 3 : 1)
-                | (request.input.ambientOcclusion ? 0 : 4));
+                | (request.input.ambientOcclusion ? 0 : 4)
+                // Bit 3: anaglyph 3D colour mixing.
+                | (request.input.anaglyph ? 8 : 0));
         WebGPU.wgpuQueueWriteBuffer(queue, jobsBuffer, slot * JOB_WORDS * 4L, jobStaging, JOB_WORDS * 4L);
     }
 
