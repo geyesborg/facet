@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **68 個**／文字列内マーカー **599 個**。
+システムプロパティの読み取りキー **70 個**／文字列内マーカー **599 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -24,6 +24,7 @@
 | [facet.lane1](#group-facet-lane1) | 2 |
 | [facet.luxColoredLights](#group-facet-luxColoredLights) | 1 |
 | [facet.patch](#group-facet-patch) | 2 |
+| [facet.quickbench](#group-facet-quickbench) | 2 |
 | [facet.releaseTextureCpuData](#group-facet-releaseTextureCpuData) | 1 |
 | [facet.shaderc](#group-facet-shaderc) | 1 |
 | [facet.spirvCache](#group-facet-spirvCache) | 2 |
@@ -73,7 +74,7 @@
 | `facet.debug.packAttachmentReadbackRegions` | `System.getProperty` | [PackAttachmentReadbackProbe.java:207](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackAttachmentReadbackProbe.java#L207>) |
 | `facet.debug.packAttachmentReadbackTargets` | `System.getProperty` | [PackAttachmentReadbackProbe.java:206](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/pack/PackAttachmentReadbackProbe.java#L206>) |
 | `facet.debug.periodicLogs` | `DebugProps.bool`, `System.getProperty` | [PeriodicLog.java:14](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PeriodicLog.java#L14>), [PeriodicLog.java:34](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PeriodicLog.java#L34>) |
-| `facet.debug.probes` | `System.getProperty` | [FacetDebugFlags.java:140](<../facet-core/src/main/java/org/soutalab/facet/core/FacetDebugFlags.java#L140>) |
+| `facet.debug.probes` | `System.getProperty` | [FacetDebugFlags.java:144](<../facet-core/src/main/java/org/soutalab/facet/core/FacetDebugFlags.java#L144>) |
 | `facet.debug.quadCensusSections` | `System.getProperty` | [SectionQuadCensus.java:105](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/SectionQuadCensus.java#L105>) |
 | `facet.debug.sampledTexelCapture` | `System.getProperty` | [SampledTexelCapture.java:69](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/SampledTexelCapture.java#L69>) |
 | `facet.debug.skipDrawCalls` | `DebugProps.bool` | [VulkanDynamicMesh.java:861](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDynamicMesh.java#L861>) |
@@ -121,6 +122,14 @@
 |---|---|---|
 | `facet.patch.census` | `DebugProps.bool` | [PatchLedger.java:134](<../facet-vulkan/src/main/java/org/soutalab/facet/patch/PatchLedger.java#L134>) |
 | `facet.patch.file` | `System.getProperty` | [PatchLedger.java:130](<../facet-vulkan/src/main/java/org/soutalab/facet/patch/PatchLedger.java#L130>) |
+
+<a id="group-facet-quickbench"></a>
+## `facet.quickbench.*`
+
+| キー | 読み取りAPI | 位置 |
+|---|---|---|
+| `facet.quickbench.capture` | `System.getProperty` | [QuickBenchCapture.java:39](<../forge122/src/main/java/org/soutalab/facet/forge/terrain/QuickBenchCapture.java#L39>) |
+| `facet.quickbench.captureMax` | `Integer.getInteger` | [QuickBenchCapture.java:40](<../forge122/src/main/java/org/soutalab/facet/forge/terrain/QuickBenchCapture.java#L40>) |
 
 <a id="group-facet-releaseTextureCpuData"></a>
 ## `facet.releaseTextureCpuData.*`
