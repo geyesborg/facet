@@ -84,6 +84,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean[] writtenBySlotSlice;
         long[] writtenResizeGenBySlotSlice;
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
+        /**
+         * The U-2 resolution stamp of the writes the snapshot above was
+         * resolved from, per (slot, slice): while the live input stamp
+         * still equals it, the snapshot is what resolution would produce
+         * again, so {@code bindSet} skips the resolution (and the write
+         * diff) entirely and only records the bind.
+         */
+        long[] resolvedStampBySlotSlice;
+        /** Whether any storage binding of this program is a terrain fetch binding. */
+        boolean hasFetchBindings;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
         /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
@@ -384,6 +394,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.writtenResizeGenBySlotSlice = new long[count];
                 java.util.Arrays.fill(info.writtenResizeGenBySlotSlice, -1L);
                 info.lastWritesBySlotSlice = new PackDescriptorManager.Write[count][];
+                info.resolvedStampBySlotSlice = new long[count];
+                for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                            && org.soutalab.facet.shader.transform.FacetTerrainFetch
+                                    .isFetchBinding(info.nameByBinding.get(binding.binding()))) {
+                        info.hasFetchBindings = true;
+                        break;
+                    }
+                }
             }
             createTimestampPool();
         } catch (RuntimeException | Error failure) {
@@ -2639,11 +2658,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
+        boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
+        int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
+        long stamp = 0L;
+        if (cacheable) {
+            // U-2: while every input resolution reads is unchanged since the
+            // snapshot for this (slot, slice) was resolved, the set already
+            // carries exactly those writes - skip the resolution and the
+            // write diff, and record only the bind below.
+            stamp = resolutionStamp(info, slot, env);
+            if (info.writtenBySlotSlice[flag]
+                    && info.lastWritesBySlotSlice[flag] != null
+                    && info.resolvedStampBySlotSlice[flag] == stamp) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                            0, stack.longs(set), null);
+                }
+                return;
+            }
+        }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
-        if (info == null || slot < 0 || slot >= framesInFlight) {
+        if (!cacheable) {
             descriptors.writeSet(set, resolved);
         } else {
-            int flag = slot * SLICE_COUNT + slice.ordinal();
             long resizeGen = attachments.resizeGeneration();
             boolean forceFull = !info.writtenBySlotSlice[flag]
                     || info.writtenResizeGenBySlotSlice[flag] != resizeGen
@@ -2682,11 +2719,67 @@ public final class PackFrameExecutor implements AutoCloseable {
                     descriptors.writeSet(set, diff);
                 }
             }
+            // The set now carries the snapshot's writes, resolved from the
+            // inputs the stamp was taken over (U-2).
+            info.resolvedStampBySlotSlice[flag] = stamp;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
                     0, stack.longs(set), null);
         }
+    }
+
+    /**
+     * The U-2 resolution stamp: a fold of every input {@link #resolveWrites}
+     * and {@link #imageWriteInto} can read for one (program, slot), taken in
+     * O(1) field reads - the owners' mutation versions (attachments, custom
+     * textures, custom images, the SSBO arena), the uniform ring's buffer
+     * handle (its stage offset is a pure function of slot and slice), the
+     * window draw ring's and the dummy's handles, the environment's four
+     * outside-plan supplies (atlas, lightmap, normals, specular - the only
+     * names {@code env.texture} can answer), and, for a program with terrain
+     * fetch bindings, this slot's fetch buffer handles. Any change to a
+     * resolved write moves at least one component, so an equal stamp means
+     * resolution would reproduce the cached snapshot exactly.
+     */
+    private long resolutionStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
+        long stamp = attachments.resizeGeneration();
+        stamp = stamp * 31 + attachments.attachmentVersion();
+        stamp = stamp * 31 + textures.textureVersion();
+        stamp = stamp * 31 + customImages.imageVersion();
+        stamp = stamp * 31 + uniforms.bufferHandle();
+        stamp = stamp * 31 + ssboArena.arenaVersion();
+        stamp = stamp * 31 + (windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L);
+        stamp = stamp * 31 + (dummyStorageBuffer != null ? dummyStorageBuffer.bufferHandle() : 0L);
+        if (env != null) {
+            stamp = foldEnvTexture(stamp, env, "tex");
+            stamp = foldEnvTexture(stamp, env, "lightmap");
+            stamp = foldEnvTexture(stamp, env, "normals");
+            stamp = foldEnvTexture(stamp, env, "specular");
+        }
+        if (info.hasFetchBindings) {
+            org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers =
+                    terrainDriver.terrainFetchBuffers(slot);
+            if (fetchBuffers == null) {
+                stamp = stamp * 31 + 0x5eedL;
+            } else {
+                stamp = stamp * 31 + fetchBuffers.descs().buffer();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().buffer();
+                stamp = stamp * 31 + fetchBuffers.textureRects().buffer();
+            }
+        }
+        return stamp;
+    }
+
+    private static long foldEnvTexture(long stamp, PackFrameEnvironment env, String name) {
+        var resolved = env.texture(name);
+        if (resolved.isEmpty()) {
+            return stamp * 31;
+        }
+        stamp = stamp * 31 + resolved.get().imageView();
+        return stamp * 31 + resolved.get().sampler();
     }
 
     /**
