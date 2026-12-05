@@ -1034,6 +1034,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     }
 
     /**
+     * K-7: drops every value the dynamic-state ledger believes is recorded, ahead of a
+     * new recording of the frame's unified buffer. The frame owner calls this at its
+     * recording-begin seat (through {@link DirectGlFrameBridge}), beside the push-cache
+     * invalidation that guards the same hazard: a reset buffer keeps its address, so
+     * the ledger's address key alone cannot see the re-recording, and a stale ledger
+     * would elide dynamic state the new recording never received. Bracket reopens
+     * already invalidate per draw; this seat makes the recording boundary explicit
+     * instead of depending on the published targets being a fresh object each frame.
+     */
+    void invalidateDynamicStateLedger() {
+        this.dynamicStateLedger.invalidate();
+    }
+
+    /**
      * Closes the held main instance if it was recorded into {@code cmd}, and forgets the held
      * state either way. A held instance on a different buffer belongs to a recording its owner
      * has already ended; recording an end into {@code cmd} for it would close an instance this
@@ -1291,8 +1305,11 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      *
      * <p>Invalidation is deliberately conservative - wider than the Vulkan letter
      * requires, never narrower: a new command buffer address invalidates everything
-     * (a reset recording starts with undefined dynamic state), and the sink invalidates
-     * explicitly at every rendering-bracket reopen (main resume and side begin). The
+     * (a reset recording starts with undefined dynamic state), the sink invalidates
+     * explicitly at every rendering-bracket reopen (main resume and side begin), and
+     * the frame owner invalidates explicitly at its recording-begin seat through
+     * {@link #invalidateDynamicStateLedger()} (K-7), so a same-address re-recording
+     * starts empty even before its first bracket reopen. The
      * fragCoord push is keyed by pipeline layout as well as value, because a push only
      * lands in the layout it was issued against. Anything the ledger has not seen in
      * this recording is recorded unconditionally.

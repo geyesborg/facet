@@ -288,6 +288,30 @@ class DirectGlDynamicStateContractTest {
                 "the fragment flip push stays at offset 0, inside its own range alone");
     }
 
+    /**
+     * K-7: the ledger's safety at a same-address re-recording must not rest on the
+     * bracket-reopen discipline alone. The frame owner's recording-begin seat - the
+     * one place the unified buffer is reset and re-begun every frame - invalidates
+     * the ledger explicitly, beside the push-cache invalidation that guards the
+     * same address-keyed hazard, and the bridge forwards that call to the sink.
+     */
+    @Test
+    void recordingBeginSeatInvalidatesTheLedgerExplicitly() throws IOException {
+        String coordinator = mainSource("FrameCoordinator.java");
+        int begin = coordinator.indexOf("vkBeginCommandBuffer(this.commandBuffer, begin)");
+        int pushInvalidate = coordinator.indexOf("VulkanPushCache.SHARED.invalidate();", begin);
+        int ledgerInvalidate = coordinator.indexOf(
+                "DirectGlFrameBridge.invalidateConverterDynamicState();", begin);
+        assertTrue(begin >= 0 && pushInvalidate > begin, "the frame begin seat is located");
+        assertTrue(ledgerInvalidate > begin,
+                "the recording-begin seat invalidates the converter ledger explicitly (K-7)");
+        String bridge = mainSource("DirectGlFrameBridge.java");
+        assertTrue(bridge.contains("public static void invalidateConverterDynamicState()"));
+        assertTrue(bridge.contains("sink.invalidateDynamicStateLedger();"),
+                "the bridge forwards the recording-begin invalidation to the sink's ledger");
+        assertTrue(sinkSource().contains("void invalidateDynamicStateLedger() {"));
+    }
+
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,
                                       int x, int y, int width, int height) {
         VulkanDirectGlSink.writeDrawScissor(rect, state, 80, 60);
@@ -298,7 +322,11 @@ class DirectGlDynamicStateContractTest {
     }
 
     private static String sinkSource() throws IOException {
-        Path path = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDirectGlSink.java");
+        return mainSource("VulkanDirectGlSink.java");
+    }
+
+    private static String mainSource(String fileName) throws IOException {
+        Path path = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/" + fileName);
         return Files.readString(Files.exists(path) ? path : Path.of("..").resolve(path));
     }
 }
