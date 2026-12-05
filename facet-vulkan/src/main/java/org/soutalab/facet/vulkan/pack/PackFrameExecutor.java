@@ -1486,6 +1486,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     // DIAG (q-facet-v040-0228, temporary): first-invocation stage plan trace.
     private int diagStageTraceCount;
+    private final java.util.Set<String> diagProgramsPrinted = new java.util.HashSet<>();
 
     private void diagStageTrace(String stage, List<String> inputs, List<String> outputs,
                                 List<String> alternateOutputs) {
@@ -2195,6 +2196,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
+        // DIAG (q-facet-v040-0228, temporary): first-bind program/set census.
+        if (info != null && diagProgramsPrinted.add(programKey)) {
+            StringBuilder sb = new StringBuilder();
+            info.nameByBinding.forEach((b, n) -> {
+                if ("depthtex0".equals(n)) {
+                    sb.append(" depthtex0Binding=").append(b);
+                }
+            });
+            System.out.println("[Facet] FACET_VUID_DIAG program=" + programKey
+                    + " set=0x" + Long.toHexString(set) + sb);
+        }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
         if (info == null || slot < 0 || slot >= framesInFlight) {
             descriptors.writeSet(set, resolved);
