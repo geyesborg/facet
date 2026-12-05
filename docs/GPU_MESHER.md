@@ -460,6 +460,55 @@ timings are pessimistic. It has since been removed from the instance's JVM
 args (edit `instance.cfg` only while Prism is fully closed; Prism rewrites it
 from memory otherwise). Keep it off when measuring.
 
+### GPU-resident section store and shader lighting (2026-12-04, verified)
+
+Step 1 of the performance plan. With `gpumesher.resident` (default on) the
+shader no longer reads a per-compile 18^3 volume:
+
+- `GpuSectionStore` keeps up to 8192 world sections in one storage buffer
+  (binding 11): 4096 u16 state ids plus 4096 `sky<<4|block` bytes per slot,
+  exactly `Chunk.getLightFor`. Each compile passes its 27 neighbour slot
+  indices in `SEC_NEIGHBORS`. Sections with state ids above 65535 fall back
+  to the CPU.
+- The store is owned by the `gpumesher-compute` thread. Client-thread
+  `IWorldEventListener`/`ChunkEvent` signals only mark sections dirty, and dirty
+  slots are re-uploaded when a batch is prepared. Consistency guards: a
+  `changeSeq` stamped at `SectionWorld` construction (a mark newer than the
+  compile's snapshot sends that compile to the CPU), a two-pass torn-read
+  check, chunk-object identity against the compile's `ChunkCache`, and no
+  rewrite of a slot that an earlier section of the same batch already uses.
+- The shader computes packed light, light opacity and AO from combined light
+  plus state facts (vanilla dynamic cases: magma, liquid max-with-above, slab
+  fallback, emitted light, `ChunkCache.getLightForExt` neighbour brightness).
+  The earlier one-step lightmap regression in this path was the arithmetic
+  hazard fixed by the exact-arithmetic contract above.
+- Positional light hooks are a per-slot conservative flag; position-dependent
+  bounding boxes gate culling except for fence-like cells, which the shader
+  always renders.
+
+Bugs found while validating live, worth remembering:
+- `ensureTables` must run after the store prepares a batch: filling slots
+  registers facts for states first seen in neighbour sections, and an earlier
+  table upload left the shader reading zeroed facts for them in that batch.
+  The symptom was a deterministic mismatch that was exact on re-dispatch.
+- The dev switches re-read `rustvulkan-dev.properties` on every call, about
+  1 ms per compile. They are now read once.
+- Exact divisions with few possible inputs (light combine, lightmap scale,
+  fluid percent, `maxl`) come from per-workgroup tables built with `jdiv` at
+  the start of `mesh_cells`; `(3 + ny) / 4` is an exact `* 0.25`.
+
+Live result (validate, resident, this world): 576-640 sections, all
+dispatchable, `mismatches=0`, offline harness still 287888/287888. Host input
+pack fell from about 1.4 ms to 0.34 ms per section. Compute-thread wall time is
+about 2.5 ms per section; the GPU work is latency-bound, because each section
+is three sequential dispatches of 16/1/1 workgroups. The next performance
+steps are many sections per dispatch, direct terrain-arena output and
+asynchronous completion.
+
+`gpumesher.residentHalo=true` is an A/B debug aid: it also fills the halo
+arrays and re-dispatches each validated section through the halo path,
+logging `residentXdiff` differences.
+
 ### Remaining gaps before production-quality GPU meshing
 
 - The capture is now fully covered, but it is still only one modded test

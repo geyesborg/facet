@@ -36,7 +36,15 @@ public final class GpuMeshInput {
     public static final int SEC_COMBINED = 29784;
     public static final int SEC_BIOME = 35616;
     public static final int SEC_TNOISE = 35940;
-    public static final int SEC_STRIDE = SEC_TNOISE + 324;
+    /** Combined light of the 18x18 plane above the halo (y = origin + 17):
+     * liquid packed light at the top halo plane maxes with the block above. */
+    public static final int SEC_ABOVE = SEC_TNOISE + 324;
+    /** Resident mode: the 27 GpuSectionStore slot indices of the 3x3x3
+     * neighbourhood, index = (dx+1)+3*(dz+1)+9*(dy+1), then one flags word
+     * (bit 0: world.provider.hasSkyLight). Filled at dispatch time, not at
+     * capture. */
+    public static final int SEC_NEIGHBORS = SEC_ABOVE + 324;
+    public static final int SEC_STRIDE = SEC_NEIGHBORS + 28;
     public static final int SECTION_BYTES = SEC_STRIDE * 4;
 
     public final int[] words = new int[SEC_STRIDE];
@@ -46,6 +54,20 @@ public final class GpuMeshInput {
     public String firstIneligibility;
     public String haloLightIneligibility;
     public final BlockPos origin;
+    /** Resident mode: states and light come from the GpuSectionStore slots at
+     * dispatch time, so capture skips the 18^3 halo export, SEC_ABOVE and the
+     * shader-side biome inputs. */
+    public boolean resident;
+    /** Resident mode: the Chunk objects the compile's ChunkCache held for the
+     * 3x3 columns around the section at capture, indexed [dx+1][dz+1]. At
+     * dispatch the store verifies the live columns are the same objects —
+     * otherwise the CPU and resident paths legitimately disagree (empty vs
+     * populated column) and the compile falls back. */
+    public net.minecraft.world.chunk.Chunk[][] neighborChunks;
+    /** Resident mode: the section store's change counter at capture. At
+     * dispatch a neighbour marked after this makes the compile fall back —
+     * the CPU mesh and the store may legitimately disagree then. */
+    public long captureSeq = -1;
     public long fillLightNs;
     public long volumePackNs;
     public long arrayCopyNs;
@@ -57,8 +79,9 @@ public final class GpuMeshInput {
     private static final ThreadLocal<byte[]> ELIGIBILITY_VALUES =
             ThreadLocal.withInitial(() -> new byte[ELIGIBILITY_CACHE_SIZE]);
 
-    private GpuMeshInput(BlockPos origin) {
+    private GpuMeshInput(BlockPos origin, boolean resident) {
         this.origin = origin;
+        this.resident = resident;
     }
 
     public boolean dispatchable() {
@@ -69,8 +92,12 @@ public final class GpuMeshInput {
      * GpuMeshTable model id for MODEL cells, or 0 when the compile never
      * resolved a model there. */
     public static GpuMeshInput capture(SectionWorld world, BlockPos origin,
-            GpuMeshTable table, int[] resolvedModelIds) {
-        GpuMeshInput out = new GpuMeshInput(origin);
+            GpuMeshTable table, int[] resolvedModelIds, boolean resident) {
+        GpuMeshInput out = new GpuMeshInput(origin, resident);
+        // Debug aid for resident-mode mismatch diagnostics: also fill the halo
+        // arrays so the host-side mirrors read real data. The shader ignores
+        // them while the resident bit is set.
+        boolean fillHalo = !resident || GpuMeshCompute.residentHaloEnabled();
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 
         // Same completeness contract as the mesh dump: the shader may read
@@ -78,64 +105,66 @@ public final class GpuMeshInput {
         // fillAllLightData already covers the complete halo directly; filling
         // every overlapping per-cell 3x3x3 volume first was redundant and
         // dominated input packing time.
+        // Packed light, opacity and AO are computed in the shader from combined
+        // light plus state facts, so the per-position light-data fill is not
+        // needed for the GPU input.
         long phaseNs = System.nanoTime();
-        world.fillAllLightData();
-        long fillEndNs = System.nanoTime();
+        long fillEndNs = phaseNs;
         out.fillLightNs = fillEndNs - phaseNs;
 
-        world.exportHalo(out.words, SEC_RAW, out.words, SEC_COMBINED);
-        java.util.HashSet<GpuMeshTable.Facts> checkedLight = new java.util.HashSet<>();
-        for (int slot = 0; slot < VOL; slot++) {
-            GpuMeshTable.Facts facts = table.facts(Block.getStateById(out.words[SEC_RAW + slot]));
-            if (checkedLight.add(facts) && out.haloLightIneligibility == null) {
-                String reason = GpuMeshTable.lightIneligibilityReason(facts);
-                if (reason != null) {
-                    out.haloLightIneligibility = facts.registryName + ": " + reason;
-                }
-            }
-        }
-        // Vanilla's slab packed-light fallback reads the position below the
-        // slab. The bottom halo plane itself is inside the 18^3 capture, but
-        // its below position is not. Reject only the cases that can actually
-        // take that fallback (zero light after emitted-light maxing); interior
-        // slabs read another halo slot and remain exact.
-        if (out.haloLightIneligibility == null) {
-            for (int z = 0; z < 18 && out.haloLightIneligibility == null; z++) {
-                for (int x = 0; x < 18; x++) {
-                    int slot = x + 18 * z;
-                    GpuMeshTable.Facts facts = table.facts(Block.getStateById(out.words[SEC_RAW + slot]));
-                    if ((facts.classBits & GpuMeshTable.CLASS_SLAB) != 0
-                            && facts.lightValue == 0 && out.words[SEC_COMBINED + slot] == 0) {
-                        out.haloLightIneligibility = facts.registryName
-                                + ": slab light fallback crosses the lower halo boundary";
-                        break;
+        if (fillHalo) {
+            world.exportHalo(out.words, SEC_RAW, out.words, SEC_COMBINED);
+            java.util.HashSet<GpuMeshTable.Facts> checkedLight = new java.util.HashSet<>();
+            for (int slot = 0; slot < VOL; slot++) {
+                GpuMeshTable.Facts facts = table.facts(Block.getStateById(out.words[SEC_RAW + slot]));
+                if (checkedLight.add(facts) && out.haloLightIneligibility == null) {
+                    String reason = GpuMeshTable.lightIneligibilityReason(facts);
+                    if (reason != null) {
+                        out.haloLightIneligibility = facts.registryName + ": " + reason;
                     }
                 }
             }
-        }
-        for (int z = 0; z < 18; z++) {
-            for (int x = 0; x < 18; x++) {
-                pos.setPos(origin.getX() + x - 1, origin.getY() - 1, origin.getZ() + z - 1);
-                out.words[SEC_BIOME + x + 18 * z] = Biome.getIdForBiome(world.getBiome(pos)) & 0xff;
-                int wx = origin.getX() + x - 1;
-                int wz = origin.getZ() + z - 1;
-                float nx = (float) wx / 8.0f;
-                float nz = (float) wz / 8.0f;
-                out.words[SEC_TNOISE + x + 18 * z] = Float.floatToRawIntBits(
-                        (float) (TemperatureNoise.NOISE.getValue(nx, nz) * 4.0));
+            // Vanilla's slab packed-light fallback reads the position below the
+            // slab. The bottom halo plane itself is inside the 18^3 capture, but
+            // its below position is not. Reject only the cases that can actually
+            // take that fallback (zero light after emitted-light maxing); interior
+            // slabs read another halo slot and remain exact.
+            if (out.haloLightIneligibility == null) {
+                for (int z = 0; z < 18 && out.haloLightIneligibility == null; z++) {
+                    for (int x = 0; x < 18; x++) {
+                        int slot = x + 18 * z;
+                        GpuMeshTable.Facts facts = table.facts(Block.getStateById(out.words[SEC_RAW + slot]));
+                        if ((facts.classBits & GpuMeshTable.CLASS_SLAB) != 0
+                                && facts.lightValue == 0 && out.words[SEC_COMBINED + slot] == 0) {
+                            out.haloLightIneligibility = facts.registryName
+                                    + ": slab light fallback crosses the lower halo boundary";
+                            break;
+                        }
+                    }
+                }
+            }
+            for (int z = 0; z < 18; z++) {
+                for (int x = 0; x < 18; x++) {
+                    pos.setPos(origin.getX() + x - 1, origin.getY() - 1, origin.getZ() + z - 1);
+                    out.words[SEC_BIOME + x + 18 * z] = Biome.getIdForBiome(world.getBiome(pos)) & 0xff;
+                    int wx = origin.getX() + x - 1;
+                    int wz = origin.getZ() + z - 1;
+                    float nx = (float) wx / 8.0f;
+                    float nz = (float) wz / 8.0f;
+                    out.words[SEC_TNOISE + x + 18 * z] = Float.floatToRawIntBits(
+                            (float) (TemperatureNoise.NOISE.getValue(nx, nz) * 4.0));
+                }
             }
         }
 
         long volumeEndNs = System.nanoTime();
         out.volumePackNs = volumeEndNs - fillEndNs;
-        int[] light = world.lightDataArray();
-        float[] ao = world.aoDataArray();
-        if (light != null) {
-            System.arraycopy(light, 0, out.words, SEC_LIGHT, VOL);
-        }
-        if (ao != null) {
-            for (int i = 0; i < VOL; i++) {
-                out.words[SEC_AO + i] = Float.floatToRawIntBits(ao[i]);
+        if (fillHalo) {
+            for (int z = 0; z < 18; z++) {
+                for (int x = 0; x < 18; x++) {
+                    pos.setPos(origin.getX() + x - 1, origin.getY() + 17, origin.getZ() + z - 1);
+                    out.words[SEC_ABOVE + x + 18 * z] = world.getCombinedLight(pos, 0);
+                }
             }
         }
 
@@ -151,9 +180,17 @@ public final class GpuMeshInput {
             for (int cz = 0; cz < 16; cz++) {
                 for (int cx = 0; cx < 16; cx++) {
                     int cell = cx + 16 * (cz + 16 * cy);
-                    int vslot = (cx + 1) + 18 * ((cz + 1) + 18 * (cy + 1));
-                    int rawId = out.words[SEC_RAW + vslot];
-                    IBlockState raw = Block.getStateById(rawId);
+                    IBlockState raw;
+                    int rawId;
+                    if (resident) {
+                        pos.setPos(origin.getX() + cx, origin.getY() + cy, origin.getZ() + cz);
+                        raw = world.getBlockState(pos);
+                        rawId = Block.getStateId(raw);
+                    } else {
+                        int vslot = (cx + 1) + 18 * ((cz + 1) + 18 * (cy + 1));
+                        rawId = out.words[SEC_RAW + vslot];
+                        raw = Block.getStateById(rawId);
+                    }
                     GpuMeshTable.Facts facts = table.facts(raw);
                     if (facts.defaultInvisible || facts.layerMask == 0) {
                         continue;
@@ -206,6 +243,26 @@ public final class GpuMeshInput {
         }
         if (out.firstIneligibility == null && out.haloLightIneligibility != null) {
             out.firstIneligibility = out.haloLightIneligibility;
+        }
+        if (resident) {
+            // Stamped at SectionWorld construction — before the ChunkCache
+            // captured its chunk array and before any halo read — so a world
+            // change racing this compile orders correctly.
+            out.captureSeq = world.worldSeq;
+            out.neighborChunks = new net.minecraft.world.chunk.Chunk[3][3];
+            net.minecraft.world.chunk.Chunk[][] cache = world.cacheChunkArray();
+            int bx = world.cacheChunkX();
+            int bz = world.cacheChunkZ();
+            int ccx = origin.getX() >> 4;
+            int ccz = origin.getZ() >> 4;
+            for (int dz = -1; dz <= 1; dz++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int ax = ccx + dx - bx;
+                    int az = ccz + dz - bz;
+                    out.neighborChunks[dx + 1][dz + 1] = ax >= 0 && ax < cache.length
+                            && az >= 0 && az < cache[ax].length ? cache[ax][az] : null;
+                }
+            }
         }
         out.gateNs = System.nanoTime() - copyEndNs;
         return out;

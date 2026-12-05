@@ -11,6 +11,16 @@ const SEC_INFO: u32 = 25688u;
 const SEC_COMBINED: u32 = 29784u;
 const SEC_BIOME: u32 = 35616u;
 const SEC_TNOISE: u32 = 35940u;
+// Combined light of the 18x18 plane directly above the halo (production only):
+// liquid packed light maxes with the block above, which for the top halo
+// plane lies outside the 18^3 volume.
+const SEC_ABOVE: u32 = 36264u;
+// Resident mode: 27 neighbour store-slot indices (index =
+// (dx+1)+3*(dz+1)+9*(dy+1), dx/dy/dz in -1..1) plus a flags word
+// (bit 0: world.provider.hasSkyLight) at SEC_NEIGHBORS + 27.
+const SEC_NEIGHBORS: u32 = 36588u;
+const STORE_WORDS: u32 = 3072u;
+const VOL: u32 = 5832u;
 const VERT_CAP: u32 = 128u;
 const LUT_SIN_BASE: u32 = 4096u;
 const LUT_SLOPE_BASE: u32 = 69632u;
@@ -25,10 +35,12 @@ const LUT_NORM_UBYTE_BASE: u32 = 336038u;
 const LUT_NORM_SBYTE_BASE: u32 = 336294u;
 const LUT_NORM_USHORT_BASE: u32 = 336550u;
 const LUT_NORM_SSHORT_BASE: u32 = 402086u;
+const LIGHT_CUSTOM: u32 = 0u;
 const LIGHT_DEFAULT: u32 = 1u;
 const LIGHT_LIQUID: u32 = 2u;
 const LIGHT_CONSTANT: u32 = 3u;
 const CLASS_SLAB: u32 = 256u;
+const CLASS_NEIGHBOR_BRIGHT: u32 = 512u;
 
 struct GpuFacts {
     a: vec4u,       // render type, layer mask, opaque cube, full cube
@@ -85,9 +97,118 @@ struct Job {
 @group(0) @binding(8) var<uniform> job: Job;
 @group(0) @binding(9) var<storage, read_write> gsorted: array<u32>;
 @group(0) @binding(10) var<storage, read_write> gdense: array<u32>;
+// GPU-resident world-section store: 8192 slots of 3072 words each
+// (2048 words of u16 state-id pairs, then 1024 words of packed
+// sky<<4|block light bytes). Only read in resident mode.
+@group(0) @binding(11) var<storage, read> gstore: array<u32>;
 
 fn sec_word(rel: u32) -> u32 {
     return gsec[job.sec_base + rel];
+}
+
+// ----- world section store accessors ----------------------------------------
+// Resident mode (job.reserved bit 1) reads raw state ids and sky/block light
+// from the store through the 27 neighbour slots in SEC_NEIGHBORS, computing
+// combined light exactly like ChunkCache.getCombinedLight(pos, 0) does.
+// Non-resident mode reads the packed 18^3 halo arrays as before.
+// Coordinates are relative to the section origin; the reachable range is
+// -3..18 vertically and -2..17 horizontally.
+
+fn resident() -> bool {
+    return (job.reserved & 2u) != 0u;
+}
+
+fn store_index(lx: i32, ly: i32, lz: i32) -> u32 {
+    return u32((lx >> 4) + 1 + 3 * ((lz >> 4) + 1) + 9 * ((ly >> 4) + 1));
+}
+
+fn store_slot(lx: i32, ly: i32, lz: i32) -> u32 {
+    return sec_word(SEC_NEIGHBORS + store_index(lx, ly, lz));
+}
+
+fn store_cell(lx: i32, ly: i32, lz: i32) -> u32 {
+    return u32((lx & 15) + 16 * ((lz & 15) + 16 * (ly & 15)));
+}
+
+fn has_sky_light() -> bool {
+    return (sec_word(SEC_NEIGHBORS + 27u) & 1u) != 0u;
+}
+
+fn world_state(lx: i32, ly: i32, lz: i32) -> u32 {
+    if !resident() {
+        return sec_word(SEC_RAW + u32((lx + 1) + 18 * ((lz + 1) + 18 * (ly + 1))));
+    }
+    let slot = store_slot(lx, ly, lz);
+    if slot == 0xffffffffu {
+        return 0u;
+    }
+    let i = store_cell(lx, ly, lz);
+    return (gstore[slot * STORE_WORDS + (i >> 1u)] >> ((i & 1u) << 4u)) & 0xffffu;
+}
+
+// Chunk.getLightFor-equivalent nibble: the stored byte already folds in
+// canSeeSky, hasSkyLight and empty-column defaults.
+fn raw_light(skytype: bool, lx: i32, ly: i32, lz: i32) -> u32 {
+    let wy = bitcast<i32>(job.origin_y) + ly;
+    if wy < 0 || wy >= 256 {
+        return select(0u, 15u, skytype);
+    }
+    let slot = store_slot(lx, ly, lz);
+    if slot == 0xffffffffu {
+        return select(0u, 15u, skytype);
+    }
+    let i = store_cell(lx, ly, lz);
+    let b = (gstore[slot * STORE_WORDS + 2048u + (i >> 2u)] >> ((i & 3u) << 3u)) & 0xffu;
+    return select(b & 15u, b >> 4u, skytype);
+}
+
+// ChunkCache.getLightForExt: useNeighborBrightness states take the maximum
+// of the six neighbours' chunk light; out-of-range y uses the sky block's
+// default light value, and skylight reads short-circuit without hasSkyLight.
+fn light_ext(skytype: bool, lx: i32, ly: i32, lz: i32) -> u32 {
+    if skytype && !has_sky_light() {
+        return 0u;
+    }
+    let wy = bitcast<i32>(job.origin_y) + ly;
+    if wy < 0 || wy >= 256 {
+        return select(0u, 15u, skytype);
+    }
+    if (gfacts[world_state(lx, ly, lz)].b.w & CLASS_NEIGHBOR_BRIGHT) != 0u {
+        var l = 0u;
+        for (var side = 0u; side < 6u; side++) {
+            let d = face_offset_i(side);
+            l = max(l, raw_light(skytype, lx + d.x, ly + d.y, lz + d.z));
+            if l >= 15u {
+                return l;
+            }
+        }
+        return l;
+    }
+    return raw_light(skytype, lx, ly, lz);
+}
+
+// ChunkCache.getCombinedLight(pos, 0) = sky<<20 | block<<4.
+fn world_combined(lx: i32, ly: i32, lz: i32) -> u32 {
+    if resident() {
+        return (light_ext(true, lx, ly, lz) << 20u) | (light_ext(false, lx, ly, lz) << 4u);
+    }
+    var raw: u32;
+    if ly >= 17 {
+        raw = sec_word(SEC_ABOVE + u32(lx + 1) + 18u * u32(lz + 1));
+    } else {
+        raw = sec_word(SEC_COMBINED + u32((lx + 1) + 18 * ((lz + 1) + 18 * (ly + 1))));
+    }
+    return select(raw, 0u, (raw & 0x80000000u) != 0u);
+}
+
+fn combined_with_light_at(lx: i32, ly: i32, lz: i32, light_value: u32) -> u32 {
+    let packed = world_combined(lx, ly, lz);
+    let sky = packed >> 20u;
+    var block = (packed >> 4u) & 0xFFFu;
+    if block < light_value {
+        block = light_value;
+    }
+    return (sky << 20u) | (block << 4u);
 }
 
 fn bf(w: u32) -> f32 {
@@ -212,11 +333,8 @@ fn jsqrt(x: f32) -> f32 {
 
 fn signed_byte(w: u32) -> f32 {
     let v = w & 255u;
-    var s = i32(v);
-    if v >= 128u {
-        s = s - 256;
-    }
-    return jdiv(f32(s), 127.0);
+    // Java's (float) (byte) v / 127.0f from the host table.
+    return glw[LUT_NORM_SBYTE_BASE + v];
 }
 
 fn face_offset_i(side: u32) -> vec3i {
@@ -229,6 +347,14 @@ fn face_offset_i(side: u32) -> vec3i {
         default: { return vec3i(1, 0, 0); }
     }
 }
+
+// Exact light-level tables, built once per workgroup with jdiv at the start of
+// mesh_cells: combine's numerator is 0..60 and the lightmap scale has 16 inputs,
+// so the per-cell divisions become lookups.
+var<workgroup> wg_combine: array<f32, 61>;
+var<workgroup> wg_level: array<f32, 16>;
+var<workgroup> wg_percent: array<f32, 8>;
+var<workgroup> wg_maxl: f32;
 
 fn combine(c0: i32, s10: i32, s20: i32, s30: i32, t0: i32, t1: i32, t2: i32, t3: i32) -> f32 {
     var c = c0;
@@ -247,45 +373,29 @@ fn combine(c0: i32, s10: i32, s20: i32, s30: i32, t0: i32, t1: i32, t2: i32, t3:
     if s3 == 0 && t3 == 0 {
         s3 = max(max(s1, s2) - 1, 0);
     }
-    return jdiv(f32(c + s1 + s2 + s3) * 32.0, 262140.0);
+    return wg_combine[c + s1 + s2 + s3];
 }
 
-fn combined_zero_at(vslot: u32) -> u32 {
-    let raw = sec_word(SEC_COMBINED + vslot);
-    return select(raw, 0u, (raw & 0x80000000u) != 0u);
-}
-
-fn combined_with_light_at(vslot: u32, light_value: u32) -> u32 {
-    let packed = combined_zero_at(vslot);
-    let sky = packed >> 20u;
-    var block = (packed >> 4u) & 0xFFFu;
-    if block < light_value {
-        block = light_value;
-    }
-    return (sky << 20u) | (block << 4u);
-}
-
-// Positional packed light for the state stored at vslot. The host gate has
-// already rejected modded position-sensitive hooks; this implements vanilla's
-// remaining dynamic cases exactly: emitted-light maxing, slab fallback to the
-// position below, liquid max-with-above, and magma's constant value.
-fn packed_light_as(facts: GpuFacts, vslot: u32) -> u32 {
+// Positional packed light for the state stored at (lx, ly, lz). The host gate
+// has already rejected modded position-sensitive hooks; this implements
+// vanilla's remaining dynamic cases exactly: emitted-light maxing, slab
+// fallback to the position below, liquid max-with-above, and magma's constant.
+fn packed_light_as(facts: GpuFacts, lx: i32, ly: i32, lz: i32) -> u32 {
     let kind = facts.d.z;
     if kind == LIGHT_CONSTANT {
         return 15728880u;
     }
     if kind == LIGHT_LIQUID {
-        let here = combined_zero_at(vslot);
-        let up = combined_zero_at(vslot + 324u);
+        let here = world_combined(lx, ly, lz);
+        let up = world_combined(lx, ly + 1, lz);
         let block = max(here & 255u, up & 255u);
         let sky = max((here >> 16u) & 255u, (up >> 16u) & 255u);
         return block | (sky << 16u);
     }
-    var packed = combined_with_light_at(vslot, facts.b.x);
+    var packed = combined_with_light_at(lx, ly, lz, facts.b.x);
     if packed == 0u && (facts.b.w & CLASS_SLAB) != 0u {
-        let below = vslot - 324u;
-        let below_facts = gfacts[sec_word(SEC_RAW + below)];
-        packed = combined_with_light_at(below, below_facts.b.x);
+        let below_facts = gfacts[world_state(lx, ly - 1, lz)];
+        packed = combined_with_light_at(lx, ly - 1, lz, below_facts.b.x);
     }
     return packed;
 }
@@ -308,11 +418,21 @@ fn build_light_matrix(vslot: u32, opaque_self: bool) -> CellLight {
         for (var y = 0; y < 3; y++) {
             for (var z = 0; z < 3; z++) {
                 let ii = u32(hx + x - 1 + 18 * (hz + z - 1 + 18 * (hy + y - 1)));
-                let vfacts = gfacts[sec_word(SEC_RAW + ii)];
-                let brightness = packed_light_at(ii);
-                let legacy = sec_word(SEC_LIGHT + ii);
-                t[li] = i32(legacy & 1u);
-                cl.ao[li] = bf(sec_word(SEC_AO + ii));
+                let vfacts = gfacts[world_state(hx + x - 2, hy + y - 2, hz + z - 2)];
+                var brightness = 0u;
+                if vfacts.d.z == LIGHT_CUSTOM {
+                    // Old captures: host-evaluated packed light/opacity/AO.
+                    let legacy = sec_word(SEC_LIGHT + ii);
+                    brightness = packed_light_at(ii);
+                    t[li] = i32(legacy & 1u);
+                    cl.ao[li] = bf(sec_word(SEC_AO + ii));
+                } else {
+                    // Production gates guarantee state-only opacity/AO and a
+                    // vanilla packed-light implementation for every halo state.
+                    brightness = packed_light_as(vfacts, hx + x - 2, hy + y - 2, hz + z - 2);
+                    t[li] = select(0, 1, vfacts.b.y < 15u);
+                    cl.ao[li] = bf(vfacts.d.w);
+                }
                 sv[li] = i32((brightness >> 20u) & 15u);
                 bv[li] = i32((brightness >> 4u) & 15u);
                 li++;
@@ -390,8 +510,17 @@ fn build_light_matrix(vslot: u32, opaque_self: bool) -> CellLight {
     return cl;
 }
 
-fn packed_with_light_value(vslot: u32, light_value: u32) -> u32 {
-    let raw = sec_word(SEC_COMBINED + vslot);
+fn packed_with_light_value(lx: i32, ly: i32, lz: i32, light_value: u32) -> u32 {
+    if resident() {
+        let packed = world_combined(lx, ly, lz);
+        let sky = packed >> 20u;
+        var block = (packed >> 4u) & 0xFFFu;
+        if block < light_value {
+            block = light_value;
+        }
+        return (sky << 20u) | (block << 4u);
+    }
+    let raw = sec_word(SEC_COMBINED + u32((lx + 1) + 18 * ((lz + 1) + 18 * (ly + 1))));
     let packed = select(raw, 0u, (raw & 0x80000000u) != 0u);
     let sky = packed >> 20u;
     var block = (packed >> 4u) & 0xFFFu;
@@ -404,11 +533,25 @@ fn packed_with_light_value(vslot: u32, light_value: u32) -> u32 {
 fn build_flat_light(vslot: u32, mesh_facts: GpuFacts, full_cube: bool) -> CellLight {
     var cl: CellLight;
     cl.full = select(0u, 1u, full_cube);
-    cl.packed[0] = packed_with_light_value(vslot, mesh_facts.b.x);
+    let lx = i32(vslot % 18u) - 1;
+    let lz = i32((vslot / 18u) % 18u) - 1;
+    let ly = i32(vslot / 324u) - 1;
+    // Forge's flat lighter calls the meshed state's getPackedLightmapCoords at
+    // the cell and at each neighbour position.
+    let computed = mesh_facts.d.z != LIGHT_CUSTOM;
+    if computed {
+        cl.packed[0] = packed_light_as(mesh_facts, lx, ly, lz);
+    } else {
+        cl.packed[0] = packed_with_light_value(lx, ly, lz, mesh_facts.b.x);
+    }
     for (var side = 0u; side < 6u; side++) {
         let d = face_offset_i(side);
-        let nv = u32(i32(vslot) + d.x + 18 * d.z + 324 * d.y);
-        cl.packed[side + 1u] = packed_with_light_value(nv, mesh_facts.b.x);
+        if computed {
+            cl.packed[side + 1u] = packed_light_as(mesh_facts, lx + d.x, ly + d.y, lz + d.z);
+        } else {
+            cl.packed[side + 1u] = packed_with_light_value(lx + d.x, ly + d.y, lz + d.z,
+                    mesh_facts.b.x);
+        }
     }
     return cl;
 }
@@ -432,9 +575,7 @@ fn update_lightmap_flat(cl: CellLight, nx: f32, ny: f32, nz: f32, x: f32, y: f32
     }
     let i = select(u32(side + 1), 0u, side < 0);
     let brightness = cl.packed[i];
-    let block = jdiv(f32((brightness >> 4u) & 15u) * 32.0, 65535.0);
-    let sky = jdiv(f32((brightness >> 20u) & 15u) * 32.0, 65535.0);
-    return vec2f(block, sky);
+    return vec2f(wg_level[(brightness >> 4u) & 15u], wg_level[(brightness >> 20u) & 15u]);
 }
 
 fn lattice_index(x: f32, y: f32, z: f32) -> i32 {
@@ -471,7 +612,7 @@ fn lattice_lightmap(cl: CellLight, li: u32) -> vec2f {
     let s = glw[wb + 24u];
     bl = jdiv(bl, s);
     sl = jdiv(sl, s);
-    let maxl = jdiv(15.0 * 32.0, 65535.0);
+    let maxl = wg_maxl;
     return vec2f(clampf(bl, 0.0, maxl), clampf(sl, 0.0, maxl));
 }
 
@@ -568,7 +709,7 @@ fn calc_lightmap(cl: CellLight, x0: f32, y0: f32, z0: f32) -> vec2f {
     }
     bl = jdiv(bl, s);
     sl = jdiv(sl, s);
-    let maxl = jdiv(15.0 * 32.0, 65535.0);
+    let maxl = wg_maxl;
     return vec2f(clampf(bl, 0.0, maxl), clampf(sl, 0.0, maxl));
 }
 
@@ -628,14 +769,13 @@ fn model_pair(model: u32, list_index: u32) -> vec2u {
     return e.zw;
 }
 
-fn side_rendered(vslot: u32, side: u32, facts: GpuFacts, raw_id: u32) -> bool {
+fn side_rendered(lx: i32, ly: i32, lz: i32, side: u32, facts: GpuFacts, raw_id: u32) -> bool {
     let class_bits = facts.b.w;
     if (class_bits & 2u) != 0u {
         return true;
     }
     let d = face_offset_i(side);
-    let nv = u32(i32(vslot) + d.x + 18 * d.z + 324 * d.y);
-    let neighbor_id = sec_word(SEC_RAW + nv);
+    let neighbor_id = world_state(lx + d.x, ly + d.y, lz + d.z);
     let nfacts = gfacts[neighbor_id];
     if (class_bits & 4u) != 0u {
         if side == 1u {
@@ -920,7 +1060,7 @@ fn emit_quad(cl: CellLight, qi: u32, cell: u32, layer: u32, cx: u32, cy: u32, cz
         cg *= aov;
         cb *= aov;
         if diffuse {
-            let d = min((nf(nf(nx * nx) * 0.6) + nf(nf(ny * ny) * jdiv(3.0 + ny, 4.0))) + nf(nf(nz * nz) * 0.8), 1.0);
+            let d = min((nf(nf(nx * nx) * 0.6) + nf(nf(ny * ny) * ((3.0 + ny) * 0.25))) + nf(nf(nz * nz) * 0.8), 1.0);
             cr *= d;
             cg *= d;
             cb *= d;
@@ -951,12 +1091,8 @@ fn emit_quad(cl: CellLight, qi: u32, cell: u32, layer: u32, cx: u32, cy: u32, cz
 
 // ----- fluid replay (BlockFluidRenderer/BlockLiquid semantics) -------------
 
-fn fluid_vslot(vx: i32, vy: i32, vz: i32) -> u32 {
-    return u32(vx + 18 * (vz + 18 * vy));
-}
-
 fn facts_atv(vx: i32, vy: i32, vz: i32) -> GpuFacts {
-    return gfacts[sec_word(SEC_RAW + fluid_vslot(vx, vy, vz))];
+    return gfacts[world_state(vx - 1, vy - 1, vz - 1)];
 }
 
 fn same_fluid_material(f: GpuFacts, lava: bool) -> bool {
@@ -981,7 +1117,7 @@ fn rendered_depth_at(vx: i32, vy: i32, vz: i32, lava: bool) -> i32 {
 
 fn liquid_height_percent(fluid_meta: i32) -> f32 {
     let m = select(fluid_meta, 0, fluid_meta >= 8);
-    return jdiv(f32(m + 1), 9.0);
+    return wg_percent[m];
 }
 
 fn fluid_height_at(vx: i32, vy: i32, vz: i32, lava: bool) -> f32 {
@@ -1056,9 +1192,9 @@ fn fluid_should_render_sides(vx: i32, vy: i32, vz: i32, lava: bool) -> bool {
     return false;
 }
 
-fn fluid_light_atv(vslot: u32) -> vec2u {
-    let i0 = combined_zero_at(vslot);
-    let i1 = combined_zero_at(vslot + 324u);
+fn fluid_light_atv(vx: i32, vy: i32, vz: i32) -> vec2u {
+    let i0 = world_combined(vx - 1, vy - 1, vz - 1);
+    let i1 = world_combined(vx - 1, vy, vz - 1);
     let block = max(i0 & 255u, i1 & 255u);
     let sky = max((i0 >> 16u) & 255u, (i1 >> 16u) & 255u);
     return vec2u(sky, block);
@@ -1149,7 +1285,7 @@ fn write_fluid_vertex(cell: u32, layer: u32, index: u32, pos: vec3f, color: vec3
     gverts[base + 6u] = (block & 65535u) | ((sky & 65535u) << 16u);
 }
 
-fn emit_fluid_cell(vslot: u32, cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuFacts, layer: u32) -> u32 {
+fn emit_fluid_cell(cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuFacts, layer: u32) -> u32 {
     let lava = (facts.c.x & 2u) != 0u;
     let level = bitcast<i32>(facts.c.y);
     let sprite_base = select(0u, 2u, lava);
@@ -1185,7 +1321,7 @@ fn emit_fluid_cell(vslot: u32, cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuF
     let by = f32(cy);
     let bz = f32(cz);
     var count = 0u;
-    let here_light = fluid_light_atv(vslot);
+    let here_light = fluid_light_atv(vx, vy, vz);
     if up_visible {
         let angle = fluid_slope_angle(vx, vy, vz, lava, level);
         let sprite = select(still, flowsp, angle > -999.0);
@@ -1227,7 +1363,7 @@ fn emit_fluid_cell(vslot: u32, cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuF
         }
     }
     if down_visible {
-        let below_light = fluid_light_atv(vslot - 324u);
+        let below_light = fluid_light_atv(vx, vy - 1, vz);
         let color = vec3f(0.5, 0.5, 0.5);
         let pts = array<vec3f, 4>(
             vec3f(bx, by, bz + 1.0),
@@ -1296,7 +1432,7 @@ fn emit_fluid_cell(vslot: u32, cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuF
             vec3f(x1, by + h2, z1),
             vec3f(x1, by, z1),
             vec3f(x0, by, z0));
-        let nl = fluid_light_atv(fluid_vslot(nvx, vy, nvz));
+        let nl = fluid_light_atv(nvx, vy, nvz);
         let shade = select(0.6, 0.8, side < 2u);
         let color = vec3f(shade * cr, shade * cg, shade * cb);
         for (var vi = 0u; vi < 4u; vi++) {
@@ -1568,7 +1704,17 @@ fn sort_translucent(@builtin(local_invocation_id) lid: vec3u) {
 }
 
 @compute @workgroup_size(256)
-fn mesh_cells(@builtin(global_invocation_id) gid: vec3u) {
+fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32) {
+    if lid < 61u {
+        wg_combine[lid] = jdiv(f32(lid) * 32.0, 262140.0);
+    } else if lid < 77u {
+        wg_level[lid - 61u] = jdiv(f32(lid - 61u) * 32.0, 65535.0);
+    } else if lid < 85u {
+        wg_percent[lid - 77u] = jdiv(f32(lid - 76u), 9.0);
+    } else if lid == 85u {
+        wg_maxl = jdiv(15.0 * 32.0, 65535.0);
+    }
+    workgroupBarrier();
     let cell = gid.x;
     if cell >= 4096u {
         return;
@@ -1583,14 +1729,14 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u) {
     let cz = (cell >> 4u) & 15u;
     let cy = cell >> 8u;
     let vslot = (cx + 1u) + 18u * ((cz + 1u) + 18u * (cy + 1u));
-    let raw_id = sec_word(SEC_RAW + vslot);
+    let raw_id = world_state(i32(cx), i32(cy), i32(cz));
     let facts = gfacts[raw_id];
     if facts.a.x == 1u {
         for (var layer = 0u; layer < 4u; layer++) {
             if (facts.a.y & (1u << layer)) == 0u {
                 continue;
             }
-            gcounts[cell * 4u + layer] = emit_fluid_cell(vslot, cell, cx, cy, cz, facts, layer);
+            gcounts[cell * 4u + layer] = emit_fluid_cell(cell, cx, cy, cz, facts, layer);
         }
         return;
     }
@@ -1618,7 +1764,7 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u) {
             emitted += 4u;
         }
         for (var face = 0u; face < 6u; face++) {
-            if !side_rendered(vslot, face, facts, raw_id) {
+            if !side_rendered(i32(cx), i32(cy), i32(cz), face, facts, raw_id) {
                 continue;
             }
             let range = model_pair(model_id, layer * 7u + face + 1u);

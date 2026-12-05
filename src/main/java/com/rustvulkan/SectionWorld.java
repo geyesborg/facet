@@ -61,7 +61,28 @@ public final class SectionWorld implements IBlockAccess {
     private static final int LIGHT_CONSTANT = 3;
     private final BlockPos.MutableBlockPos volumePos = new BlockPos.MutableBlockPos();
 
+    /** The exact Chunk objects the delegate ChunkCache captured, indexed
+     * {@code [chunkX offset][chunkZ offset]} from its own origin. Resident-mode
+     * GPU compile verification compares them with live lookups. */
+    public net.minecraft.world.chunk.Chunk[][] cacheChunkArray() {
+        return ((com.rustvulkan.mixin.ChunkCacheBridge) delegate).rvChunkArray();
+    }
+
+    public int cacheChunkX() {
+        return ((com.rustvulkan.mixin.ChunkCacheBridge) delegate).rvChunkX();
+    }
+
+    public int cacheChunkZ() {
+        return ((com.rustvulkan.mixin.ChunkCacheBridge) delegate).rvChunkZ();
+    }
+
+    /** Store change stamp taken at construction — the earliest world read for
+     * a section compile, so GpuMeshInput.captureSeq can order the CPU snapshot
+     * against store marks. -1 when no resident store exists. */
+    public final long worldSeq;
+
     public SectionWorld(ChunkCache delegate, BlockPos sectionOrigin) {
+        this.worldSeq = com.rustvulkan.javagpu.GpuMeshCompute.storeChangeSeq();
         this.delegate = delegate;
         this.minX = sectionOrigin.getX() - RADIUS;
         this.minZ = sectionOrigin.getZ() - RADIUS;

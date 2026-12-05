@@ -86,6 +86,8 @@ public final class GpuMeshCompute implements AutoCloseable {
     private MemorySegment quadsBuffer = MemorySegment.NULL;
     private MemorySegment lutBuffer = MemorySegment.NULL;
     private MemorySegment lutAoBuffer = MemorySegment.NULL;
+    private MemorySegment storeBuffer = MemorySegment.NULL;
+    private GpuSectionStore sectionStore;
     private final MemorySegment[] bindGroups = new MemorySegment[MAX_BATCH];
     private long factsBytes;
     private long modelsBytes;
@@ -150,6 +152,15 @@ public final class GpuMeshCompute implements AutoCloseable {
                 Wgpu.BUFFER_USAGE_MAP_READ | Wgpu.BUFFER_USAGE_COPY_DST, "mesh output headers");
         sectionStaging = arena.allocate(GpuMeshInput.SECTION_BYTES, 4);
         jobStaging = arena.allocate(JOB_WORDS * 4L, 4);
+        if (residentEnabled()) {
+            storeBuffer = createBuffer(GpuSectionStore.BUFFER_BYTES,
+                    Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh section store");
+            sectionStore = new GpuSectionStore(queue, storeBuffer,
+                    arena.allocate(GpuSectionStore.SLOT_BYTES, 4));
+        } else {
+            storeBuffer = createBuffer(GpuSectionStore.SLOT_BYTES,
+                    Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh section store dummy");
+        }
         batchThread = new Thread(this::batchLoop, "gpumesher-compute");
         batchThread.setDaemon(true);
         batchThread.start();
@@ -173,42 +184,59 @@ public final class GpuMeshCompute implements AutoCloseable {
         return instance;
     }
 
+    /** Dev switches, read once: the chunk compile path queries them for every
+     * section, and re-reading the properties file there cost about a
+     * millisecond per compile. */
+    private static final java.util.Properties DEV_PROPERTIES = loadDevProperties();
+    private static final boolean VALIDATE = switchEnabled("validate", false);
+    private static final boolean USE = switchEnabled("use", false);
+    private static final boolean RESIDENT = switchEnabled("resident", true);
+    private static final boolean RESIDENT_HALO = switchEnabled("residentHalo", false);
+
+    private static java.util.Properties loadDevProperties() {
+        java.util.Properties properties = new java.util.Properties();
+        java.io.File file = new java.io.File("rustvulkan-dev.properties");
+        if (file.isFile()) {
+            try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
+                properties.load(in);
+            } catch (java.io.IOException | IllegalArgumentException ignored) {
+            }
+        }
+        return properties;
+    }
+
+    /** {@code -Drustvulkan.gpumesher.<name>} wins over the dev properties file. */
+    private static boolean switchEnabled(String name, boolean fallback) {
+        String system = System.getProperty("rustvulkan.gpumesher." + name);
+        if (system != null) {
+            return Boolean.parseBoolean(system);
+        }
+        return Boolean.parseBoolean(DEV_PROPERTIES.getProperty("gpumesher." + name, String.valueOf(fallback)));
+    }
+
     /** Opt-in live validation switch. Kept separate from the audit because it
      * performs blocking compute readback and is strictly a correctness probe. */
     public static boolean validationEnabled() {
-        if (Boolean.getBoolean("rustvulkan.gpumesher.validate")) {
-            return true;
-        }
-        java.io.File file = new java.io.File("rustvulkan-dev.properties");
-        if (!file.isFile()) {
-            return false;
-        }
-        java.util.Properties properties = new java.util.Properties();
-        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-            properties.load(in);
-            return Boolean.parseBoolean(properties.getProperty("gpumesher.validate", "false"));
-        } catch (java.io.IOException | IllegalArgumentException ignored) {
-            return false;
-        }
+        return VALIDATE;
+    }
+
+    /** Resident/halo A/B debug aid: with resident mode on, also fill the halo
+     * arrays and re-dispatch each validated section through the halo path. */
+    public static boolean residentHaloEnabled() {
+        return RESIDENT_HALO;
+    }
+
+    /** GPU-resident world-section store (default on): raw halo states and
+     * combined light come from uploaded sections instead of a per-compile
+     * 18^3 input volume. Off keeps the captured-volume path for A/B checks. */
+    public static boolean residentEnabled() {
+        return RESIDENT;
     }
 
     /** Opt-in authoritative use of GPU output. Validation remains the safer
      * side-by-side probe; use skips CPU quad emission for dispatchable sections. */
     public static boolean useEnabled() {
-        if (Boolean.getBoolean("rustvulkan.gpumesher.use")) {
-            return true;
-        }
-        java.io.File file = new java.io.File("rustvulkan-dev.properties");
-        if (!file.isFile()) {
-            return false;
-        }
-        java.util.Properties properties = new java.util.Properties();
-        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-            properties.load(in);
-            return Boolean.parseBoolean(properties.getProperty("gpumesher.use", "false"));
-        } catch (java.io.IOException | IllegalArgumentException ignored) {
-            return false;
-        }
+        return USE;
     }
 
     private static String loadWgsl() {
@@ -233,19 +261,19 @@ public final class GpuMeshCompute implements AutoCloseable {
 
     private MemorySegment createBindGroupLayout() {
         long stride = WGPUBindGroupLayoutEntry.layout().byteSize();
-        MemorySegment entries = arena.allocate(stride * 11).fill((byte) 0);
-        for (int binding = 0; binding < 11; binding++) {
+        MemorySegment entries = arena.allocate(stride * 12).fill((byte) 0);
+        for (int binding = 0; binding < 12; binding++) {
             MemorySegment entry = entries.asSlice(stride * binding, stride);
             WGPUBindGroupLayoutEntry.binding(entry, binding);
             WGPUBindGroupLayoutEntry.visibility(entry, Wgpu.SHADER_STAGE_COMPUTE);
             MemorySegment buffer = WGPUBindGroupLayoutEntry.buffer(entry);
             int type = binding == 8 ? WebGPU.WGPUBufferBindingType_Uniform()
-                    : binding <= 5 ? WebGPU.WGPUBufferBindingType_ReadOnlyStorage()
+                    : binding <= 5 || binding == 11 ? WebGPU.WGPUBufferBindingType_ReadOnlyStorage()
                     : WebGPU.WGPUBufferBindingType_Storage();
             WGPUBufferBindingLayout.type(buffer, type);
         }
         MemorySegment descriptor = arena.allocate(WGPUBindGroupLayoutDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupLayoutDescriptor.entryCount(descriptor, 11);
+        WGPUBindGroupLayoutDescriptor.entryCount(descriptor, 12);
         WGPUBindGroupLayoutDescriptor.entries(descriptor, entries);
         return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroupLayout(device, descriptor), "mesh compute bind layout");
     }
@@ -328,17 +356,19 @@ public final class GpuMeshCompute implements AutoCloseable {
 
     private MemorySegment createBindGroup(int slot) {
         long stride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment entries = arena.allocate(stride * 11).fill((byte) 0);
+        MemorySegment entries = arena.allocate(stride * 12).fill((byte) 0);
         MemorySegment[] buffers = {
             factsBuffer, modelsBuffer, quadsBuffer, sectionBuffers[slot], lutBuffer, lutAoBuffer,
-            countsBuffer, vertsBuffer, jobBuffers[slot], sortedBuffers[slot], denseBuffers[slot]
+            countsBuffer, vertsBuffer, jobBuffers[slot], sortedBuffers[slot], denseBuffers[slot],
+            storeBuffer
         };
         long[] sizes = {
             factsBytes, modelsBytes, quadsBytes, GpuMeshInput.SECTION_BYTES,
             bufferSize(lutBuffer), bufferSize(lutAoBuffer), 4096L * 4L * 4L,
-            4096L * 4L * VERT_CAP * 7L * 4L, JOB_WORDS * 4L, SORTED_WORDS * 4L, DENSE_WORDS * 4L
+            4096L * 4L * VERT_CAP * 7L * 4L, JOB_WORDS * 4L, SORTED_WORDS * 4L, DENSE_WORDS * 4L,
+            bufferSize(storeBuffer)
         };
-        for (int binding = 0; binding < 11; binding++) {
+        for (int binding = 0; binding < 12; binding++) {
             MemorySegment entry = entries.asSlice(stride * binding, stride);
             WGPUBindGroupEntry.binding(entry, binding);
             WGPUBindGroupEntry.buffer(entry, buffers[binding]);
@@ -347,7 +377,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         }
         MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
         WGPUBindGroupDescriptor.layout(descriptor, bindGroupLayout);
-        WGPUBindGroupDescriptor.entryCount(descriptor, 11);
+        WGPUBindGroupDescriptor.entryCount(descriptor, 12);
         WGPUBindGroupDescriptor.entries(descriptor, entries);
         return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "mesh compute bind group");
     }
@@ -372,6 +402,24 @@ public final class GpuMeshCompute implements AutoCloseable {
             this.cameraY = cameraY;
             this.cameraZ = cameraZ;
         }
+    }
+
+    GpuSectionStore sectionStore() {
+        return sectionStore;
+    }
+
+    /** Stamp ordering world reads against store marks; -1 when no store. */
+    public static long storeChangeSeq() {
+        GpuMeshCompute compute = get();
+        GpuSectionStore store = compute == null ? null : compute.sectionStore();
+        return store == null ? -1 : store.changeSeq();
+    }
+
+    /** Bounded mismatch diagnostic for the resident store; null when the
+     * store is off or the world is gone. */
+    public String verifyStore(GpuMeshInput input, GpuMeshTable table, com.rustvulkan.SectionWorld cpuWorld) {
+        GpuSectionStore store = sectionStore;
+        return store == null || !input.resident ? null : store.verifyAgainstWorld(input, table, cpuWorld);
     }
 
     /** Enqueues one eligible section on the dedicated compute coordinator and
@@ -446,7 +494,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         return String.format(java.util.Locale.ROOT,
                 " batches=%d avgSize=%.2f max=%d wall/section=%.3fms",
                 batches, sections / (double) batches, batchMax,
-                batchWallNs / (sections * 1.0e6));
+                batchWallNs / (sections * 1.0e6)) + GpuSectionStore.uploadStats();
     }
 
     /** Processes a batch by reusing the fixed mesh scratch in strict queue
@@ -462,6 +510,24 @@ public final class GpuMeshCompute implements AutoCloseable {
             if (trace) {
                 System.err.println("[gpumesher] first dispatch: uploading tables/input batch=" + count);
             }
+            if (sectionStore != null) {
+                sectionStore.beginBatch();
+                for (int i = batch.size() - 1; i >= 0; i--) {
+                    Request request = batch.get(i);
+                    if (request.input.resident
+                            && !sectionStore.prepare(request.input, request.table)) {
+                        request.future.complete(Result.skipped());
+                        batch.remove(i);
+                    }
+                }
+                count = batch.size();
+                if (count == 0) {
+                    return;
+                }
+            }
+            // After prepare: filling store slots registers facts for states first
+            // seen in neighbour sections, and the shader must see those facts in
+            // this same batch.
             ensureTables(batch.get(0).table);
             long uploadStartNs = System.nanoTime();
             for (int i = 0; i < count; i++) {
@@ -646,7 +712,8 @@ public final class GpuMeshCompute implements AutoCloseable {
         jobStaging.set(ValueLayout.JAVA_INT, 20, Float.floatToRawIntBits(relativeCameraY));
         jobStaging.set(ValueLayout.JAVA_INT, 24, Float.floatToRawIntBits(relativeCameraZ));
         // Bit 0: SEC_TINT carries host-resolved biome colours for grass/foliage/water.
-        jobStaging.set(ValueLayout.JAVA_INT, 28, 1);
+        // Bit 1: resident mode — halo states/light read from the section store.
+        jobStaging.set(ValueLayout.JAVA_INT, 28, request.input.resident ? 3 : 1);
         WebGPU.wgpuQueueWriteBuffer(queue, jobBuffers[slot], 0, jobStaging, JOB_WORDS * 4L);
     }
 
@@ -699,6 +766,10 @@ public final class GpuMeshCompute implements AutoCloseable {
         private final int sortedQuads;
         private final int[] sortedData;
         private final boolean overflow;
+        /** Dispatch-time fallback: a needed neighbour slot was unavailable or
+         * carried a state/light fact the shader cannot reproduce. JavaMesher
+         * treats the section like a capture-time ineligible one. */
+        private final boolean notDispatchable;
         public final long uploadNs;
         public final long encodeSubmitNs;
         public final long mapWaitNs;
@@ -707,8 +778,25 @@ public final class GpuMeshCompute implements AutoCloseable {
         /** Reads only the populated output extent from the mapped combined
          * readback. The fixed dense buffer is megabytes per section; copying
          * all of it for every compile cost more CPU than the mesh itself. */
+        private Result(boolean notDispatchable) {
+            this.notDispatchable = notDispatchable;
+            sortedQuads = 0;
+            sortedData = new int[0];
+            overflow = false;
+            uploadNs = encodeSubmitNs = mapWaitNs = resultCopyNs = 0L;
+        }
+
+        static Result skipped() {
+            return new Result(true);
+        }
+
+        public boolean notDispatchable() {
+            return notDispatchable;
+        }
+
         private Result(MemorySegment mapped, int[] denseHeader, int[] sortedHeader,
                 long uploadNs, long encodeSubmitNs, long mapWaitNs, long resultCopyNs) {
+            this.notDispatchable = false;
             this.uploadNs = uploadNs;
             this.encodeSubmitNs = encodeSubmitNs;
             this.mapWaitNs = mapWaitNs;
@@ -736,6 +824,7 @@ public final class GpuMeshCompute implements AutoCloseable {
          * is measured after the initial read because the unmap must happen
          * before the next synchronized dispatch. */
         private Result(Result source, long copyNs) {
+            this.notDispatchable = source.notDispatchable;
             System.arraycopy(source.layerVertices, 0, layerVertices, 0, 4);
             for (int layer = 0; layer < 4; layer++) {
                 layerData[layer] = source.layerData[layer];
@@ -796,6 +885,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         destroyBuffer(quadsBuffer);
         destroyBuffer(lutBuffer);
         destroyBuffer(lutAoBuffer);
+        destroyBuffer(storeBuffer);
         destroyBuffer(countsBuffer);
         destroyBuffer(vertsBuffer);
         destroyBuffer(headerReadback);

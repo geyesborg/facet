@@ -1459,7 +1459,7 @@ fn main() {
         entries: &[
             storage_read(0), storage_read(1), storage_read(2), storage_read(3),
             storage_read(4), storage_read(5), storage_rw(6), storage_rw(7),
-            storage_rw(9), storage_rw(10),
+            storage_rw(9), storage_rw(10), storage_read(11),
             wgpu::BindGroupLayoutEntry {
                 binding: 8,
                 visibility: wgpu::ShaderStages::COMPUTE,
@@ -1510,6 +1510,9 @@ fn main() {
     let job_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("job"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let sorted_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sorted"), size: SORTED_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let dense_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dense"), size: DENSE_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
+    // Resident-mode world-section store (3072 words per slot). The replay
+    // never sets job bit 1, so a single dummy slot satisfies the binding.
+    let store_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("section store"), size: 3072 * 4, usage, mapped_at_creation: false });
     let readback_size = (COUNTS_BYTES + OUT_BYTES + SORTED_BYTES + DENSE_BYTES) as u64;
     let readback = device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: readback_size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1527,6 +1530,7 @@ fn main() {
             wgpu::BindGroupEntry { binding: 8, resource: job_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 9, resource: sorted_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 10, resource: dense_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 11, resource: store_buf.as_entire_binding() },
         ],
     });
 

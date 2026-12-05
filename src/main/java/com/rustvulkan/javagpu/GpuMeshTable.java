@@ -80,6 +80,7 @@ public final class GpuMeshTable {
     public static final int CLASS_CAULDRON = 1 << 6;
     public static final int CLASS_HOPPER = 1 << 7;
     public static final int CLASS_SLAB = 1 << 8;
+    public static final int CLASS_NEIGHBOR_BRIGHT = 1 << 9;
 
     public static final int LIGHT_CUSTOM = 0;
     public static final int LIGHT_DEFAULT = 1;
@@ -111,6 +112,9 @@ public final class GpuMeshTable {
         public final String lightOpacityImpl;
         public final String lightValueImpl;
         public final float[] bbox = new float[6];
+        /** getBoundingBox consulted the world (e.g. chest pairing): the shader
+         * holds only the capture-time box, so face culling can't be modeled. */
+        public boolean bboxDynamic;
         public final String className;
         public final String registryName;
         public final String shouldSideImpl;
@@ -175,18 +179,28 @@ public final class GpuMeshTable {
             }
             liquidLevel = level;
             fullBlock = state.isFullBlock();
+            AxisAlignedBB bb = null;
             try {
-                AxisAlignedBB bb = state.getBoundingBox(dummyAccess(), BlockPos.ORIGIN);
-                bbox[0] = (float) bb.minX;
-                bbox[1] = (float) bb.minY;
-                bbox[2] = (float) bb.minZ;
-                bbox[3] = (float) bb.maxX;
-                bbox[4] = (float) bb.maxY;
-                bbox[5] = (float) bb.maxZ;
+                bb = state.getBoundingBox(dummyAccess(), BlockPos.ORIGIN);
             } catch (Throwable t) {
-                bbox[0] = bbox[1] = bbox[2] = 0f;
-                bbox[3] = bbox[4] = bbox[5] = 1f;
             }
+            AxisAlignedBB bb2 = null;
+            try {
+                bb2 = state.getBoundingBox(probeAccess(state), BlockPos.ORIGIN);
+            } catch (Throwable t) {
+            }
+            if (bb == null || bb2 == null || !bb.equals(bb2)) {
+                bboxDynamic = true;
+            }
+            if (bb == null) {
+                bb = new AxisAlignedBB(0, 0, 0, 1, 1, 1);
+            }
+            bbox[0] = (float) bb.minX;
+            bbox[1] = (float) bb.minY;
+            bbox[2] = (float) bb.minZ;
+            bbox[3] = (float) bb.maxX;
+            bbox[4] = (float) bb.maxY;
+            bbox[5] = (float) bb.maxZ;
             int shape = 0;
             for (int face = 0; face < 6; face++) {
                 try {
@@ -479,6 +493,11 @@ public final class GpuMeshTable {
         // ports. The three overrides with shader semantics are fence-like
         // always-render, snow layer comparison, and fast/fancy leaves. Any
         // other implementation is arbitrary Java and must stay on CPU.
+        // Fence-like cells always render every face in the shader, so their
+        // (possibly connection-dependent) box never reaches culling.
+        if (f.bboxDynamic && (f.classBits & CLASS_FENCE_LIKE) == 0) {
+            return "position-dependent bounding box";
+        }
         boolean base = f.shouldSideImpl.equals(Block.class.getName());
         boolean modelled = (f.classBits & (CLASS_FENCE_LIKE | CLASS_SNOW | CLASS_LEAVES)) != 0;
         if (!base && !modelled) {
@@ -788,7 +807,21 @@ public final class GpuMeshTable {
                 | (className.contains("BlockBeacon") ? CLASS_BEACON : 0)
                 | (className.contains("BlockCauldron") ? CLASS_CAULDRON : 0)
                 | (className.contains("BlockHopper") ? CLASS_HOPPER : 0)
-                | ((state.getBlock() instanceof BlockSlab) ? CLASS_SLAB : 0);
+                | ((state.getBlock() instanceof BlockSlab) ? CLASS_SLAB : 0)
+                | (neighborBrightness(state) ? CLASS_NEIGHBOR_BRIGHT : 0);
+    }
+
+    /** ChunkCache.getLightForExt's neighbour-max input; modded overrides of
+     * {@code getUseNeighborBrightness(state)} are honoured because the host
+     * evaluates the real method per raw state. A throwing override is
+     * treated conservatively as true, matching what the vanilla light query
+     * would attempt. */
+    private static boolean neighborBrightness(IBlockState state) {
+        try {
+            return state.useNeighborBrightness();
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     private static String implementationName(Block block, String name, Class<?>... params) {
@@ -839,6 +872,30 @@ public final class GpuMeshTable {
             }
             return dummyAccess;
         }
+    }
+
+    /** IBlockAccess whose getBlockState returns the block's own default state
+     * everywhere — used to detect bounding boxes that consult neighbours. */
+    private static IBlockAccess probeAccess(IBlockState state) {
+        IBlockState neighbor = state.getBlock().getDefaultState();
+        return (IBlockAccess) java.lang.reflect.Proxy.newProxyInstance(
+                GpuMeshTable.class.getClassLoader(), new Class<?>[]{IBlockAccess.class},
+                (proxy, method, args) -> {
+                    if (method.getName().equals("getBlockState")) {
+                        return neighbor;
+                    }
+                    Class<?> result = method.getReturnType();
+                    if (result == boolean.class) {
+                        return false;
+                    }
+                    if (result == int.class) {
+                        return 0;
+                    }
+                    if (result == float.class) {
+                        return 0f;
+                    }
+                    return null;
+                });
     }
 
     @SuppressWarnings("unchecked")

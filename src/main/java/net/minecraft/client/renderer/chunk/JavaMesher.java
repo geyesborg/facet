@@ -574,7 +574,8 @@ public final class JavaMesher {
                 long phaseNs = System.nanoTime();
                 resolveGpuModels(sectionWorld, blockpos, blockpos1, debugWorld, dispatcher, gpuResolved);
                 long resolveEndNs = System.nanoTime();
-                gpuInput = GpuMeshInput.capture(sectionWorld, blockpos, GPU_MESH_TABLE, gpuResolved);
+                gpuInput = GpuMeshInput.capture(sectionWorld, blockpos, GPU_MESH_TABLE, gpuResolved,
+                        GpuMeshCompute.residentEnabled());
                 long packEndNs = System.nanoTime();
                 gpuMeshResolveNs += resolveEndNs - phaseNs;
                 gpuMeshPackNs += packEndNs - resolveEndNs;
@@ -722,6 +723,12 @@ public final class JavaMesher {
                 gpuMeshEncodeNs += result.encodeSubmitNs;
                 gpuMeshMapNs += result.mapWaitNs;
                 gpuMeshCopyNs += result.resultCopyNs;
+                if (result.notDispatchable()) {
+                    // A resident-mode neighbour slot carried state the shader
+                    // cannot reproduce — CPU emission was already skipped, so
+                    // restart through the vanilla fallback.
+                    throw new IllegalStateException("resident GPU section not dispatchable");
+                }
                 if (result.overflowed()) {
                     throw new IllegalStateException("GPU mesh output capacity overflow");
                 }
@@ -764,7 +771,8 @@ public final class JavaMesher {
             if (gpuResolved != null) {
                 long captureStartNs = System.nanoTime();
                 GpuMeshInput input = gpuInput != null ? gpuInput
-                        : GpuMeshInput.capture(sectionWorld, blockpos, GPU_MESH_TABLE, gpuResolved);
+                        : GpuMeshInput.capture(sectionWorld, blockpos, GPU_MESH_TABLE, gpuResolved,
+                                GpuMeshCompute.residentEnabled());
                 if (gpuInput == null) {
                     long captureEndNs = System.nanoTime();
                     gpuMeshPackNs += captureEndNs - captureStartNs;
@@ -934,12 +942,46 @@ public final class JavaMesher {
             gpuMeshEncodeNs += result.encodeSubmitNs;
             gpuMeshMapNs += result.mapWaitNs;
             gpuMeshCopyNs += result.resultCopyNs;
+            if (result.notDispatchable()) {
+                // Resident-mode dispatch fallback: count as skipped, like a
+                // capture-time ineligible section.
+                GPU_VALIDATE_SECTIONS.decrementAndGet();
+                return;
+            }
             if (result.overflowed()) {
                 GPU_VALIDATE_OVERFLOWS.incrementAndGet();
                 if (gpuMeshFirstMismatch == null) {
                     gpuMeshFirstMismatch = "dense/sorted capacity overflow";
                 }
                 return;
+            }
+            if (input.resident && GpuMeshCompute.residentHaloEnabled()) {
+                // Resident/halo A/B: re-dispatch the same captured input with the
+                // resident bit cleared and diff the two GPU results directly.
+                input.resident = false;
+                GpuMeshCompute.Result halo = compute.dispatch(input, GPU_MESH_TABLE,
+                        cameraX, cameraY, cameraZ);
+                input.resident = true;
+                String xdiff = null;
+                for (int layer = 0; layer < 4 && xdiff == null; layer++) {
+                    int rv = result.layerVertices(layer), hv = halo.layerVertices(layer);
+                    if (rv != hv) {
+                        xdiff = "layer " + layer + " verts res=" + rv + " halo=" + hv;
+                        break;
+                    }
+                    for (int w = 0; w < rv * 7; w++) {
+                        int a = layer == 3 ? result.sortedWord(w) : result.denseWord(layer, w);
+                        int b = layer == 3 ? halo.sortedWord(w) : halo.denseWord(layer, w);
+                        if (a != b) {
+                            xdiff = "layer " + layer + " word " + w + " res=0x"
+                                    + Integer.toHexString(a) + " halo=0x" + Integer.toHexString(b);
+                            break;
+                        }
+                    }
+                }
+                if (xdiff != null) {
+                    System.err.println("[gpumesher] residentXdiff section=" + input.origin + " " + xdiff);
+                }
             }
             String mismatch = compareGpuLayers(result, cpuLayers, input, world);
             if (mismatch == null) {
@@ -950,8 +992,36 @@ public final class JavaMesher {
                     gpuMeshFirstMismatch = mismatch;
                 }
                 if (mismatchNo <= 8) {
+                    try {
+                        java.nio.file.Path dir = java.nio.file.Paths.get("build", "gpumesher-mismatch");
+                        java.nio.file.Files.createDirectories(dir);
+                        java.io.DataOutputStream ds = new java.io.DataOutputStream(
+                                new java.io.BufferedOutputStream(java.nio.file.Files.newOutputStream(
+                                        dir.resolve("m" + mismatchNo + ".bin"))));
+                        ds.writeInt(input.origin.getX());
+                        ds.writeInt(input.origin.getY());
+                        ds.writeInt(input.origin.getZ());
+                        for (int layer = 0; layer < 4; layer++) {
+                            int nv = result.layerVertices(layer);
+                            ds.writeInt(nv);
+                            for (int w = 0; w < nv * 7; w++) {
+                                ds.writeInt(layer == 3 ? result.sortedWord(w) : result.denseWord(layer, w));
+                            }
+                        }
+                        ds.writeInt(result.sortedQuads());
+                        for (byte[] cpu : cpuLayers) {
+                            ds.writeInt(cpu == null ? 0 : cpu.length);
+                            if (cpu != null) {
+                                ds.write(cpu);
+                            }
+                        }
+                        ds.close();
+                    } catch (Throwable ignored) {
+                    }
+                    String storeDiag = compute.verifyStore(input, GPU_MESH_TABLE, world);
                     System.err.println("[gpumesher] mismatch #" + mismatchNo + " section="
-                            + input.origin + " " + mismatch.substring(0, Math.min(mismatch.length(), 700)));
+                            + input.origin + " " + mismatch.substring(0, Math.min(mismatch.length(), 700))
+                            + (storeDiag == null ? "" : " store=" + storeDiag.substring(0, Math.min(storeDiag.length(), 500))));
                 }
             }
         } catch (Throwable t) {
@@ -1170,8 +1240,10 @@ public final class JavaMesher {
                         for (int y = 0; y < 3; y++) {
                             for (int z = 0; z < 3; z++) {
                                 int slot = av + (x - 1) + 18 * (z - 1) + 324 * (y - 1);
-                                int gpuAo = input.words[GpuMeshInput.SEC_AO + slot];
-                                int gpuT = input.words[GpuMeshInput.SEC_LIGHT + slot] & 1;
+                                GpuMeshTable.Facts sf = GPU_MESH_TABLE.facts(
+                                        Block.getStateById(input.words[GpuMeshInput.SEC_RAW + slot]));
+                                int gpuAo = Float.floatToRawIntBits(sf.aoLightValue);
+                                int gpuT = sf.lightOpacity < 15 ? 1 : 0;
                                 int cpuAo = Float.floatToRawIntBits(aEmit.light.ao[li]);
                                 if (gpuAo != cpuAo || gpuT != aEmit.light.t[li]) {
                                     aoDiffs++;
@@ -1234,15 +1306,27 @@ public final class JavaMesher {
             byte[] cpu = cpuLayers[layer];
             int cpuBytes = cpu == null ? 0 : cpu.length;
             int vertices = result.layerVertices(layer);
+            java.nio.ByteBuffer cpuBuf = java.nio.ByteBuffer.wrap(cpu == null ? new byte[0] : cpu)
+                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
             if (vertices * 28 != cpuBytes) {
-                return "layer " + layer + " byte count gpu=" + (vertices * 28) + " cpu=" + cpuBytes;
+                int shared = Math.min(vertices * 7, cpuBytes / 4);
+                for (int word = 0; word < shared; word++) {
+                    int gpu = layer == 3 ? result.sortedWord(word) : result.denseWord(layer, word);
+                    int expected = cpuBuf.getInt(word * 4);
+                    if (gpu != expected) {
+                        return "layer " + layer + " byte count gpu=" + (vertices * 28) + " cpu=" + cpuBytes
+                                + " firstDiff word " + word + " gpu=0x" + Integer.toHexString(gpu)
+                                + " cpu=0x" + Integer.toHexString(expected)
+                                + mismatchDetail(result, cpu, layer, word, input, world);
+                    }
+                }
+                return "layer " + layer + " byte count gpu=" + (vertices * 28) + " cpu=" + cpuBytes
+                        + " sharedPrefixExact";
             }
             if (layer == 3 && result.sortedQuads() * 4 != vertices) {
                 return "layer 3 sorted quad count gpuQuads=" + result.sortedQuads()
                         + " denseVertices=" + vertices;
             }
-            java.nio.ByteBuffer cpuBuf = java.nio.ByteBuffer.wrap(cpu == null ? new byte[0] : cpu)
-                    .order(java.nio.ByteOrder.LITTLE_ENDIAN);
             int words = vertices * 7;
             for (int word = 0; word < words; word++) {
                 int gpu = layer == 3 ? result.sortedWord(word) : result.denseWord(layer, word);
