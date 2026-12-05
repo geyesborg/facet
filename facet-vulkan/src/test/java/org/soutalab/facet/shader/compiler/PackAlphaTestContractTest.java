@@ -73,13 +73,21 @@ class PackAlphaTestContractTest {
     }
 
     @Test
-    void kindDefaultsNameGreaterWithTheHistoricalReferences() {
-        assertEquals(AlphaTestFunction.GREATER, FacetPackCompiler.resolveAlphaTest(
-                Optional.empty(), TerrainPassKind.MAIN_SOLID).getFunction());
+    void kindDefaultsMatchVanillaSolidDisabledAndCutoutTranslucentGreater() {
+        assertEquals(AlphaTestFunction.ALWAYS, FacetPackCompiler.resolveAlphaTest(
+                Optional.empty(), TerrainPassKind.MAIN_SOLID).getFunction(),
+                "MAIN_SOLID disables alpha test by default so hardware Early-Z stays active");
+        assertEquals(AlphaTestFunction.ALWAYS, FacetPackCompiler.resolveAlphaTest(
+                Optional.empty(), TerrainPassKind.SHADOW_SOLID).getFunction(),
+                "SHADOW_SOLID disables alpha test by default so hardware Early-Z stays active");
         assertEquals(0.0f, FacetPackCompiler.resolveAlphaTest(
                 Optional.empty(), TerrainPassKind.MAIN_SOLID).getReference(), 1e-6f);
+        assertEquals(AlphaTestFunction.GREATER, FacetPackCompiler.resolveAlphaTest(
+                Optional.empty(), TerrainPassKind.MAIN_CUTOUT).getFunction());
         assertEquals(0.1f, FacetPackCompiler.resolveAlphaTest(
                 Optional.empty(), TerrainPassKind.SHADOW_CUTOUT).getReference(), 1e-6f);
+        assertEquals(AlphaTestFunction.GREATER, FacetPackCompiler.resolveAlphaTest(
+                Optional.empty(), TerrainPassKind.MAIN_TRANSLUCENT).getFunction());
         assertEquals(0.0001f, FacetPackCompiler.resolveAlphaTest(
                 Optional.empty(), TerrainPassKind.MAIN_TRANSLUCENT).getReference(), 1e-6f);
         assertEquals(AlphaTestFunction.GREATER,

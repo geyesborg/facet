@@ -101,6 +101,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private int[] cacheSlots = new int[0];
     private int cacheCount;
     private int[] packed = new int[0];
+    // Front-to-back emission order for main opaque passes (MAIN_SOLID / MAIN_CUTOUT) on
+    // the CPU visible-set path (default on integrated GPUs where GPU cull/Hi-Z is off):
+    // sorting visible sections by ascending squared distance from the camera maximizes
+    // Early-Z rejection for heavy shader-pack gbuffer fragment shaders.
+    private int[] opaqueOrder = new int[0];
+    private int[] opaqueOrderScratch = new int[0];
+    private double[] opaqueDistances = new double[0];
+    private double[] opaqueDistanceScratch = new double[0];
+    private boolean opaqueOrderValid;
 
     // Translucent emission order (issue #429 section 3, BH-02): the cache indices of the
     // visible sections that carry translucent quads, sorted back-to-front - descending
@@ -551,6 +560,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 Arrays.fill(cacheCentroids, count, cacheCount, null);
             }
             cacheCount = count;
+            if (!shadowPass && pose != null && count > 1) {
+                buildOpaqueFrontToBackOrder(pose, count);
+                opaqueOrderValid = true;
+            } else {
+                opaqueOrderValid = false;
+            }
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
@@ -603,9 +618,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean faceCullActive = layer == TerrainSectionStore.LAYER_SOLID
                 && pose != null && (shadowSolid || faceBucketCulling);
         int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
-            int i = translucent ? sort.order[e] : e;
+            int i = translucent ? sort.order[e] : (useOpaqueOrder ? opaqueOrder[e] : e);
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
             TerrainSectionStore.LayerRange range = cacheRanges[i][layer];
@@ -1006,6 +1022,72 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         while (j < hi) {
             state.order[k] = state.orderScratch[j];
             state.distances[k] = state.distanceScratch[j];
+            j++;
+            k++;
+        }
+    }
+
+    /**
+     * Sorts visible section cache indices {@code [0, count)} front-to-back (ascending
+     * squared distance from {@code pose} to each section centre) for main opaque passes
+     * on the CPU visible-set path, improving Early-Z rejection for heavy shader-pack
+     * gbuffer shaders on integrated GPUs where GPU cull/Hi-Z is disabled.
+     */
+    private void buildOpaqueFrontToBackOrder(CameraPose pose, int count) {
+        if (opaqueOrder.length < count) {
+            int capacity = Math.max(count, Math.max(16, opaqueOrder.length * 2));
+            opaqueOrder = new int[capacity];
+            opaqueOrderScratch = new int[capacity];
+            opaqueDistances = new double[capacity];
+            opaqueDistanceScratch = new double[capacity];
+        }
+        double px = pose.x();
+        double py = pose.y();
+        double pz = pose.z();
+        for (int i = 0; i < count; i++) {
+            SectionDesc desc = cacheDescs[i];
+            double cx = desc.sectionX() * 16.0 + 8.0 - px;
+            double cy = desc.sectionY() * 16.0 + 8.0 - py;
+            double cz = desc.sectionZ() * 16.0 + 8.0 - pz;
+            opaqueOrder[i] = i;
+            opaqueDistances[i] = cx * cx + cy * cy + cz * cz;
+        }
+        mergeSortFrontToBack(0, count);
+    }
+
+    private void mergeSortFrontToBack(int lo, int hi) {
+        if (hi - lo < 2) {
+            return;
+        }
+        int mid = (lo + hi) >>> 1;
+        mergeSortFrontToBack(lo, mid);
+        mergeSortFrontToBack(mid, hi);
+        System.arraycopy(opaqueOrder, lo, opaqueOrderScratch, lo, hi - lo);
+        System.arraycopy(opaqueDistances, lo, opaqueDistanceScratch, lo, hi - lo);
+        int i = lo;
+        int j = mid;
+        int k = lo;
+        while (i < mid && j < hi) {
+            if (opaqueDistanceScratch[i] <= opaqueDistanceScratch[j]) {
+                opaqueOrder[k] = opaqueOrderScratch[i];
+                opaqueDistances[k] = opaqueDistanceScratch[i];
+                i++;
+            } else {
+                opaqueOrder[k] = opaqueOrderScratch[j];
+                opaqueDistances[k] = opaqueDistanceScratch[j];
+                j++;
+            }
+            k++;
+        }
+        while (i < mid) {
+            opaqueOrder[k] = opaqueOrderScratch[i];
+            opaqueDistances[k] = opaqueDistanceScratch[i];
+            i++;
+            k++;
+        }
+        while (j < hi) {
+            opaqueOrder[k] = opaqueOrderScratch[j];
+            opaqueDistances[k] = opaqueDistanceScratch[j];
             j++;
             k++;
         }
