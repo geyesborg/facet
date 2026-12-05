@@ -2337,6 +2337,10 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.immediatePassGpuNanos,
                     this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
                     this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
+            // The memory-budget line deliberately does NOT ride this boundary (K-8,
+            // q-facet-v040-0335): its query needs no timestamp, so coupling it to snapshot
+            // consumption silenced it on timestamp-less devices and on dropped snapshots.
+            // It is driven from updateTimings instead, beside the statistics read.
         }
     }
 
@@ -3437,6 +3441,19 @@ public void setLastFrameReachedQueue(boolean reached) {
         // return (no timestamp pool, or no pass timed this frame) must not be able to starve this read, or a
         // timestamp-less device would report a silent instrument, which reads as "nothing was drawn".
         readPipelineStatistics();
+        // K-8 (q-facet-v040-0335): the memory-budget window line stands outside updateTimingsBody for
+        // the same reason. Its query (vkGetPhysicalDeviceMemoryProperties2) needs no timestamp, yet
+        // inside the body it printed only when a timing snapshot was consumed - so a queue that cannot
+        // record timestamps (or facet.vulkan.forceNoTimestamps), a window frame whose snapshot was
+        // dropped overwritten, or a failed pool read all silenced it even with memoryBudget enabled,
+        // breaking the report's own "supported=false still prints" guarantee. Driven here, keyed on
+        // the live frame id, the line is due every EVERY_FRAME frames regardless of timing state;
+        // the heap picture it prints is the driver's current state, not a past frame's, so the live
+        // key loses nothing the snapshot key protected (unlike the pass report, which stays inside).
+        if (this.context != null) {
+            MemoryBudgetReport.printIfDue(this.frameId, this.context.physicalDevice(),
+                    this.context.memoryBudgetSupported());
+        }
         updateTimingsBody();
     }
 
