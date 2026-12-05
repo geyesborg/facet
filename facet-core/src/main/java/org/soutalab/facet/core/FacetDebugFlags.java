@@ -15,11 +15,13 @@ public final class FacetDebugFlags {
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
      * Pinned at the measured tree state of 2026-12-05 (G5 Phase 7): 69 prior keys plus
-     * {@code facet.vulkan.bindless} (Bindless Slice 1+2 kill switch): 70 keys, plus
-     * {@code facet.vulkan.shadowUpdateInterval} (#429-9 thinned shadow rebuild cadence):
-     * 71 keys, and the ceiling moves with the count.
+     * {@code facet.vulkan.bindless} (Bindless Slice 1+2 kill switch): 70 keys, and the ceiling
+     * moves with the count. Raised to 72 on 2026-12-05 for the quickbench corpus capture
+     * switches ({@code facet.quickbench.capture} / {@code facet.quickbench.captureMax},
+     * q-facet-v040-0198), and to 73 for {@code facet.vulkan.shadowUpdateInterval}
+     * (#429-9 thinned shadow rebuild cadence).
      */
-    public static final int MAX_DIRECT_PROPERTIES = 71;
+    public static final int MAX_DIRECT_PROPERTIES = 73;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -79,6 +81,8 @@ public final class FacetDebugFlags {
             "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
+            "facet.quickbench.capture",
+            "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",
