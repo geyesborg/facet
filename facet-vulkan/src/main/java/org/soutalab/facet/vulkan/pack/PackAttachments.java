@@ -673,7 +673,10 @@ final class PackAttachments implements AutoCloseable {
      * keep CCS_E enabled and fall back to {@code vkCmdBlitImage} for mip chains.
      */
     static boolean shouldUseComputeSpdMip(int deviceType) {
-        return deviceType != org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        // packpath-attack-1205 EXPERIMENT (not for landing as-is): force the blit
+        // mip path on every device so an A/B leg can price the SPD storage-bit
+        // compression tax on RADV (colortex0 et al. keep DCC without STORAGE).
+        return false;
     }
 
     /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
