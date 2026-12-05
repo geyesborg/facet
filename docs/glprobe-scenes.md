@@ -178,6 +178,37 @@ world=5,957 px）、**族 12 は提示**（GUI 捕捉に四隅パネル＋白内
   stage_leg は staging 時に save 内 Pos/Rot の実測値を WARN 表示する
   （q-facet-v040-0211 の機械対策）。
 
+### probe-declared-tesr（場面・版 1・未較正）
+
+宣言的場面の初号（glprobe 1.4.0 の `ProbeSceneFiles`）。場面は mod に
+コンパイルされておらず、instance の `config/glprobe-scenes.json`
+（mod 側の宣言ファイル。本カタログとは別物）に
+`{"scenes": {"probe-declared-tesr": {"families": [7]}}}` と宣言して
+活性化時に解決する。ピンは glprobe-1.4.0.jar（sha256 `126d2cd8…`）。
+既存ピン（1.0.0 凍結物差し／probe-core7 の 1.2.0／probe-forge-stage2 の
+1.3.0）は無変更で、1.4.0 は本場面のピンとして併存する
+（q-facet-v041-0088、2026-12-05 登録）。
+
+- staging する宣言ファイルの内容は JSON 側 `declaredFile` に固定した。
+  TESR 宣言のほかに、物差し保護と濾過の読み出しを同じ run で取るため:
+  組み込み `probe-core7` の再定義試行（警告して無視されること）、
+  `families` を持たないエントリ（読み飛ばし）、範囲外・非数値の族 id を
+  混ぜたエントリ（濾過されて [3, 10] だけが残ること）を含む。
+- 継承: `probe-core7` の全定義に、ノブ `glprobeScene=probe-declared-tesr`
+  と `cameraPitch=40`（第2姿勢。第2段の列＝族 7 の画角）を上書き。
+- 活性化: P キーまたは `/glprobe on`。成立確認は
+  `[glprobe] declarative scenes loaded from …: names=[…]` に
+  probe-declared-tesr と probe-mixed が含まれ、probe-core7 と
+  leg-catalog-like が含まれないこと。再定義警告
+  `[glprobe] scene file may not redefine built-in scene 'probe-core7'; ignored`。
+  申告行 `[glprobe] scene declared: name=probe-declared-tesr families=7`。
+- 判定軸: 族 7 = 純橙 (255,128,0) の四角形が第2姿勢の捕捉に在ること／
+  第1段の族色（赤・緑・青の列）が提示に無いこと／終端 FACET_VERIFY
+  census／VUID 0。劣化動作の確認は別 run で行う: 宣言ファイルを壊れた
+  JSON に差し替えて組み込み probe-core7 を選ぶと、警告
+  `[glprobe] scene file is not valid JSON …; ignoring it` の上で、
+  組み込み場面だけで通常提示になること。
+
 ### probe-present-diag（判別バリアント・版 1）
 
 提示像の喪失判別（frameDump 系列＋camera sweep）に一度だけ使われた

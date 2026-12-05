@@ -210,6 +210,79 @@
    "productJar": null,
    "version": 1
   },
+  "probe-declared-tesr": {
+   "baseScene": "probe-core7",
+   "bundles": [
+    "bundle-verify-core"
+   ],
+   "calibrated": false,
+   "declaredFile": {
+    "content": {
+     "scenes": {
+      "leg-catalog-like": {
+       "version": 3
+      },
+      "probe-core7": {
+       "families": [
+        7
+       ]
+      },
+      "probe-declared-tesr": {
+       "families": [
+        7
+       ]
+      },
+      "probe-mixed": {
+       "families": [
+        3,
+        99,
+        "x",
+        10
+       ]
+      }
+     }
+    },
+    "placement": "instance config/glprobe-scenes.json - the mod's own declarative scene file read by ProbeSceneFiles (NOT this harness catalog). Written into the staged run dir by the leg; the content is pinned here so the protection/filter readings belong to the scene definition."
+   },
+   "description": "First declarative scene (glprobe 1.4.0, ProbeSceneFiles): the scene is not compiled into the mod - it is declared in the instance config file glprobe-scenes.json and resolved at activation. The pinned declared file also exercises the 1.4.0 protections in the same run: a redefinition attempt of the built-in probe-core7 (must be ignored with a warning), a familyless entry (skipped), and a mixed entry whose out-of-range/non-numeric family ids are filtered to [3, 10]. Registered 2026-12-05 (q-facet-v041-0088) together with the 1.4.0 pin; existing pins are unchanged (1.0.0 frozen yardstick, 1.2.0 for probe-core7, 1.3.0 for probe-forge-stage2) - 1.4.0 coexists as this scene's pin.",
+   "judgmentAxes": [
+    "log '[glprobe] declarative scenes loaded from <path>: names=[...]' includes probe-declared-tesr and probe-mixed, and includes neither probe-core7 (redefinition refused) nor leg-catalog-like (no families array)",
+    "log '[glprobe] scene file may not redefine built-in scene 'probe-core7'; ignored'",
+    "log '[glprobe] scene declared: name=probe-declared-tesr families=7'",
+    "family 7 TESR: pure-orange (255,128,0) quad present in the pose2 (pitch 40) capture; stage-1 family colours absent (no immediate-red / display-list-green / vertex-array-blue rows)",
+    "terminal FACET_VERIFY census + VUID == 0"
+   ],
+   "kind": "scene",
+   "knobs": {
+    "cameraPitch": "40",
+    "glprobeScene": "probe-declared-tesr"
+   },
+   "pose2": {
+    "note": "TESR row framing: same position/yaw as the probe-core7 pose, pitch 40 (the stage-2 row hangs 2.4 blocks below the stage-1 row). Applied via this scene's cameraPitch knob.",
+    "pitch": 40,
+    "player": [
+     0.5,
+     100.0,
+     0.5
+    ],
+    "yaw": 270
+   },
+   "probe": {
+    "activation": "P key; fallback: chat command /glprobe on. Scene resolved inside the mod by ProbeSceneFiles from the staged config/glprobe-scenes.json (or the glprobe.scenesFile property).",
+    "activationProof": [
+     "[glprobe] scene ON",
+     "[glprobe] declarative scenes loaded from",
+     "[glprobe] scene declared: name=probe-declared-tesr families=7"
+    ],
+    "families": [
+     7
+    ],
+    "jar": "glprobe-1.4.0.jar",
+    "jarSha256": "126d2cd89e27f3101af8fcb79ae19640c0bfdd371438cd33ded8ca55326586b0",
+    "mod": "glprobe"
+   },
+   "version": 1
+  },
   "probe-forge-stage2": {
    "baseScene": "probe-core7",
    "bundles": [
