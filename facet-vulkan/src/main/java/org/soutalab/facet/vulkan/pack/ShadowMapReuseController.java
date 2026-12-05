@@ -30,6 +30,25 @@ import java.util.Objects;
  *   <li>A/B switch: {@code -Dfacet.vulkan.shadowCache=off} (or via {@code -Dfacet.debug.probes}).</li>
  * </ul>
  *
+ * <h2>#429-9 Thinned Rebuild (Cadence Layer)</h2>
+ * <p>The strict checks above only skip the shadow stage when the scene is provably
+ * unchanged, so in dynamic scenes (flight with chunk streaming, a moving sun) reuse
+ * rarely fires and the shadow stage runs nearly every frame. The cadence layer
+ * ({@code -Dfacet.vulkan.shadowUpdateInterval = N}, default {@code 1}) adds the
+ * scheduled thinning the #429 §9 ruling pre-registered for v0.4.1: with {@code N >= 2}
+ * the shadow stage rebuilds <em>on schedule</em> — at most once every {@code N}
+ * frames — and soft changes (sun drift within {@link #CADENCE_GROSS_SUN_DRIFT_DEGREES},
+ * weather drift, camera travel within {@link #CADENCE_TELEPORT_GUARD_BLOCKS}, terrain
+ * generation changes) are tolerated inside the interval instead of forcing an
+ * immediate rebuild. Staleness is bounded by {@code N - 1} frames ({@code N} is
+ * clamped to {@code [1, }{@link #MAX_UPDATE_INTERVAL}{@code ]}, so the bound never
+ * exceeds the ruling's {@code maxStaleFrames} ceiling of 4). Hard invalidations —
+ * pack switch, resize, dimension or shadow-parameter change, day/night caster flip,
+ * lightning flip, gross sun drift, teleport — still rebuild immediately, and
+ * presentation identity on tolerated frames is the same snapshot + rebasing path as
+ * strict reuse. With {@code N = 1} the cadence layer is inert and behaviour is
+ * exactly the strict form above.
+ *
  * <h2>Presentation Identity on Reuse</h2>
  * <p>When the shadow map was rendered at frame {@code T_0} with camera position {@code C_0}
  * and orthographic shadow view matrix {@code M_0 = [R_0 | t_0]}, every world point {@code P}
@@ -70,6 +89,27 @@ final class ShadowMapReuseController {
 
     /** Direct JVM system property (also checked under {@code -Dfacet.debug.probes}). */
     static final String PROPERTY_NAME = "facet.vulkan.shadowCache";
+
+    /** #429-9 thinned-rebuild cadence property (also checked under {@code -Dfacet.debug.probes}). */
+    static final String UPDATE_INTERVAL_PROPERTY = "facet.vulkan.shadowUpdateInterval";
+
+    /** Default cadence: {@code 1} = rebuild whenever the strict checks demand it (cadence layer inert). */
+    static final int DEFAULT_UPDATE_INTERVAL = 1;
+
+    /**
+     * Cadence ceiling: staleness is bounded by {@code interval - 1} frames, and the
+     * #429 §9 ruling caps {@code maxStaleFrames} at 4, so the interval caps at 5.
+     */
+    static final int MAX_UPDATE_INTERVAL = 5;
+
+    /** Cadence-mode teleport guard: camera travel beyond this rebuilds immediately (blocks). */
+    static final double CADENCE_TELEPORT_GUARD_BLOCKS = 16.0d;
+
+    /**
+     * Cadence-mode gross sun drift bound (degrees): drift past this is a time-set class
+     * discontinuity, not per-frame travel, and rebuilds immediately.
+     */
+    static final double CADENCE_GROSS_SUN_DRIFT_DEGREES = 2.0d;
 
     /** Maximum angular change of the shadow light direction before invalidation (degrees). */
     static final double SUN_ANGLE_QUANTIZATION_DEGREES = 0.05d;
@@ -128,7 +168,9 @@ final class ShadowMapReuseController {
         /** Camera moved beyond 0.25 blocks (non-fly) or 4.0 blocks teleport guard (fly). */
         CAMERA_MOVED,
         /** Reached reuse cadence cap ({@code maxReuseFrames = 2}). */
-        REUSE_CAP_REACHED
+        REUSE_CAP_REACHED,
+        /** #429-9 cadence reached: {@code shadowUpdateInterval} frames since the last rebuild. */
+        INTERVAL_REACHED
     }
 
     /** Per-frame evaluation outcome. */
@@ -182,6 +224,7 @@ final class ShadowMapReuseController {
     // Telemetry counters
     private long reuseHits;
     private long reuseMisses;
+    private long toleratedChanges;
     private InvalidationReason lastInvalidationReason = InvalidationReason.COLD_CACHE;
 
     ShadowMapReuseController(PackExecutionPlan plan) {
@@ -243,6 +286,36 @@ final class ShadowMapReuseController {
         return defaultValue;
     }
 
+    /**
+     * Reads the #429-9 cadence {@code -Dfacet.vulkan.shadowUpdateInterval} (default
+     * {@link #DEFAULT_UPDATE_INTERVAL}); falls back to {@code -Dfacet.debug.probes}.
+     */
+    static int updateInterval() {
+        String raw = System.getProperty(UPDATE_INTERVAL_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            raw = FacetDebugFlags.probeString(UPDATE_INTERVAL_PROPERTY);
+        }
+        return parseInterval(raw);
+    }
+
+    /** Parses and clamps an update interval to {@code [1, }{@link #MAX_UPDATE_INTERVAL}{@code ]}. */
+    static int parseInterval(String raw) {
+        if (raw == null) {
+            return DEFAULT_UPDATE_INTERVAL;
+        }
+        String value = raw.trim();
+        if (value.isEmpty()) {
+            return DEFAULT_UPDATE_INTERVAL;
+        }
+        final int parsed;
+        try {
+            parsed = Integer.parseInt(value);
+        } catch (NumberFormatException ignored) {
+            return DEFAULT_UPDATE_INTERVAL;
+        }
+        return Math.max(DEFAULT_UPDATE_INTERVAL, Math.min(MAX_UPDATE_INTERVAL, parsed));
+    }
+
     /** Forces invalidation (e.g., on explicit pack identity change or error recovery). */
     void invalidate() {
         this.cacheValid = false;
@@ -256,7 +329,7 @@ final class ShadowMapReuseController {
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                isCacheEnabled());
+                isCacheEnabled(), updateInterval());
     }
 
     /** Package-private overload allowing deterministic unit testing of the A/B switch. */
@@ -266,6 +339,18 @@ final class ShadowMapReuseController {
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver,
                       boolean cacheEnabled) {
+        return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                cacheEnabled, DEFAULT_UPDATE_INTERVAL);
+    }
+
+    /** Package-private overload allowing deterministic unit testing of the cadence layer. */
+    Decision evaluate(ShaderFrameState state,
+                      String packIdentity,
+                      String dimensionName,
+                      long resizeGeneration,
+                      PackTerrainDriver terrainDriver,
+                      boolean cacheEnabled,
+                      int updateInterval) {
         if (!cacheEnabled) {
             return miss(InvalidationReason.DISABLED_BY_PROPERTY);
         }
@@ -292,6 +377,15 @@ final class ShadowMapReuseController {
                 || Float.compare(state.shadowNearPlane, cachedShadowNearPlane) != 0
                 || Float.compare(state.shadowFarPlane, cachedShadowFarPlane) != 0) {
             return miss(InvalidationReason.SHADOW_PARAMS_CHANGE);
+        }
+
+        // #429-9 cadence layer: with an interval of 2+, soft changes below are
+        // tolerated inside the interval and the rebuild is schedule-governed.
+        // Hard invalidations shared with the strict form (cache switch, pack
+        // compatibility, cold cache, pack switch, resize, dimension, shadow
+        // parameters) are already handled above.
+        if (updateInterval >= 2) {
+            return evaluateCadence(state, terrainDriver, updateInterval);
         }
 
         // Weather state (rain, thunder, lightning)
@@ -367,6 +461,71 @@ final class ShadowMapReuseController {
             }
         }
 
+        framesSinceRender = nextFramesSinceRender;
+        reuseHits++;
+        return Decision.HIT;
+    }
+
+    /**
+     * #429-9 cadence evaluation, entered only with {@code updateInterval >= 2} after
+     * the shared hard checks (cache switch, pack compatibility, cold cache, pack
+     * switch, resize, dimension, shadow parameters) have passed. Hard invalidations
+     * that remain are semantic, not drift: day/rotation/caster changes, a lightning
+     * flip, gross sun drift, and camera teleports rebuild immediately. Everything
+     * else is tolerated until the schedule fires ({@link InvalidationReason#INTERVAL_REACHED}).
+     */
+    private Decision evaluateCadence(ShaderFrameState state,
+                                       PackTerrainDriver terrainDriver,
+                                       int interval) {
+        // Semantic time changes: the cached map's meaning changes, not just its age.
+        if (state.worldDay != cachedWorldDay
+                || Float.compare(state.sunPathRotation, cachedSunPathRotation) != 0) {
+            return miss(InvalidationReason.TIME_OF_DAY);
+        }
+        computeSunDirectionWorld(state.celestialAngle, state.sunPathRotation, scratchSunRot, scratchSunDir);
+        boolean currentSunCaster = scratchSunDir.y >= 0.0f;
+        if (currentSunCaster != cachedSunCaster) {
+            return miss(InvalidationReason.TIME_OF_DAY);
+        }
+        scratchLightDir.set(scratchSunDir);
+        if (!currentSunCaster) {
+            scratchLightDir.negate();
+        }
+        double sunDriftDegrees = angularDistanceDegrees(cachedLightDir, scratchLightDir);
+        if (sunDriftDegrees > CADENCE_GROSS_SUN_DRIFT_DEGREES) {
+            return miss(InvalidationReason.TIME_OF_DAY);
+        }
+        // A lightning flip is a discrete lighting event, not drift.
+        boolean lightningActive = state.lightningBoltPosition.w > 0.5f;
+        if (lightningActive != cachedLightningActive) {
+            return miss(InvalidationReason.WEATHER_CHANGE);
+        }
+        // Teleport guard: beyond this travel the rebased window no longer covers the view.
+        double camDx = state.cameraPosition.x - cachedCameraPos.x;
+        double camDy = state.cameraPosition.y - cachedCameraPos.y;
+        double camDz = state.cameraPosition.z - cachedCameraPos.z;
+        double camDistSq = camDx * camDx + camDy * camDy + camDz * camDz;
+        if (camDistSq > CADENCE_TELEPORT_GUARD_BLOCKS * CADENCE_TELEPORT_GUARD_BLOCKS) {
+            return miss(InvalidationReason.CAMERA_MOVED);
+        }
+        // Schedule: rebuild once the interval since the last render is reached.
+        int nextFramesSinceRender = framesSinceRender + 1;
+        if (nextFramesSinceRender >= interval) {
+            return miss(InvalidationReason.INTERVAL_REACHED);
+        }
+        // Soft-change accounting: what the strict form would have rebuilt for.
+        // Diagnostics only; the tolerance itself is the cadence contract.
+        long worldTimeDelta = state.worldTime - cachedWorldTime;
+        boolean softChange = sunDriftDegrees > SUN_ANGLE_QUANTIZATION_DEGREES
+                || worldTimeDelta < 0L || worldTimeDelta > MAX_CONTINUOUS_WORLD_TIME_TICKS
+                || Math.abs((double) state.rainStrength - cachedRainStrength) > WEATHER_EPSILON
+                || Math.abs((double) state.thunderStrength - cachedThunderStrength) > WEATHER_EPSILON
+                || camDistSq > CAMERA_MOVE_THRESHOLD_BLOCKS * CAMERA_MOVE_THRESHOLD_BLOCKS
+                || (terrainDriver != null
+                        && terrainDriver.terrainResidencyGeneration() != cachedTerrainGeneration);
+        if (softChange) {
+            toleratedChanges++;
+        }
         framesSinceRender = nextFramesSinceRender;
         reuseHits++;
         return Decision.HIT;
@@ -504,15 +663,21 @@ final class ShadowMapReuseController {
         return reuseMisses;
     }
 
+    long toleratedChanges() {
+        return toleratedChanges;
+    }
+
     InvalidationReason lastInvalidationReason() {
         return lastInvalidationReason;
     }
 
     String diagnosticsSummary() {
         return "enabled=" + isCacheEnabled()
+                + " interval=" + updateInterval()
                 + " compatible=" + packCompatible
                 + " hits=" + reuseHits
                 + " misses=" + reuseMisses
+                + " tolerated=" + toleratedChanges
                 + " lastReason=" + lastInvalidationReason;
     }
 }
