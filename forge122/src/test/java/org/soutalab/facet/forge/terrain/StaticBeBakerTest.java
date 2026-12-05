@@ -113,6 +113,42 @@ class StaticBeBakerTest {
     }
 
     @Test
+    void closedShulkerSideFacesOverlapCoplanarInTheSleeveBand() {
+        // The precondition planShulker's cutout flag answers (q-facet-v040-0216):
+        // the lid sleeves over the base, so on every side plane one base quad and
+        // one lid quad are coplanar with partially overlapping spans. In that
+        // band the texture's alpha is complementary between the two parts, so
+        // the pair only composites correctly when clear texels discard.
+        List<StaticBeModelHarvest.Quad> quads = StaticBeBaker.harvestShulkerShape(EnumFacing.UP);
+        assertEquals(12, quads.size());
+        int overlappingPairs = 0;
+        for (int a = 0; a < quads.size(); a++) {
+            for (int b = a + 1; b < quads.size(); b++) {
+                float[] ba = bounds(List.of(quads.get(a)));
+                float[] bb = bounds(List.of(quads.get(b)));
+                for (int axis = 0; axis < 3; axis++) {
+                    boolean flatA = ba[axis + 3] - ba[axis] < 1.0e-4f;
+                    boolean flatB = bb[axis + 3] - bb[axis] < 1.0e-4f;
+                    if (!flatA || !flatB || Math.abs(ba[axis] - bb[axis]) > 1.0e-4f) {
+                        continue;
+                    }
+                    int u = (axis + 1) % 3;
+                    int v = (axis + 2) % 3;
+                    boolean overlapU = Math.min(ba[u + 3], bb[u + 3]) - Math.max(ba[u], bb[u]) > 0.01f;
+                    boolean overlapV = Math.min(ba[v + 3], bb[v + 3]) - Math.max(ba[v], bb[v]) > 0.01f;
+                    boolean partialV = Math.abs(ba[v] - bb[v]) > 0.01f
+                            || Math.abs(ba[v + 3] - bb[v + 3]) > 0.01f;
+                    if (overlapU && overlapV && partialV) {
+                        overlappingPairs++;
+                    }
+                }
+            }
+        }
+        assertEquals(4, overlappingPairs,
+                "base and lid side quads overlap coplanar on all four sides");
+    }
+
+    @Test
     void floorSkullHarvestsOneBoxOnTheCellCentre() {
         List<StaticBeModelHarvest.Quad> quads =
                 StaticBeBaker.harvestSkullShape(0, EnumFacing.UP, 0, 0.0f);
