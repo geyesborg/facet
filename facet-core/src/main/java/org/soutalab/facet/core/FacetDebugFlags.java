@@ -18,9 +18,10 @@ public final class FacetDebugFlags {
      * {@code facet.vulkan.bindless} (Bindless Slice 1+2 kill switch): 70 keys, and the ceiling
      * moves with the count. Raised to 72 on 2026-12-05 for the quickbench corpus capture
      * switches ({@code facet.quickbench.capture} / {@code facet.quickbench.captureMax},
-     * q-facet-v040-0198).
+     * q-facet-v040-0198), and to 73 for {@code facet.vulkan.shadowUpdateInterval}
+     * (#429-9 thinned shadow rebuild cadence).
      */
-    public static final int MAX_DIRECT_PROPERTIES = 72;
+    public static final int MAX_DIRECT_PROPERTIES = 73;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -43,6 +44,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
             "facet.vulkan.shadowCache",
+            "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
             "facet.terrain.greedy",

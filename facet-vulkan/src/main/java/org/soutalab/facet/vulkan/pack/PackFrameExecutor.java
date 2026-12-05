@@ -251,6 +251,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final float[] packViewProjArr = new float[16];
     /** S-4 shadow map reuse controller and scratch buffers for matrix save/restore on reuse frames. */
     private final ShadowMapReuseController shadowReuse;
+    /** Frames with a shadow decision so far; drives the FACET_SHADOW_CACHE summary cadence. */
+    private long shadowDecisionFrames;
     private String activePackIdentity;
     private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
@@ -799,6 +801,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                     pack.frameState(), activePackIdentity, pack.dimensionName(),
                     currentResizeGen, terrainDriver);
             reuseShadowThisFrame = shadowDecision.reuse();
+            // q-0185 instrument gap: the executor diagnostics summary had no caller,
+            // so legs could not read shadow reuse hits. Print it on a fixed cadence
+            // (first shadow frame, then every 300th); FacetLogLimiter bounds the tag
+            // in normal play and legs raise the per-tag bound.
+            if (++shadowDecisionFrames % 300L == 1L) {
+                System.out.println("[Facet] FACET_SHADOW_CACHE shadowCache=["
+                        + shadowReuse.diagnosticsSummary() + "]");
+            }
         }
 
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
