@@ -109,8 +109,15 @@ public final class JavaText {
      * {@link #textureInvalidated}). Without the Java renderer, retention is
      * the Rust renderer's alone. */
     public static boolean canKeep(int segment) {
-        return pipeline == null || KEPT.containsKey(segment);
+        // Not every GUI path the Java renderer draws goes through these emitters
+        // yet (the minimap and HEI flickered behind an open inventory on kept
+        // frames), so the Java renderer redraws every frame until replay covers
+        // them all.
+        return pipeline == null || (REPLAY_COMPLETE && KEPT.containsKey(segment));
     }
+
+    /** Flip once every Java GUI emission path is logged for replay. */
+    private static final boolean REPLAY_COMPLETE = false;
 
     /** JavaTextures dropped {@code glId}: a kept segment drawing with it would
      * replay without its pixels, so it is discarded and re-records next frame. */
