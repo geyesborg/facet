@@ -41,8 +41,9 @@ import java.util.Map;
  */
 public final class TexturedRectPipeline implements AutoCloseable {
     private static final int INSTANCE_BYTES = 64;
-    private static final int MAX_RECTS = 16384;
-    private static final int RECT_SLOT_BYTES = (MAX_RECTS * INSTANCE_BYTES + 255) & ~255;
+    /** Vanilla GUI textured rects fit; mod GUIs grow the batch on demand. */
+    private static final int START_CAPACITY = 1024;
+    private static final long MAX_SLOT_BYTES = 128L << 20;
 
     private static final String WGSL = """
         struct Viewport { size: vec2<f32>, pad: vec2<f32> };
@@ -110,7 +111,8 @@ public final class TexturedRectPipeline implements AutoCloseable {
     private final MemorySegment layout0;
     private final MemorySegment layout1;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment bindGroup0;
+    private MemorySegment bindGroup0;
+    private int capacity = START_CAPACITY;
     private final MemorySegment sampler;
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
@@ -121,7 +123,7 @@ public final class TexturedRectPipeline implements AutoCloseable {
     public TexturedRectPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
         this.device = device;
         this.arena = arena;
-        rectRing = new GpuRingBuffer(device, queue, arena, RECT_SLOT_BYTES, 3,
+        rectRing = new GpuRingBuffer(device, queue, arena, START_CAPACITY * INSTANCE_BYTES, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "texrect instances");
         viewportRing = new GpuRingBuffer(device, queue, arena, 256, 3,
                 Wgpu.BUFFER_USAGE_UNIFORM, "texrect viewport");
@@ -175,24 +177,7 @@ public final class TexturedRectPipeline implements AutoCloseable {
         pipelineLayout = Wgpu.require(WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor),
                 "texrect pipeline layout");
 
-        // Static group 0 binding.
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 2).fill((byte) 0);
-        MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(viewportBinding, 0);
-        WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
-        WGPUBindGroupEntry.offset(viewportBinding, 0);
-        WGPUBindGroupEntry.size(viewportBinding, 16);
-        MemorySegment rectBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(rectBinding, 1);
-        WGPUBindGroupEntry.buffer(rectBinding, rectRing.buffer());
-        WGPUBindGroupEntry.offset(rectBinding, 0);
-        WGPUBindGroupEntry.size(rectBinding, RECT_SLOT_BYTES);
-        MemorySegment bindGroup0Descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
-        WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 2);
-        WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
-        bindGroup0 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "texrect group0");
+        bindGroup0 = createGroup0();
 
         // GUI textures are nearest-filtered in vanilla unless a mod opts into blur.
         MemorySegment samplerDescriptor = arena.allocate(WGPUSamplerDescriptor.layout()).fill((byte) 0);
@@ -297,6 +282,42 @@ public final class TexturedRectPipeline implements AutoCloseable {
         }
     }
 
+    private MemorySegment createGroup0() {
+        try (Arena scratch = Arena.ofConfined()) {
+            // Static group 0 binding.
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings = scratch.allocate(bindStride * 2).fill((byte) 0);
+            MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(viewportBinding, 0);
+            WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
+            WGPUBindGroupEntry.offset(viewportBinding, 0);
+            WGPUBindGroupEntry.size(viewportBinding, 16);
+            MemorySegment rectBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(rectBinding, 1);
+            WGPUBindGroupEntry.buffer(rectBinding, rectRing.buffer());
+            WGPUBindGroupEntry.offset(rectBinding, 0);
+            WGPUBindGroupEntry.size(rectBinding, rectRing.slotBytes());
+            MemorySegment bindGroup0Descriptor = scratch.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
+            WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 2);
+            WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
+            return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "texrect group0");
+        }
+    }
+
+    /** Doubles the per-frame batch when a frame fills it (bounded by the
+     * binding limit); staged instances survive and the bind group is rebuilt. */
+    private boolean grow() {
+        int next = capacity * 2;
+        if (!rectRing.ensure((long) next * INSTANCE_BYTES, MAX_SLOT_BYTES)) {
+            return false;
+        }
+        capacity = next;
+        WebGPU.wgpuBindGroupRelease(bindGroup0);
+        bindGroup0 = createGroup0();
+        return true;
+    }
+
     public void beginFrame() {
         rectCount = 0;
     }
@@ -306,7 +327,7 @@ public final class TexturedRectPipeline implements AutoCloseable {
     public void rect(float x0, float y0, float x1, float y1,
             float u0, float v0, float u1, float v1, int rgba,
             float a0, float a1, float a2, float a3, float a4, float a5) {
-        if (rectCount >= MAX_RECTS) {
+        if (rectCount >= capacity && !grow()) {
             return;
         }
         long at = (long) rectCount * INSTANCE_BYTES;

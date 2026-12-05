@@ -45,12 +45,13 @@ import java.util.Map;
  * axis-aligned, so depth can drop (painter's emission order layers elements).
  */
 public final class ItemPipeline implements AutoCloseable {
-    private static final int MAX_QUADS = 32768;
+    /** Vanilla's busiest item screen (creative inventory, ~60 items at up to six
+     * quads plus tab icons) fits; mod screens (HEI) grow the batch on demand. */
+    private static final int START_QUADS = 4096;
+    private static final long MAX_SLOT_BYTES = 128L << 20;
     private static final int QUAD_INSTANCE_BYTES = 64;
-    private static final int INSTANCE_SLOT_BYTES = (MAX_QUADS * QUAD_INSTANCE_BYTES + 255) & ~255;
     /** 8 floats per vertex, 4 per quad. */
     private static final int QUAD_VERTEX_FLOATS = 32;
-    private static final int VERTEX_SLOT_BYTES = (MAX_QUADS * QUAD_VERTEX_FLOATS * 4 + 255) & ~255;
 
     private static final String WGSL = """
         struct Viewport { size: vec2<f32>, pad: vec2<f32> };
@@ -122,7 +123,9 @@ public final class ItemPipeline implements AutoCloseable {
     private final MemorySegment layout0;
     private final MemorySegment layout1;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment bindGroup0;
+    private MemorySegment bindGroup0;
+    private MemorySegment layout0Ref;
+    private int capacity = START_QUADS;
     private final MemorySegment sampler;
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
@@ -133,9 +136,9 @@ public final class ItemPipeline implements AutoCloseable {
     public ItemPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
         this.device = device;
         this.arena = arena;
-        instanceRing = new GpuRingBuffer(device, queue, arena, INSTANCE_SLOT_BYTES, 3,
+        instanceRing = new GpuRingBuffer(device, queue, arena, START_QUADS * QUAD_INSTANCE_BYTES, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "item instances");
-        vertexRing = new GpuRingBuffer(device, queue, arena, VERTEX_SLOT_BYTES, 3,
+        vertexRing = new GpuRingBuffer(device, queue, arena, START_QUADS * QUAD_VERTEX_FLOATS * 4, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "item vertices");
         viewportRing = new GpuRingBuffer(device, queue, arena, 256, 3,
                 Wgpu.BUFFER_USAGE_UNIFORM, "item viewport");
@@ -191,28 +194,8 @@ public final class ItemPipeline implements AutoCloseable {
         pipelineLayout = Wgpu.require(WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor),
                 "item pipeline layout");
 
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 3).fill((byte) 0);
-        MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(viewportBinding, 0);
-        WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
-        WGPUBindGroupEntry.offset(viewportBinding, 0);
-        WGPUBindGroupEntry.size(viewportBinding, 16);
-        MemorySegment instanceBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(instanceBinding, 1);
-        WGPUBindGroupEntry.buffer(instanceBinding, instanceRing.buffer());
-        WGPUBindGroupEntry.offset(instanceBinding, 0);
-        WGPUBindGroupEntry.size(instanceBinding, INSTANCE_SLOT_BYTES);
-        MemorySegment vertexBinding = bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(vertexBinding, 2);
-        WGPUBindGroupEntry.buffer(vertexBinding, vertexRing.buffer());
-        WGPUBindGroupEntry.offset(vertexBinding, 0);
-        WGPUBindGroupEntry.size(vertexBinding, VERTEX_SLOT_BYTES);
-        MemorySegment bindGroup0Descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
-        WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
-        WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
-        bindGroup0 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "item group0");
+        layout0Ref = layout0;
+        bindGroup0 = createBindGroup0();
 
         MemorySegment samplerDescriptor = arena.allocate(WGPUSamplerDescriptor.layout()).fill((byte) 0);
         WGPUSamplerDescriptor.addressModeU(samplerDescriptor, WebGPU.WGPUAddressMode_ClampToEdge());
@@ -326,6 +309,47 @@ public final class ItemPipeline implements AutoCloseable {
         quadCount = 0;
     }
 
+    private MemorySegment createBindGroup0() {
+        try (Arena scratch = Arena.ofConfined()) {
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings = scratch.allocate(bindStride * 3).fill((byte) 0);
+            MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(viewportBinding, 0);
+            WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
+            WGPUBindGroupEntry.offset(viewportBinding, 0);
+            WGPUBindGroupEntry.size(viewportBinding, 16);
+            MemorySegment instanceBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(instanceBinding, 1);
+            WGPUBindGroupEntry.buffer(instanceBinding, instanceRing.buffer());
+            WGPUBindGroupEntry.offset(instanceBinding, 0);
+            WGPUBindGroupEntry.size(instanceBinding, instanceRing.slotBytes());
+            MemorySegment vertexBinding = bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(vertexBinding, 2);
+            WGPUBindGroupEntry.buffer(vertexBinding, vertexRing.buffer());
+            WGPUBindGroupEntry.offset(vertexBinding, 0);
+            WGPUBindGroupEntry.size(vertexBinding, vertexRing.slotBytes());
+            MemorySegment bindGroup0Descriptor = scratch.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0Ref);
+            WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
+            WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
+            return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "item group0");
+        }
+    }
+
+    /** Doubles the per-frame batch when a frame fills it (bounded by the
+     * binding limit); the staged quads survive and the bind group is rebuilt. */
+    private boolean grow() {
+        int next = capacity * 2;
+        if (!instanceRing.ensure((long) next * QUAD_INSTANCE_BYTES, MAX_SLOT_BYTES)
+                || !vertexRing.ensure((long) next * QUAD_VERTEX_FLOATS * 4, MAX_SLOT_BYTES)) {
+            return false;
+        }
+        capacity = next;
+        WebGPU.wgpuBindGroupRelease(bindGroup0);
+        bindGroup0 = createBindGroup0();
+        return true;
+    }
+
     public int quadCount() {
         return quadCount;
     }
@@ -335,7 +359,7 @@ public final class ItemPipeline implements AutoCloseable {
      * transform rows map model space to screen x/y — x' = rx·(x,y,z,1),
      * y' = ry·(x,y,z,1). {@code rgba} packs r in bits 0..7. */
     public void quad(float[] converted32, float[] rx, float[] ry, float[] rz, int rgba) {
-        if (quadCount >= MAX_QUADS) {
+        if (quadCount >= capacity && !grow()) {
             return;
         }
         long instanceAt = (long) quadCount * QUAD_INSTANCE_BYTES;

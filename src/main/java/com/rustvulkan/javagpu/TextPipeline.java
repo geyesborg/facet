@@ -58,9 +58,10 @@ public final class TextPipeline implements AutoCloseable {
     private static final int PAGE_SIZE = 256;
     private static final int LAYERS = 256;
     private static final int INSTANCE_BYTES = 40;
-    private static final int MAX_GLYPHS = 32768;
+    /** The F3 overlay plus a full chat history fits; mod GUIs grow it. */
+    private static final int START_CAPACITY = 8192;
+    private static final long MAX_SLOT_BYTES = 128L << 20;
     /** Ring slots must be 256-aligned for dynamic storage offsets. */
-    private static final int GLYPH_SLOT_BYTES = (MAX_GLYPHS * INSTANCE_BYTES + 255) & ~255;
     private static final int METRICS_BYTES = 256 * 4 + 16384 * 4;
 
     private static final String WGSL = """
@@ -174,7 +175,8 @@ public final class TextPipeline implements AutoCloseable {
     private final MemorySegment layout0;
     private final MemorySegment layout1;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment bindGroup0;
+    private MemorySegment bindGroup0;
+    private int capacity = START_CAPACITY;
     private final MemorySegment bindGroup1;
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
@@ -237,7 +239,7 @@ public final class TextPipeline implements AutoCloseable {
 
         metricsBuffer = createBuffer(METRICS_BYTES, Wgpu.BUFFER_USAGE_STORAGE, "font metrics");
 
-        glyphRing = new GpuRingBuffer(device, queue, arena, GLYPH_SLOT_BYTES, 3,
+        glyphRing = new GpuRingBuffer(device, queue, arena, START_CAPACITY * INSTANCE_BYTES, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "glyph instances");
         viewportRing = new GpuRingBuffer(device, queue, arena, 256, 3,
                 Wgpu.BUFFER_USAGE_UNIFORM, "text viewport");
@@ -308,30 +310,9 @@ public final class TextPipeline implements AutoCloseable {
         pipelineLayout = Wgpu.require(WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor),
                 "text pipeline layout");
 
-        // Bind groups: static bindings; viewport/glyph slots go through dynamic offsets.
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings0 = arena.allocate(bindStride * 3).fill((byte) 0);
-        MemorySegment viewportBinding = bindings0.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(viewportBinding, 0);
-        WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
-        WGPUBindGroupEntry.offset(viewportBinding, 0);
-        WGPUBindGroupEntry.size(viewportBinding, 16);
-        MemorySegment glyphBinding = bindings0.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(glyphBinding, 1);
-        WGPUBindGroupEntry.buffer(glyphBinding, glyphRing.buffer());
-        WGPUBindGroupEntry.offset(glyphBinding, 0);
-        WGPUBindGroupEntry.size(glyphBinding, GLYPH_SLOT_BYTES);
-        MemorySegment metricsGroupBinding = bindings0.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(metricsGroupBinding, 2);
-        WGPUBindGroupEntry.buffer(metricsGroupBinding, metricsBuffer);
-        WGPUBindGroupEntry.offset(metricsGroupBinding, 0);
-        WGPUBindGroupEntry.size(metricsGroupBinding, METRICS_BYTES);
-        MemorySegment bindGroup0Descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
-        WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
-        WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings0);
-        bindGroup0 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "text bind group0");
+        bindGroup0 = createGroup0();
 
+        long bindStride = WGPUBindGroupEntry.layout().byteSize();
         MemorySegment bindings1 = arena.allocate(bindStride * 3).fill((byte) 0);
         MemorySegment pagesBinding = bindings1.asSlice(0, WGPUBindGroupEntry.layout());
         WGPUBindGroupEntry.binding(pagesBinding, 0);
@@ -489,6 +470,47 @@ public final class TextPipeline implements AutoCloseable {
     }
 
     /** Starts a frame batch. Glyphs emitted before the first begin are dropped. */
+    private MemorySegment createGroup0() {
+        try (Arena scratch = Arena.ofConfined()) {
+            // Bind groups: static bindings; viewport/glyph slots go through dynamic offsets.
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings0 = scratch.allocate(bindStride * 3).fill((byte) 0);
+            MemorySegment viewportBinding = bindings0.asSlice(0, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(viewportBinding, 0);
+            WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
+            WGPUBindGroupEntry.offset(viewportBinding, 0);
+            WGPUBindGroupEntry.size(viewportBinding, 16);
+            MemorySegment glyphBinding = bindings0.asSlice(bindStride, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(glyphBinding, 1);
+            WGPUBindGroupEntry.buffer(glyphBinding, glyphRing.buffer());
+            WGPUBindGroupEntry.offset(glyphBinding, 0);
+            WGPUBindGroupEntry.size(glyphBinding, glyphRing.slotBytes());
+            MemorySegment metricsGroupBinding = bindings0.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(metricsGroupBinding, 2);
+            WGPUBindGroupEntry.buffer(metricsGroupBinding, metricsBuffer);
+            WGPUBindGroupEntry.offset(metricsGroupBinding, 0);
+            WGPUBindGroupEntry.size(metricsGroupBinding, METRICS_BYTES);
+            MemorySegment bindGroup0Descriptor = scratch.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
+            WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
+            WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings0);
+            return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "text bind group0");
+        }
+    }
+
+    /** Doubles the per-frame batch when a frame fills it (bounded by the
+     * binding limit); staged instances survive and the bind group is rebuilt. */
+    private boolean grow() {
+        int next = capacity * 2;
+        if (!glyphRing.ensure((long) next * INSTANCE_BYTES, MAX_SLOT_BYTES)) {
+            return false;
+        }
+        capacity = next;
+        WebGPU.wgpuBindGroupRelease(bindGroup0);
+        bindGroup0 = createGroup0();
+        return true;
+    }
+
     public void beginFrame() {
         glyphCount = 0;
     }
@@ -500,7 +522,7 @@ public final class TextPipeline implements AutoCloseable {
      * (x-shear, y-scale), (x-translate, y-translate). */
     public void glyph(float x, float y, int packed, int rgba,
             float a0, float a1, float a2, float a3, float a4, float a5) {
-        if (glyphCount >= MAX_GLYPHS) {
+        if (glyphCount >= capacity && !grow()) {
             return;
         }
         long at = (long) glyphCount * INSTANCE_BYTES;

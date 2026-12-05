@@ -47,13 +47,14 @@ import java.util.Map;
  * order, no depth writes: GUI meshes layer by emission sequence.
  */
 public final class MeshPipeline implements AutoCloseable {
-    private static final int MAX_MESHES = 8192;
-    private static final int MAX_VERTICES = 262144;
+    /** Vanilla GUI meshes (the inventory player model) fit the start sizes;
+     * mod GUIs grow both batches on demand, bounded by the binding limit. */
+    private static final int START_MESHES = 256;
+    private static final int START_VERTICES = 16384;
+    private static final long MAX_SLOT_BYTES = 128L << 20;
     private static final int MESH_INSTANCE_BYTES = 96;
-    private static final int INSTANCE_SLOT_BYTES = (MAX_MESHES * MESH_INSTANCE_BYTES + 255) & ~255;
     /** 8 floats per canonical vertex: pos3 uv2 colorBits1 lightmapUv2. */
     private static final int VERTEX_FLOATS = 8;
-    private static final int VERTEX_SLOT_BYTES = (MAX_VERTICES * VERTEX_FLOATS * 4 + 255) & ~255;
 
     private static final String WGSL = """
         struct Viewport { size: vec2<f32>, pad: vec2<f32> };
@@ -176,7 +177,9 @@ public final class MeshPipeline implements AutoCloseable {
     private final MemorySegment layout0;
     private final MemorySegment layout1;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment bindGroup0;
+    private MemorySegment bindGroup0;
+    private int meshCapacity = START_MESHES;
+    private int vertexCapacity = START_VERTICES;
     private final MemorySegment[] samplers = new MemorySegment[64];
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
@@ -184,26 +187,26 @@ public final class MeshPipeline implements AutoCloseable {
     private boolean closed;
     private int meshCount;
     private int vertexCount;
-    private final int[] drawVerts = new int[MAX_MESHES];
+    private int[] drawVerts = new int[START_MESHES];
     /** 4 ints per mesh â€” x y w h in surface pixels, top-left origin; x = -1
      * means unscissored. GL scissor state replicated per draw. */
-    private final int[] drawScissor = new int[MAX_MESHES * 4];
+    private int[] drawScissor = new int[START_MESHES * 4];
     /** Same layout for the GL viewport â€” mods render widgets into small
      * viewports with matching ortho projections (minimap), and without
      * replication their content blows up to the full surface. */
-    private final int[] drawViewport = new int[MAX_MESHES * 4];
+    private int[] drawViewport = new int[START_MESHES * 4];
     /** Per-draw depth-state key for pipeline variant selection in the draw
      * loop â€” see {@link #pipelineFor}. */
-    private final int[] drawState = new int[MAX_MESHES];
+    private int[] drawState = new int[START_MESHES];
     private int surfaceWidth;
     private int surfaceHeight;
 
     public MeshPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
         this.device = device;
         this.arena = arena;
-        instanceRing = new GpuRingBuffer(device, queue, arena, INSTANCE_SLOT_BYTES, 3,
+        instanceRing = new GpuRingBuffer(device, queue, arena, START_MESHES * MESH_INSTANCE_BYTES, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "item instances");
-        vertexRing = new GpuRingBuffer(device, queue, arena, VERTEX_SLOT_BYTES, 3,
+        vertexRing = new GpuRingBuffer(device, queue, arena, START_VERTICES * VERTEX_FLOATS * 4, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "item vertices");
         viewportRing = new GpuRingBuffer(device, queue, arena, 256, 3,
                 Wgpu.BUFFER_USAGE_UNIFORM, "item viewport");
@@ -268,28 +271,7 @@ public final class MeshPipeline implements AutoCloseable {
         pipelineLayout = Wgpu.require(WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor),
                 "mesh pipeline layout");
 
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 3).fill((byte) 0);
-        MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(viewportBinding, 0);
-        WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
-        WGPUBindGroupEntry.offset(viewportBinding, 0);
-        WGPUBindGroupEntry.size(viewportBinding, 16);
-        MemorySegment instanceBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(instanceBinding, 1);
-        WGPUBindGroupEntry.buffer(instanceBinding, instanceRing.buffer());
-        WGPUBindGroupEntry.offset(instanceBinding, 0);
-        WGPUBindGroupEntry.size(instanceBinding, INSTANCE_SLOT_BYTES);
-        MemorySegment vertexBinding = bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(vertexBinding, 2);
-        WGPUBindGroupEntry.buffer(vertexBinding, vertexRing.buffer());
-        WGPUBindGroupEntry.offset(vertexBinding, 0);
-        WGPUBindGroupEntry.size(vertexBinding, VERTEX_SLOT_BYTES);
-        MemorySegment bindGroup0Descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
-        WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
-        WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
-        bindGroup0 = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "mesh group0");
+        bindGroup0 = createBindGroup0();
 
 
         MemorySegment vertex = arena.allocate(WGPUVertexState.layout()).fill((byte) 0);
@@ -561,11 +543,64 @@ public final class MeshPipeline implements AutoCloseable {
      * draw mode (7 quads, 4 triangles). Returns false when the frame batch is
      * full â€” the draw is simply missing for one frame, exactly like the other
      * pipelines' bounds. */
+    private MemorySegment createBindGroup0() {
+        try (Arena scratch = Arena.ofConfined()) {
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings = scratch.allocate(bindStride * 3).fill((byte) 0);
+            MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(viewportBinding, 0);
+            WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
+            WGPUBindGroupEntry.offset(viewportBinding, 0);
+            WGPUBindGroupEntry.size(viewportBinding, 16);
+            MemorySegment instanceBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(instanceBinding, 1);
+            WGPUBindGroupEntry.buffer(instanceBinding, instanceRing.buffer());
+            WGPUBindGroupEntry.offset(instanceBinding, 0);
+            WGPUBindGroupEntry.size(instanceBinding, instanceRing.slotBytes());
+            MemorySegment vertexBinding = bindings.asSlice(bindStride * 2, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(vertexBinding, 2);
+            WGPUBindGroupEntry.buffer(vertexBinding, vertexRing.buffer());
+            WGPUBindGroupEntry.offset(vertexBinding, 0);
+            WGPUBindGroupEntry.size(vertexBinding, vertexRing.slotBytes());
+            MemorySegment bindGroup0Descriptor = scratch.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(bindGroup0Descriptor, layout0);
+            WGPUBindGroupDescriptor.entryCount(bindGroup0Descriptor, 3);
+            WGPUBindGroupDescriptor.entries(bindGroup0Descriptor, bindings);
+            return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroup0Descriptor), "mesh group0");
+        }
+    }
+
+    /** Grows the mesh and/or vertex batch (at least doubling) so one more mesh
+     * of {@code verts} vertices fits; staged data survives and the bind group
+     * is rebuilt. False when the binding limit is reached. */
+    private boolean grow(int verts) {
+        int meshes = meshCount >= meshCapacity ? meshCapacity * 2 : meshCapacity;
+        int vertices = vertexCapacity;
+        while (vertexCount + verts > vertices) {
+            vertices *= 2;
+        }
+        if (!instanceRing.ensure((long) meshes * MESH_INSTANCE_BYTES, MAX_SLOT_BYTES)
+                || !vertexRing.ensure((long) vertices * VERTEX_FLOATS * 4, MAX_SLOT_BYTES)) {
+            return false;
+        }
+        if (meshes != meshCapacity) {
+            drawVerts = java.util.Arrays.copyOf(drawVerts, meshes);
+            drawScissor = java.util.Arrays.copyOf(drawScissor, meshes * 4);
+            drawViewport = java.util.Arrays.copyOf(drawViewport, meshes * 4);
+            drawState = java.util.Arrays.copyOf(drawState, meshes);
+        }
+        meshCapacity = meshes;
+        vertexCapacity = vertices;
+        WebGPU.wgpuBindGroupRelease(bindGroup0);
+        bindGroup0 = createBindGroup0();
+        return true;
+    }
+
     public boolean mesh(float[] canonical, int verts, float[] mvp16, int rgba, int mode,
             boolean scissored, int sx, int sy, int sw, int sh,
             boolean viewported, int vx, int vy, int vw, int vh,
             int depthKey, int blendKey, int alphaFunc, float alphaRef) {
-        if (meshCount >= MAX_MESHES || vertexCount + verts > MAX_VERTICES) {
+        if ((meshCount >= meshCapacity || vertexCount + verts > vertexCapacity) && !grow(verts)) {
             return false;
         }
         long instanceAt = (long) meshCount * MESH_INSTANCE_BYTES;

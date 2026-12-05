@@ -36,15 +36,15 @@ public final class JavaText {
      * records runs in order and the renderer replays sub-range draws.
      * Type 2 is a textured-rect run; {@code opTex} carries its GL texture id —
      * a texture switch closes the run even though the type doesn't change. */
-    // Per-frame capacities scale with the GUI: a maximized window at a large
-    // GUI scale shows hundreds of HEI items, and anything past a full batch is
-    // dropped (the slot items and player model drawn after HEI vanished).
-    private static final int OP_CAP = 16384;
-    private static final int[] opType = new int[OP_CAP];
-    private static final int[] opStart = new int[OP_CAP];
-    private static final int[] opCount = new int[OP_CAP];
-    private static final int[] opTex = new int[OP_CAP];
-    private static final int[] opTex1 = new int[OP_CAP];
+    // The op stream starts at what vanilla GUIs need and doubles when a frame
+    // fills it: a large GUI with HEI emits thousands of runs, and a fixed cap
+    // dropped everything after HEI (slot items, the player model).
+    private static final int OP_CAP = 1024;
+    private static int[] opType = new int[OP_CAP];
+    private static int[] opStart = new int[OP_CAP];
+    private static int[] opCount = new int[OP_CAP];
+    private static int[] opTex = new int[OP_CAP];
+    private static int[] opTex1 = new int[OP_CAP];
     private static int ops;
     private static int openType = -1;
     private static int openTex;
@@ -268,7 +268,15 @@ public final class JavaText {
             opCount[ops - 1]++;
             return;
         }
-        if (ops < opType.length) {
+        if (ops == opType.length) {
+            int grown = ops * 2;
+            opType = java.util.Arrays.copyOf(opType, grown);
+            opStart = java.util.Arrays.copyOf(opStart, grown);
+            opCount = java.util.Arrays.copyOf(opCount, grown);
+            opTex = java.util.Arrays.copyOf(opTex, grown);
+            opTex1 = java.util.Arrays.copyOf(opTex1, grown);
+        }
+        {
             opType[ops] = type;
             opStart[ops] = start;
             opCount[ops] = 1;

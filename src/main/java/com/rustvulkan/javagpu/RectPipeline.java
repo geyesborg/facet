@@ -42,8 +42,9 @@ import java.lang.foreign.ValueLayout;
  */
 public final class RectPipeline implements AutoCloseable {
     private static final int INSTANCE_BYTES = 48;
-    private static final int MAX_RECTS = 16384;
-    private static final int RECT_SLOT_BYTES = (MAX_RECTS * INSTANCE_BYTES + 255) & ~255;
+    /** Vanilla's heaviest GUI (F3 line backgrounds, tooltips) fits; mod GUIs grow it. */
+    private static final int START_CAPACITY = 1024;
+    private static final long MAX_SLOT_BYTES = 128L << 20;
 
     private static final String WGSL = """
         struct Viewport { size: vec2<f32>, pad: vec2<f32> };
@@ -103,15 +104,18 @@ public final class RectPipeline implements AutoCloseable {
     private final MemorySegment shader;
     private final MemorySegment layout;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment bindGroup;
+    private MemorySegment bindGroup;
+    private final MemorySegment device;
+    private int capacity = START_CAPACITY;
     private final MemorySegment pipeline;
     private final MemorySegment dynamicOffsets;
     private boolean closed;
     private int rectCount;
 
     public RectPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
+        this.device = device;
         this.arena = arena;
-        rectRing = new GpuRingBuffer(device, queue, arena, RECT_SLOT_BYTES, 3,
+        rectRing = new GpuRingBuffer(device, queue, arena, START_CAPACITY * INSTANCE_BYTES, 3,
                 Wgpu.BUFFER_USAGE_STORAGE, "rect instances");
         viewportRing = new GpuRingBuffer(device, queue, arena, 256, 3,
                 Wgpu.BUFFER_USAGE_UNIFORM, "rect viewport");
@@ -146,23 +150,7 @@ public final class RectPipeline implements AutoCloseable {
         pipelineLayout = Wgpu.require(WebGPU.wgpuDeviceCreatePipelineLayout(device, pipelineLayoutDescriptor),
                 "rect pipeline layout");
 
-        long bindStride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment bindings = arena.allocate(bindStride * 2).fill((byte) 0);
-        MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(viewportBinding, 0);
-        WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
-        WGPUBindGroupEntry.offset(viewportBinding, 0);
-        WGPUBindGroupEntry.size(viewportBinding, 16);
-        MemorySegment rectBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
-        WGPUBindGroupEntry.binding(rectBinding, 1);
-        WGPUBindGroupEntry.buffer(rectBinding, rectRing.buffer());
-        WGPUBindGroupEntry.offset(rectBinding, 0);
-        WGPUBindGroupEntry.size(rectBinding, RECT_SLOT_BYTES);
-        MemorySegment bindGroupDescriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupDescriptor.layout(bindGroupDescriptor, layout);
-        WGPUBindGroupDescriptor.entryCount(bindGroupDescriptor, 2);
-        WGPUBindGroupDescriptor.entries(bindGroupDescriptor, bindings);
-        bindGroup = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroupDescriptor), "rect bind group");
+        bindGroup = createGroup0();
 
         MemorySegment vertex = arena.allocate(WGPUVertexState.layout()).fill((byte) 0);
         WGPUVertexState.module(vertex, shader);
@@ -219,6 +207,41 @@ public final class RectPipeline implements AutoCloseable {
         return Wgpu.require(WebGPU.wgpuDeviceCreateShaderModule(device, moduleDescriptor), "rect shader");
     }
 
+    private MemorySegment createGroup0() {
+        try (Arena scratch = Arena.ofConfined()) {
+            long bindStride = WGPUBindGroupEntry.layout().byteSize();
+            MemorySegment bindings = scratch.allocate(bindStride * 2).fill((byte) 0);
+            MemorySegment viewportBinding = bindings.asSlice(0, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(viewportBinding, 0);
+            WGPUBindGroupEntry.buffer(viewportBinding, viewportRing.buffer());
+            WGPUBindGroupEntry.offset(viewportBinding, 0);
+            WGPUBindGroupEntry.size(viewportBinding, 16);
+            MemorySegment rectBinding = bindings.asSlice(bindStride, WGPUBindGroupEntry.layout());
+            WGPUBindGroupEntry.binding(rectBinding, 1);
+            WGPUBindGroupEntry.buffer(rectBinding, rectRing.buffer());
+            WGPUBindGroupEntry.offset(rectBinding, 0);
+            WGPUBindGroupEntry.size(rectBinding, rectRing.slotBytes());
+            MemorySegment bindGroupDescriptor = scratch.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
+            WGPUBindGroupDescriptor.layout(bindGroupDescriptor, layout);
+            WGPUBindGroupDescriptor.entryCount(bindGroupDescriptor, 2);
+            WGPUBindGroupDescriptor.entries(bindGroupDescriptor, bindings);
+            return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, bindGroupDescriptor), "rect bind group");
+        }
+    }
+
+    /** Doubles the per-frame batch when a frame fills it (bounded by the
+     * binding limit); staged instances survive and the bind group is rebuilt. */
+    private boolean grow() {
+        int next = capacity * 2;
+        if (!rectRing.ensure((long) next * INSTANCE_BYTES, MAX_SLOT_BYTES)) {
+            return false;
+        }
+        capacity = next;
+        WebGPU.wgpuBindGroupRelease(bindGroup);
+        bindGroup = createGroup0();
+        return true;
+    }
+
     public void beginFrame() {
         rectCount = 0;
     }
@@ -229,7 +252,7 @@ public final class RectPipeline implements AutoCloseable {
      * equals {@code rgba} for solid rects. */
     public void rect(float x0, float y0, float x1, float y1, int rgba, int rgba2,
             float a0, float a1, float a2, float a3, float a4, float a5) {
-        if (rectCount >= MAX_RECTS) {
+        if (rectCount >= capacity && !grow()) {
             return;
         }
         long at = (long) rectCount * INSTANCE_BYTES;
