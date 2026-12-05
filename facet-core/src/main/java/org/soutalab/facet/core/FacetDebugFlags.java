@@ -14,11 +14,20 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-05 (G5 Phase 7): 69 prior keys plus
-     * {@code facet.vulkan.bindless} (Bindless Slice 1+2 kill switch): 70 keys, and the ceiling
-     * moves with the count.
+     * The ceiling is not a hand-picked number: since the ruling of 2026-12-05
+     * (ELON-RULINGS-2026-12-05, Elon-sweep judgement item C2/D2) it is derived from the
+     * current registered count by the fixed formula
+     * {@code ceil(registered / 16) * 16 + 16}, and
+     * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
+     * raises are abolished: registering a key past a 16-key boundary moves the ceiling
+     * mechanically, and the basis (the registered count at the time) is recorded here.
+     * Current basis: 73 registered keys -> ceil(73 / 16) * 16 + 16 = 96.
+     * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
+     * then hand-raised to 72 the same day for the quickbench corpus capture switches,
+     * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
+     * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
-    public static final int MAX_DIRECT_PROPERTIES = 70;
+    public static final int MAX_DIRECT_PROPERTIES = 96;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -41,6 +50,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
             "facet.vulkan.shadowCache",
+            "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
             "facet.terrain.greedy",
@@ -77,6 +87,8 @@ public final class FacetDebugFlags {
             "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
+            "facet.quickbench.capture",
+            "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",

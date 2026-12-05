@@ -380,4 +380,139 @@ final class ShadowMapReuseControllerTest {
         assertEquals(0.0f, product.m31(), 1.0e-4f);
         assertEquals(0.0f, product.m32(), 1.0e-4f);
     }
+
+    @Test
+    void cadenceIntervalParsingAndClamping() {
+        assertEquals(1, ShadowMapReuseController.parseInterval(null));
+        assertEquals(1, ShadowMapReuseController.parseInterval(""));
+        assertEquals(1, ShadowMapReuseController.parseInterval("1"));
+        assertEquals(2, ShadowMapReuseController.parseInterval("2"));
+        assertEquals(5, ShadowMapReuseController.parseInterval("5"));
+        // #429 section 9 ceiling: staleness (interval - 1) must never exceed maxStaleFrames = 4.
+        assertEquals(5, ShadowMapReuseController.parseInterval("9"));
+        assertEquals(1, ShadowMapReuseController.parseInterval("0"));
+        assertEquals(1, ShadowMapReuseController.parseInterval("-3"));
+        assertEquals(1, ShadowMapReuseController.parseInterval("abc"));
+
+        String prevProp = System.getProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
+        String prevProbes = System.getProperty(FacetDebugFlags.PROBES_PROPERTY);
+        try {
+            System.clearProperty(FacetDebugFlags.PROBES_PROPERTY);
+            System.setProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY, "3");
+            assertEquals(3, ShadowMapReuseController.updateInterval());
+            System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
+            assertEquals(1, ShadowMapReuseController.updateInterval());
+        } finally {
+            if (prevProp == null) {
+                System.clearProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY);
+            } else {
+                System.setProperty(ShadowMapReuseController.UPDATE_INTERVAL_PROPERTY, prevProp);
+            }
+            if (prevProbes == null) {
+                System.clearProperty(FacetDebugFlags.PROBES_PROPERTY);
+            } else {
+                System.setProperty(FacetDebugFlags.PROBES_PROPERTY, prevProbes);
+            }
+        }
+    }
+
+    @Test
+    void cadenceToleratesSoftChangesAndRebuildsOnSchedule() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShaderFrameState state = baseState();
+        ShadowMapReuseController c = primedController(state, driver);
+
+        // A 100-tick time advance plus 0.5 deg of sun drift: the strict form (interval 1)
+        // rejects this as TIME_OF_DAY; the cadence form (interval 3) tolerates it.
+        state.worldTime += 100L;
+        state.celestialAngle += (float) (0.5 / 360.0);
+        Decision strict = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true);
+        assertFalse(strict.reuse());
+        assertEquals(InvalidationReason.TIME_OF_DAY, strict.reason());
+
+        Decision f1 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3);
+        assertTrue(f1.reuse());
+        assertEquals(1L, c.toleratedChanges());
+        Decision f2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3);
+        assertTrue(f2.reuse());
+        // Schedule fires on the third frame after the render frame.
+        Decision f3 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3);
+        assertFalse(f3.reuse());
+        assertEquals(InvalidationReason.INTERVAL_REACHED, f3.reason());
+    }
+
+    @Test
+    void cadenceToleratesTerrainGenerationAndNearEditsInFly() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+
+        // Static scene: a terrain generation bump is tolerated inside the interval.
+        ShaderFrameState walk = baseState();
+        ShadowMapReuseController cWalk = primedController(walk, driver);
+        driver.generation++;
+        Decision dWalk = cWalk.evaluate(walk, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3);
+        assertTrue(dWalk.reuse());
+        assertEquals(1L, cWalk.toleratedChanges());
+
+        // Fly streaming: chunk arrivals every frame plus a near edit, which the strict
+        // form rejects as BLOCK_CHANGE, are tolerated; the schedule still bounds staleness.
+        ShaderFrameState fly = baseState();
+        fly.isFlying = true;
+        ShadowMapReuseController cFly = primedController(fly, driver);
+        driver.generation++;
+        driver.nearChange = true;
+        fly.cameraPosition.add(0.33, 0.0, 0.0);
+        Decision f1 = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 2);
+        assertTrue(f1.reuse());
+        driver.generation++;
+        fly.cameraPosition.add(0.33, 0.0, 0.0);
+        Decision f2 = cFly.evaluate(fly, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 2);
+        assertFalse(f2.reuse());
+        assertEquals(InvalidationReason.INTERVAL_REACHED, f2.reason());
+    }
+
+    @Test
+    void cadenceHardInvalidationsFireInsideInterval() {
+        StubTerrainDriver driver = new StubTerrainDriver();
+
+        // Pack switch
+        ShaderFrameState sPack = baseState();
+        ShadowMapReuseController cPack = primedController(sPack, driver);
+        assertEquals(InvalidationReason.PACK_SWITCH,
+                cPack.evaluate(sPack, "ComplementaryReimagined.zip", "overworld", 1L, driver, true, 4).reason());
+
+        // Shadow params change
+        ShaderFrameState sParam = baseState();
+        ShadowMapReuseController cParam = primedController(sParam, driver);
+        sParam.shadowDistance = 192.0f;
+        assertEquals(InvalidationReason.SHADOW_PARAMS_CHANGE,
+                cParam.evaluate(sParam, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+
+        // worldDay change (semantic, not drift)
+        ShaderFrameState sDay = baseState();
+        ShadowMapReuseController cDay = primedController(sDay, driver);
+        sDay.worldDay += 1;
+        assertEquals(InvalidationReason.TIME_OF_DAY,
+                cDay.evaluate(sDay, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+
+        // Gross sun drift (10 deg, time-set class) exceeds the cadence drift bound
+        ShaderFrameState sJump = baseState();
+        ShadowMapReuseController cJump = primedController(sJump, driver);
+        sJump.celestialAngle += (float) (10.0 / 360.0);
+        assertEquals(InvalidationReason.TIME_OF_DAY,
+                cJump.evaluate(sJump, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+
+        // Lightning flip
+        ShaderFrameState sBolt = baseState();
+        ShadowMapReuseController cBolt = primedController(sBolt, driver);
+        sBolt.lightningBoltPosition.set(10.0f, 0.0f, 10.0f, 1.0f);
+        assertEquals(InvalidationReason.WEATHER_CHANGE,
+                cBolt.evaluate(sBolt, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+
+        // Camera teleport beyond the 16-block guard
+        ShaderFrameState sTp = baseState();
+        ShadowMapReuseController cTp = primedController(sTp, driver);
+        sTp.cameraPosition.add(20.0, 0.0, 0.0);
+        assertEquals(InvalidationReason.CAMERA_MOVED,
+                cTp.evaluate(sTp, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+    }
 }
