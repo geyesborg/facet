@@ -119,11 +119,12 @@ public final class OcclusionCullManager {
     private long censusBoxGpuOccluded;
     private long censusSectionTests;
     private long censusSectionGpuOccluded;
-    private long censusActiveFrames;
-    // Hi-Z discrimination counters (q-facet-v040-0321): censusActiveFrames only counts
-    // frames where occlusion actually ran (hiZActive && !hiZGuarded), so a run where the
-    // Hi-Z pyramid never became active - or stayed guarded the whole time - was invisible
-    // in the census line even though tests kept accumulating. These two count the raw
+    // Total onFrameBegin frames since construction / the last clearWorld. This - not the
+    // occlusion-active frame count - drives the census print (q-facet-v040-0338, K-9):
+    // driving the print from the active window made exactly the runs the Hi-Z counters
+    // below exist to discriminate (Hi-Z never active / always guarded) print nothing.
+    private long censusFrames;
+    // Hi-Z discrimination counters (q-facet-v040-0321): these two count the raw
     // onFrameBegin inputs independently of the occlusionActive verdict, so a leg can tell
     // "Hi-Z never active" / "always guarded" apart from "active but nothing occluded".
     private long censusHiZActiveFrames;
@@ -164,11 +165,9 @@ public final class OcclusionCullManager {
         if (hiZGuarded) {
             censusHiZGuardedFrames++;
         }
-        if (this.occlusionActive) {
-            long activeFrame = ++this.censusActiveFrames;
-            if (censusDue(activeFrame)) {
-                System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
-            }
+        long frame = ++this.censusFrames;
+        if (censusDue(frame)) {
+            System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
         }
         if (!this.occlusionActive) {
             sectionOccludedStreak.clear();
@@ -214,22 +213,24 @@ public final class OcclusionCullManager {
         censusBoxGpuOccluded = 0L;
         censusSectionTests = 0L;
         censusSectionGpuOccluded = 0L;
-        censusActiveFrames = 0L;
+        censusFrames = 0L;
         censusHiZActiveFrames = 0L;
         censusHiZGuardedFrames = 0L;
     }
 
-    /** Active frames between FACET_OCCLUSION_CENSUS prints after the first one. */
+    /** Frames between FACET_OCCLUSION_CENSUS prints after the first one. */
     static final long CENSUS_INTERVAL_FRAMES = 600L;
 
     /**
-     * Whether the {@code activeFrameIndex}-th (1-based) occlusion-active frame prints the
-     * census line: the first active frame (the startup reading) and every
-     * {@link #CENSUS_INTERVAL_FRAMES} active frames after that (the periodic summary).
+     * Whether the {@code frameIndex}-th (1-based) frame of any kind prints the census
+     * line: the first frame (the startup reading) and every
+     * {@link #CENSUS_INTERVAL_FRAMES} frames after that (the periodic summary). The index
+     * counts every onFrameBegin frame, active or not, so a run where Hi-Z never activates
+     * still prints its hiZActiveFrames=0 reading (q-facet-v040-0338, K-9).
      * Package-private and static so the cadence is pinned by a contract test.
      */
-    static boolean censusDue(long activeFrameIndex) {
-        return activeFrameIndex == 1L || activeFrameIndex % CENSUS_INTERVAL_FRAMES == 0L;
+    static boolean censusDue(long frameIndex) {
+        return frameIndex == 1L || frameIndex % CENSUS_INTERVAL_FRAMES == 0L;
     }
 
     /**
