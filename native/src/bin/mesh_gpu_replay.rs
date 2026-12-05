@@ -25,7 +25,8 @@ const SEC_BIOME: usize = SEC_COMBINED + VOL;
 const SEC_TNOISE: usize = SEC_BIOME + 324;
 const SEC_STRIDE: usize = SEC_TNOISE + 324;
 const VERT_CAP: usize = 128;
-const COUNTS_U32: usize = 4096 * 4;
+// Per-slot counts [cell*4+layer] followed by vertex-pool offsets at +16384.
+const COUNTS_U32: usize = 4096 * 4 * 2;
 const OUT_U32: usize = 4096 * 4 * VERT_CAP * 7;
 const OUT_BYTES: usize = OUT_U32 * 4;
 const COUNTS_BYTES: usize = COUNTS_U32 * 4;
@@ -1459,13 +1460,7 @@ fn main() {
         entries: &[
             storage_read(0), storage_read(1), storage_read(2), storage_read(3),
             storage_read(4), storage_read(5), storage_rw(6), storage_rw(7),
-            storage_rw(9), storage_rw(10), storage_read(11),
-            wgpu::BindGroupLayoutEntry {
-                binding: 8,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                count: None,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
-            },
+            storage_rw(9), storage_rw(10), storage_read(11), storage_read(8), storage_rw(12),
         ],
     });
     let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1507,7 +1502,8 @@ fn main() {
     let lwao_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("lattice ao"), contents: bytemuck::cast_slice(&lwao), usage });
     let counts_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("counts"), size: COUNTS_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let out_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("out"), size: OUT_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-    let job_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("job"), size: 32, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+    let job_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("job"), size: 32, usage, mapped_at_creation: false });
+    let alloc_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("vertex allocator"), size: 16, usage, mapped_at_creation: false });
     let sorted_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("sorted"), size: SORTED_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     let dense_buf = device.create_buffer(&wgpu::BufferDescriptor { label: Some("dense"), size: DENSE_BYTES as u64, usage: usage | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
     // Resident-mode world-section store (3072 words per slot). The replay
@@ -1531,6 +1527,7 @@ fn main() {
             wgpu::BindGroupEntry { binding: 9, resource: sorted_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 10, resource: dense_buf.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 11, resource: store_buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 12, resource: alloc_buf.as_entire_binding() },
         ],
     });
 
@@ -1565,6 +1562,7 @@ fn main() {
             1,
         ];
         queue.write_buffer(&job_buf, 0, bytemuck::cast_slice(&job));
+        queue.write_buffer(&alloc_buf, 0, bytemuck::cast_slice(&[0u32; 4]));
         let mut encoder = device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -1618,7 +1616,7 @@ fn main() {
                     detail = format!("cell {cell} layer {layer} count gpu={} cpu={}", got_count, expected.len() / 28);
                     break;
                 }
-                let base = (cell * 4 + layer) * VERT_CAP * 28;
+                let base = counts[16384 + cell * 4 + layer] as usize * 28;
                 let got = &verts[base..base + expected.len()];
                 if got != expected {
                     let diff = got.iter().zip(expected).position(|(a, b)| a != b).unwrap();

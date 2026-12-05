@@ -505,6 +505,38 @@ is three sequential dispatches of 16/1/1 workgroups. The next performance
 steps are many sections per dispatch, direct terrain-arena output and
 asynchronous completion.
 
+### One dispatch per stage per batch (2026-12-04, verified)
+
+`gpumesher.gputime=true` adds GPU timestamps per stage. Measured before this
+change: mesh 1.19 ms, compaction 0.16 ms, sort 0.006 ms per section; mesh was
+16 workgroups per section on a GPU with ~76 SMs. Changes:
+
+- Section inputs, jobs, counts, dense and sorted outputs are single buffers
+  indexed by batch slot; jobs are a storage array (binding 8) read into a
+  private copy at each entry point; one bind group. Each stage dispatches
+  once for the whole batch with `workgroup_id.y` = slot.
+- The 59 MB per-section fixed per-cell vertex scratch became one batch pool
+  with an atomic bump allocator (binding 12, zeroed per batch). Model cells
+  reserve exactly the vertices of their visible faces (culling is evaluated
+  first), fluids reserve a bound of 64 and are guarded; pool exhaustion flags
+  the batch as overflowed (CPU fallback). Compaction copies through the
+  recorded offsets, so output bytes and order are unchanged.
+- The translucent sort gathers keys from the already-compacted dense layer 3
+  in parallel instead of one thread walking all 4096 cells.
+
+Result: GPU mesh 0.64 ms/section, compute-thread wall 1.3-1.7 ms/section,
+validation 0 mismatches, harness unchanged.
+
+Use-mode comparison in the test world (`compileAvgMs`, 1260 compiles):
+CPU JavaMesher 0.91-1.09 ms; `gpumesher.use` 5.26 ms. The compute thread
+needs about 1.3 ms per section, but the 8 chunk workers block on it in
+series, so batches average only about 4 sections and each worker waits for
+the whole batch, including two readback round trips. That caps throughput
+near 760 sections/s against about 8000 for 8 CPU workers. Exact output is
+no longer the limit; synchronous handoff and readback are. Next: asynchronous
+completion so workers stop blocking (larger batches, several in flight) and
+direct terrain-arena output to remove the readback.
+
 `gpumesher.residentHalo=true` is an A/B debug aid: it also fills the halo
 arrays and re-dispatches each validated section through the halo path,
 logging `residentXdiff` differences.

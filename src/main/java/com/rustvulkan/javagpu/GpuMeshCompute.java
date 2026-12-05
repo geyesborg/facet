@@ -28,7 +28,10 @@ import com.rustvulkan.wgpu.WGPUBufferDescriptor;
 import com.rustvulkan.wgpu.WGPUBufferMapCallback;
 import com.rustvulkan.wgpu.WGPUBufferMapCallbackInfo;
 import com.rustvulkan.wgpu.WGPUChainedStruct;
+import com.rustvulkan.wgpu.WGPUComputePassDescriptor;
 import com.rustvulkan.wgpu.WGPUComputePipelineDescriptor;
+import com.rustvulkan.wgpu.WGPUPassTimestampWrites;
+import com.rustvulkan.wgpu.WGPUQuerySetDescriptor;
 import com.rustvulkan.wgpu.WGPUComputeState;
 import com.rustvulkan.wgpu.WGPUPipelineLayoutDescriptor;
 import com.rustvulkan.wgpu.WGPUShaderModuleDescriptor;
@@ -43,7 +46,10 @@ import com.rustvulkan.wgpu.WebGPU;
  * a later optimization after production equality is proven.
  */
 public final class GpuMeshCompute implements AutoCloseable {
-    private static final int VERT_CAP = 128;
+    /** Batch-wide per-cell vertex pool (vertices); matches POOL_VERTS in the shader. */
+    private static final long POOL_VERTS = 2097152L;
+    /** Per slot: 16384 counts then 16384 pool offsets (cell * 4 + layer). */
+    private static final long COUNT_WORDS_PER_SLOT = 32768L;
     private static final int DENSE_CAP = 32768;
     private static final int DENSE_HEADER = 16;
     private static final int DENSE_WORDS = DENSE_HEADER + 4 * DENSE_CAP * 7;
@@ -70,16 +76,24 @@ public final class GpuMeshCompute implements AutoCloseable {
     private final MemoryPipeline compactPipeline;
     private final MemoryPipeline sortPipeline;
 
-    private final MemorySegment[] sectionBuffers = new MemorySegment[MAX_BATCH];
+    // One buffer per role, indexed by batch slot, so a whole batch runs as one
+    // dispatch per stage (workgroup_id.y = slot) through one bind group.
+    private final MemorySegment sectionsBuffer;
     private final MemorySegment countsBuffer;
     private final MemorySegment vertsBuffer;
-    private final MemorySegment[] jobBuffers = new MemorySegment[MAX_BATCH];
-    private final MemorySegment[] sortedBuffers = new MemorySegment[MAX_BATCH];
-    private final MemorySegment[] denseBuffers = new MemorySegment[MAX_BATCH];
+    private final MemorySegment allocBuffer;
+    private final MemorySegment jobsBuffer;
+    private final MemorySegment sortedBuffer;
+    private final MemorySegment denseBuffer;
     private final MemorySegment headerReadback;
+    private MemorySegment timestampSet = MemorySegment.NULL;
+    private MemorySegment timestampResolve = MemorySegment.NULL;
+    private MemorySegment timestampReadback = MemorySegment.NULL;
+    private float timestampPeriod = 1.0f;
     private final MemorySegment[] outputReadbacks = new MemorySegment[MAX_BATCH];
     private final MemorySegment sectionStaging;
     private final MemorySegment jobStaging;
+    private final MemorySegment allocZero;
 
     private MemorySegment factsBuffer = MemorySegment.NULL;
     private MemorySegment modelsBuffer = MemorySegment.NULL;
@@ -88,7 +102,7 @@ public final class GpuMeshCompute implements AutoCloseable {
     private MemorySegment lutAoBuffer = MemorySegment.NULL;
     private MemorySegment storeBuffer = MemorySegment.NULL;
     private GpuSectionStore sectionStore;
-    private final MemorySegment[] bindGroups = new MemorySegment[MAX_BATCH];
+    private MemorySegment bindGroup = MemorySegment.NULL;
     private long factsBytes;
     private long modelsBytes;
     private long quadsBytes;
@@ -132,24 +146,39 @@ public final class GpuMeshCompute implements AutoCloseable {
         compactPipeline = new MemoryPipeline(createPipeline("compact_dense"));
         sortPipeline = new MemoryPipeline(createPipeline("sort_translucent"));
 
-        countsBuffer = createBuffer(4096L * 4L * 4L, Wgpu.BUFFER_USAGE_STORAGE, "mesh cell counts");
-        vertsBuffer = createBuffer(4096L * 4L * VERT_CAP * 7L * 4L, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC,
-                "mesh cell vertices");
-        java.util.Arrays.fill(bindGroups, MemorySegment.NULL);
+        sectionsBuffer = createBuffer(MAX_BATCH * (long) GpuMeshInput.SECTION_BYTES,
+                Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh section inputs");
+        countsBuffer = createBuffer(MAX_BATCH * COUNT_WORDS_PER_SLOT * 4L, Wgpu.BUFFER_USAGE_STORAGE, "mesh cell counts");
+        vertsBuffer = createBuffer(POOL_VERTS * 7L * 4L, Wgpu.BUFFER_USAGE_STORAGE, "mesh cell vertex pool");
+        allocBuffer = createBuffer(16L, Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh vertex allocator");
+        jobsBuffer = createBuffer(MAX_BATCH * JOB_WORDS * 4L,
+                Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh jobs");
+        sortedBuffer = createBuffer(MAX_BATCH * SORTED_WORDS * 4L,
+                Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC, "mesh sorted translucent");
+        denseBuffer = createBuffer(MAX_BATCH * DENSE_WORDS * 4L,
+                Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC, "mesh dense output");
+        allocZero = arena.allocate(16L, 4).fill((byte) 0);
         for (int i = 0; i < MAX_BATCH; i++) {
-            sectionBuffers[i] = createBuffer(GpuMeshInput.SECTION_BYTES,
-                    Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_DST, "mesh section input " + i);
-            jobBuffers[i] = createBuffer(JOB_WORDS * 4L,
-                    Wgpu.BUFFER_USAGE_UNIFORM | Wgpu.BUFFER_USAGE_COPY_DST, "mesh job " + i);
-            sortedBuffers[i] = createBuffer(SORTED_WORDS * 4L,
-                    Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC, "mesh sorted translucent " + i);
-            denseBuffers[i] = createBuffer(DENSE_WORDS * 4L,
-                    Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_COPY_SRC, "mesh dense output " + i);
             outputReadbacks[i] = createBuffer((DENSE_WORDS + SORTED_WORDS) * 4L,
                     Wgpu.BUFFER_USAGE_MAP_READ | Wgpu.BUFFER_USAGE_COPY_DST, "mesh output readback " + i);
         }
         headerReadback = createBuffer(MAX_BATCH * 80L,
                 Wgpu.BUFFER_USAGE_MAP_READ | Wgpu.BUFFER_USAGE_COPY_DST, "mesh output headers");
+        if (GPU_TIME) {
+            MemorySegment queryDescriptor = arena.allocate(WGPUQuerySetDescriptor.layout()).fill((byte) 0);
+            WGPUQuerySetDescriptor.type(queryDescriptor, WebGPU.WGPUQueryType_Timestamp());
+            WGPUQuerySetDescriptor.count(queryDescriptor, TS_COUNT);
+            timestampSet = WebGPU.wgpuDeviceCreateQuerySet(device, queryDescriptor);
+            if (!timestampSet.equals(MemorySegment.NULL)) {
+                timestampResolve = createBuffer(TS_COUNT * 8L,
+                        BUFFER_USAGE_QUERY_RESOLVE | Wgpu.BUFFER_USAGE_COPY_SRC, "mesh timestamp resolve");
+                timestampReadback = createBuffer(TS_COUNT * 8L,
+                        Wgpu.BUFFER_USAGE_MAP_READ | Wgpu.BUFFER_USAGE_COPY_DST, "mesh timestamp readback");
+                timestampPeriod = WebGPU.wgpuQueueGetTimestampPeriod(queue);
+            } else {
+                System.err.println("[gpumesher] gputime requested but timestamp queries are unavailable");
+            }
+        }
         sectionStaging = arena.allocate(GpuMeshInput.SECTION_BYTES, 4);
         jobStaging = arena.allocate(JOB_WORDS * 4L, 4);
         if (residentEnabled()) {
@@ -192,6 +221,14 @@ public final class GpuMeshCompute implements AutoCloseable {
     private static final boolean USE = switchEnabled("use", false);
     private static final boolean RESIDENT = switchEnabled("resident", true);
     private static final boolean RESIDENT_HALO = switchEnabled("residentHalo", false);
+    /** Opt-in GPU timestamps per mesh/compact/sort pass (bounded stats only). */
+    private static final boolean GPU_TIME = switchEnabled("gputime", false);
+    private static final int TS_COUNT = 6;
+    private static final long BUFFER_USAGE_QUERY_RESOLVE = 0x200L;
+    private static final java.util.concurrent.atomic.AtomicLongArray GPU_STAGE_NS =
+            new java.util.concurrent.atomic.AtomicLongArray(3);
+    private static final java.util.concurrent.atomic.AtomicLong GPU_STAGE_SECTIONS =
+            new java.util.concurrent.atomic.AtomicLong();
 
     private static java.util.Properties loadDevProperties() {
         java.util.Properties properties = new java.util.Properties();
@@ -261,19 +298,18 @@ public final class GpuMeshCompute implements AutoCloseable {
 
     private MemorySegment createBindGroupLayout() {
         long stride = WGPUBindGroupLayoutEntry.layout().byteSize();
-        MemorySegment entries = arena.allocate(stride * 12).fill((byte) 0);
-        for (int binding = 0; binding < 12; binding++) {
+        MemorySegment entries = arena.allocate(stride * 13).fill((byte) 0);
+        for (int binding = 0; binding < 13; binding++) {
             MemorySegment entry = entries.asSlice(stride * binding, stride);
             WGPUBindGroupLayoutEntry.binding(entry, binding);
             WGPUBindGroupLayoutEntry.visibility(entry, Wgpu.SHADER_STAGE_COMPUTE);
             MemorySegment buffer = WGPUBindGroupLayoutEntry.buffer(entry);
-            int type = binding == 8 ? WebGPU.WGPUBufferBindingType_Uniform()
-                    : binding <= 5 || binding == 11 ? WebGPU.WGPUBufferBindingType_ReadOnlyStorage()
+            int type = binding <= 5 || binding == 8 || binding == 11 ? WebGPU.WGPUBufferBindingType_ReadOnlyStorage()
                     : WebGPU.WGPUBufferBindingType_Storage();
             WGPUBufferBindingLayout.type(buffer, type);
         }
         MemorySegment descriptor = arena.allocate(WGPUBindGroupLayoutDescriptor.layout()).fill((byte) 0);
-        WGPUBindGroupLayoutDescriptor.entryCount(descriptor, 12);
+        WGPUBindGroupLayoutDescriptor.entryCount(descriptor, 13);
         WGPUBindGroupLayoutDescriptor.entries(descriptor, entries);
         return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroupLayout(device, descriptor), "mesh compute bind layout");
     }
@@ -329,7 +365,7 @@ public final class GpuMeshCompute implements AutoCloseable {
             tableRevision = -1;
         }
         int revision = table.revision();
-        if (revision == tableRevision && !bindGroups[0].equals(MemorySegment.NULL)) {
+        if (revision == tableRevision && !bindGroup.equals(MemorySegment.NULL)) {
             return;
         }
         GpuMeshTables.Packed packed = GpuMeshTables.pack(table);
@@ -345,30 +381,28 @@ public final class GpuMeshCompute implements AutoCloseable {
         writeWords(factsBuffer, packed.facts);
         writeWords(modelsBuffer, packed.models);
         writeWords(quadsBuffer, packed.quads);
-        for (int i = 0; i < MAX_BATCH; i++) {
-            if (!bindGroups[i].equals(MemorySegment.NULL)) {
-                WebGPU.wgpuBindGroupRelease(bindGroups[i]);
-            }
-            bindGroups[i] = createBindGroup(i);
+        if (!bindGroup.equals(MemorySegment.NULL)) {
+            WebGPU.wgpuBindGroupRelease(bindGroup);
         }
+        bindGroup = createBindGroup();
         tableRevision = revision;
     }
 
-    private MemorySegment createBindGroup(int slot) {
+    private MemorySegment createBindGroup() {
         long stride = WGPUBindGroupEntry.layout().byteSize();
-        MemorySegment entries = arena.allocate(stride * 12).fill((byte) 0);
+        MemorySegment entries = arena.allocate(stride * 13).fill((byte) 0);
         MemorySegment[] buffers = {
-            factsBuffer, modelsBuffer, quadsBuffer, sectionBuffers[slot], lutBuffer, lutAoBuffer,
-            countsBuffer, vertsBuffer, jobBuffers[slot], sortedBuffers[slot], denseBuffers[slot],
-            storeBuffer
+            factsBuffer, modelsBuffer, quadsBuffer, sectionsBuffer, lutBuffer, lutAoBuffer,
+            countsBuffer, vertsBuffer, jobsBuffer, sortedBuffer, denseBuffer,
+            storeBuffer, allocBuffer
         };
         long[] sizes = {
-            factsBytes, modelsBytes, quadsBytes, GpuMeshInput.SECTION_BYTES,
-            bufferSize(lutBuffer), bufferSize(lutAoBuffer), 4096L * 4L * 4L,
-            4096L * 4L * VERT_CAP * 7L * 4L, JOB_WORDS * 4L, SORTED_WORDS * 4L, DENSE_WORDS * 4L,
-            bufferSize(storeBuffer)
+            factsBytes, modelsBytes, quadsBytes, bufferSize(sectionsBuffer),
+            bufferSize(lutBuffer), bufferSize(lutAoBuffer), bufferSize(countsBuffer),
+            bufferSize(vertsBuffer), bufferSize(jobsBuffer), bufferSize(sortedBuffer), bufferSize(denseBuffer),
+            bufferSize(storeBuffer), bufferSize(allocBuffer)
         };
-        for (int binding = 0; binding < 12; binding++) {
+        for (int binding = 0; binding < 13; binding++) {
             MemorySegment entry = entries.asSlice(stride * binding, stride);
             WGPUBindGroupEntry.binding(entry, binding);
             WGPUBindGroupEntry.buffer(entry, buffers[binding]);
@@ -377,7 +411,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         }
         MemorySegment descriptor = arena.allocate(WGPUBindGroupDescriptor.layout()).fill((byte) 0);
         WGPUBindGroupDescriptor.layout(descriptor, bindGroupLayout);
-        WGPUBindGroupDescriptor.entryCount(descriptor, 12);
+        WGPUBindGroupDescriptor.entryCount(descriptor, 13);
         WGPUBindGroupDescriptor.entries(descriptor, entries);
         return Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "mesh compute bind group");
     }
@@ -485,6 +519,13 @@ public final class GpuMeshCompute implements AutoCloseable {
 
     /** Bounded diagnostic snapshot for JavaMesher's periodic audit line. The
      * counters are intentionally approximate; they are not semantic state. */
+    private static String gpuStageStats() {
+        long n = GPU_STAGE_SECTIONS.get();
+        return n == 0 ? "" : String.format(java.util.Locale.ROOT,
+                " gpuStageMs[mesh/compact/sort]=%.3f/%.3f/%.3f",
+                GPU_STAGE_NS.get(0) / (n * 1.0e6), GPU_STAGE_NS.get(1) / (n * 1.0e6), GPU_STAGE_NS.get(2) / (n * 1.0e6));
+    }
+
     public static String batchStats() {
         int batches = batchCount;
         if (batches == 0) {
@@ -494,7 +535,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         return String.format(java.util.Locale.ROOT,
                 " batches=%d avgSize=%.2f max=%d wall/section=%.3fms",
                 batches, sections / (double) batches, batchMax,
-                batchWallNs / (sections * 1.0e6)) + GpuSectionStore.uploadStats();
+                batchWallNs / (sections * 1.0e6)) + GpuSectionStore.uploadStats() + gpuStageStats();
     }
 
     /** Processes a batch by reusing the fixed mesh scratch in strict queue
@@ -563,6 +604,9 @@ public final class GpuMeshCompute implements AutoCloseable {
                 }
             }
 
+            if (!timestampSet.equals(MemorySegment.NULL)) {
+                readTimestamps(count);
+            }
             encodeAndSubmitOutputCopies(count, denseHeaders, sortedHeaders);
             long outputSubmitEndNs = System.nanoTime();
             AtomicInteger[] statuses = new AtomicInteger[count];
@@ -618,6 +662,36 @@ public final class GpuMeshCompute implements AutoCloseable {
         }
     }
 
+    /** Profiling only: the header map has already waited for the batch, so
+     * this extra round trip only reads back resolved values. */
+    private void readTimestamps(int count) {
+        long bytes = TS_COUNT * 8L;
+        try (Arena callbackArena = Arena.ofConfined()) {
+            AtomicInteger status = new AtomicInteger(-1);
+            MemorySegment callback = WGPUBufferMapCallback.allocate((mapStatus, message, userdata1, userdata2) ->
+                    status.set(mapStatus), callbackArena);
+            MemorySegment callbackInfo = callbackArena.allocate(WGPUBufferMapCallbackInfo.layout()).fill((byte) 0);
+            WGPUBufferMapCallbackInfo.mode(callbackInfo, WebGPU.WGPUCallbackMode_AllowProcessEvents());
+            WGPUBufferMapCallbackInfo.callback(callbackInfo, callback);
+            WebGPU.wgpuBufferMapAsync(callbackArena, timestampReadback, 1L, 0, bytes, callbackInfo);
+            waitForMap(status);
+            if (status.get() != WebGPU.WGPUMapAsyncStatus_Success()) {
+                return;
+            }
+            MemorySegment mapped = Wgpu.require(WebGPU.wgpuBufferGetConstMappedRange(timestampReadback, 0, bytes),
+                    "mesh timestamp range").reinterpret(bytes);
+            for (int stage = 0; stage < 3; stage++) {
+                long begin = mapped.get(ValueLayout.JAVA_LONG, stage * 16L);
+                long end = mapped.get(ValueLayout.JAVA_LONG, stage * 16L + 8L);
+                if (end > begin) {
+                    GPU_STAGE_NS.addAndGet(stage, (long) ((end - begin) * (double) timestampPeriod));
+                }
+            }
+            GPU_STAGE_SECTIONS.addAndGet(count);
+            WebGPU.wgpuBufferUnmap(timestampReadback);
+        }
+    }
+
     private void waitForMap(AtomicInteger status) {
         long deadline = System.nanoTime() + WAIT_TIMEOUT_NS;
         while (status.get() < 0 && System.nanoTime() < deadline) {
@@ -668,13 +742,13 @@ public final class GpuMeshCompute implements AutoCloseable {
                     }
                     long offset = (DENSE_HEADER + layer * DENSE_CAP * 7) * 4L;
                     WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder,
-                            denseBuffers[slot], offset, outputReadbacks[slot], offset, words * 4L);
+                            denseBuffer, slot * DENSE_WORDS * 4L + offset, outputReadbacks[slot], offset, words * 4L);
                 }
                 int quads = Math.min(sortedHeaders[slot][1], SORT_CAP);
                 if (quads != 0) {
                     long sortedBase = DENSE_WORDS * 4L;
                     WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder,
-                            sortedBuffers[slot], 16L, outputReadbacks[slot], sortedBase + 16L,
+                            sortedBuffer, slot * SORTED_WORDS * 4L + 16L, outputReadbacks[slot], sortedBase + 16L,
                             quads * 28L * 4L);
                 }
             }
@@ -695,9 +769,10 @@ public final class GpuMeshCompute implements AutoCloseable {
     private void writeSectionInput(int slot, Request request) {
         MemorySegment.copy(request.input.words, 0, sectionStaging, ValueLayout.JAVA_INT, 0L,
                 request.input.words.length);
-        WebGPU.wgpuQueueWriteBuffer(queue, sectionBuffers[slot], 0, sectionStaging, GpuMeshInput.SECTION_BYTES);
+        WebGPU.wgpuQueueWriteBuffer(queue, sectionsBuffer, slot * (long) GpuMeshInput.SECTION_BYTES,
+                sectionStaging, GpuMeshInput.SECTION_BYTES);
 
-        jobStaging.set(ValueLayout.JAVA_INT, 0, 0);
+        jobStaging.set(ValueLayout.JAVA_INT, 0, slot * GpuMeshInput.SEC_STRIDE);
         jobStaging.set(ValueLayout.JAVA_INT, 4, request.input.origin.getX());
         jobStaging.set(ValueLayout.JAVA_INT, 8, request.input.origin.getY());
         jobStaging.set(ValueLayout.JAVA_INT, 12, request.input.origin.getZ());
@@ -714,7 +789,7 @@ public final class GpuMeshCompute implements AutoCloseable {
         // Bit 0: SEC_TINT carries host-resolved biome colours for grass/foliage/water.
         // Bit 1: resident mode — halo states/light read from the section store.
         jobStaging.set(ValueLayout.JAVA_INT, 28, request.input.resident ? 3 : 1);
-        WebGPU.wgpuQueueWriteBuffer(queue, jobBuffers[slot], 0, jobStaging, JOB_WORDS * 4L);
+        WebGPU.wgpuQueueWriteBuffer(queue, jobsBuffer, slot * JOB_WORDS * 4L, jobStaging, JOB_WORDS * 4L);
     }
 
     private void encodeAndSubmitSections(int count) {
@@ -723,24 +798,46 @@ public final class GpuMeshCompute implements AutoCloseable {
         MemorySegment commandBuffer = MemorySegment.NULL;
         try (Arena submitArena = Arena.ofConfined()) {
             encoder = Wgpu.require(WebGPU.wgpuDeviceCreateCommandEncoder(device, MemorySegment.NULL), "mesh encoder");
-            pass = Wgpu.require(WebGPU.wgpuCommandEncoderBeginComputePass(encoder, MemorySegment.NULL), "mesh compute pass");
-            for (int slot = 0; slot < count; slot++) {
-                WebGPU.wgpuComputePassEncoderSetBindGroup(pass, 0, bindGroups[slot], 0, MemorySegment.NULL);
-                WebGPU.wgpuComputePassEncoderSetPipeline(pass, meshPipeline.handle);
-                WebGPU.wgpuComputePassEncoderDispatchWorkgroups(pass, 16, 1, 1);
-                WebGPU.wgpuComputePassEncoderSetPipeline(pass, compactPipeline.handle);
-                WebGPU.wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
-                WebGPU.wgpuComputePassEncoderSetPipeline(pass, sortPipeline.handle);
-                WebGPU.wgpuComputePassEncoderDispatchWorkgroups(pass, 1, 1, 1);
+            WebGPU.wgpuQueueWriteBuffer(queue, allocBuffer, 0, allocZero, 16L);
+            MemoryPipeline[] stages = {meshPipeline, compactPipeline, sortPipeline};
+            int[] groups = {16, 1, 1};
+            if (timestampSet.equals(MemorySegment.NULL)) {
+                pass = Wgpu.require(WebGPU.wgpuCommandEncoderBeginComputePass(encoder, MemorySegment.NULL), "mesh compute pass");
+                WebGPU.wgpuComputePassEncoderSetBindGroup(pass, 0, bindGroup, 0, MemorySegment.NULL);
+                for (int stage = 0; stage < 3; stage++) {
+                    WebGPU.wgpuComputePassEncoderSetPipeline(pass, stages[stage].handle);
+                    WebGPU.wgpuComputePassEncoderDispatchWorkgroups(pass, groups[stage], count, 1);
+                }
+                WebGPU.wgpuComputePassEncoderEnd(pass);
+                WebGPU.wgpuComputePassEncoderRelease(pass);
+                pass = MemorySegment.NULL;
+            } else {
+                // Profiling: one pass per stage so each gets begin/end timestamps.
+                for (int stage = 0; stage < 3; stage++) {
+                    MemorySegment writes = submitArena.allocate(WGPUPassTimestampWrites.layout()).fill((byte) 0);
+                    WGPUPassTimestampWrites.querySet(writes, timestampSet);
+                    WGPUPassTimestampWrites.beginningOfPassWriteIndex(writes, stage * 2);
+                    WGPUPassTimestampWrites.endOfPassWriteIndex(writes, stage * 2 + 1);
+                    MemorySegment passDescriptor = submitArena.allocate(WGPUComputePassDescriptor.layout()).fill((byte) 0);
+                    WGPUComputePassDescriptor.timestampWrites(passDescriptor, writes);
+                    pass = Wgpu.require(WebGPU.wgpuCommandEncoderBeginComputePass(encoder, passDescriptor),
+                            "mesh profiled pass");
+                    WebGPU.wgpuComputePassEncoderSetBindGroup(pass, 0, bindGroup, 0, MemorySegment.NULL);
+                    WebGPU.wgpuComputePassEncoderSetPipeline(pass, stages[stage].handle);
+                    WebGPU.wgpuComputePassEncoderDispatchWorkgroups(pass, groups[stage], count, 1);
+                    WebGPU.wgpuComputePassEncoderEnd(pass);
+                    WebGPU.wgpuComputePassEncoderRelease(pass);
+                    pass = MemorySegment.NULL;
+                }
+                WebGPU.wgpuCommandEncoderResolveQuerySet(encoder, timestampSet, 0, TS_COUNT, timestampResolve, 0);
+                WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, timestampResolve, 0, timestampReadback, 0,
+                        TS_COUNT * 8L);
             }
-            WebGPU.wgpuComputePassEncoderEnd(pass);
-            WebGPU.wgpuComputePassEncoderRelease(pass);
-            pass = MemorySegment.NULL;
             for (int slot = 0; slot < count; slot++) {
-                WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, denseBuffers[slot], 0, headerReadback,
-                        slot * 80L, DENSE_HEADER * 4L);
-                WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, sortedBuffers[slot], 0, headerReadback,
-                        slot * 80L + 64L, 16L);
+                WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, denseBuffer, slot * DENSE_WORDS * 4L,
+                        headerReadback, slot * 80L, DENSE_HEADER * 4L);
+                WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, sortedBuffer, slot * SORTED_WORDS * 4L,
+                        headerReadback, slot * 80L + 64L, 16L);
             }
             commandBuffer = Wgpu.require(WebGPU.wgpuCommandEncoderFinish(encoder, MemorySegment.NULL), "mesh command buffer");
             MemorySegment commands = submitArena.allocate(ValueLayout.ADDRESS, 1);
@@ -889,15 +986,16 @@ public final class GpuMeshCompute implements AutoCloseable {
         destroyBuffer(countsBuffer);
         destroyBuffer(vertsBuffer);
         destroyBuffer(headerReadback);
+        destroyBuffer(sectionsBuffer);
+        destroyBuffer(allocBuffer);
+        destroyBuffer(jobsBuffer);
+        destroyBuffer(sortedBuffer);
+        destroyBuffer(denseBuffer);
+        if (!bindGroup.equals(MemorySegment.NULL)) {
+            WebGPU.wgpuBindGroupRelease(bindGroup);
+        }
         for (int i = 0; i < MAX_BATCH; i++) {
-            destroyBuffer(sectionBuffers[i]);
-            destroyBuffer(jobBuffers[i]);
-            destroyBuffer(sortedBuffers[i]);
-            destroyBuffer(denseBuffers[i]);
             destroyBuffer(outputReadbacks[i]);
-            if (!bindGroups[i].equals(MemorySegment.NULL)) {
-                WebGPU.wgpuBindGroupRelease(bindGroups[i]);
-            }
         }
         WebGPU.wgpuComputePipelineRelease(meshPipeline.handle);
         WebGPU.wgpuComputePipelineRelease(compactPipeline.handle);

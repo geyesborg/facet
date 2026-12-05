@@ -22,6 +22,8 @@ const SEC_NEIGHBORS: u32 = 36588u;
 const STORE_WORDS: u32 = 3072u;
 const VOL: u32 = 5832u;
 const VERT_CAP: u32 = 128u;
+const POOL_VERTS: u32 = 2097152u;
+const FLUID_VERT_CAP: u32 = 64u;
 const LUT_SIN_BASE: u32 = 4096u;
 const LUT_SLOPE_BASE: u32 = 69632u;
 const SLOPE_SPAN: u32 = 14641u;
@@ -94,7 +96,57 @@ struct Job {
 @group(0) @binding(5) var<storage, read> glwao: array<u32>;
 @group(0) @binding(6) var<storage, read_write> gcounts: array<u32>;
 @group(0) @binding(7) var<storage, read_write> gverts: array<u32>;
-@group(0) @binding(8) var<uniform> job: Job;
+@group(0) @binding(8) var<storage, read> gjobs: array<Job>;
+// Batch-wide bump allocator for per-cell vertex output: [0] next free vertex,
+// [1] overflow flag. The host zeroes it before every batch.
+@group(0) @binding(12) var<storage, read_write> galloc: array<atomic<u32>>;
+
+// Every entry point dispatches one workgroup row per batch slot
+// (workgroup_id.y) and loads that slot's job here first.
+var<private> job: Job;
+var<private> slot_index: u32;
+// Current cell/layer allocation in gverts (vertex units) and its capacity.
+var<private> out_base_vertex: u32;
+var<private> out_cap: u32;
+
+fn begin_slot(slot: u32) {
+    slot_index = slot;
+    job = gjobs[slot];
+}
+
+fn count_index(cell: u32, layer: u32) -> u32 {
+    return slot_index * 32768u + cell * 4u + layer;
+}
+
+fn offset_index(cell: u32, layer: u32) -> u32 {
+    return slot_index * 32768u + 16384u + cell * 4u + layer;
+}
+
+fn dense_base() -> u32 {
+    return slot_index * DENSE_WORDS;
+}
+
+fn sorted_base() -> u32 {
+    return slot_index * SORTED_WORDS;
+}
+
+// Reserves vertices for one cell/layer. Capacity is exact for models (counted
+// after culling) and a bound for fluids; exhaustion flags the batch overflow.
+fn reserve_vertices(cell: u32, layer: u32, cap: u32) {
+    out_cap = 0u;
+    out_base_vertex = 0u;
+    if cap == 0u {
+        return;
+    }
+    let base = atomicAdd(&galloc[0], cap);
+    if base + cap > POOL_VERTS {
+        atomicStore(&galloc[1], 1u);
+        return;
+    }
+    out_base_vertex = base;
+    out_cap = cap;
+    gcounts[offset_index(cell, layer)] = base;
+}
 @group(0) @binding(9) var<storage, read_write> gsorted: array<u32>;
 @group(0) @binding(10) var<storage, read_write> gdense: array<u32>;
 // GPU-resident world-section store: 8192 slots of 3072 words each
@@ -891,8 +943,10 @@ fn unorm8(n: u32) -> f32 {
     return glw[LUT_NORM_UBYTE_BASE + n];
 }
 
-fn write_word(base: u32, v: u32, word: u32, value: u32) {
-    gverts[base + v * 7u + word] = value;
+fn write_word(index: u32, v: u32, word: u32, value: u32) {
+    if index + v < out_cap {
+        gverts[(out_base_vertex + index + v) * 7u + word] = value;
+    }
 }
 
 fn block_shift(offset_type: u32, ax: u32, az: u32) -> vec3f {
@@ -997,8 +1051,7 @@ fn emit_quad(cl: CellLight, qi: u32, cell: u32, layer: u32, cx: u32, cy: u32, cz
     let uv1desc = q.qmeta1.w;
     let cdesc = q.qmeta1.y;
     let uv0desc = q.qmeta1.z;
-    let out_cell = (cell * 4u + layer) * VERT_CAP * 7u;
-    let out_base = out_cell + out_index * 7u;
+    let out_base = out_index;
     for (var v = 0u; v < 4u; v++) {
         let vs = v * stride;
         let nx = nrm[v].x;
@@ -1274,7 +1327,11 @@ fn fbyte(v: f32) -> u32 {
 }
 
 fn write_fluid_vertex(cell: u32, layer: u32, index: u32, pos: vec3f, color: vec3f, uv: vec2f, sky: u32, block: u32) {
-    let base = (cell * 4u + layer) * VERT_CAP * 7u + index * 7u;
+    if index >= out_cap {
+        atomicStore(&galloc[1], 1u);
+        return;
+    }
+    let base = (out_base_vertex + index) * 7u;
     gverts[base] = bitcast<u32>(pos.x);
     gverts[base + 1u] = bitcast<u32>(pos.y);
     gverts[base + 2u] = bitcast<u32>(pos.z);
@@ -1461,6 +1518,7 @@ fn emit_fluid_cell(cell: u32, cx: u32, cy: u32, cz: u32, facts: GpuFacts, layer:
 // authoritative translucent output ordering pass.
 const DENSE_CAP: u32 = 32768u;
 const DENSE_HEADER: u32 = 16u;
+const DENSE_WORDS: u32 = 917520u;
 var<workgroup> dense_cell_base: array<u32, 4096>;
 var<workgroup> dense_thread_total: array<u32, 256>;
 var<workgroup> dense_thread_base: array<u32, 256>;
@@ -1474,7 +1532,8 @@ fn compile_order_cell(seq: u32) -> u32 {
 }
 
 @compute @workgroup_size(256)
-fn compact_dense(@builtin(local_invocation_id) lid: vec3u) {
+fn compact_dense(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u) {
+    begin_slot(wid.y);
     let t = lid.x;
     for (var layer = 0u; layer < 4u; layer++) {
         // Each thread owns 16 consecutive compile-order cells. First count
@@ -1483,7 +1542,7 @@ fn compact_dense(@builtin(local_invocation_id) lid: vec3u) {
         for (var j = 0u; j < 16u; j++) {
             let seq = t * 16u + j;
             let cell = compile_order_cell(seq);
-            let count = gcounts[cell * 4u + layer];
+            let count = gcounts[count_index(cell, layer)];
             dense_cell_base[cell] = local_total;
             local_total += count;
         }
@@ -1502,8 +1561,8 @@ fn compact_dense(@builtin(local_invocation_id) lid: vec3u) {
 
         let total = dense_layer_total;
         if t == 0u {
-            gdense[layer] = total;
-            gdense[4u + layer] = select(0u, 1u, total > DENSE_CAP);
+            gdense[dense_base() + layer] = total;
+            gdense[dense_base() + 4u + layer] = select(0u, 1u, total > DENSE_CAP || atomicLoad(&galloc[1]) != 0u);
         }
         let thread_shift = dense_thread_base[t];
         for (var j = 0u; j < 16u; j++) {
@@ -1517,9 +1576,9 @@ fn compact_dense(@builtin(local_invocation_id) lid: vec3u) {
         if total <= DENSE_CAP {
             for (var j = 0u; j < 16u; j++) {
                 let cell = compile_order_cell(t * 16u + j);
-                let count = gcounts[cell * 4u + layer];
-                let src = (cell * 4u + layer) * VERT_CAP * 7u;
-                let dst = DENSE_HEADER + layer * DENSE_CAP * 7u + dense_cell_base[cell] * 7u;
+                let count = gcounts[count_index(cell, layer)];
+                let src = gcounts[offset_index(cell, layer)] * 7u;
+                let dst = dense_base() + DENSE_HEADER + layer * DENSE_CAP * 7u + dense_cell_base[cell] * 7u;
                 for (var w = 0u; w < count * 7u; w++) {
                     gdense[dst + w] = gverts[src + w];
                 }
@@ -1532,6 +1591,7 @@ fn compact_dense(@builtin(local_invocation_id) lid: vec3u) {
 // ----- translucent layer compaction and stable distance sort ----------------
 
 const SORT_CAP: u32 = 1024u;
+const SORTED_WORDS: u32 = 28676u;
 var<workgroup> sort_keys: array<f32, 1024>;
 var<workgroup> sort_indices: array<u32, 1024>;
 var<workgroup> sort_sources: array<u32, 1024>;
@@ -1547,11 +1607,12 @@ fn sort_comes_before(ka: f32, ia: u32, kb: f32, ib: u32) -> bool {
 }
 
 fn read_sorted_input_pos(base: u32, vertex: u32, comp: u32) -> f32 {
-    return bf(gverts[base + vertex * 7u + comp]);
+    return bf(gdense[base + vertex * 7u + comp]);
 }
 
 @compute @workgroup_size(256)
-fn sort_translucent(@builtin(local_invocation_id) lid: vec3u) {
+fn sort_translucent(@builtin(local_invocation_id) lid: vec3u, @builtin(workgroup_id) wid: vec3u) {
+    begin_slot(wid.y);
     let tid = lid.x;
     for (var i = tid; i < SORT_CAP; i += 256u) {
         sort_keys[i] = -1.0;
@@ -1560,87 +1621,74 @@ fn sort_translucent(@builtin(local_invocation_id) lid: vec3u) {
     }
     workgroupBarrier();
 
+    // compact_dense has already written layer 3 densely in compile order (x
+    // fastest, then y, then z), which is exactly the stable order the sort's
+    // tie-breaker needs, so every thread gathers keys from it in parallel.
+    let dense_quads = gdense[dense_base() + 3u] >> 2u;
+    let dense_overflow = gdense[dense_base() + 7u] != 0u;
+    let gathered = select(min(dense_quads, SORT_CAP), 0u, dense_overflow);
+    let camx = bf(job.camera_x);
+    let camy = bf(job.camera_y);
+    let camz = bf(job.camera_z);
+    for (var q = tid; q < gathered; q += 256u) {
+        let src = dense_base() + DENSE_HEADER + 3u * DENSE_CAP * 7u + q * 28u;
+        let x0 = read_sorted_input_pos(src, 0u, 0u);
+        let y0 = read_sorted_input_pos(src, 0u, 1u);
+        let z0 = read_sorted_input_pos(src, 0u, 2u);
+        let x1 = read_sorted_input_pos(src, 1u, 0u);
+        let y1 = read_sorted_input_pos(src, 1u, 1u);
+        let z1 = read_sorted_input_pos(src, 1u, 2u);
+        let x2 = read_sorted_input_pos(src, 2u, 0u);
+        let y2 = read_sorted_input_pos(src, 2u, 1u);
+        let z2 = read_sorted_input_pos(src, 2u, 2u);
+        let x3 = read_sorted_input_pos(src, 3u, 0u);
+        let y3 = read_sorted_input_pos(src, 3u, 1u);
+        let z3 = read_sorted_input_pos(src, 3u, 2u);
+        // Force Java float intermediates through workgroup memory so
+        // the GPU compiler cannot reassociate sums or contract the
+        // distance multiply/add chain into fma operations.
+        var sx = x0 + x1;
+        sort_keys[q] = sx;
+        sx = sort_keys[q] + x2;
+        sort_keys[q] = sx;
+        sx = sort_keys[q] + x3;
+        sort_keys[q] = sx;
+        sx = sort_keys[q] * 0.25 - camx;
+        var sy = y0 + y1;
+        sort_keys[q] = sy;
+        sy = sort_keys[q] + y2;
+        sort_keys[q] = sy;
+        sy = sort_keys[q] + y3;
+        sort_keys[q] = sy;
+        sy = sort_keys[q] * 0.25 - camy;
+        var sz = z0 + z1;
+        sort_keys[q] = sz;
+        sz = sort_keys[q] + z2;
+        sort_keys[q] = sz;
+        sz = sort_keys[q] + z3;
+        sort_keys[q] = sz;
+        sz = sort_keys[q] * 0.25 - camz;
+        let mx = sx * sx;
+        sort_keys[q] = mx;
+        let mxr = sort_keys[q];
+        let my = sy * sy;
+        sort_keys[q] = my;
+        let myr = sort_keys[q];
+        let mz = sz * sz;
+        sort_keys[q] = mz;
+        let mzr = sort_keys[q];
+        let xy = mxr + myr;
+        sort_keys[q] = xy;
+        let xyr = sort_keys[q];
+        sort_keys[q] = xyr + mzr;
+        sort_indices[q] = q;
+        sort_sources[q] = src;
+    }
     if tid == 0u {
-        var total = 0u;
-        var written = 0u;
-        let camx = bf(job.camera_x);
-        let camy = bf(job.camera_y);
-        let camz = bf(job.camera_z);
-        // Compile order is x fastest, then y, then z. Numeric cell ids are
-        // x + 16*z + 256*y, so iterating ids directly would incorrectly scan
-        // z before y; stable translucency ties expose that ordering difference.
-        for (var cz = 0u; cz < 16u; cz++) {
-            for (var cy = 0u; cy < 16u; cy++) {
-                for (var cx = 0u; cx < 16u; cx++) {
-                    let cell = cx + 16u * (cz + 16u * cy);
-                    let count = gcounts[cell * 4u + 3u];
-                    let quads = count >> 2u;
-                    let cell_base = (cell * 4u + 3u) * VERT_CAP * 7u;
-                    for (var q = 0u; q < quads; q++) {
-                        if written < SORT_CAP {
-                            let src = cell_base + q * 28u;
-                            let x0 = read_sorted_input_pos(src, 0u, 0u);
-                            let y0 = read_sorted_input_pos(src, 0u, 1u);
-                            let z0 = read_sorted_input_pos(src, 0u, 2u);
-                            let x1 = read_sorted_input_pos(src, 1u, 0u);
-                            let y1 = read_sorted_input_pos(src, 1u, 1u);
-                            let z1 = read_sorted_input_pos(src, 1u, 2u);
-                            let x2 = read_sorted_input_pos(src, 2u, 0u);
-                            let y2 = read_sorted_input_pos(src, 2u, 1u);
-                            let z2 = read_sorted_input_pos(src, 2u, 2u);
-                            let x3 = read_sorted_input_pos(src, 3u, 0u);
-                            let y3 = read_sorted_input_pos(src, 3u, 1u);
-                            let z3 = read_sorted_input_pos(src, 3u, 2u);
-                            // Force Java float intermediates through workgroup memory so
-                            // the GPU compiler cannot reassociate sums or contract the
-                            // distance multiply/add chain into fma operations.
-                            var sx = x0 + x1;
-                            sort_keys[written] = sx;
-                            sx = sort_keys[written] + x2;
-                            sort_keys[written] = sx;
-                            sx = sort_keys[written] + x3;
-                            sort_keys[written] = sx;
-                            sx = sort_keys[written] * 0.25 - camx;
-                            var sy = y0 + y1;
-                            sort_keys[written] = sy;
-                            sy = sort_keys[written] + y2;
-                            sort_keys[written] = sy;
-                            sy = sort_keys[written] + y3;
-                            sort_keys[written] = sy;
-                            sy = sort_keys[written] * 0.25 - camy;
-                            var sz = z0 + z1;
-                            sort_keys[written] = sz;
-                            sz = sort_keys[written] + z2;
-                            sort_keys[written] = sz;
-                            sz = sort_keys[written] + z3;
-                            sort_keys[written] = sz;
-                            sz = sort_keys[written] * 0.25 - camz;
-                            let mx = sx * sx;
-                            sort_keys[written] = mx;
-                            let mxr = sort_keys[written];
-                            let my = sy * sy;
-                            sort_keys[written] = my;
-                            let myr = sort_keys[written];
-                            let mz = sz * sz;
-                            sort_keys[written] = mz;
-                            let mzr = sort_keys[written];
-                            let xy = mxr + myr;
-                            sort_keys[written] = xy;
-                            let xyr = sort_keys[written];
-                            sort_keys[written] = xyr + mzr;
-                            sort_indices[written] = written;
-                            sort_sources[written] = src;
-                            written++;
-                        }
-                        total++;
-                    }
-                }
-            }
-        }
-        sort_total = total;
-        sort_valid = min(total, SORT_CAP);
+        sort_total = dense_quads;
+        sort_valid = gathered;
         var span = 1u;
-        while span < sort_valid {
+        while span < gathered {
             span = span << 1u;
         }
         sort_span = span;
@@ -1687,24 +1735,26 @@ fn sort_translucent(@builtin(local_invocation_id) lid: vec3u) {
 
     let valid = sort_valid;
     if tid == 0u {
-        gsorted[0] = valid;
-        gsorted[1] = sort_total;
-        gsorted[2] = select(0u, 1u, sort_total > SORT_CAP);
-        gsorted[3] = 0u;
+        gsorted[sorted_base()] = valid;
+        gsorted[sorted_base() + 1u] = sort_total;
+        gsorted[sorted_base() + 2u] = select(0u, 1u, sort_total > SORT_CAP || dense_overflow);
+        gsorted[sorted_base() + 3u] = 0u;
     }
     workgroupBarrier();
     for (var outq = tid; outq < valid; outq += 256u) {
         let original = sort_indices[outq];
         let src = sort_sources[original];
-        let dst = 4u + outq * 28u;
+        let dst = sorted_base() + 4u + outq * 28u;
         for (var w = 0u; w < 28u; w++) {
-            gsorted[dst + w] = gverts[src + w];
+            gsorted[dst + w] = gdense[src + w];
         }
     }
 }
 
 @compute @workgroup_size(256)
-fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32) {
+fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) lid: u32,
+        @builtin(workgroup_id) wid: vec3u) {
+    begin_slot(wid.y);
     if lid < 61u {
         wg_combine[lid] = jdiv(f32(lid) * 32.0, 262140.0);
     } else if lid < 77u {
@@ -1720,7 +1770,7 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
         return;
     }
     for (var clear_layer = 0u; clear_layer < 4u; clear_layer++) {
-        gcounts[cell * 4u + clear_layer] = 0u;
+        gcounts[count_index(cell, clear_layer)] = 0u;
     }
     if (sec_word(SEC_INFO + cell) & 1u) == 0u {
         return;
@@ -1736,7 +1786,8 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
             if (facts.a.y & (1u << layer)) == 0u {
                 continue;
             }
-            gcounts[cell * 4u + layer] = emit_fluid_cell(cell, cx, cy, cz, facts, layer);
+            reserve_vertices(cell, layer, FLUID_VERT_CAP);
+            gcounts[count_index(cell, layer)] = min(emit_fluid_cell(cell, cx, cy, cz, facts, layer), out_cap);
         }
         return;
     }
@@ -1759,12 +1810,21 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
         }
         var emitted = 0u;
         let general = model_pair(model_id, layer * 7u);
+        var visible = 0u;
+        var cap = general.y;
+        for (var face = 0u; face < 6u; face++) {
+            if side_rendered(i32(cx), i32(cy), i32(cz), face, facts, raw_id) {
+                visible |= 1u << face;
+                cap += model_pair(model_id, layer * 7u + face + 1u).y;
+            }
+        }
+        reserve_vertices(cell, layer, cap * 4u);
         for (var n = 0u; n < general.y; n++) {
             emit_quad(cl, general.x + n, cell, layer, cx, cy, cz, use_smooth, shift, facts.d, emitted);
             emitted += 4u;
         }
         for (var face = 0u; face < 6u; face++) {
-            if !side_rendered(i32(cx), i32(cy), i32(cz), face, facts, raw_id) {
+            if (visible & (1u << face)) == 0u {
                 continue;
             }
             let range = model_pair(model_id, layer * 7u + face + 1u);
@@ -1773,6 +1833,6 @@ fn mesh_cells(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
                 emitted += 4u;
             }
         }
-        gcounts[cell * 4u + layer] = emitted;
+        gcounts[count_index(cell, layer)] = min(emitted, out_cap);
     }
 }
