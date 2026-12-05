@@ -32,7 +32,7 @@ class PackPlanOptimizerTest {
 
     private static OrderedPass composite(String name, List<String> inputs, List<String> outputs,
             BarrierSpec barrier) {
-        return new OrderedPass.CompositePass(name, null, inputs, outputs, barrier);
+        return new OrderedPass.CompositePass(name, null, inputs, outputs, barrier, false);
     }
 
     private static OrderedPass compute(String name, List<String> inputs, List<String> outputs) {
