@@ -1,7 +1,9 @@
 package org.soutalab.facet.shader.compiler;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -37,7 +39,12 @@ import java.util.Set;
  * <p>Protection propagates forward through every result-producing
  * instruction, including through function-local variables (a store of a
  * protected value taints the variable, and loads from a tainted variable are
- * protected), iterated to a fixed point. Anything the walk cannot classify
+ * protected), and across function boundaries: a protected actual argument
+ * at any {@code OpFunctionCall} seeds the callee's corresponding
+ * {@code OpFunctionParameter} result, and a protected {@code OpReturnValue}
+ * operand protects the result of every call to that function. The walk is
+ * iterated to a fixed point, so protection flows through call chains of
+ * any depth. Anything the walk cannot classify
  * stays undecorated only when it is not floating-point arithmetic at all;
  * the arithmetic set itself is a fixed opcode list pinned to the SPIR-V
  * grammar numbering, the same doctrine as {@link SpirvClipCullTrim}.
@@ -52,6 +59,10 @@ public final class SpirvRelaxedPrecision {
     private static final int OP_TYPE_FLOAT = 22;
     private static final int OP_TYPE_VECTOR = 23;
     private static final int OP_TYPE_MATRIX = 24;
+    private static final int OP_FUNCTION = 54;
+    private static final int OP_FUNCTION_PARAMETER = 55;
+    private static final int OP_FUNCTION_END = 56;
+    private static final int OP_FUNCTION_CALL = 57;
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
     private static final int OP_STORE = 62;
@@ -74,6 +85,7 @@ public final class SpirvRelaxedPrecision {
     private static final int OP_SELECT = 169;
     private static final int OP_LABEL = 248;
     private static final int OP_PHI = 245;
+    private static final int OP_RETURN_VALUE = 254;
 
     private static final int DECORATION_RELAXED_PRECISION = 31;
     private static final int DECORATION_BUILT_IN = 11;
@@ -184,6 +196,46 @@ public final class SpirvRelaxedPrecision {
             }
         }
 
+        // Function structure for the interprocedural edges: ordered parameter
+        // ids and OpReturnValue operands per function, plus every call site.
+        Map<Integer, List<Integer>> functionParams = new HashMap<>();
+        Map<Integer, List<Integer>> functionReturns = new HashMap<>();
+        List<int[]> callSites = new ArrayList<>();   // {callee, result, args...}
+        int currentFunction = -1;
+        for (int n = 0; n < insnCount; n++) {
+            int off = offsets[n];
+            int wc = words[off] >>> 16;
+            switch (opcodes[n]) {
+                case OP_FUNCTION -> {
+                    currentFunction = words[off + 2];
+                    functionParams.put(currentFunction, new ArrayList<>());
+                    functionReturns.put(currentFunction, new ArrayList<>());
+                }
+                case OP_FUNCTION_PARAMETER -> {
+                    if (currentFunction >= 0) {
+                        functionParams.get(currentFunction).add(words[off + 2]);
+                    }
+                }
+                case OP_RETURN_VALUE -> {
+                    if (currentFunction >= 0 && wc >= 2) {
+                        functionReturns.get(currentFunction).add(words[off + 1]);
+                    }
+                }
+                case OP_FUNCTION_CALL -> {
+                    int[] call = new int[wc - 1];
+                    call[0] = words[off + 3];
+                    call[1] = words[off + 2];
+                    for (int w = off + 4; w < off + wc; w++) {
+                        call[w - off - 2] = words[w];
+                    }
+                    callSites.add(call);
+                }
+                case OP_FUNCTION_END -> currentFunction = -1;
+                default -> {
+                }
+            }
+        }
+
         Set<Integer> protectedIds = new HashSet<>();
         Set<Integer> taintedVars = new HashSet<>();
         // Seeds.
@@ -258,6 +310,30 @@ public final class SpirvRelaxedPrecision {
                         protectedIds.add(result);
                         changed = true;
                         break;
+                    }
+                }
+            }
+            // Interprocedural edges: protected actual arguments seed the
+            // callee's parameters, and a protected return value protects the
+            // result of every call to that function (may-analysis: protection
+            // from any one call site or return taints all of them).
+            for (int[] call : callSites) {
+                List<Integer> params = functionParams.get(call[0]);
+                if (params != null) {
+                    int argc = Math.min(params.size(), call.length - 2);
+                    for (int k = 0; k < argc; k++) {
+                        if (protectedIds.contains(call[2 + k]) && protectedIds.add(params.get(k))) {
+                            changed = true;
+                        }
+                    }
+                }
+                List<Integer> returns = functionReturns.get(call[0]);
+                if (returns != null) {
+                    for (int returned : returns) {
+                        if (protectedIds.contains(returned) && protectedIds.add(call[1])) {
+                            changed = true;
+                            break;
+                        }
                     }
                 }
             }

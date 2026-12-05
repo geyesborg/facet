@@ -32,8 +32,11 @@ class SpirvRelaxedPrecisionTest {
     private static final int OP_TYPE_FUNCTION = 33;
     private static final int OP_TYPE_POINTER = 32;
     private static final int OP_CONSTANT = 43;
+    private static final int OP_TYPE_MATRIX = 24;
     private static final int OP_FUNCTION = 54;
+    private static final int OP_FUNCTION_PARAMETER = 55;
     private static final int OP_FUNCTION_END = 56;
+    private static final int OP_FUNCTION_CALL = 57;
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
     private static final int OP_STORE = 62;
@@ -42,6 +45,8 @@ class SpirvRelaxedPrecisionTest {
     private static final int OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87;
     private static final int OP_F_ADD = 128;
     private static final int OP_F_MUL = 130;
+    private static final int OP_MATRIX_TIMES_VECTOR = 145;
+    private static final int OP_RETURN_VALUE = 254;
     private static final int OP_SELECT = 169;
     private static final int OP_PHI = 245;
     private static final int OP_LOOP_MERGE = 246;
@@ -177,6 +182,124 @@ class SpirvRelaxedPrecisionTest {
                 SpirvRelaxedPrecision.relaxFragment(module(), Set.of());
         Set<Integer> relaxed = relaxedTargets(result.words());
         assertTrue(relaxed.contains(33), "sample-derived FAdd relaxed without depth binding");
+    }
+
+    /**
+     * Module with two helper functions, for the function-boundary edges:
+     * helper1 (%110) derives its return from its parameter (%111 -> %113);
+     * helper2 (%130) derives its return from a matrix load (%132 -> %134).
+     * main calls helper1 with {@code arg} and helper2 with no arguments,
+     * then does arithmetic on both call results (%121 on %120, %141 on %140).
+     */
+    private static int[] boundaryModule(int helper1Arg) {
+        List<Integer> w = new ArrayList<>();
+        w.add(0x07230203); w.add(0x00010000); w.add(0); w.add(200); w.add(0);
+        insn(w, OP_CAPABILITY, 1);
+        insn(w, OP_EXT_INST_IMPORT, 90, 0);
+        insn(w, OP_MEMORY_MODEL, 0, 1);
+        insn(w, OP_ENTRY_POINT, 4, 100, 0, 21, 22);
+        insn(w, OP_DECORATE, 20, 34, 0);
+        insn(w, OP_DECORATE, 20, 33, 0);
+        insn(w, OP_DECORATE, 21, 30, 0);
+        insn(w, OP_DECORATE, 22, 30, 1);
+        insn(w, OP_TYPE_VOID, 1);
+        insn(w, OP_TYPE_BOOL, 2);
+        insn(w, OP_TYPE_FLOAT, 3, 32);
+        insn(w, OP_TYPE_VECTOR, 4, 3, 4);
+        insn(w, OP_TYPE_IMAGE, 5, 3, 1, 0, 0, 0, 1, 0);
+        insn(w, OP_TYPE_SAMPLER, 6);
+        insn(w, OP_TYPE_SAMPLED_IMAGE, 7, 5);
+        insn(w, OP_TYPE_POINTER, 8, 2, 7);
+        insn(w, OP_TYPE_POINTER, 9, 3, 4);
+        insn(w, OP_TYPE_POINTER, 10, 1, 4);
+        insn(w, OP_TYPE_FUNCTION, 11, 1);
+        insn(w, OP_TYPE_FUNCTION, 12, 4, 4);              // vec4 (vec4)
+        insn(w, OP_TYPE_MATRIX, 13, 4, 4);
+        insn(w, OP_TYPE_POINTER, 14, 2, 13);             // Uniform mat4
+        insn(w, OP_TYPE_FUNCTION, 15, 4);                // vec4 ()
+        insn(w, OP_CONSTANT, 3, 70, 0x3F800000);
+        insn(w, OP_VARIABLE, 8, 20, 2);
+        insn(w, OP_VARIABLE, 9, 21, 3);
+        insn(w, OP_VARIABLE, 10, 22, 1);
+        insn(w, OP_VARIABLE, 14, 23, 2);
+        // helper1: %113 = %111 + %111; return %113
+        insn(w, OP_FUNCTION, 4, 110, 0, 12);
+        insn(w, OP_FUNCTION_PARAMETER, 4, 111);
+        insn(w, OP_LABEL, 112);
+        insn(w, OP_F_ADD, 4, 113, 111, 111);
+        insn(w, OP_RETURN_VALUE, 113);
+        insn(w, OP_FUNCTION_END);
+        // helper2: %132 = load matrix; %134 = %132 * colourIn; return %134
+        insn(w, OP_FUNCTION, 4, 130, 0, 15);
+        insn(w, OP_LABEL, 131);
+        insn(w, OP_LOAD, 13, 132, 23);
+        insn(w, OP_LOAD, 4, 133, 22);
+        insn(w, OP_MATRIX_TIMES_VECTOR, 4, 134, 132, 133);
+        insn(w, OP_RETURN_VALUE, 134);
+        insn(w, OP_FUNCTION_END);
+        // main
+        insn(w, OP_FUNCTION, 1, 100, 0, 11);
+        insn(w, OP_LABEL, 101);
+        insn(w, OP_LOAD, 7, 30, 20);
+        insn(w, OP_SAMPLED_IMAGE, 7, 31, 30, 30);
+        insn(w, OP_IMAGE_SAMPLE_IMPLICIT_LOD, 4, 32, 31, 70);
+        insn(w, OP_F_ADD, 4, 33, 32, 32);
+        insn(w, OP_LOAD, 4, 40, 22);
+        insn(w, OP_F_MUL, 4, 41, 40, 40);
+        insn(w, OP_FUNCTION_CALL, 4, 120, 110, helper1Arg);
+        insn(w, OP_F_ADD, 4, 121, 120, 120);
+        insn(w, OP_FUNCTION_CALL, 4, 140, 130);
+        insn(w, OP_F_ADD, 4, 141, 140, 140);
+        insn(w, OP_STORE, 21, 121);
+        insn(w, OP_STORE, 21, 141);
+        insn(w, OP_RETURN);
+        insn(w, OP_FUNCTION_END);
+        int[] words = new int[w.size()];
+        for (int i = 0; i < w.size(); i++) {
+            words[i] = w.get(i);
+        }
+        words[3] = 200;
+        return words;
+    }
+
+    @Test
+    void protectionCrossesFunctionBoundaryViaParameterAndReturn() {
+        // helper1 is called with the depth-derived %33: the parameter seed
+        // must protect the arithmetic inside helper1 (%113), and the return
+        // edge must protect the call result (%120) and its use (%121).
+        SpirvRelaxedPrecision.Result result =
+                SpirvRelaxedPrecision.relaxFragment(boundaryModule(33), Set.of(0));
+        Set<Integer> relaxed = relaxedTargets(result.words());
+        assertTrue(relaxed.contains(41), "colour FMul must be relaxed: " + relaxed);
+        assertTrue(!relaxed.contains(113), "param-derived FAdd in callee must not be relaxed");
+        assertTrue(!relaxed.contains(120), "call result of protected return must not be relaxed");
+        assertTrue(!relaxed.contains(121), "arithmetic on protected call result must not be relaxed");
+    }
+
+    @Test
+    void protectionCrossesFunctionBoundaryViaReturnValueOnly() {
+        // helper2 takes no arguments; its return is derived from a matrix
+        // load inside the callee. Only the OpReturnValue -> OpFunctionCall
+        // edge can protect %140 / %141 in the caller.
+        SpirvRelaxedPrecision.Result result =
+                SpirvRelaxedPrecision.relaxFragment(boundaryModule(33), Set.of(0));
+        Set<Integer> relaxed = relaxedTargets(result.words());
+        assertTrue(!relaxed.contains(134), "matrix-derived value in callee must not be relaxed");
+        assertTrue(!relaxed.contains(140), "call result of matrix-derived return must not be relaxed");
+        assertTrue(!relaxed.contains(141), "arithmetic on that call result must not be relaxed");
+    }
+
+    @Test
+    void unprotectedArgumentLeavesCalleeArithmeticRelaxed() {
+        // Control: helper1 called with the colour value %41 only — nothing
+        // protected crosses the boundary, so the callee arithmetic and the
+        // call-result arithmetic stay relaxed (helper2 remains protected).
+        SpirvRelaxedPrecision.Result result =
+                SpirvRelaxedPrecision.relaxFragment(boundaryModule(41), Set.of(0));
+        Set<Integer> relaxed = relaxedTargets(result.words());
+        assertTrue(relaxed.contains(113), "callee FAdd relaxed for colour argument: " + relaxed);
+        assertTrue(relaxed.contains(121), "call-result FAdd relaxed for colour argument: " + relaxed);
+        assertTrue(!relaxed.contains(141), "helper2 return chain stays protected: " + relaxed);
     }
 
     @Test
