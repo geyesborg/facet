@@ -37,8 +37,11 @@ import java.util.Map;
  *   declared target accesses hazard against <em>no</em> earlier pass - it reads nothing
  *   an earlier pass wrote, and writes nothing an earlier pass read or wrote - that
  *   barrier orders no target traffic at all, and it is replaced with
- *   {@link BarrierSpec#NONE}. Two exclusions keep the rule inside what the target
- *   edges can prove: terrain-bearing passes (shadow / gbuffer / hand) are never
+ *   {@link BarrierSpec#NONE}. Three exclusions keep the rule inside what the target
+ *   edges can prove: the first pass is never eliminated, because its barrier is the
+ *   chain's entry edge against frame work the plan does not list (the terrain and
+ *   shadow recording ahead of the chain, the previous frame's use of the targets);
+ *   terrain-bearing passes (shadow / gbuffer / hand) are never
  *   touched, because their ordering also covers terrain-side state the pass lists do
  *   not declare; and no barrier is eliminated while a compute edge is pending - a
  *   compute pass's SSBO writes reach later graphics passes through descriptors the
@@ -153,7 +156,14 @@ public final class PackPlanOptimizer {
         for (int i = 0; i < passes.size(); i++) {
             OrderedPass pass = passes.get(i);
             boolean hazard = hasHazard(pass, lastWrite, lastRead);
-            boolean drop = !computeEdgePending && !hazard && isBarrierEliminable(pass)
+            // The first pass is never eliminated: its barrier is the chain's entry
+            // edge against frame work the plan does not list (the terrain and shadow
+            // recording ahead of the fullscreen chain, and the previous frame's use
+            // of the same targets). Keeping it is also what makes later eliminations
+            // sound for targets only unlisted predecessors touched: that work is
+            // ordered before the chain by this barrier, and no listed pass between
+            // here and the eliminated edge accesses the target (the hazard check).
+            boolean drop = i > 0 && !computeEdgePending && !hazard && isBarrierEliminable(pass)
                     && !BarrierSpec.NONE.equals(pass.barrier());
             if (drop) {
                 optimizedPasses.add(withBarrier(pass, BarrierSpec.NONE));
