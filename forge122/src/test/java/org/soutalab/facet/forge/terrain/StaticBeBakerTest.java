@@ -136,9 +136,11 @@ class StaticBeBakerTest {
                     int v = (axis + 2) % 3;
                     boolean overlapU = Math.min(ba[u + 3], bb[u + 3]) - Math.max(ba[u], bb[u]) > 0.01f;
                     boolean overlapV = Math.min(ba[v + 3], bb[v + 3]) - Math.max(ba[v], bb[v]) > 0.01f;
-                    boolean partialV = Math.abs(ba[v] - bb[v]) > 0.01f
+                    boolean partial = Math.abs(ba[u] - bb[u]) > 0.01f
+                            || Math.abs(ba[u + 3] - bb[u + 3]) > 0.01f
+                            || Math.abs(ba[v] - bb[v]) > 0.01f
                             || Math.abs(ba[v + 3] - bb[v + 3]) > 0.01f;
-                    if (overlapU && overlapV && partialV) {
+                    if (overlapU && overlapV && partial) {
                         overlappingPairs++;
                     }
                 }
