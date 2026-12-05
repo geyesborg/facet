@@ -487,7 +487,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // so reading them for this pass stays valid.
             TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
             SectionDesc[] descriptors = snapshot.descs();
-            int[] candidateSlots = translucentOnly ? snapshot.translucentSlots() : null;
+            int[] candidateSlots = translucentOnly ? store.translucentSlots() : null;
             int candidateCount = translucentOnly ? candidateSlots.length : descriptors.length;
             if (candidateCount > cacheSlots.length) {
                 int capacity = Math.max(candidateCount, Math.max(16, cacheSlots.length * 2));

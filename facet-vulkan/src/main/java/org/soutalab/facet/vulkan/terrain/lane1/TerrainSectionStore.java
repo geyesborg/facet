@@ -927,8 +927,43 @@ public final class TerrainSectionStore {
                                    float[][] translucentCentroids,
                                    boolean[] translucentCoplanar,
                                    int[][] axisFaceCounts,
-                                   int[] sectionCoords,
-                                   int[] translucentSlots) {
+                                   int[] sectionCoords) {
+    }
+
+    private int[] translucentSlotsCache;
+    private long translucentSlotsCacheGeneration = -1L;
+
+    /**
+     * Slot indices of residents with translucent geometry, for the current
+     * generation, built lazily on first demand and cached until the next
+     * residency change. The only consumer is the translucent-only candidate
+     * iteration in the draw stage, which engages only when GPU indirect
+     * culling is active — so paths that never draw translucent-only
+     * (integrated GPUs, where culling is off) never pay the build that
+     * PR #576 originally charged to every snapshot rebuild.
+     */
+    public synchronized int[] translucentSlots() {
+        if (translucentSlotsCache == null
+                || translucentSlotsCacheGeneration != generation) {
+            int count = 0;
+            for (int i = 0; i < sortedCount; i++) {
+                LayerRange tr = sortedResidents[i].layers[LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    count++;
+                }
+            }
+            int[] slots = new int[count];
+            int ti = 0;
+            for (int i = 0; i < sortedCount && ti < count; i++) {
+                LayerRange tr = sortedResidents[i].layers[LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    slots[ti++] = i;
+                }
+            }
+            translucentSlotsCache = slots;
+            translucentSlotsCacheGeneration = generation;
+        }
+        return translucentSlotsCache;
     }
 
     // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).
@@ -1067,7 +1102,6 @@ public final class TerrainSectionStore {
             boolean[] coplanar = new boolean[sortedCount];
             int[][] faceCounts = new int[sortedCount][];
             int[] sectionCoords = new int[sortedCount * 3];
-            int translucentCount = 0;
             for (int i = 0; i < sortedCount; i++) {
                 Resident resident = sortedResidents[i];
                 SectionDesc desc = resident.desc;
@@ -1080,21 +1114,9 @@ public final class TerrainSectionStore {
                 sectionCoords[cBase] = desc.sectionX();
                 sectionCoords[cBase + 1] = desc.sectionY();
                 sectionCoords[cBase + 2] = desc.sectionZ();
-                LayerRange tr = resident.layers[LAYER_TRANSLUCENT];
-                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
-                    translucentCount++;
-                }
-            }
-            int[] translucentSlots = new int[translucentCount];
-            int ti = 0;
-            for (int i = 0; i < sortedCount && ti < translucentCount; i++) {
-                LayerRange tr = layers[i][LAYER_TRANSLUCENT];
-                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
-                    translucentSlots[ti++] = i;
-                }
             }
             cachedSnapshot = new ResidentSnapshot(generation, translucentGeneration,
-                    descs, layers, centroids, coplanar, faceCounts, sectionCoords, translucentSlots);
+                    descs, layers, centroids, coplanar, faceCounts, sectionCoords);
         }
         return cachedSnapshot;
     }
