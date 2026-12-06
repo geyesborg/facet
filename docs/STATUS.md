@@ -3430,7 +3430,14 @@ each ported from its proven Rust implementation and verified in game:
   every tile-entity pose in both renderers. The gate now only applies to
   entity owners. Verified in game: bed, chest and sign post render correctly.
 
+- **Weather** (`JavaWeather` + a repeat-sampler variant of the particle
+  pipeline): rain/snow ported from `weather.rs`, fed by the same column grid
+  `EntityCapture.weather` resolves for the wire — per-column java.util.Random
+  drift with cached gaussian, radial extents with the degenerate centre
+  skipped, inverted V scrolling, snow brightening, edge fade. Verified in
+  game with /weather rain.
+
 Still missing in the Java renderer: enchant glint (texture matrix), nameplates,
-leads, weather (rain/snow), sign text (world-space font). The entity hurt
+leads, sign text (world-space font). The entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
