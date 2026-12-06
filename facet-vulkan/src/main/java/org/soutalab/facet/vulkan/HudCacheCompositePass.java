@@ -89,6 +89,8 @@ final class HudCacheCompositePass {
         if (currentLayout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
             FullscreenPassPipeline.transition(cmd, stack, srcImage, VK_IMAGE_ASPECT_COLOR_BIT,
                     currentLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    FullscreenPassPipeline.hudCacheSrcStage(currentLayout),
+                    FullscreenPassPipeline.hudCacheSrcAccess(currentLayout),
                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             hudTarget.noteFaceLayout(frontFace, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
