@@ -689,11 +689,23 @@ final class PackAttachments implements AutoCloseable {
         if (deviceType == org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
             return false;
         }
-        // packpath-attack-1205 A/B probe: -Dfacet.debug.probes=facet.debug.packSpdMip=false
-        // forces the blit mip path on discrete GPUs too, so one jar prices the
-        // STORAGE-bit compression tax of Compute SPD on RADV (DCC) in an A/B leg.
-        // The default keeps the historical behaviour (and the PackMipSpdTest pin).
-        return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.packSpdMip", true);
+        // packpath-attack-1205 A/B probe: an explicit -Dfacet.debug.probes=
+        // facet.debug.packSpdMip=<bool> wins over the defaults below, so one jar
+        // can still price both mip paths in an A/B leg.
+        String probe = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.debug.packSpdMip");
+        if (probe != null) {
+            return org.soutalab.facet.core.DebugProps.parse(probe, true);
+        }
+        // Measured (PR #592 A/B leg, RX 6400 / Mesa RADV, BSL fly RD12, warm
+        // FACET_PASS_GPU n=11 per arm): the STORAGE bit that Compute SPD needs
+        // taxes every mipmapped colour target on RADV (DCC loss) — the blit
+        // path was faster on wholeFrameGpu (median 8176 -> 7123 us, -12.9%)
+        // and gbuffers (-12.8%). Mesa RADV therefore takes the blit path by
+        // default, like integrated GPUs. Other discrete drivers keep SPD:
+        // the tax is unmeasured there. An unqueried driver id (-1) also keeps
+        // the historical behaviour (and the PackMipSpdTest pin).
+        return org.soutalab.facet.vulkan.VulkanContext.driverId()
+                != org.lwjgl.vulkan.KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR;
     }
 
     /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
