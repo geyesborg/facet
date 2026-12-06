@@ -732,7 +732,6 @@ public final class FacetTerrainDriver {
             }
         }
         resident.clear();
-        org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         animatedTextures.clear();
         lightFingerprints.clear();
         present.clear();
@@ -764,6 +763,7 @@ public final class FacetTerrainDriver {
         // while faceData (and its rebuild seat above) survives: re-arm the table
         // push here too (DS-AUDIT F-3).
         pushedTextureCellCount = -1;
+        org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         this.world = world;
     }
 
