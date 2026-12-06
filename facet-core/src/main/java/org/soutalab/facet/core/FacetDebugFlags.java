@@ -58,6 +58,7 @@ public final class FacetDebugFlags {
             "facet.shaderc.timeoutMs",
             "facet.spirvCache.dir",
             "facet.spirvCache.enabled",
+            "facet.pack.gpuVertexRepack",
             // Active test / script / verification-traps switches
             "facet.debug.bindlessSlotDump",
             "facet.debug.drawDiagnostics",

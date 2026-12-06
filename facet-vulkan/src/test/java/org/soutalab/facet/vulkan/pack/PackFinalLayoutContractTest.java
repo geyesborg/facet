@@ -83,8 +83,13 @@ class PackFinalLayoutContractTest {
         assertTrue(executor.contains("beginRendering(cmd, stack, targets, clearColors,"
                         + " VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);"),
                 "the default form keeps the attachment-optimal declaration for pack-owned targets");
-        assertTrue(executor.contains("colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);"),
-                "the explicit form declares the depth layout both target families sit in, with no stencil");
+        assertTrue(executor.contains("beginRendering(cmd, stack, targets, clearColors, colorLayout,"
+                        + "\n                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);")
+                        || executor.contains("colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);"),
+                "the explicit form defaults to the depth-stencil attachment layout with no stencil");
+        assertTrue(executor.contains("colorLayout, depthLayout, false);")
+                        || executor.contains("colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);"),
+                "the raw dynamic-rendering helper passes colorLayout and depthLayout with no stencil");
     }
 
     @Test

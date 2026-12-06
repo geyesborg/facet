@@ -437,6 +437,70 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * one bracket.
      */
     @Override
+    public boolean hasShadowTranslucentSections() {
+        TerrainSectionStore store = world.store();
+        TerrainSectionStore.SlotView view = store.slotView();
+        if (view.translucentCount == 0) {
+            return false;
+        }
+        FrustumPlanes frustum = world.shadowFrustum();
+        CameraPose pose = world.shadowPose();
+        if (frustum == null || pose == null) {
+            return true;
+        }
+        float gate = shadowGateDistance;
+        org.soutalab.facet.core.shader.ShadowCulling culling = world.shadowCulling();
+        FrustumPlanes mainFrustum = world.mainFrustum();
+        CameraPose mainPose = world.mainPose();
+        float shadowDistance = world.shadowDistance();
+        long generation = cachedTranslucentOnly ? store.translucentGeneration() : store.generation();
+        if (cachedShadow
+                && java.util.Objects.equals(cachedFrustum, frustum)
+                && java.util.Objects.equals(cachedPose, pose)
+                && cachedGeneration == generation
+                && cachedShadowGate == gate
+                && cachedShadowDistance == shadowDistance
+                && java.util.Objects.equals(cachedCulling, culling)
+                && java.util.Objects.equals(cachedMainFrustum, mainFrustum)
+                && java.util.Objects.equals(cachedMainPose, mainPose)) {
+            return translucentVisibleCount > 0;
+        }
+        double yaw = Math.toRadians(pose.yawDegrees());
+        double pitch = Math.toRadians(pose.pitchDegrees());
+        double cosPitch = Math.cos(pitch);
+        double shadowLightDirX = -Math.sin(yaw) * cosPitch;
+        double shadowLightDirY = -Math.sin(pitch);
+        double shadowLightDirZ = Math.cos(yaw) * cosPitch;
+        int[] visBits = visibilityGraph.computeShadowVisibility(view);
+        int[] candidateSlots = view.translucentSlots;
+        int candidateCount = view.translucentCount;
+        SectionDesc[] descriptors = view.descs;
+        TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
+        for (int idx = 0; idx < candidateCount; idx++) {
+            int slot = candidateSlots[idx];
+            if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange translucentRange =
+                    snapLayers[slot][TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() <= 0) {
+                continue;
+            }
+            SectionDesc desc = descriptors[slot];
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                continue;
+            }
+            if (TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
+                    mainFrustum, mainPose,
+                    shadowLightDirX, shadowLightDirY, shadowLightDirZ,
+                    shadowDistance, desc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
         long activeFrameId = kind.isShadow() ? world.shadowFrameId() : world.mainFrameId();
@@ -484,6 +548,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsCacheBuild");
             // Read directly from the store's persistent stable slot table (zero array allocation).
             // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
             // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
@@ -607,7 +672,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedCulling = culling;
             cachedMainFrustum = mainFrustum;
             cachedMainPose = mainPose;
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsCacheBuild");
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmit");
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
@@ -765,6 +832,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
             count += generalCount;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmit");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkDraw");
         TerrainStageProgram generalVariant = program.generalStreamVariant();
         if (generalVariant == null) {
             cmd.bindTerrainProgram(program);
@@ -791,6 +860,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         lastDrawnQuads = quads;
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkDraw");
     }
 
     private void emit(int index, int quadCount, int firstQuad, int slot, int stream) {
