@@ -533,21 +533,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
-                Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
                     info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
                     info.fragmentOutputMask = fragmentOutputLocationMask(bundle.fragmentWords());
-                    for (SpirvReflection.ModuleInfo module : List.of(
-                            SpirvReflection.reflect(bundle.vertexWords()),
-                            SpirvReflection.reflect(bundle.fragmentWords()))) {
-                        for (SpirvReflection.DescriptorVariable variable : module.descriptors()) {
-                            if (seen.add(variable.binding())) {
-                                info.add(variable.binding(), kindOf(variable.kind()),
-                                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                        1, names.getOrDefault(variable.binding(), variable.name()),
-                                        types.get(variable.binding()));
-                            }
-                        }
+                    Map<Integer, SpirvReflection.DescriptorVariable> varByBinding = new LinkedHashMap<>();
+                    Map<Integer, Integer> stageByBinding = new LinkedHashMap<>();
+                    SpirvReflection.ModuleInfo vertMod = SpirvReflection.reflect(bundle.vertexWords());
+                    for (SpirvReflection.DescriptorVariable variable : vertMod.descriptors()) {
+                        varByBinding.putIfAbsent(variable.binding(), variable);
+                        stageByBinding.merge(variable.binding(), VK_SHADER_STAGE_VERTEX_BIT, (a, b) -> a | b);
+                    }
+                    SpirvReflection.ModuleInfo fragMod = SpirvReflection.reflect(bundle.fragmentWords());
+                    for (SpirvReflection.DescriptorVariable variable : fragMod.descriptors()) {
+                        varByBinding.putIfAbsent(variable.binding(), variable);
+                        stageByBinding.merge(variable.binding(), VK_SHADER_STAGE_FRAGMENT_BIT, (a, b) -> a | b);
+                    }
+                    for (Map.Entry<Integer, SpirvReflection.DescriptorVariable> entry : varByBinding.entrySet()) {
+                        int bindingNum = entry.getKey();
+                        SpirvReflection.DescriptorVariable variable = entry.getValue();
+                        int stageFlags = stageByBinding.getOrDefault(
+                                bindingNum, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                        info.add(bindingNum, kindOf(variable.kind()), stageFlags,
+                                1, names.getOrDefault(bindingNum, variable.name()),
+                                types.get(bindingNum));
                     }
                 });
                 programs.put(key, info);
@@ -1213,7 +1221,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         stagesRan.clear();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
-        boolean centerDepthSampleRecorded = false;
         boolean attachmentReadbackRecorded = false;
         boolean seenDeferred = false;
         boolean lodComposedThisFrame = false;
@@ -1245,30 +1252,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             String stage = stageNameOf(pass);
             stagesRan.add(stage);
-            int stageStartQuery;
-            if (!centerDepthSampleRecorded && opensPostDepthPhase(pass)) {
-                // C-2a: the centre-depth sample and the Hi-Z build sit at the head
-                // of the post-gbuffer phase, where depthtex0's content is final.
-                // They run under their own `hiz` label, outside the composite
-                // pass' span: the span measures the pack program's own GPU time,
-                // not the Hi-Z chain the engine builds beside it (the previous
-                // shape folded 10 barriered dispatches into `composite`'s number).
-                // The span closes where the pass' span opens, so no extra query
-                // is spent on the shared boundary.
-                int hizStartQuery = writeTimestamp(cmd, slot);
-                if (usesCenterDepthSmooth) {
-                    centerDepthSampler.recordSample(cmd, attachments, slot);
-                }
-                recordPackHiZFromDepth(cmd, slot);
-                centerDepthSampleRecorded = true;
-                int hizEndQuery = writeTimestamp(cmd, slot);
-                if (hizStartQuery >= 0 && hizEndQuery >= 0) {
-                    recordStageSpan("hiz", hizStartQuery, hizEndQuery);
-                }
-                stageStartQuery = hizEndQuery;
-            } else {
-                stageStartQuery = writeTimestamp(cmd, slot);
-            }
+            int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
@@ -1293,16 +1277,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                 runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
-                        slot, env, null, begin.flipTargets(), null, begin.viewport());
+                        slot, env, null, begin.flipTargets(), null, begin.viewport(),
+                        begin.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
                 runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
                         shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
-                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport());
+                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport(),
+                        shadowcomp.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
-                        prepare.viewport());
+                        prepare.viewport(), prepare.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
                 if (pipelineStatsPool != 0L) {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
@@ -1345,14 +1331,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
-                        deferred.viewport());
+                        deferred.viewport(), deferred.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
-                // The centre-depth sample and the Hi-Z build ran ahead of this
-                // pass' timestamp span (C-2a, the loop head).
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     // The probe's composite-head seat: the configured
                     // targets as the composite programs are about to read
-                    // them, at the same point the centre-depth sample pins.
+                    // them.
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
                     attachmentReadbackRecorded = true;
@@ -1360,10 +1344,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
-                        composite.viewport());
+                        composite.viewport(), composite.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
-                // A plan whose first post-gbuffer stage is the final (no composite
-                // stage): the loop head already took the sample and the Hi-Z build.
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
@@ -1375,7 +1357,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
                         slot, env, swapchain, List.of(), finalPass.blendSpec(),
-                        finalPass.viewport())) {
+                        finalPass.viewport(), List.of())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -1403,13 +1385,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             setupExtentWidth = lastViewWidth;
             setupExtentHeight = lastViewHeight;
         }
-        if (!centerDepthSampleRecorded) {
-            // A plan with no composite or final stage still owes the series
-            // its sample: depthtex0's content is final by now.
-            if (usesCenterDepthSmooth) {
-                centerDepthSampler.recordSample(cmd, attachments, slot);
-            }
-            recordPackHiZFromDepth(cmd, slot);
+        // Next-frame consumers (centerDepthSmooth readback + Hi-Z pyramid) read
+        // depthtex0 (immutable after HandPass) at the frame tail after FinalPass,
+        // eliminating the Graphics->Transfer->Compute->Graphics stall ahead of
+        // composite0 while keeping the `hiz` timestamp span isolated.
+        int hizStartQuery = writeTimestamp(cmd, slot);
+        if (usesCenterDepthSmooth) {
+            centerDepthSampler.recordSample(cmd, attachments, slot);
+        }
+        recordPackHiZFromDepth(cmd, slot);
+        attachments.flushBarriers(cmd);
+        int hizEndQuery = writeTimestamp(cmd, slot);
+        if (hizStartQuery >= 0 && hizEndQuery >= 0) {
+            recordStageSpan("hiz", hizStartQuery, hizEndQuery);
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -1493,12 +1481,6 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     public boolean lastFrameFinalCompleted() {
         return lastFinalCompleted;
-    }
-
-    /** Whether this pass opens the post-G-buffer phase (the composite/final stage). */
-    private static boolean opensPostDepthPhase(PackExecutionPlan.OrderedPass pass) {
-        return pass instanceof PackExecutionPlan.OrderedPass.CompositePass
-                || pass instanceof PackExecutionPlan.OrderedPass.FinalPass;
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
@@ -2126,6 +2108,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean fullViewport,
             boolean fragmentHasDiscard,
             int fragmentOutputMask) {
+        return optimizeFullscreenColorTargets(targets, outputs, flipTargets, blendSpec,
+                fullViewport, fragmentHasDiscard, fragmentOutputMask, List.of());
+    }
+
+    static ActiveRenderTargets optimizeFullscreenColorTargets(
+            ActiveRenderTargets targets,
+            List<String> outputs,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            int fragmentOutputMask,
+            java.util.Collection<String> deadOutputs) {
         List<ActiveRenderTargets.RenderTargetView> origColors = targets.colorAttachments();
         int colors = origColors.size();
         if (colors == 0) {
@@ -2163,9 +2158,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                     || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
             boolean flipped = !namesAligned
                     || (flipTargets != null && outputName != null && flipTargets.contains(outputName));
+            boolean dead = deadOutputs != null && outputName != null && deadOutputs.contains(outputName);
 
             ActiveRenderTargets.RenderTargetView next = view;
-            if (view.imageViewHandle() != 0L
+            if (dead && view.imageViewHandle() != 0L) {
+                next = new ActiveRenderTargets.RenderTargetView(
+                        0L, view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE);
+            } else if (view.imageViewHandle() != 0L
                     && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
                     && (state.colorWriteMask() == 0 || (!writtenByShader && !flipped))) {
                 next = new ActiveRenderTargets.RenderTargetView(
@@ -2196,6 +2197,52 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         return new ActiveRenderTargets(updated, targets.depthAttachment(),
                 targets.width(), targets.height());
+    }
+
+    /**
+     * Rewrites {@code FinalPass} swapchain colour attachment {@code LoadOp} to
+     * {@code DONT_CARE} when the pass is full-viewport, opaque (blending off, full RGBA
+     * write mask), and its fragment shader has no discard. Never nulls the image view or
+     * drops {@code StoreOp.STORE}, and never touches the depth attachment.
+     */
+    static ActiveRenderTargets optimizeSwapchainColorTargets(
+            ActiveRenderTargets swapchain,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard) {
+        if (swapchain == null || !fullViewport || fragmentHasDiscard) {
+            return swapchain;
+        }
+        List<ActiveRenderTargets.RenderTargetView> origColors = swapchain.colorAttachments();
+        int colors = origColors.size();
+        if (colors == 0) {
+            return swapchain;
+        }
+        BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
+        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
+            ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
+            AttachmentBlendSpec state = covering != null
+                    ? covering.forAttachment(colorIdx)
+                    : AttachmentBlendSpec.opaque();
+            if (view.imageViewHandle() != 0L
+                    && !state.blendEnabled()
+                    && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
+                    && (view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
+                        || view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR)) {
+                if (updated == null) {
+                    updated = new ArrayList<>(origColors);
+                }
+                updated.set(colorIdx, new ActiveRenderTargets.RenderTargetView(
+                        view.imageViewHandle(), view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+            }
+        }
+        if (updated == null) {
+            return swapchain;
+        }
+        return new ActiveRenderTargets(updated, swapchain.depthAttachment(),
+                swapchain.width(), swapchain.height());
     }
 
     /**
@@ -2238,12 +2285,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                                                             List<String> outputs,
                                                             List<String> flipTargets,
                                                             BlendStateSpec blendSpec,
-                                                            boolean fullViewport) {
+                                                            boolean fullViewport,
+                                                            List<String> deadOutputs) {
         ProgramInfo info = programs.get(programKey);
         boolean hasDiscard = info == null || info.fragmentHasDiscard;
         int outputMask = info == null ? -1 : info.fragmentOutputMask;
         return optimizeFullscreenColorTargets(
-                targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask);
+                targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask,
+                deadOutputs);
     }
 
     /**
@@ -2278,7 +2327,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
                                    BlendStateSpec blendSpec,
-                                   PackExecutionPlan.PassViewport viewport) {
+                                   PackExecutionPlan.PassViewport viewport,
+                                   List<String> deadOutputs) {
         if (program == null) {
             return false;
         }
@@ -2290,9 +2340,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         // operative truth, including storage-bound inputs the list's sampled
         // reading would have missed.
         transitionProgramInputs(cmd, key);
+        boolean fullViewport = viewport == null || viewport.isFull();
         ActiveRenderTargets targets;
         if (swapchain != null) {
-            targets = swapchain;
+            ProgramInfo info = programs.get(key);
+            boolean hasDiscard = info == null || info.fragmentHasDiscard;
+            targets = optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport, hasDiscard);
         } else {
             // A flipped output renders into the alternate (write) image and is
             // published by the flip after the pass; an unflipped output renders
@@ -2300,12 +2353,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             // image would bury it where no reader looks. The flip list itself
             // is decided once, at plan construction (flip parity, canonical in
             // docs/shaderpack-semantics.md); this seat only applies it.
+            // Dead outputs are dropped to VK_NULL_HANDLE and never touched by
+            // the rendering scope, so skip their attachment layout transitions.
             for (String output : outputs) {
-                attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
+                if (deadOutputs == null || !deadOutputs.contains(output)) {
+                    attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
+                }
             }
             targets = attachments.activeTargets(outputs, true, flipTargets);
-            boolean fullViewport = viewport == null || viewport.isFull();
-            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec, fullViewport);
+            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec,
+                    fullViewport, deadOutputs);
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
@@ -2618,9 +2675,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             switch (binding.kind()) {
                 case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, name);
-                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER ->
-                        attachments.transitionReadToSampled(cmd, name,
-                                mipRequested(programKey, name));
+                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER -> {
+                    long consumerStages =
+                            PackAttachments.pipelineStageMaskForShaderStages(binding.stageMask());
+                    attachments.transitionReadToSampled(cmd, name,
+                            mipRequested(programKey, name), consumerStages);
+                }
                 default -> {
                 }
             }
