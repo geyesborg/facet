@@ -1763,7 +1763,15 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, load.width(), load.height());
-        boolean needsShadowDepthSnapshot = attachments.has("shadowtex1");
+        boolean hasTranslucentTerrainKind =
+                pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
+                        && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
+        boolean hasTranslucentShadowWork = !isShadowZeroTranslucentSkipEnabled()
+                || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
+                || env.lane2().hasTranslucentShadowDraws();
+        boolean hasShadowTex1 = attachments.has("shadowtex1");
+        boolean needsShadowDepthSnapshot = hasShadowTex1 && hasTranslucentShadowWork;
+        attachments.setShadowTex1AliasedToShadowTex0(hasShadowTex1 && !hasTranslucentShadowWork);
         attachments.flushBarriers(cmd);
         stream.beginRendering(load);
         boolean inScope = true;

@@ -283,7 +283,7 @@ final class PackAttachments implements AutoCloseable {
                                             false,
                                             live.spec.nearestFilter(),
                                             live.spec.hardwareFiltering());
-                            shadowTerrainSnapshots.put(outputName, new Target(snapSpec));
+                            shadowTerrainSnapshots.put(outputName, new Target(snapSpec, -1));
                         }
                     }
                 }
