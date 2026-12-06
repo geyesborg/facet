@@ -1341,6 +1341,46 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.hiZReduction = null;
         // The batched path ends the buffer here rather than in submit(), so the frame's GPU-time pair closes here too.
         this.recordFrameEndTimestamp();
+        // Fold the direct-present swapchain image transition directly into the frame's own command buffer
+        // before vkEndCommandBuffer so direct present needs only ONE command buffer and ONE VkSubmitInfo
+        // (eliminating the separate SIMULTANEOUS_USE_BIT transition buffer on the hot path).
+        int layoutBeforePresentFold = -1;
+        GllessFrameTarget foldedTarget = null;
+        if (!SKIP_PRESENT && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
+                && gllessTarget.hasLivePresentBorrow()) {
+            int restingLayout = gllessTarget.colorImageLayout();
+            if (restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    || restingLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                long borrowedImage = gllessTarget.colorImage();
+                if (borrowedImage != VK_NULL_HANDLE) {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        int srcAccess = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT)
+                                : 0;
+                        int srcStage = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                        org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                                org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+                        barrier.get(0).sType$Default()
+                                .srcAccessMask(srcAccess)
+                                .dstAccessMask(0)
+                                .oldLayout(restingLayout)
+                                .newLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .image(borrowedImage);
+                        barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                        BackendCallCounters.noteBarrier();
+                        vkCmdPipelineBarrier(this.commandBuffer, srcStage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                0, null, null, barrier);
+                    }
+                    layoutBeforePresentFold = restingLayout;
+                    foldedTarget = gllessTarget;
+                    gllessTarget.noteColorImageLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                }
+            }
+        }
         // Direct present path: when the frame renders into a borrowed swapchain image, the first
         // submission that touches it waits on the borrow's acquire semaphore - the presentation
         // engine's release of the image is the one ordering fact queue order cannot give. The wait/done
@@ -1379,6 +1419,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             }
             this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
         } catch (RuntimeException | Error failure) {
+            if (foldedTarget != null && layoutBeforePresentFold >= 0) {
+                foldedTarget.noteColorImageLayout(layoutBeforePresentFold);
+            }
             // The submission never reached the queue, so the borrow's acquire wait consumed
             // above is still owed: hand it back (BH1-2), as on the direct submit path.
             if (waitArray != null) {
