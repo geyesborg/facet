@@ -774,10 +774,21 @@ final class ShadowMapReuseControllerTest {
         assertTrue(d1.reuse());
         assertEquals(initialHits + 1L, c.reuseHits());
 
-        // Now reuse cap is reached: peek must predict false without mutating misses
-        assertFalse(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
-        assertEquals(initialMisses, c.reuseMisses(), "peek miss must not increment reuseMisses");
-        Decision d2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        // Drive the cadence to the generalized controller's frame-count reuse
+        // cap: peek must predict the cap miss without mutating misses, and the
+        // real evaluate must agree (the pre-generalization interval cap this
+        // scenario used before no longer exists in the composed controller).
+        Decision d2 = null;
+        for (int i = 0; i < 40 && d2 == null; i++) {
+            if (c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1)) {
+                Decision hit = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+                assertTrue(hit.reuse());
+            } else {
+                assertEquals(initialMisses, c.reuseMisses(), "peek miss must not increment reuseMisses");
+                d2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+            }
+        }
+        assertNotNull(d2, "the reuse cap must be reached within the drive loop");
         assertFalse(d2.reuse());
         assertEquals(InvalidationReason.REUSE_CAP_REACHED, d2.reason());
 

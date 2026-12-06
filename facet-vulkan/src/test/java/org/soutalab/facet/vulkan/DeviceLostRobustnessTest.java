@@ -62,9 +62,9 @@ class DeviceLostRobustnessTest {
         int settleStart = source.indexOf("boolean settleGpu(String reason)");
         assertTrue(settleStart >= 0, "settleGpu is declared");
         String settle = source.substring(settleStart, settleStart + 6000);
-        int rule = settle.indexOf("facet$settleReportsDeviceLoss(result)");
+        int rule = settle.indexOf("facet$settleWaitOutcome(result)");
         int throwSite = settle.indexOf("throw new IllegalStateException(\"settleGpu(\"");
-        assertTrue(rule >= 0, "settleGpu consults the device-loss rule on a failed wait");
+        assertTrue(rule >= 0, "settleGpu consults the settle-wait outcome rule on a failed wait");
         assertTrue(throwSite > rule, "the throw remains, after the rule, for results the rule does not absorb");
         String absorbed = settle.substring(rule, throwSite);
         assertTrue(absorbed.contains("return false"),
