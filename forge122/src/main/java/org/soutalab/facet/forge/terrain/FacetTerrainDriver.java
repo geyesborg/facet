@@ -732,6 +732,7 @@ public final class FacetTerrainDriver {
             }
         }
         resident.clear();
+        org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         animatedTextures.clear();
         lightFingerprints.clear();
         present.clear();
