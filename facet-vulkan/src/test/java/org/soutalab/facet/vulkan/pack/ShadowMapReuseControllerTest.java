@@ -650,12 +650,13 @@ final class ShadowMapReuseControllerTest {
 
     @Test
     void shadowCasterFingerprintIsWorldSpaceInvariantAndDetectsMotionAndVertexEdits() {
+        // In Minecraft/Facet, gbufferModelView is camera-relative (rotation only).
+        // Entity at world (15, 64, 25) with camera at (10, 64, 20) has camera-relative offset (5, 0, 5).
         Lane2CaptureSession s1 = new Lane2CaptureSession(1L);
-        Matrix4f view1 = new Matrix4f().identity().translate(-10.0f, -64.0f, -20.0f);
+        Matrix4f view1 = new Matrix4f().identity().rotateY((float) Math.toRadians(30.0));
         Matrix4f invView1 = new Matrix4f(view1).invert();
         float[] mv1 = new float[16];
-        // Entity at world (15, 64, 25) -> camera-relative (5, 0, 5)
-        new Matrix4f(view1).translate(15.0f, 64.0f, 25.0f).get(mv1);
+        new Matrix4f(view1).translate(5.0f, 0.0f, 5.0f).get(mv1);
         byte[] verts1 = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};
         s1.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
@@ -666,12 +667,13 @@ final class ShadowMapReuseControllerTest {
         long fp1 = w1.computeShadowCasterFingerprint(invView1, 10.0, 64.0, 20.0);
         assertEquals(1, w1.activeShadowCasterCount());
 
-        // Camera moves to (10.2, 64, 20), entity stays at same world (15, 64, 25) -> SAME hash
+        // Camera moves to (10.2, 64, 20) and rotates; stationary entity at world (15, 64, 25)
+        // now has camera-relative offset (4.8, 0, 5) -> SAME world-space fingerprint!
         Lane2CaptureSession s2 = new Lane2CaptureSession(2L);
-        Matrix4f view2 = new Matrix4f().identity().translate(-10.2f, -64.0f, -20.0f);
+        Matrix4f view2 = new Matrix4f().identity().rotateY((float) Math.toRadians(45.0));
         Matrix4f invView2 = new Matrix4f(view2).invert();
         float[] mv2 = new float[16];
-        new Matrix4f(view2).translate(15.0f, 64.0f, 25.0f).get(mv2);
+        new Matrix4f(view2).translate(4.8f, 0.0f, 5.0f).get(mv2);
         s2.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(verts1, 1, 7, mv2, null, 0L, 0L, 42,
@@ -681,10 +683,10 @@ final class ShadowMapReuseControllerTest {
         long fp2 = w2.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
         assertEquals(fp1, fp2, "stationary entity under camera motion must keep identical fingerprint");
 
-        // Entity moves by 0.1 blocks in world space -> DIFFERENT hash
+        // Entity moves by 0.1 blocks in world space (camera-relative offset 4.9, 0, 5) -> DIFFERENT hash
         Lane2CaptureSession s3 = new Lane2CaptureSession(3L);
         float[] mv3 = new float[16];
-        new Matrix4f(view2).translate(15.1f, 64.0f, 25.0f).get(mv3);
+        new Matrix4f(view2).translate(4.9f, 0.0f, 5.0f).get(mv3);
         s3.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(verts1, 1, 7, mv3, null, 0L, 0L, 42,
