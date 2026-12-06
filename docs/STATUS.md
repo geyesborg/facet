@@ -3483,7 +3483,37 @@ each ported from its proven Rust implementation and verified in game:
   (even empty) — a rig without it silently never executes. `Age:-32768` item
   entities never despawn, so repeated summon rigs accumulate copies.
 
-Still missing in the Java renderer: sign
-text (world-space font — will reuse the nameplate machinery). The entity hurt
+Still missing in the Java renderer: sign text and the entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
+
+### Sign text — design for the next session (researched, not started)
+
+No sign-text capture exists anywhere (the Rust renderer never had one either)
+— this is a NEW capture path, not a port. The design mirrors the nameplate
+machinery, which fits exactly:
+
+- Vanilla `TileEntitySignRenderer.render`: after rendering the post it
+  translates to the sign face, scales by 0.010416667/-0.010416667, then calls
+  `fontrenderer.drawString(line, -width/2, j*10 - lines*5, 0)` per line
+  (4 lines max, color 0/black). The glyph stream flows through the standard
+  FontRenderer path that `GuiCapture.glyph` already intercepts.
+- New `SignTextCapture` mirroring `NameplateCapture`: a mixin arms collection
+  at `TileEntitySignRenderer.render` HEAD and closes at RETURN. Do NOT
+  snapshot the transform at arm time — the lazy `currentRoot()` snapshot at
+  the first glyph captures the fully-composed sign-face matrix, exactly like
+  nameplates. The origin is the TESR's (x,y,z) render position plus the
+  render-manager renderPos, same convention as the TESR poses.
+- Glyph routing: `GuiCapture.glyph` needs to consult the sign scope alongside
+  `NameplateCapture.onGlyph` — check both, they're never active together.
+- Expansion: reuse `JavaNameplates.capture`/`flush` as-is with `width=0`
+  (no plate for signs) — the pen-space math, texture capture and streaming
+  are identical. The font texture capture fix (`captureRebinding`) already
+  covers it.
+- Sign text color is pure black (0) — check the alpha-test interplay in the
+  particle shader since black-on-dark-sign needs no special handling but
+  the wood behind must depth-occlude correctly (vanilla draws text with
+  depth test on, no offset).
+- Test rig: `/setblock -60 91 292 standing_sign 0 replace {Text1:"{\"text\":\"hello\"}"}`
+  — or place an oak sign with NBT; verify the post renders (already does via
+  TESR port) and the text appears on the face.
