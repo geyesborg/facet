@@ -304,11 +304,40 @@ final class ShadowMapReuseController {
     }
 
     /**
-     * Checks whether the compiled pack plan is safe for shadow map reuse (incorporates and
-     * generalizes PR #601). Only rejects packs where a pass outside {@code ShadowPass} writes
-     * to a {@code shadowtex*} depth target; packs whose {@code shadowcomp} / shadow compute
-     * passes write only {@code shadowcolor*} or custom images (such as Complementary's 3D
-     * floodfill) remain compatible because those passes still execute on reuse frames.
+     * Checks whether the compiled pack plan is safe for shadow map reuse.
+     *
+     * <p>The reuse skip removes exactly one plan element per reuse frame: the
+     * {@code ShadowPass} rendering stage. Every other pass still executes,
+     * including the pack's {@code shadowcomp} family (the
+     * {@link PackExecutionPlan.OrderedPass.ShadowCompositePass} graphics
+     * programs and the {@code ComputeStage.SHADOW} compute companions), which
+     * run after the shadow stage and consume its targets. The cached content
+     * the reuse contract hands downstream verbatim is the shadow depth
+     * targets ({@code shadowtex*}): on a reuse frame they are sampled as the
+     * shadow stage left them, where a render frame would have overwritten
+     * them first. The plan is therefore incompatible only when some pass
+     * other than the shadow stage itself can <em>write</em> a shadow depth
+     * target - such a write would be computed from, or left standing in place
+     * of, the cached depth instead of a fresh render. Writes to
+     * {@code shadowcolor*} or to custom images do not break the contract: the
+     * writing pass still runs on reuse frames, and the inputs it reads from
+     * the shadow stage are exactly the cached targets the strict per-frame
+     * checks (sun, weather, terrain residency, shadow parameters) vouch for,
+     * so its outputs age inside the same staleness envelope as the shadow map
+     * itself. Complementary's {@code shadowcomp} flood-fill is the canonical
+     * case: it propagates light through the voxel volume the shadow stage
+     * wrote and never touches {@code shadowtex*}.
+     *
+     * <p>The evidence is the plan itself, which the compiler derived from the
+     * pack's actual shaders: a graphics pass' output targets are its declared
+     * draw targets (the shadowcomp graphics programs draw only into the
+     * {@code shadowcolor} namespace by construction), and a compute pass'
+     * output targets are the storage-image targets reflected from its
+     * compiled SPIR-V, canonicalised to target names. A store that never
+     * reaches a plan output target cannot reach the real image either (an
+     * unresolved binding falls to a placeholder whose stores go nowhere), so
+     * absence from {@code outputTargets} is proof of no write; anything the
+     * plan cannot prove - including a {@code null} plan - stays incompatible.
      */
     static boolean isPlanCompatible(PackExecutionPlan plan) {
         if (plan == null) {
@@ -316,6 +345,7 @@ final class ShadowMapReuseController {
         }
         for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
             if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                // The shadow stage itself: its writes are the cached content.
                 continue;
             }
             if (writesShadowDepthTarget(pass.outputTargets())) {
@@ -338,7 +368,6 @@ final class ShadowMapReuseController {
     boolean isPackCompatible() {
         return packCompatible;
     }
-
     /**
      * Reads the A/B switch {@code -Dfacet.vulkan.shadowCache} (default ON).
      * Accepts {@code off}/{@code false}/{@code 0} to disable and {@code on}/{@code true}/{@code 1}
