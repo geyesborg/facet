@@ -1,0 +1,204 @@
+package org.soutalab.facet.forge.mcpatcher;
+
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.Map;
+
+import net.minecraft.entity.EntityLivingBase;
+import net.minecraft.nbt.NBTTagCompound;
+import net.minecraft.util.ResourceLocation;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.world.biome.Biome;
+import org.soutalab.facet.core.mcpatcher.MobPackScanner;
+import org.soutalab.facet.core.mcpatcher.RandomEntityCache;
+import org.soutalab.facet.core.mcpatcher.RandomEntityResolver;
+import org.soutalab.facet.core.mcpatcher.RandomEntitySeed;
+
+/**
+ * Live Random Entities runtime state (issue #429 §7 / D3(d)).
+ *
+ * <p>Implements MCPatcher primary-profile semantics: per-entity first-seen
+ * position and biome ({@code ExtraInfo}), persistent NBT seed and origin
+ * coordinates ({@code randomMobsSkin}, {@code origX}, {@code origY},
+ * {@code origZ}) stored in Forge's {@link net.minecraft.entity.Entity#getEntityData()},
+ * and an insertion-ordered {@link LinkedHashMap} result cache keyed by
+ * {@code (texture, entityId)} that trims from &gt;250 entries down to 200
+ * oldest-first. Cleared completely on every resource pack reload.</p>
+ */
+public final class RandomEntitiesRuntime {
+
+    private static final int EXTRA_INFO_PRUNE_THRESHOLD = 512;
+
+    static final String NBT_SKIN = "randomMobsSkin";
+    static final String NBT_ORIG_X = "origX";
+    static final String NBT_ORIG_Y = "origY";
+    static final String NBT_ORIG_Z = "origZ";
+
+    private static final Object LOCK = new Object();
+
+    private static volatile MobPackScanner.Index mobIndex = MobPackScanner.Index.EMPTY;
+    private static final RandomEntityCache<ResourceLocation> TEXTURE_CACHE = new RandomEntityCache<>();
+    private static final Map<Integer, ExtraInfo> EXTRA_INFO = new HashMap<>();
+    private static final Map<String, MobPackScanner.MobAsset> ASSET_CACHE = new HashMap<>();
+
+    private static final class ExtraInfo {
+        final WeakReference<EntityLivingBase> entityRef;
+        final int seed;
+        final int origX;
+        final int origY;
+        final int origZ;
+        final String origBiome;
+
+        ExtraInfo(EntityLivingBase entity, int seed, int origX, int origY, int origZ, String origBiome) {
+            this.entityRef = new WeakReference<>(entity);
+            this.seed = seed;
+            this.origX = origX;
+            this.origY = origY;
+            this.origZ = origZ;
+            this.origBiome = origBiome;
+        }
+    }
+
+    private RandomEntitiesRuntime() {
+    }
+
+    public static void clear() {
+        synchronized (LOCK) {
+            mobIndex = MobPackScanner.Index.EMPTY;
+            TEXTURE_CACHE.clear();
+            EXTRA_INFO.clear();
+            ASSET_CACHE.clear();
+        }
+    }
+
+    public static void install(MobPackScanner.Index index) {
+        synchronized (LOCK) {
+            mobIndex = index == null ? MobPackScanner.Index.EMPTY : index;
+            TEXTURE_CACHE.clear();
+            EXTRA_INFO.clear();
+            ASSET_CACHE.clear();
+        }
+    }
+
+    public static boolean hasEntries() {
+        return !mobIndex.isEmpty();
+    }
+
+    /**
+     * Resolves the Random Entities texture for {@code entity} and {@code baseTexture},
+     * returning {@code baseTexture} unchanged when no pack variants or rules apply.
+     */
+    public static ResourceLocation resolve(EntityLivingBase entity, ResourceLocation baseTexture) {
+        MobPackScanner.Index index = mobIndex;
+        if (entity == null || baseTexture == null || index.isEmpty()) {
+            return baseTexture;
+        }
+        String path = baseTexture.getPath();
+        if (!path.endsWith(".png")) {
+            return baseTexture;
+        }
+
+        int entityId = entity.getEntityId();
+        String cacheKey = RandomEntityCache.key(baseTexture.toString(), entityId);
+        synchronized (LOCK) {
+            ExtraInfo existing = EXTRA_INFO.get(entityId);
+            if (existing != null && existing.entityRef.get() == entity) {
+                ResourceLocation cached = TEXTURE_CACHE.get(cacheKey);
+                if (cached != null) {
+                    return cached;
+                }
+            } else if (existing != null) {
+                // Entity ID was recycled for a new entity instance (e.g. world reload or respawn).
+                TEXTURE_CACHE.evictEntity(entityId);
+            }
+
+            String baseAssetPath = "assets/" + baseTexture.getNamespace() + "/" + path;
+            MobPackScanner.MobAsset asset;
+            if (ASSET_CACHE.containsKey(baseAssetPath)) {
+                asset = ASSET_CACHE.get(baseAssetPath);
+            } else {
+                asset = index.lookup(baseAssetPath);
+                ASSET_CACHE.put(baseAssetPath, asset);
+            }
+            if (asset == null) {
+                return baseTexture;
+            }
+
+            ExtraInfo info = getOrCreateExtraInfo(entity, entityId);
+            String chosenPath = RandomEntityResolver.resolveWithSeed(
+                    info.seed,
+                    baseAssetPath,
+                    asset.variants(),
+                    asset.rules(),
+                    info.origX,
+                    info.origY,
+                    info.origZ,
+                    info.origBiome);
+            ResourceLocation resolved = chosenPath.equals(baseAssetPath)
+                    ? baseTexture
+                    : toResourceLocation(chosenPath, baseTexture);
+            TEXTURE_CACHE.put(cacheKey, resolved);
+            return resolved;
+        }
+    }
+
+    private static ExtraInfo getOrCreateExtraInfo(EntityLivingBase entity, int entityId) {
+        ExtraInfo existing = EXTRA_INFO.get(entityId);
+        if (existing != null && existing.entityRef.get() == entity) {
+            return existing;
+        }
+
+        NBTTagCompound data = entity.getEntityData();
+        int seed;
+        if (data.hasKey(NBT_SKIN)) {
+            seed = (int) data.getLong(NBT_SKIN);
+        } else {
+            seed = RandomEntitySeed.fromEntityId(entityId);
+            data.setLong(NBT_SKIN, seed);
+        }
+
+        int origX;
+        int origY;
+        int origZ;
+        if (data.hasKey(NBT_ORIG_X) && data.hasKey(NBT_ORIG_Y) && data.hasKey(NBT_ORIG_Z)) {
+            origX = data.getInteger(NBT_ORIG_X);
+            origY = data.getInteger(NBT_ORIG_Y);
+            origZ = data.getInteger(NBT_ORIG_Z);
+        } else {
+            origX = (int) entity.posX;
+            origY = (int) entity.posY;
+            origZ = (int) entity.posZ;
+            data.setInteger(NBT_ORIG_X, origX);
+            data.setInteger(NBT_ORIG_Y, origY);
+            data.setInteger(NBT_ORIG_Z, origZ);
+        }
+
+        String origBiome = null;
+        if (entity.world != null) {
+            Biome biome = entity.world.getBiome(new BlockPos(origX, origY, origZ));
+            if (biome != null && biome.getRegistryName() != null) {
+                origBiome = biome.getRegistryName().toString();
+            }
+        }
+
+        ExtraInfo created = new ExtraInfo(entity, seed, origX, origY, origZ, origBiome);
+        EXTRA_INFO.put(entityId, created);
+        if (EXTRA_INFO.size() > EXTRA_INFO_PRUNE_THRESHOLD) {
+            EXTRA_INFO.values().removeIf(info -> info.entityRef.get() == null);
+        }
+        return created;
+    }
+
+    private static ResourceLocation toResourceLocation(String assetPath, ResourceLocation fallback) {
+        if (assetPath == null || !assetPath.startsWith("assets/")) {
+            return fallback;
+        }
+        int slash = assetPath.indexOf('/', "assets/".length());
+        if (slash <= "assets/".length() || slash + 1 >= assetPath.length()) {
+            return fallback;
+        }
+        return new ResourceLocation(
+                assetPath.substring("assets/".length(), slash),
+                assetPath.substring(slash + 1));
+    }
+}

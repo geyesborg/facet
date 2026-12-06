@@ -196,8 +196,14 @@ class HudSchedulingContractTest {
         assertEquals(HudGroupClass.Category.BLEND, HudGroupClass.classify(additive, true, false));
         assertTrue(HudGroupClass.readsDestination(additive));
         int[] dstColor = overState();
-        dstColor[1] = 8; // DST_COLOR
+        dstColor[1] = 4; // VK_BLEND_FACTOR_DST_COLOR
         assertTrue(HudGroupClass.readsDestination(dstColor));
+        int[] srcColor = overState();
+        srcColor[1] = 2; // VK_BLEND_FACTOR_SRC_COLOR
+        assertTrue(HudGroupClass.readsDestination(srcColor));
+        int[] reverseSub = overState();
+        reverseSub[12] = 2; // VK_BLEND_OP_REVERSE_SUBTRACT
+        assertTrue(HudGroupClass.readsDestination(reverseSub));
         assertFalse(HudGroupClass.readsDestination(overState()));
     }
 

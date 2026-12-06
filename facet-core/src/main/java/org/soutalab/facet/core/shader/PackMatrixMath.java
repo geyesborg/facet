@@ -94,11 +94,11 @@ public final class PackMatrixMath {
                 - m[4] * (m[1] * m[10] - m[2] * m[9])
                 + m[8] * (m[1] * m[6] - m[2] * m[5]);
         float det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-        if (det == 0.0f || !Float.isFinite(det)) {
+        float invDet = det == 0.0f ? Float.NaN : 1.0f / det;
+        if (!Float.isFinite(det) || !Float.isFinite(invDet)) {
             identity(out);
             return false;
         }
-        float invDet = 1.0f / det;
         for (int i = 0; i < 16; i++) {
             out[i] = inv[i] * invDet;
         }

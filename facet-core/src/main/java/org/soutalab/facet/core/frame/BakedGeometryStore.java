@@ -126,7 +126,7 @@ public final class BakedGeometryStore implements StaticBlockEntityBake.GeometryS
 
     private static boolean inside(long packed, int minX, int minY, int minZ) {
         int x = (int) (packed >> 38);
-        int y = (int) ((packed >> 26) & 0xFFF);
+        int y = (int) (packed << 26 >> 52);
         int z = (int) (packed << 38 >> 38);
         return x >= minX && x < minX + 16 && y >= minY && y < minY + 16
                 && z >= minZ && z < minZ + 16;
