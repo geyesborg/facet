@@ -2461,13 +2461,30 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * Pure steady-state predicate for {@link #ensureChainPairColors}: when the pair already
+     * matches the requested extent and format class and its live extra-colour count already
+     * satisfies {@code attachments}, neither {@code ensureChainPair} nor {@code ensureExtras}
+     * mutates any image, so the two {@code extraColorImageSnapshot()} array copies and the
+     * {@code chainPairOwners} reconcile loop can be skipped.
+     */
+    static boolean facet$chainPairColorsSteady(boolean pairMatchesExtent, boolean pairMatchesFormat,
+            int liveExtraCount, int attachments) {
+        return pairMatchesExtent && pairMatchesFormat && !facet$extrasNeedRebuild(liveExtraCount, attachments);
+    }
+
+    /**
      * {@link #ensureChainPairColors(long, int, int, int)} in a resolved format class (QUEUE 404, S3): the
      * pair is ensured in the class first, then the tuple - the extras are allocated in the pair's class, so
      * the whole tuple shares one format (rule R4).
      */
     public void ensureChainPairColors(long identity, int attachments, int width, int height,
             TargetFormatClass formatClass) {
+        checkAlive();
         Pair pair = chainPairFor(identity);
+        if (facet$chainPairColorsSteady(pair.matches(width, height), pair.matchesFormat(formatClass),
+                pair.extraColorCount, attachments)) {
+            return;
+        }
         long[] before = pair.extraColorImageSnapshot();
         ensureChainPair(identity, width, height, formatClass);
         pair.ensureExtras(attachments);
