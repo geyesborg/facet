@@ -484,6 +484,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsCacheBuild");
             // Read directly from the store's persistent stable slot table (zero array allocation).
             // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
             // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
@@ -607,7 +608,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedCulling = culling;
             cachedMainFrustum = mainFrustum;
             cachedMainPose = mainPose;
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsCacheBuild");
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmit");
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
@@ -765,6 +768,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
             count += generalCount;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmit");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkDraw");
         TerrainStageProgram generalVariant = program.generalStreamVariant();
         if (generalVariant == null) {
             cmd.bindTerrainProgram(program);
@@ -791,6 +796,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         lastDrawnQuads = quads;
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkDraw");
     }
 
     private void emit(int index, int quadCount, int firstQuad, int slot, int stream) {

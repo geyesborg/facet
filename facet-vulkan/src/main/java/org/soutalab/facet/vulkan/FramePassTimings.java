@@ -286,6 +286,15 @@ public final class FramePassTimings {
             "packPrepView", "packExecShadow", "packExecGbuffers", "packExecFullscreen",
             "packExecCompute", "packExecCopy", "packExecHand", "packExecLod", "packExecHiz",
             "packExecTail",
+            // The gbuffers stage's interior (same decomposition, one level down):
+            // TerrainDrawStage.recordTerrainDrawsInScope is called once per terrain
+            // kind per gbuffers half and its CPU price splits into the visible-set
+            // cache rebuild (tdsCacheBuild, only on a cache-key miss - in flight the
+            // pose moves every frame, so it rebuilds every frame), the emission walk
+            // that packs the per-section draw commands (tdsEmit, including the
+            // translucent order), and the sink's Vulkan draw issue (tdsSinkDraw).
+            // Inclusive, report-only, members of no split.
+            "tdsCacheBuild", "tdsEmit", "tdsSinkDraw",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification
