@@ -20,6 +20,15 @@ import java.util.Set;
  * and dead-code elimination can drop the guarded branches, selects and
  * texture fetches behind those uniforms without any GLSL recompile.
  *
+ * <p>Two emission forms are folded: the per-member access-chain form above,
+ * and the whole-block form CI shaderc actually emits — one
+ * {@code OpLoad} of the block variable itself followed by
+ * {@code OpCompositeExtract(blockLoad, member)} per member read. Extracts
+ * whose single literal index names a folded member are rewritten to
+ * {@code OpCopyObject(zeroConstant)} of the extract's result type the same
+ * way; the block load itself is left in place (it becomes dead when every
+ * extract folds, and the driver removes it).
+ *
  * <p>The rewrite is value-exact: in a frame whose live state equals the
  * profile, the uniform block carries exactly the pinned zeros, so the folded
  * module computes bit-identical output to the unfolded one. A module folded
@@ -46,6 +55,7 @@ public final class SpirvStateFoldPass {
     private static final int OP_VARIABLE = 59;
     private static final int OP_LOAD = 61;
     private static final int OP_ACCESS_CHAIN = 65;
+    private static final int OP_COMPOSITE_EXTRACT = 81;
     private static final int OP_IN_BOUNDS_ACCESS_CHAIN = 66;
     private static final int OP_DECORATE = 71;
     private static final int OP_COPY_OBJECT = 83;
@@ -86,6 +96,8 @@ public final class SpirvStateFoldPass {
         Map<Integer, Integer> zeroConstantOfType = new HashMap<>();
         // chain result id -> {base variable id, first index value} for single-index chains
         Map<Integer, long[]> singleIndexChain = new HashMap<>();
+        // load result id -> pointer id it loads from (for whole-block loads)
+        Map<Integer, Integer> loadPointerOf = new HashMap<>();
 
         int i = 5;
         while (i < words.length) {
@@ -137,6 +149,11 @@ public final class SpirvStateFoldPass {
                         constantIntValue.put(words[i + 2], 0L);
                     }
                 }
+                case OP_LOAD -> {
+                    if (wc >= 4) {
+                        loadPointerOf.put(words[i + 2], words[i + 3]);
+                    }
+                }
                 case OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN -> {
                     if (wc == 5) {
                         Long index = constantIntValue.get(words[i + 4]);
@@ -168,7 +185,20 @@ public final class SpirvStateFoldPass {
             return new Result(words, 0, 0);
         }
 
-        int[] out = null;
+        // Whole-block form: results of OpLoad directly from the block variable.
+        java.util.Set<Integer> blockLoadResults = new java.util.HashSet<>();
+        for (Map.Entry<Integer, Integer> entry : loadPointerOf.entrySet()) {
+            if (entry.getValue() == uboVariable) {
+                blockLoadResults.add(entry.getKey());
+            }
+        }
+
+        // Rebuild pass: folded access-chain loads keep their 4-word slot, but a
+        // folded OpCompositeExtract shrinks from 5 words to the 4 words of
+        // OpCopyObject, so the output is compacted into a fresh array.
+        int[] out = new int[words.length];
+        System.arraycopy(words, 0, out, 0, 5);
+        int o = 5;
         int stateLoads = 0;
         int foldedLoads = 0;
         i = 5;
@@ -176,28 +206,43 @@ public final class SpirvStateFoldPass {
             int wc = (words[i] >>> 16) & 0xFFFF;
             int op = words[i] & 0xFFFF;
             if (wc <= 0) {
+                System.arraycopy(words, i, out, o, words.length - i);
+                o += words.length - i;
                 break;
             }
+            Integer foldZero = null;
             if (op == OP_LOAD && wc == 4) {
                 long[] chain = singleIndexChain.get(words[i + 3]);
                 if (chain != null && chain[0] == uboVariable
                         && chain[1] >= 0 && chain[1] <= Integer.MAX_VALUE
                         && memberIndices.contains((int) chain[1])) {
                     stateLoads++;
-                    Integer zero = zeroConstantOfType.get(words[i + 1]);
-                    if (zero != null) {
-                        if (out == null) {
-                            out = words.clone();
-                        }
-                        out[i] = (4 << 16) | OP_COPY_OBJECT;
-                        out[i + 3] = zero;
-                        foldedLoads++;
-                    }
+                    foldZero = zeroConstantOfType.get(words[i + 1]);
                 }
+            } else if (op == OP_COMPOSITE_EXTRACT && wc == 5
+                    && blockLoadResults.contains(words[i + 3])
+                    && memberIndices.contains(words[i + 4])) {
+                stateLoads++;
+                foldZero = zeroConstantOfType.get(words[i + 1]);
+            }
+            if (foldZero != null) {
+                out[o] = (4 << 16) | OP_COPY_OBJECT;
+                out[o + 1] = words[i + 1];
+                out[o + 2] = words[i + 2];
+                out[o + 3] = foldZero;
+                o += 4;
+                foldedLoads++;
+            } else {
+                System.arraycopy(words, i, out, o, wc);
+                o += wc;
             }
             i += wc;
         }
-        return new Result(out == null ? words : out, stateLoads, foldedLoads);
+        if (foldedLoads == 0) {
+            return new Result(words, stateLoads, 0);
+        }
+        int[] compacted = o == out.length ? out : java.util.Arrays.copyOf(out, o);
+        return new Result(compacted, stateLoads, foldedLoads);
     }
 
     /** A resolved fold target: the uniform block's binding and the member indices to fold. */
