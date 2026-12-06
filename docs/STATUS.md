@@ -3449,7 +3449,21 @@ each ported from its proven Rust implementation and verified in game:
   summoning a fence-leashed animal needs `Leashed:1b` alongside the
   `Leash:{X,Y,Z}` compound, and the fence must exist before the summon.
 
-Still missing in the Java renderer: enchant glint (texture matrix), nameplates,
-sign text (world-space font). The entity hurt
+- **Nameplates** (`JavaNameplates`, WIP committed but not rendering): port of
+  `entity_text.rs` — pen-space glyph quads with vanilla's corner math (ASCII
+  cells off charWidth, unicode off glyphWidth, italic shear), the 25%-black
+  plate, CPU-transformed through the captured billboard root into
+  camera-relative space, streamed into the particle pipeline at the
+  particle-pass flush. Wired end to end, but bounded npdiag probes show
+  `NameplateCapture.begin` never fires for a named cow — `renderLivingLabel`
+  is never reached even in creative mode. Next step: trace whether
+  `Render.doRender`'s `renderName` chain runs at all in the Java renderer
+  pass (mixin ordering/cancellation suspects), then whether glyph routing
+  collects. Test rig: fence/stone pad at (-60,91,292), named cow via
+  `CustomName`+`CustomNameVisible` (the minimap sees the name, so the summon
+  is correct).
+
+Still missing in the Java renderer: enchant glint (texture matrix), nameplates
+(WIP above), sign text (world-space font). The entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
