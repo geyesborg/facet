@@ -103,6 +103,7 @@ public final class Lane1Shaders {
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -166,6 +167,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
@@ -252,6 +254,7 @@ public final class Lane1Shaders {
             } u;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -300,6 +303,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((shadowVisMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;

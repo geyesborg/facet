@@ -57,7 +57,20 @@ public record SectionGeometryRaw(
         int[][] generalMidBlock,
         boolean midBlockEnabled,
         int[][] generalWords,
-        TerrainSectionStore.TranslucentMeta preparedTranslucent) {
+        TerrainSectionStore.TranslucentMeta preparedTranslucent,
+        int sectionFlags) {
+
+    /** Raw geometry with prepared translucent meta and default (0) section flags. */
+    public SectionGeometryRaw(int[][] axisWords, int[] axisCounts, short[][] axisAux,
+            boolean auxEnabled, float[][] generalPositions, int[][] generalMeta, int[] generalCounts,
+            int[][] axisLight, int[][] generalLight, float[][] axisMid, float[][] generalMid,
+            boolean midEnabled, short[][] generalAux, int[][] axisMidBlock, int[][] generalMidBlock,
+            boolean midBlockEnabled, int[][] generalWords,
+            TerrainSectionStore.TranslucentMeta preparedTranslucent) {
+        this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta, generalCounts,
+                axisLight, generalLight, axisMid, generalMid, midEnabled, generalAux, axisMidBlock,
+                generalMidBlock, midBlockEnabled, generalWords, preparedTranslucent, 0);
+    }
 
     /** Raw geometry in the split-column form. */
     public SectionGeometryRaw(int[][] axisWords, int[] axisCounts, short[][] axisAux,
@@ -67,7 +80,7 @@ public record SectionGeometryRaw(
             boolean midBlockEnabled) {
         this(axisWords, axisCounts, axisAux, auxEnabled, generalPositions, generalMeta, generalCounts,
                 axisLight, generalLight, axisMid, generalMid, midEnabled, generalAux, axisMidBlock,
-                generalMidBlock, midBlockEnabled, null, null);
+                generalMidBlock, midBlockEnabled, null, null, 0);
     }
 
 
