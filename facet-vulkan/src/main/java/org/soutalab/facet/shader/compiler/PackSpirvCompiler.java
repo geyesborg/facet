@@ -25,6 +25,24 @@ import java.util.Set;
  */
 public interface PackSpirvCompiler {
 
+    /**
+     * Runs the independent stage compiles of one program concurrently (see the compileLowered
+     * implementation): a pack's startup used to compile every stage of every program strictly
+     * serially on the calling thread, so the wall clock was the <em>sum</em> of all shaderc times
+     * (ComplementaryReimagined's cold startup exceeded 300 s on an RX 6400,
+     * G4REMEASURE-2026-12-07). The pool is sized to {@code ModShaderCompiler}'s in-flight limit:
+     * one program submits at most four stage compiles (vertex / fragment / geometry / depth-prepass
+     * fragment), and pack compilation itself is driven serially, so the pool can saturate the
+     * limiter for its own program but not crowd out unrelated compiles by more than that.
+     * Daemon threads: a stuck pool can never keep the process alive.
+     */
+    java.util.concurrent.ExecutorService STAGE_COMPILE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+                Thread thread = new Thread(runnable, "facet-pack-stage-compile");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     record CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
                            java.util.List<NamedDescriptorBinding> namedBindings,
                            @Nullable int[] depthPrepassFragmentWords,
@@ -579,6 +597,20 @@ public interface PackSpirvCompiler {
             return compileLowered(programName, lowered, geometryGlsl, false, false);
         }
 
+        /** Unwraps one stage-compile future, keeping the serial form's exception shape. */
+        private static byte[] awaitStage(java.util.concurrent.Future<byte[]> future) {
+            try {
+                return future.get();
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = failure.getCause();
+                throw cause instanceof RuntimeException runtime ? runtime
+                        : new IllegalStateException("pack stage compile failed", cause);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while compiling a pack stage", interrupted);
+            }
+        }
+
         private CompiledProgram compileLowered(
                 String programName, ModGlslTranslator.Result lowered,
                 @Nullable String geometryGlsl, boolean windowSupply,
@@ -594,18 +626,78 @@ public interface PackSpirvCompiler {
                 throw new IllegalStateException("Failed to lower shader program '" + programName
                         + "' to Vulkan GLSL 450: the geometry stage was not lowered");
             }
-            byte[] vertBytes = ModShaderCompiler.compile(lowered.vertex(), true);
-            String fragSource = FragmentRegisterPressurePass.apply(lowered.fragment());
-            byte[] fragBytes;
-            if (fragSource != lowered.fragment()) {
-                try {
-                    fragBytes = ModShaderCompiler.compile(fragSource, false);
-                } catch (RuntimeException ignored) {
-                    // Defensive fallback: compile the untransformed lowered fragment source.
-                    fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
+            // The stage compiles of one program are independent - vertex, fragment,
+            // geometry and the depth-prepass fragment all read only the lowered
+            // sources - so they run concurrently on STAGE_COMPILE_POOL instead of
+            // summing their shaderc times on the calling thread (the serial form
+            // is what put ComplementaryReimagined's cold startup past 300 s,
+            // G4REMEASURE-2026-12-07). Every future is awaited before any result
+            // is used, and the first failure is rethrown in the original stage
+            // order, so the observable behaviour matches the serial form apart
+            // from the wall clock.
+            java.util.concurrent.Future<byte[]> vertFuture =
+                    STAGE_COMPILE_POOL.submit(() -> ModShaderCompiler.compile(lowered.vertex(), true));
+            java.util.concurrent.Future<byte[]> fragFuture = STAGE_COMPILE_POOL.submit(() -> {
+                String fragSource = FragmentRegisterPressurePass.apply(lowered.fragment());
+                if (fragSource != lowered.fragment()) {
+                    try {
+                        return ModShaderCompiler.compile(fragSource, false);
+                    } catch (RuntimeException ignored) {
+                        // Defensive fallback: compile the untransformed lowered fragment source.
+                        return ModShaderCompiler.compile(lowered.fragment(), false);
+                    }
                 }
-            } else {
-                fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
+                return ModShaderCompiler.compile(lowered.fragment(), false);
+            });
+            java.util.concurrent.Future<byte[]> geomFuture = lowered.geometry() == null ? null
+                    : STAGE_COMPILE_POOL.submit(
+                            () -> ModShaderCompiler.compileGeometry(lowered.geometry()));
+            String strippedPrepass = compileDepthPrepass && lowered.geometry() == null
+                    ? stripFragOutputsForDepthPrepass(lowered.fragment()) : null;
+            java.util.concurrent.Future<byte[]> prepassFragFuture = strippedPrepass == null ? null
+                    : STAGE_COMPILE_POOL.submit(() -> {
+                        try {
+                            return ModShaderCompiler.compile(strippedPrepass, false);
+                        } catch (RuntimeException ignored) {
+                            // Defensive fallback: if any pack shader fails DCE prepass
+                            // compilation, skip the alpha-discard depth prepass for
+                            // that program.
+                            return null;
+                        }
+                    });
+            byte[] vertBytes = null;
+            byte[] fragBytes = null;
+            byte[] geomBytes = null;
+            byte[] prepassBytes = null;
+            RuntimeException stageFailure = null;
+            try {
+                vertBytes = awaitStage(vertFuture);
+            } catch (RuntimeException failure) {
+                stageFailure = failure;
+            }
+            try {
+                fragBytes = awaitStage(fragFuture);
+            } catch (RuntimeException failure) {
+                if (stageFailure == null) {
+                    stageFailure = failure;
+                }
+            }
+            if (geomFuture != null) {
+                try {
+                    geomBytes = awaitStage(geomFuture);
+                } catch (RuntimeException failure) {
+                    if (stageFailure == null) {
+                        stageFailure = failure;
+                    }
+                }
+            }
+            if (prepassFragFuture != null) {
+                // Never throws for a compile failure: the callable already
+                // swallowed it into a null (the prepass is optional).
+                prepassBytes = awaitStage(prepassFragFuture);
+            }
+            if (stageFailure != null) {
+                throw stageFailure;
             }
             int[] vertWords = bytesToWords(vertBytes);
             int[] fragWords = SpirvRelaxedPrecisionPass.rewrite(SpirvPhiWebSplitPass.rewrite(bytesToWords(fragBytes)));
@@ -661,23 +753,17 @@ public interface PackSpirvCompiler {
                         + " loweredIds=" + fp16LoweredIds);
             }
             fragWords = applyStateFold(programName, fragWords, lowered.fragment());
-            int[] geomWords = lowered.geometry() == null ? null
-                    : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
+            int[] geomWords = geomBytes == null ? null : bytesToWords(geomBytes);
 
             int[] depthPrepassFragWords = null;
             int[] depthPrepassVertWords = null;
             if (compileDepthPrepass && geomWords == null) {
-                String stripped = stripFragOutputsForDepthPrepass(lowered.fragment());
-                if (stripped != null) {
-                    try {
-                        byte[] prepassBytes = ModShaderCompiler.compile(stripped, false);
-                        if (prepassBytes != null && prepassBytes.length >= 20) {
-                            depthPrepassFragWords = bytesToWords(prepassBytes);
-                        }
-                    } catch (RuntimeException ignored) {
-                        // Defensive fallback: if any pack shader fails DCE prepass compilation,
-                        // skip the alpha-discard depth prepass for that program.
-                    }
+                // The prepass fragment itself was already compiled concurrently
+                // above; only the prepass vertex still compiles here, because
+                // its stripped form depends on the prepass fragment's inputs
+                // and on the final fragment's discard use.
+                if (prepassBytes != null && prepassBytes.length >= 20) {
+                    depthPrepassFragWords = bytesToWords(prepassBytes);
                 }
                 boolean hasDiscard = spirvHasDiscardOp(fragWords);
                 java.util.Set<Integer> requiredVertOutputs = null;
