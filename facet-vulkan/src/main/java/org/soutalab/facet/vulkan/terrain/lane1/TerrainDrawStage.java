@@ -1064,32 +1064,59 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
     }
 
+    private static final int OPAQUE_SORT_BUCKETS = 128;
+    private final int[] opaqueBucketCounts = new int[OPAQUE_SORT_BUCKETS];
+    private final int[] opaqueBucketOffsets = new int[OPAQUE_SORT_BUCKETS];
+
     /**
      * Sorts visible section cache indices {@code [0, count)} front-to-back (ascending
      * squared distance from {@code pose} to each section centre) for main opaque passes
      * on the CPU visible-set path, improving Early-Z rejection for heavy shader-pack
      * gbuffer shaders on integrated GPUs where GPU cull/Hi-Z is disabled.
+     * Uses a single-pass O(N) 128-bucket counting sort instead of O(N log N) merge sort.
      */
     private void buildOpaqueFrontToBackOrder(CameraPose pose, int count) {
         if (opaqueOrder.length < count) {
             int capacity = Math.max(count, Math.max(16, opaqueOrder.length * 2));
             opaqueOrder = new int[capacity];
             opaqueOrderScratch = new int[capacity];
-            opaqueDistances = new double[capacity];
-            opaqueDistanceScratch = new double[capacity];
         }
         double px = pose.x();
         double py = pose.y();
         double pz = pose.z();
+        int[] bucketCounts = opaqueBucketCounts;
+        Arrays.fill(bucketCounts, 0);
+        int[] bucketOf = opaqueOrderScratch;
+        // Bucket by quantized squared distance (~16-block radial bands up to ~32 chunks).
+        // Using sqrt-free bit-width / linear-near + coarse-far mapping keeps near sections
+        // finely ordered for Early-Z while remaining strictly O(N).
         for (int i = 0; i < count; i++) {
             SectionDesc desc = cacheDescs[i];
             double cx = desc.sectionX() * 16.0 + 8.0 - px;
             double cy = desc.sectionY() * 16.0 + 8.0 - py;
             double cz = desc.sectionZ() * 16.0 + 8.0 - pz;
-            opaqueOrder[i] = i;
-            opaqueDistances[i] = cx * cx + cy * cy + cz * cz;
+            double dSq = cx * cx + cy * cy + cz * cz;
+            int b;
+            if (dSq < 16384.0) { // within 128 blocks: fine 64 buckets (256 sq-block steps)
+                b = (int) (dSq * (1.0 / 256.0));
+            } else { // 128..512+ blocks: 64 coarse buckets
+                b = 64 + (int) ((dSq - 16384.0) * (1.0 / 4096.0));
+                if (b >= OPAQUE_SORT_BUCKETS) {
+                    b = OPAQUE_SORT_BUCKETS - 1;
+                }
+            }
+            bucketOf[i] = b;
+            bucketCounts[b]++;
         }
-        mergeSortFrontToBack(0, count);
+        int[] offsets = opaqueBucketOffsets;
+        int sum = 0;
+        for (int b = 0; b < OPAQUE_SORT_BUCKETS; b++) {
+            offsets[b] = sum;
+            sum += bucketCounts[b];
+        }
+        for (int i = 0; i < count; i++) {
+            opaqueOrder[offsets[bucketOf[i]]++] = i;
+        }
     }
 
     private void mergeSortFrontToBack(int lo, int hi) {
