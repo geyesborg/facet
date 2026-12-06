@@ -3532,23 +3532,25 @@ with `build/cropimg.ps1`. Findings:
   through to the ordinary tessellator capture (GuiQuadCapture ->
   ItemPipeline). PARTIAL FIX IN PLACE: GuiQuadCapture now folds the texture
   matrix into quad UVs on the CPU at emission (the affine rows; convert
-  output is fresh per call) — so the glint sweep now tiles/animates UVs
-  correctly. RESULT: still uniform purple slabs — the UVs were NOT the
-  purple cause. Remaining suspects, in order: (1) the item pipeline sampler
-  is clamp-to-edge — with UVs scaled 8x by the sweep, everything outside
-  0-1 clamps to the glint texture's purple edge texels, i.e. repeat-wrap
-  is REQUIRED for glint (check what the pipeline sampler is and whether
-  per-texture sampler flags reach the bind group); (2) the glint texture
-  capture itself is broken (white fallback would be white not purple, so
-  less likely); (3) blend state — vanilla glint is SRC_COLOR/ONE additive
-  with depth EQUAL/no-write, the item pipeline is alpha/LEQUAL/write, and
-  whether the glint texture even has alpha specks matters. NEXT DIAGNOSTIC
-  STEP: log the texture id and sampler flags the glint quads carry in
-  GuiQuadCapture.draw, and check whether the purple sweeps/moves across
-  frames (two screenshots apart) — sweeping means the matrix applies and
-  the remainder is sampler/blend state. Also consider keyed pipeline
-  variants like EntityPipeline got (bf/depth per draw), with the op
-  stream carrying the state key per run.
+  output is fresh per call). RESULT: still uniform purple — because the
+  ROOT CAUSE is now confirmed by inspection: the item pipeline's single
+  shared sampler is ClampToEdge on all axes (ItemPipeline.java ~line 201).
+  With UVs scaled 8x by the glint sweep, nearly every texel samples outside
+  0-1 and clamps to the glint texture's purple edge pixels — a uniform
+  purple slab regardless of animation. Repeat-wrap is REQUIRED for glint
+  (vanilla sets the glint texture to repeat). FIX DESIGN: per-texture
+  sampler selection in ItemPipeline — JavaTextures already captures sampler
+  flags per texture (`entry.sampler`); create bind groups keyed on
+  (glId, samplerFlags) with 2-3 prebuilt sampler objects (repeat /
+  clamp / mirrored) instead of one shared clamp sampler. MeshPipeline
+  already passes samplerFlags into its bindGroupFor — copy that pattern.
+  NOTE: normal item UVs never leave 0-1, so repeat-by-default would also
+  be visually harmless in practice — but keyed-per-texture is exact.
+  Remaining refinement after that: vanilla glint blend is SRC_COLOR/ONE
+  additive with depth EQUAL/no-write vs the pipeline's alpha/LEQUAL/write —
+  needs keyed pipeline variants like EntityPipeline got, with the op
+  stream carrying a state key per run (capture blend/depth in
+  GuiQuadCapture.draw alongside the texture matrix).
 - Plain blocks in the creative grid mostly render with correct textures
   and roughly correct face shading, but cube silhouettes look slightly
   rounded/soft at the corners vs vanilla's crisp hexagons — possibly mip
