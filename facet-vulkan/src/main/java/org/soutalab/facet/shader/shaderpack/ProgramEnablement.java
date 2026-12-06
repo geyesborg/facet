@@ -176,8 +176,13 @@ public final class ProgramEnablement {
 				return null;
 			}
 			char first = input.charAt(pos);
-			if (Character.isDigit(first) || ((first == '-' || first == '+')
-					&& pos + 1 < input.length() && Character.isDigit(input.charAt(pos + 1)))) {
+			boolean startsNumber = Character.isDigit(first)
+					|| (first == '.' && pos + 1 < input.length() && Character.isDigit(input.charAt(pos + 1)))
+					|| ((first == '-' || first == '+') && pos + 1 < input.length()
+							&& (Character.isDigit(input.charAt(pos + 1))
+									|| (input.charAt(pos + 1) == '.' && pos + 2 < input.length()
+											&& Character.isDigit(input.charAt(pos + 2)))));
+			if (startsNumber) {
 				Double literal = parseNumber();
 				return literal == null ? null : new Operand(literal, literal != 0.0);
 			}
