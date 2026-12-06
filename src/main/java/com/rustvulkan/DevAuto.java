@@ -275,6 +275,30 @@ public final class DevAuto {
                 && !mc.player.isEntityAlive()) {
             mc.player.respawnPlayer();
         }
+        // hurtTest=<radius>: every few ticks, set the nearest living entity's
+        // client-side hurtTime so the damage overlay flashes — visual
+        // verification of the entity hurt overlay without input injection.
+        String hurtTest = props.getProperty("hurtTest");
+        if (hurtTest != null && mc.world != null && mc.player != null
+                && mc.world.getTotalWorldTime() % 8 == 0) {
+            double radius = Double.parseDouble(hurtTest.trim());
+            net.minecraft.entity.EntityLivingBase nearest = null;
+            double best = radius * radius;
+            for (net.minecraft.entity.Entity entity : mc.world.loadedEntityList) {
+                if (entity instanceof net.minecraft.entity.EntityLivingBase living
+                        && entity != mc.player && !living.isChild()) {
+                    double dist = entity.getDistanceSq(mc.player);
+                    if (dist < best) {
+                        best = dist;
+                        nearest = living;
+                    }
+                }
+            }
+            if (nearest != null) {
+                nearest.hurtTime = 10;
+                nearest.maxHurtTime = 10;
+            }
+        }
         String repeatCommands = props.getProperty("repeatCommands");
         if (repeatCommands != null && mc.world != null && mc.player != null && server != null) {
             int interval = Integer.parseInt(props.getProperty("repeatInterval", "60"));
