@@ -340,8 +340,14 @@ public interface PackSpirvCompiler {
      * gate applies and the defect never appears on Intel. Evidence:
      * FP16-646-AB-2026-12-06.md (A/B presented frames) and
      * FP16-SKY-FIX-2026-12-06.md (program identification).
+     *
+     * <p>{@code deferred1}: excluding gbuffers_skybasic alone did not cure the sky
+     * (LEG646-SKY-2026-12-06), and the single-program bisection on the same jar
+     * (FP16-BISECT2-2026-12-06) isolated the seat here: with only deferred1 excluded
+     * via the probe, the horizon-band dark-pixel rate fell from the defective 0.0785
+     * (S0 baseline) to 0.0000, while excluding composite7 alone left it at 0.0754.
      */
-    Set<String> FP16_EXCLUDED_PROGRAMS = Set.of("gbuffers_skybasic");
+    Set<String> FP16_EXCLUDED_PROGRAMS = Set.of("gbuffers_skybasic", "deferred1");
 
     /**
      * Whether {@code programName}'s fragment module is kept FP32: membership in the

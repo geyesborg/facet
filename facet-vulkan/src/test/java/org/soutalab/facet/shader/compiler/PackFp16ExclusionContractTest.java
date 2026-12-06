@@ -66,6 +66,14 @@ class PackFp16ExclusionContractTest {
             assertNotNull(sky);
             assertFalse(hasFloat16Type(sky.spirv().fragmentWords()),
                     "gbuffers_skybasic is FP16-excluded: its fragment module must stay FP32");
+
+            PackSpirvCompiler.CompiledProgram deferred1 = PackSpirvCompiler.SHADERC.compileGraphics(
+                    "deferred1", VSH, FSH, null);
+            assertNotNull(deferred1);
+            assertFalse(hasFloat16Type(deferred1.spirv().fragmentWords()),
+                    "deferred1 is FP16-excluded (FP16-BISECT2-2026-12-06: single-program "
+                            + "exclusion restored the sky, band_dark 0.0785 -> 0.0000): "
+                            + "its fragment module must stay FP32");
         } finally {
             PackCompilerCapabilities.setActive(PackCompilerCapabilities.DEFAULT_VULKAN_13);
         }
