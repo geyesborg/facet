@@ -82,6 +82,7 @@ public final class JavaGpuProbe {
     private ItemPipeline itemPipeline;
     private com.rustvulkan.javagpu.MeshPipeline meshPipeline;
     private com.rustvulkan.javagpu.EntityPipeline entityPipeline;
+    private com.rustvulkan.javagpu.SelectionPipeline selectionPipeline;
     private int format;
     private boolean failed;
     private boolean closed;
@@ -203,6 +204,8 @@ public final class JavaGpuProbe {
         JavaTextures.attachClouds(cloudPipeline);
         JavaTextures.attachEntities(entityPipeline);
         JavaTextures.attachParticles(particlePipeline);
+        selectionPipeline = new com.rustvulkan.javagpu.SelectionPipeline(device, queue, arena, format);
+        JavaSelection.attach(selectionPipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
     }
 
@@ -362,6 +365,7 @@ public final class JavaGpuProbe {
                     long[] itemOffsets = itemPipeline.upload(scaled.getScaledWidth(), scaled.getScaledHeight());
                     long[] meshOffsets = meshPipeline.upload(scaled.getScaledWidth(), scaled.getScaledHeight());
                     // World first: vanilla renders terrain before any GUI content.
+                    JavaSelection.viewport(gpu.width(), gpu.height());
                     JavaTerrain.draw(pass);
                     // First-person hand: after the world, depth cleared — wgpu
                     // has no mid-pass clear, so the pass restarts with colour
@@ -552,6 +556,10 @@ public final class JavaGpuProbe {
             if (terrainPipeline != null) {
                 terrainPipeline.close();
                 terrainPipeline = null;
+            }
+            if (selectionPipeline != null) {
+                selectionPipeline.close();
+                selectionPipeline = null;
             }
             if (textPipeline != null) {
                 JavaText.detach();

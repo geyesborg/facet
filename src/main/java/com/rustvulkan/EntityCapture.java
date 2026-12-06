@@ -495,6 +495,7 @@ public final class EntityCapture {
             return;
         }
         net.minecraft.util.math.AxisAlignedBB box = state.getSelectedBoundingBox(world, pos).grow(0.002);
+        JavaSelection.capture(box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
         feed.begin(FeedBuffer.TAG_SELECTION_BOX, 52).putLongs(new long[] {
                 Double.doubleToRawLongBits(box.minX), Double.doubleToRawLongBits(box.minY),
                 Double.doubleToRawLongBits(box.minZ), Double.doubleToRawLongBits(box.maxX),

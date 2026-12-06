@@ -121,6 +121,7 @@ public final class JavaTerrain {
         target.beginFrame(MVP, mv, FOG);
         JavaEntities.beginFrame(pj, mv, viewX, viewY, viewZ);
         JavaParticles.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
+        JavaSelection.beginFrame(pj, mv, viewX, viewY, viewZ);
         frameOpen = true;
         terrainBegun = true;
         atlasId = 0;
@@ -234,6 +235,7 @@ public final class JavaTerrain {
         }
         JavaEntities.draw(pass);
         target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
+        JavaSelection.draw(pass);
         JavaParticles.draw(pass, JavaTextures.viewFor(LIGHT_KEY));
         com.rustvulkan.javagpu.CloudPipeline cloudTarget = clouds;
         if (cloudTarget != null && !JavaClouds.beforeTerrain) {
