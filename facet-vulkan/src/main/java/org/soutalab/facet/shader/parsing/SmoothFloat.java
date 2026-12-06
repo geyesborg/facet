@@ -60,7 +60,7 @@ public class SmoothFloat {
 	public float updateAndGet(float value, float halfLifeUp, float halfLifeDown) {
 		if (halfLifeUp != cachedHalfLifeUp) {
 			cachedHalfLifeUp = halfLifeUp;
-			if (halfLifeUp == 0.0f) {
+			if (!(halfLifeUp > 0.0f) || !Float.isFinite(halfLifeUp)) {
 				cachedDecayUp = 0;
 			} else {
 				cachedDecayUp = computeDecay(halfLifeUp * 0.1F);
@@ -69,7 +69,7 @@ public class SmoothFloat {
 
 		if (halfLifeDown != cachedHalfLifeDown) {
 			cachedHalfLifeDown = halfLifeDown;
-			if (halfLifeDown == 0.0f) {
+			if (!(halfLifeDown > 0.0f) || !Float.isFinite(halfLifeDown)) {
 				cachedDecayDown = 0;
 			} else {
 				cachedDecayDown = computeDecay(halfLifeDown * 0.1F);

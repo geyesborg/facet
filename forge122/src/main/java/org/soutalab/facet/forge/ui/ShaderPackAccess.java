@@ -490,6 +490,14 @@ public final class ShaderPackAccess {
         if (pack == null) {
             return null;
         }
+        // Track 3: skip the shadow-only entity / block-entity supply sweep on frames where
+        // ShadowMapReuseController will reuse the cached shadow map (skipShadowForCacheReuse).
+        // This runs inside RenderGlobal.renderEntities after setupCameraTransform, setupTerrain,
+        // and updateChunks have completed, so frameState and terrainResidencyGeneration already
+        // match what PackFrameExecutor.executeFrame will observe at world-pass end.
+        if (rt.willReuseShadowThisFrame()) {
+            return null;
+        }
         for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
                 : pack.executionPlan().passes()) {
             if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
@@ -523,6 +531,7 @@ public final class ShaderPackAccess {
             }
         }
         ShaderFrameStateFeeder.fillFog(rt.compiledPack().frameState());
+        ShaderFrameStateFeeder.noteFogSetupObserved();
     }
 
     /** Records a fog re-sample failure the mixin seat swallowed (cf. the camera feed). */
@@ -607,19 +616,24 @@ public final class ShaderPackAccess {
      * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
      * not swallowed (Q-3).
      */
+    private static final float[] SCRATCH_SMOOTHING_HALF_LIVES = new float[3];
+
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
         try {
             var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
-            return new float[] {
-                    directives.getWetnessHalfLife(),
-                    directives.getDrynessHalfLife(),
-                    directives.getEyeBrightnessHalfLife()};
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = directives.getWetnessHalfLife();
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = directives.getDrynessHalfLife();
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = directives.getEyeBrightnessHalfLife();
+            return SCRATCH_SMOOTHING_HALF_LIVES;
         } catch (RuntimeException e) {
             LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
                     + "falling back to the directive defaults", compiled.dimensionName(), e);
-            return new float[] {600.0f, 200.0f, 10.0f};
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = 600.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = 200.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = 10.0f;
+            return SCRATCH_SMOOTHING_HALF_LIVES;
         }
     }
 
@@ -645,11 +659,15 @@ public final class ShaderPackAccess {
                 PackFrameEnvironment.Lane2Windows lane2 = session != null
                         ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
                         : PackFrameEnvironment.Lane2Windows.NONE;
+                PackFrameEnvironment env;
                 org.soutalab.facet.vulkan.FramePassTimings.begin("packEnvBuild");
-                PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
-                        mc, rt.compiledPack().frameState(), passPartialTicks,
-                        ShaderPackRuntime.seatSwapchainTargets(), lane2);
-                org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
+                try {
+                    env = ShaderFrameStateFeeder.buildEnvironment(
+                            mc, rt.compiledPack().frameState(), passPartialTicks,
+                            ShaderPackRuntime.seatSwapchainTargets(), lane2);
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
+                }
                 FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
                         mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
                                 : (int) mc.world.getWorldTime(),

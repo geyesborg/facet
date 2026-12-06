@@ -50,7 +50,7 @@ final class CenterDepthSmoothing {
      *                        smoothing (the value tracks the sample exactly)
      */
     float update(float sample, float dtSeconds, float halfLifeSeconds) {
-        if (Float.isNaN(sample)) {
+        if (!Float.isFinite(sample)) {
             return value;
         }
         if (!initialized) {
@@ -58,11 +58,11 @@ final class CenterDepthSmoothing {
             initialized = true;
             return value;
         }
-        if (halfLifeSeconds <= 0.0f) {
+        if (!(halfLifeSeconds > 0.0f) || !Float.isFinite(halfLifeSeconds)) {
             value = sample;
             return value;
         }
-        if (dtSeconds <= 0.0f) {
+        if (!(dtSeconds > 0.0f) || !Float.isFinite(dtSeconds)) {
             return value;
         }
         double factor = 1.0 - Math.exp(-LN_OF_2 * dtSeconds / halfLifeSeconds);

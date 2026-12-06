@@ -437,6 +437,70 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * one bracket.
      */
     @Override
+    public boolean hasShadowTranslucentSections() {
+        TerrainSectionStore store = world.store();
+        TerrainSectionStore.SlotView view = store.slotView();
+        if (view.translucentCount == 0) {
+            return false;
+        }
+        FrustumPlanes frustum = world.shadowFrustum();
+        CameraPose pose = world.shadowPose();
+        if (frustum == null || pose == null) {
+            return true;
+        }
+        float gate = shadowGateDistance;
+        org.soutalab.facet.core.shader.ShadowCulling culling = world.shadowCulling();
+        FrustumPlanes mainFrustum = world.mainFrustum();
+        CameraPose mainPose = world.mainPose();
+        float shadowDistance = world.shadowDistance();
+        long generation = cachedTranslucentOnly ? store.translucentGeneration() : store.generation();
+        if (cachedShadow
+                && java.util.Objects.equals(cachedFrustum, frustum)
+                && java.util.Objects.equals(cachedPose, pose)
+                && cachedGeneration == generation
+                && cachedShadowGate == gate
+                && cachedShadowDistance == shadowDistance
+                && java.util.Objects.equals(cachedCulling, culling)
+                && java.util.Objects.equals(cachedMainFrustum, mainFrustum)
+                && java.util.Objects.equals(cachedMainPose, mainPose)) {
+            return translucentVisibleCount > 0;
+        }
+        double yaw = Math.toRadians(pose.yawDegrees());
+        double pitch = Math.toRadians(pose.pitchDegrees());
+        double cosPitch = Math.cos(pitch);
+        double shadowLightDirX = -Math.sin(yaw) * cosPitch;
+        double shadowLightDirY = -Math.sin(pitch);
+        double shadowLightDirZ = Math.cos(yaw) * cosPitch;
+        int[] visBits = visibilityGraph.computeShadowVisibility(view);
+        int[] candidateSlots = view.translucentSlots;
+        int candidateCount = view.translucentCount;
+        SectionDesc[] descriptors = view.descs;
+        TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
+        for (int idx = 0; idx < candidateCount; idx++) {
+            int slot = candidateSlots[idx];
+            if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange translucentRange =
+                    snapLayers[slot][TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() <= 0) {
+                continue;
+            }
+            SectionDesc desc = descriptors[slot];
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                continue;
+            }
+            if (TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
+                    mainFrustum, mainPose,
+                    shadowLightDirX, shadowLightDirY, shadowLightDirZ,
+                    shadowDistance, desc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
         long activeFrameId = kind.isShadow() ? world.shadowFrameId() : world.mainFrameId();
@@ -1103,8 +1167,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             double cz = desc.sectionZ() * 16.0 + 8.0 - pz;
             double dSq = cx * cx + cy * cy + cz * cz;
             int b;
-            if (dSq < 16384.0) { // within 128 blocks: fine 64 buckets (256 sq-block steps)
+            if (!(dSq > 0.0)) {
+                b = 0;
+            } else if (dSq < 16384.0) { // within 128 blocks: fine 64 buckets (256 sq-block steps)
                 b = (int) (dSq * (1.0 / 256.0));
+                if (b >= 64) {
+                    b = 63;
+                }
+            } else if (dSq >= 16384.0 + (OPAQUE_SORT_BUCKETS - 64) * 4096.0) {
+                b = OPAQUE_SORT_BUCKETS - 1;
             } else { // 128..512+ blocks: 64 coarse buckets
                 b = 64 + (int) ((dSq - 16384.0) * (1.0 / 4096.0));
                 if (b >= OPAQUE_SORT_BUCKETS) {
