@@ -2876,12 +2876,12 @@ public final class FacetPackCompiler {
                 passes.set(i, new OrderedPass.DeferredPass(
                         d.name(), spirv, d.inputTargets(), d.outputTargets(), d.barrier(),
                         d.flipTargets(), d.viewport(), d.blendSpec(), d.mipmappedInputs(),
-                        finalPlan));
+                        finalPlan, d.deadOutputs()));
             } else if (pass instanceof OrderedPass.CompositePass c) {
                 passes.set(i, new OrderedPass.CompositePass(
                         c.name(), spirv, c.inputTargets(), c.outputTargets(), c.barrier(),
                         c.flipTargets(), c.viewport(), c.blendSpec(), c.mipmappedInputs(),
-                        finalPlan));
+                        finalPlan, c.deadOutputs()));
             }
             if (logSummary.length() > 0) {
                 logSummary.append(", ");
