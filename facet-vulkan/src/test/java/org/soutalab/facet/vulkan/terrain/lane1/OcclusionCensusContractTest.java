@@ -78,6 +78,8 @@ class OcclusionCensusContractTest {
         assertTrue(summary.contains("sectionOccluded=1"), summary);
         assertTrue(summary.contains("sectionTests=2"), summary);
         assertTrue(summary.contains("sectionGpuOccluded=2"), summary);
+        assertTrue(summary.contains("hiZActiveFrames=4"), summary);
+        assertTrue(summary.contains("hiZGuardedFrames=0"), summary);
         assertTrue(summary.contains("trackedBoxes=1"), summary);
         assertTrue(summary.contains("occludedBoxes=1"), summary);
         assertTrue(summary.contains("trackedSections=1"), summary);
@@ -91,6 +93,45 @@ class OcclusionCensusContractTest {
         assertFalse(OcclusionCullManager.censusDue(OcclusionCullManager.CENSUS_INTERVAL_FRAMES - 1L));
         assertTrue(OcclusionCullManager.censusDue(OcclusionCullManager.CENSUS_INTERVAL_FRAMES));
         assertTrue(OcclusionCullManager.censusDue(OcclusionCullManager.CENSUS_INTERVAL_FRAMES * 2L));
+    }
+
+    @Test
+    void censusPrintsEvenWhenHiZNeverActiveOrAlwaysGuarded() {
+        // K-9 (q-facet-v040-0338): the print drive must not sit inside the occlusionActive
+        // window, or the two runs the Hi-Z counters exist to discriminate print nothing.
+        java.io.PrintStream original = System.out;
+        java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+        System.setOut(new java.io.PrintStream(captured));
+        try {
+            OcclusionCullManager neverActive = new OcclusionCullManager();
+            neverActive.onFrameBegin(1L, false, false, 0.0, 64.0, 0.0);
+            OcclusionCullManager alwaysGuarded = new OcclusionCullManager();
+            alwaysGuarded.onFrameBegin(1L, true, true, 0.0, 64.0, 0.0);
+        } finally {
+            System.setOut(original);
+        }
+        String out = captured.toString(java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(out.contains("FACET_OCCLUSION_CENSUS"), out);
+        assertTrue(out.contains("hiZActiveFrames=0"), out);
+        assertTrue(out.contains("hiZGuardedFrames=1"), out);
+    }
+
+    @Test
+    void hiZFrameCountersTrackRawInputsIndependently() {
+        OcclusionCullManager mgr = new OcclusionCullManager();
+        // The raw-input counters are what separates "Hi-Z never active" / "always guarded"
+        // from "active but nothing occluded" (q-facet-v040-0321).
+        mgr.onFrameBegin(1L, true, false, 0.0, 64.0, 0.0);
+        mgr.onFrameBegin(2L, true, true, 0.0, 64.0, 0.0);
+        mgr.onFrameBegin(3L, false, true, 0.0, 64.0, 0.0);
+        mgr.onFrameBegin(4L, false, false, 0.0, 64.0, 0.0);
+        String summary = mgr.censusSummary();
+        assertTrue(summary.contains("hiZActiveFrames=2"), summary);
+        assertTrue(summary.contains("hiZGuardedFrames=2"), summary);
+        mgr.clearWorld();
+        summary = mgr.censusSummary();
+        assertTrue(summary.contains("hiZActiveFrames=0"), summary);
+        assertTrue(summary.contains("hiZGuardedFrames=0"), summary);
     }
 
     @Test

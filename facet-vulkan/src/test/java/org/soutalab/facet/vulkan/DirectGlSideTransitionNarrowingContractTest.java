@@ -119,7 +119,7 @@ class DirectGlSideTransitionNarrowingContractTest {
         assertTrue(!blit.contains("SIDE_"),
                 "no narrowed set leaks into the blit path");
         String helper = methodBody(source, "The whole-pipeline form of",
-                "private static void applyDynamicState");
+                "private void applyDynamicState");
         int wholePipeline = helper.split("VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT", -1).length - 1;
         assertEquals(2, wholePipeline,
                 "the whole-pipeline stage survives only as the short form's source and"
