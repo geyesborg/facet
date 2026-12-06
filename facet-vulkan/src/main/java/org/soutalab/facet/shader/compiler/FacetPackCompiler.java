@@ -239,6 +239,8 @@ public final class FacetPackCompiler {
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
     private Map<ComputeSource, String> activeComputePatches;
+    /** Target names with mipLevels == 1 (mipmapEnabled == false) for explicit-LOD-0 rewriting. */
+    private Set<String> activeSingleMipTargets;
 
     public FacetPackCompiler() {
         this(PackSpirvCompiler.SHADERC);
@@ -606,8 +608,12 @@ public final class FacetPackCompiler {
 
         // 4. Ordered pass graph (PackExecutionPlan)
         Set<String> renderTargetNames = new LinkedHashSet<>();
+        Set<String> singleMipTargets = new LinkedHashSet<>();
         for (RenderTargetSpec spec : renderTargets) {
             renderTargetNames.add(spec.name());
+            if (!spec.mipmapEnabled()) {
+                singleMipTargets.add(spec.name());
+            }
         }
         Set<String> translucentCatalogNames = new LinkedHashSet<>();
         for (CatalogPatch patch : catalogPatches) {
@@ -618,6 +624,7 @@ public final class FacetPackCompiler {
         List<OrderedPass> passes;
         this.activeFullscreenPatches = fullscreenPatches;
         this.activeComputePatches = computePatches;
+        this.activeSingleMipTargets = singleMipTargets;
         try {
             passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
                     caps, namedBindings, computeModules, computeIndirectPointers,
@@ -626,6 +633,7 @@ public final class FacetPackCompiler {
         } finally {
             this.activeFullscreenPatches = null;
             this.activeComputePatches = null;
+            this.activeSingleMipTargets = null;
         }
         pruneUnreferencedSnapshots(renderTargets, passes, namedBindings);
         refineColorPingPong(renderTargets, passes);
@@ -2794,13 +2802,13 @@ public final class FacetPackCompiler {
         Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
                 ? Optional.ofNullable(activeFullscreenPatches.get(src))
                 : patchFullscreenSource(src, directives, caps, stage, enablement);
-        return patchedOpt.map(patched -> trimToLimits(src.getName(),
+        return patchedOpt.map(patched -> applyExplicitLodZero(trimToLimits(src.getName(),
                 finalPass
                         ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
                                 patched.fragment(), patched.geometry(), uniformLayout)
                         : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
                                 patched.geometry(), uniformLayout),
-                caps));
+                caps)));
     }
 
     /** The plan name of the synthesized present final: the pack final's own name. */
@@ -2858,10 +2866,53 @@ public final class FacetPackCompiler {
         if (patchedVertex == null || patchedFragment == null) {
             return Optional.empty();
         }
-        return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
+        return Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
                 spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
-                caps));
+                caps)));
+    }
+
+    /**
+     * Rewrites implicit-LOD fragment samples targeting single-mip render targets
+     * ({@code mipmapEnabled == false}) to explicit LOD 0.0 via {@link SpirvExplicitLodZeroPass}.
+     */
+    private PackSpirvCompiler.CompiledProgram applyExplicitLodZero(
+            PackSpirvCompiler.CompiledProgram compiled) {
+        if (activeSingleMipTargets == null || activeSingleMipTargets.isEmpty()
+                || !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.explicitLodZero", true)) {
+            return compiled;
+        }
+        SpirvModuleBundle bundle = compiled.spirv();
+        if (bundle == null || bundle.fragmentWords() == null) {
+            return compiled;
+        }
+        Set<Integer> singleMipBindings = new LinkedHashSet<>();
+        for (NamedDescriptorBinding b : compiled.namedBindings()) {
+            if (b == null) {
+                continue;
+            }
+            if (b.kind() != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                    && b.kind() != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                continue;
+            }
+            String canon = org.soutalab.facet.core.shader.PackImageNames.canonical(b.name());
+            if (activeSingleMipTargets.contains(canon)) {
+                singleMipBindings.add(b.binding());
+            }
+        }
+        if (singleMipBindings.isEmpty()) {
+            return compiled;
+        }
+        int[] origFrag = bundle.fragmentWords();
+        int[] rewrittenFrag = SpirvExplicitLodZeroPass.rewrite(origFrag, singleMipBindings);
+        if (rewrittenFrag == origFrag) {
+            return compiled;
+        }
+        SpirvModuleBundle rewrittenBundle = new SpirvModuleBundle(
+                bundle.vertexWords(), rewrittenFrag, bundle.geometryWords());
+        return new PackSpirvCompiler.CompiledProgram(
+                rewrittenBundle, compiled.bindings(), compiled.namedBindings(),
+                compiled.depthPrepassFragmentWords());
     }
 
     /**
