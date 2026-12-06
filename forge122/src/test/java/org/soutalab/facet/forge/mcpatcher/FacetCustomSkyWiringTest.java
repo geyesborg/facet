@@ -10,6 +10,7 @@ import net.minecraft.util.ResourceLocation;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.mcpatcher.PackResourceSource;
+import org.soutalab.facet.core.mcpatcher.SkyPackScanner;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -42,6 +43,40 @@ class FacetCustomSkyWiringTest {
         FacetCustomSky.clear();
         assertFalse(FacetCustomSky.hasSkyLayers(0));
         assertTrue(FacetCustomSky.currentResult().isEmpty());
+    }
+
+    @Test
+    void celestialBindSubstitutionFollowsInstalledOverridesPerDimension() {
+        ResourceLocation vanillaSun = new ResourceLocation("minecraft", "textures/environment/sun.png");
+        ResourceLocation vanillaMoon = new ResourceLocation("minecraft", "textures/environment/moon_phases.png");
+
+        // No pack installed: both binds pass through untouched.
+        assertEquals(vanillaSun, FacetCustomSky.sunTexture(0, vanillaSun));
+        assertEquals(vanillaMoon, FacetCustomSky.moonTexture(0, vanillaMoon));
+
+        FacetCustomSky.installResult(new SkyPackScanner.Result(
+                Map.of(),
+                Map.of(0, new SkyPackScanner.CelestialOverride(0,
+                        "assets/minecraft/mcpatcher/sky/world0/sun.properties",
+                        "assets/minecraft/mcpatcher/sky/world0/sun.png")),
+                Map.of(-1, new SkyPackScanner.CelestialOverride(-1,
+                        "assets/mymod/mcpatcher/sky/world-1/moon_phases.properties",
+                        "assets/mymod/mcpatcher/sky/world-1/moon.png")),
+                java.util.List.of()));
+
+        // Matching dimension: the override texture is bound.
+        assertEquals(new ResourceLocation("minecraft", "mcpatcher/sky/world0/sun.png"),
+                FacetCustomSky.sunTexture(0, vanillaSun));
+        assertEquals(new ResourceLocation("mymod", "mcpatcher/sky/world-1/moon.png"),
+                FacetCustomSky.moonTexture(-1, vanillaMoon));
+        // Other dimensions and the other celestial body stay vanilla.
+        assertEquals(vanillaSun, FacetCustomSky.sunTexture(-1, vanillaSun));
+        assertEquals(vanillaMoon, FacetCustomSky.moonTexture(0, vanillaMoon));
+
+        // Reload clear drops the overrides with the rest of the held result.
+        FacetCustomSky.clear();
+        assertEquals(vanillaSun, FacetCustomSky.sunTexture(0, vanillaSun));
+        assertEquals(vanillaMoon, FacetCustomSky.moonTexture(-1, vanillaMoon));
     }
 
     @Test
