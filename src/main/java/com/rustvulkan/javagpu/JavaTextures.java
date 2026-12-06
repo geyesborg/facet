@@ -471,7 +471,39 @@ public final class JavaTextures {
         return dst;
     }
 
+    /** One sprite rectangle of a captured texture, straight from vanilla's
+     * {@code uploadTextureMipmap} data (ARGB ints) — animation frames land here
+     * per mip level, keeping the wgpu copy current without re-readback. No-op
+     * when the texture isn't captured yet: the first capture reads the final
+     * pixels. Returns without writing when the region escapes the level. */
+    public static void writeRegion(int glId, int level, int[] argb, int width, int height, int x, int y) {
+        if (device == null || argb == null || width <= 0 || height <= 0 || argb.length < width * height) {
+            return;
+        }
+        Entry entry = ENTRIES.get(glId);
+        if (entry == null || level < 0 || level >= entry.levels) {
+            return;
+        }
+        int lw = Math.max(1, entry.width >> level);
+        int lh = Math.max(1, entry.height >> level);
+        if (x < 0 || y < 0 || x + width > lw || y + height > lh) {
+            return;
+        }
+        ByteBuffer rgba = ByteBuffer.allocateDirect(width * height * 4);
+        for (int i = 0; i < width * height; i++) {
+            int c = argb[i];
+            rgba.put(i * 4, (byte) (c >> 16)).put(i * 4 + 1, (byte) (c >> 8)).put(i * 4 + 2, (byte) c)
+                    .put(i * 4 + 3, (byte) (c >>> 24));
+        }
+        writeLevel(entry, level, width, height, rgba, x, y);
+    }
+
     private static void writeLevel(Entry entry, int mipLevel, int width, int height, ByteBuffer pixels) {
+        writeLevel(entry, mipLevel, width, height, pixels, 0, 0);
+    }
+
+    private static void writeLevel(Entry entry, int mipLevel, int width, int height, ByteBuffer pixels,
+            int originX, int originY) {
 
         // The upload pads rows to wgpu's 256-byte alignment, same dance as the
         // font pages. Staging is transient: the shared arena never frees, so
@@ -490,6 +522,8 @@ public final class JavaTextures {
             WGPUTexelCopyTextureInfo.mipLevel(destination, mipLevel);
             WGPUTexelCopyTextureInfo.aspect(destination, WebGPU.WGPUTextureAspect_All());
             MemorySegment origin = scratch.allocate(WGPUOrigin3D.layout()).fill((byte) 0);
+            WGPUOrigin3D.x(origin, originX);
+            WGPUOrigin3D.y(origin, originY);
             WGPUTexelCopyTextureInfo.origin(destination, origin);
             MemorySegment dataLayout = scratch.allocate(WGPUTexelCopyBufferLayout.layout()).fill((byte) 0);
             WGPUTexelCopyBufferLayout.offset(dataLayout, 0);

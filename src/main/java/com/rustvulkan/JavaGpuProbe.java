@@ -118,6 +118,15 @@ public final class JavaGpuProbe {
         }
     }
 
+    private static volatile boolean probeActive;
+
+    /** The probe initialized and owns rendering — texture animation and the
+     * other capture paths key off this (not {@link #enabled}, which is only
+     * the user's opt-in and survives a failed initialization). */
+    public static boolean active() {
+        return probeActive;
+    }
+
     /** Creates a delegating bridge whose swapBuffers renders the probe. Returns
      * null when the probe is unavailable, leaving the original bridge intact. */
     public static WindowBridge wrap(WindowBridge fallback, Window window) {
@@ -133,6 +142,7 @@ public final class JavaGpuProbe {
             t.printStackTrace();
             return null;
         }
+        probeActive = true;
         Runtime.getRuntime().addShutdownHook(new Thread(probe::close, "rustvulkan-javagpu-shutdown"));
         System.err.println("[rustvulkan] Java wgpu probe active on SDL window");
         return (WindowBridge) Proxy.newProxyInstance(WindowBridge.class.getClassLoader(),

@@ -27,5 +27,12 @@ public abstract class TextureUtilMixin {
             com.rustvulkan.javagpu.JavaTextures.mipLevel(texture, level, levels[level],
                     width >> level, height >> level, x >> level, y >> level);
         }
+        // Animation frames: forward the sprite rectangle into the captured
+        // wgpu texture directly (every level, base included). A no-op until
+        // the texture's first capture, which reads the final pixels anyway.
+        for (int level = 0; level < levels.length; level++) {
+            com.rustvulkan.javagpu.JavaTextures.writeRegion(texture, level, levels[level],
+                    width >> level, height >> level, x >> level, y >> level);
+        }
     }
 }

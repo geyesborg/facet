@@ -22,7 +22,10 @@ public abstract class TextureMapMixin {
 
     @Inject(method = "updateAnimations", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$skipComposedAtlasAnimations(CallbackInfo ci) {
-        if (EntityTextures.layoutAtlas(((TextureMap) (Object) this).getGlTextureId())) {
+        // The Java renderer keeps vanilla authoritative: the tick must run so
+        // animation frames flow through TextureUtilMixin into the wgpu copy.
+        if (!com.rustvulkan.JavaGpuProbe.active()
+                && EntityTextures.layoutAtlas(((TextureMap) (Object) this).getGlTextureId())) {
             ci.cancel();
         }
     }
