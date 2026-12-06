@@ -19,7 +19,10 @@ class CemAdapterRegistryTest {
 
     @Test
     void initialCoverageRegistersBipedAndQuadrupedKinds() {
-        for (String kind : new String[] {"zombie", "skeleton", "enderman", "creeper", "pig", "cow"}) {
+        for (String kind : new String[] {"zombie", "skeleton", "enderman", "creeper", "pig", "cow",
+                // q-facet-shadow-0037 coverage expansion
+                "husk", "stray", "wither_skeleton", "zombie_villager", "zombie_pigman", "player",
+                "sheep", "spider", "chicken", "wolf"}) {
             assertNotNull(CemAdapterRegistry.adapterForModel(kind), kind);
         }
         assertNull(CemAdapterRegistry.adapterForModel("unknown_kind"));
