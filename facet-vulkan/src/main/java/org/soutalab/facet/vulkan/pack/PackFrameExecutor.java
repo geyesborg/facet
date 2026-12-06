@@ -318,6 +318,10 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final boolean hasPlannedShadowPass;
     private final boolean needsShadowUniformSlice;
     private final boolean usesCenterDepthSmooth;
+    private final PackBilateralUpsampler bilateralUpsampler;
+    private final boolean halfResCompositeEnabled;
+    private final boolean halfResTier2Enabled;
+    private final ArrayList<PackAttachments.HalfResScratch> halfResScratchList = new ArrayList<>();
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
                              PackTerrainDriver terrainDriver, PackSubmitter submitter,
@@ -332,6 +336,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
         this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
+        this.halfResCompositeEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.debug.packHalfResComposite", true);
+        this.halfResTier2Enabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.debug.packHalfResTier2", true);
         // Construction rolls back on failure (BH6-2): a constructor that throws
         // leaves the caller with no executor to retire - ShaderPackRuntime's
         // retireExecutor() is a no-op while its executor field is unassigned -
@@ -347,6 +355,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackCustomImages builtCustomImages = null;
         PackCenterDepthSampler builtCenterDepthSampler = null;
         PackAttachmentReadbackProbe builtAttachmentReadback = null;
+        PackBilateralUpsampler builtBilateralUpsampler = null;
         try {
             builtUniforms = new PackUniformBuffer(context.physicalDevice(), context.device(),
                     plan, this.framesInFlight);
@@ -388,9 +397,10 @@ public final class PackFrameExecutor implements AutoCloseable {
             // must never reach the 1x1 fallback.
             builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
                     pack.noiseTextureResolution());
+            builtBilateralUpsampler = new PackBilateralUpsampler(context, this.framesInFlight);
         } catch (RuntimeException | Error failure) {
-            closePartlyBuilt(failure, builtCenterDepthSampler, builtAttachmentReadback,
-                    builtCustomImages, builtTextures,
+            closePartlyBuilt(failure, builtBilateralUpsampler, builtCenterDepthSampler,
+                    builtAttachmentReadback, builtCustomImages, builtTextures,
                     builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
                     builtUniforms);
             throw failure;
@@ -404,6 +414,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.customImages = builtCustomImages;
         this.centerDepthSampler = builtCenterDepthSampler;
         this.attachmentReadback = builtAttachmentReadback;
+        this.bilateralUpsampler = builtBilateralUpsampler;
         try {
             registerPrograms();
             for (ProgramInfo info : programs.values()) {
@@ -1316,7 +1327,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
-                        deferred.viewport());
+                        deferred.viewport(), deferred.halfResPlan());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
                 // The centre-depth sample and the Hi-Z build ran ahead of this
                 // pass' timestamp span (C-2a, the loop head).
@@ -1331,7 +1342,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
-                        composite.viewport());
+                        composite.viewport(), composite.halfResPlan());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
                 // A plan whose first post-gbuffer stage is the final (no composite
                 // stage): the loop head already took the sample and the Hi-Z build.
@@ -2250,8 +2261,25 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
                                    BlendStateSpec blendSpec,
                                    PackExecutionPlan.PassViewport viewport) {
+        return runFullscreenPass(cmd, key, program, inputs, outputs, barrier, slot, env,
+                swapchain, flipTargets, blendSpec, viewport, null);
+    }
+
+    private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
+                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
+                                   List<String> inputs, List<String> outputs,
+                                   PackExecutionPlan.BarrierSpec barrier,
+                                   int slot, PackFrameEnvironment env,
+                                   ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
+                                   PackExecutionPlan.PassViewport viewport,
+                                   PackExecutionPlan.HalfResPassPlan halfResPlan) {
         if (program == null) {
             return false;
+        }
+        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)) {
+            return runHalfResFullscreenPass(cmd, key, program, outputs, barrier, slot, env,
+                    flipTargets, blendSpec, halfResPlan);
         }
         applyBarrier(cmd, barrier);
         // Every attachment this program binds reaches its read layout here,
@@ -2347,6 +2375,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 if (swapchain != null) {
                     applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
+                } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {
+                    // Compiled with facet_fragCoordScaleBias push constant, running at full-res:
+                    // push identity (1.0, 0.0) so gl_FragCoord.xy is untouched.
+                    vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
+                            PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
+                            stack.floats(1.0f, 0.0f));
                 }
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
@@ -2356,6 +2390,164 @@ public final class PackFrameExecutor implements AutoCloseable {
                 endRendering(cmd);
             }
         }
+        flipTargets.forEach(attachments::flip);
+        return true;
+    }
+
+    private boolean shouldRunHalfRes(PackExecutionPlan.HalfResPassPlan plan, List<String> outputs) {
+        if (plan == null || !halfResCompositeEnabled || outputs.isEmpty()) {
+            return false;
+        }
+        if (plan.tier() >= 2 && !halfResTier2Enabled) {
+            return false;
+        }
+        return lastViewWidth >= 4 && lastViewHeight >= 4;
+    }
+
+    /**
+     * Executes a RenderGraph-selected low-frequency fullscreen pass into pooled half-resolution
+     * scratch targets and immediately reconstructs each full-resolution output target via
+     * {@link PackBilateralUpsampler} (bilinear, depth-guided bilateral, or depth+color guided).
+     */
+    private boolean runHalfResFullscreenPass(
+            VkCommandBuffer cmd,
+            String key,
+            org.soutalab.facet.core.shader.SpirvModuleBundle program,
+            List<String> outputs,
+            PackExecutionPlan.BarrierSpec barrier,
+            int slot,
+            PackFrameEnvironment env,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            PackExecutionPlan.HalfResPassPlan halfResPlan) {
+        applyBarrier(cmd, barrier);
+        transitionProgramInputs(cmd, key);
+
+        // 1. Acquire pooled half-res scratch targets matching each output's VkFormat.
+        halfResScratchList.clear();
+        for (int i = 0; i < outputs.size(); i++) {
+            String outName = outputs.get(i);
+            if (!attachments.has(outName)) {
+                return false;
+            }
+            int fmt = attachments.formatOf(outName);
+            PackAttachments.HalfResScratch scratch = attachments.acquireHalfResScratch(fmt, i);
+            attachments.transitionHalfResToAttachment(scratch);
+            halfResScratchList.add(scratch);
+        }
+        ActiveRenderTargets halfTargets = attachments.halfResActiveTargets(halfResScratchList);
+
+        // 2. Look up or build the fullscreen graphics pipeline (same VkFormat list as full-res).
+        long fsKey = fullscreenFormatKeyOf(halfTargets.colorAttachments(), 0);
+        it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
+        long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
+        if (pipeline == 0L) {
+            List<Integer> colorFormats = new ArrayList<>();
+            for (ActiveRenderTargets.RenderTargetView view : halfTargets.colorAttachments()) {
+                colorFormats.add(view.format());
+            }
+            String cacheKey = key + "@" + colorFormats + "/0";
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.vertexWords(), program.fragmentWords(), null,
+                    descriptors.pipelineLayout(key),
+                    colorFormats, 0,
+                    blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
+                    false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
+            pipeline = pipelines.graphicsPipeline(request);
+            if (fsByShape == null) {
+                fsByShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                fullscreenPipelines.put(key, fsByShape);
+            }
+            fsByShape.put(fsKey, pipeline);
+        }
+
+        // 3. Execute the pass at half resolution into the scratch targets.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, halfTargets, null);
+            try {
+                PackPipelineFactory.bindGraphics(cmd, pipeline, halfTargets.width(), halfTargets.height());
+                if (halfResPlan.fragCoordScaled()) {
+                    // Maps half-res pixel center (ix+0.5, iy+0.5) to full-res (2*ix+1.5, 2*iy+1.5),
+                    // hitting the 2x2 block interior and exact (W-0.5, H-0.5) at the top-right corner.
+                    vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
+                            PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
+                            stack.floats(2.0f, 0.5f));
+                }
+                bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
+                        PackStageSlice.FULLSCREEN);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+            } finally {
+                endRendering(cmd);
+            }
+        }
+
+        // 4. Transition scratch targets to SHADER_READ_ONLY_OPTIMAL, ensure depth/guide inputs are
+        //    readable, and transition full-res destination outputs to COLOR_ATTACHMENT_OPTIMAL.
+        boolean needsDepth = false;
+        boolean needsColor0Guide = false;
+        for (int i = 0; i < outputs.size(); i++) {
+            attachments.transitionHalfResToSampled(halfResScratchList.get(i));
+            String outName = outputs.get(i);
+            attachments.transitionToAttachment(cmd, outName, flipTargets.contains(outName));
+            PackExecutionPlan.UpsampleMode mode = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(outName),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL
+                    || mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED) {
+                needsDepth = true;
+            }
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED) {
+                needsColor0Guide = true;
+            }
+        }
+        if (needsDepth && attachments.has("depthtex0")) {
+            attachments.transitionReadToSampled(cmd, "depthtex0", false);
+        }
+        if (needsColor0Guide && attachments.has("colortex0")) {
+            attachments.transitionReadToSampled(cmd, "colortex0", false);
+        }
+        attachments.flushBarriers(cmd);
+
+        // 5. Acquire full-res destination views (updates clearArmed / mipDirty identically to full-res)
+        //    and run the graphics upsampler per output target.
+        ActiveRenderTargets fullTargets = attachments.activeTargets(outputs, true, flipTargets);
+        long fullDepthView = (needsDepth && attachments.has("depthtex0"))
+                ? attachments.readView("depthtex0") : VK_NULL_HANDLE;
+        long fullColor0GuideView = (needsColor0Guide && attachments.has("colortex0"))
+                ? attachments.readView("colortex0") : VK_NULL_HANDLE;
+        var fs = pack.frameState();
+        float nearPlane = fs.nearPlane;
+        float farPlane = fs.farPlane;
+
+        List<ActiveRenderTargets.RenderTargetView> fullColorViews = fullTargets.colorAttachments();
+        for (int i = 0; i < outputs.size() && i < fullColorViews.size(); i++) {
+            String outName = outputs.get(i);
+            PackAttachments.HalfResScratch scratch = halfResScratchList.get(i);
+            ActiveRenderTargets.RenderTargetView dstView = fullColorViews.get(i);
+            PackExecutionPlan.UpsampleMode mode = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(outName),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            long guideView = (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED)
+                    ? fullColor0GuideView : VK_NULL_HANDLE;
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED
+                    && guideView == VK_NULL_HANDLE) {
+                mode = PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL;
+            }
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL
+                    && fullDepthView == VK_NULL_HANDLE) {
+                mode = PackExecutionPlan.UpsampleMode.BILINEAR;
+            }
+            bilateralUpsampler.recordUpsample(
+                    cmd, slot, currentFrameId, mode,
+                    dstView.format(), dstView.imageView(),
+                    scratch.view, fullDepthView, guideView,
+                    scratch.width, scratch.height,
+                    attachments.width(outName), attachments.height(outName),
+                    nearPlane, farPlane);
+        }
+
         flipTargets.forEach(attachments::flip);
         return true;
     }
@@ -3844,6 +4036,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         descriptors.close();
         pipelines.close();
+        bilateralUpsampler.close();
         centerDepthSampler.close();
         if (attachmentReadback != null) {
             attachmentReadback.close();
