@@ -199,8 +199,9 @@ public final class EntityPipeline implements AutoCloseable {
     private final MemorySegment layout0;
     private final MemorySegment layout1;
     private final MemorySegment pipelineLayout;
-    private final MemorySegment pipelineCull;
-    private final MemorySegment pipelineNoCull;
+    private final MemorySegment shaderModule;
+    private final int colorFormat;
+    private final Map<Long, MemorySegment> variants = new HashMap<>();
     private final MemorySegment sampler;
     private final MemorySegment lightSampler;
     private final GpuRingBuffer ring;
@@ -219,6 +220,7 @@ public final class EntityPipeline implements AutoCloseable {
     private int[] drawTexture = new int[START_DRAWS];
     private int[] drawCull = new int[START_DRAWS];
     private int[] drawVerts = new int[START_DRAWS];
+    private long[] drawKey = new long[START_DRAWS];
     private int drawCount;
     private int overflowed;
     private int missing;
@@ -228,8 +230,10 @@ public final class EntityPipeline implements AutoCloseable {
         this.device = device;
         this.queue = queue;
         this.arena = arena;
+        this.colorFormat = surfaceFormat;
 
         MemorySegment shader = createShader();
+        shaderModule = shader;
 
         long entryStride = WGPUBindGroupLayoutEntry.layout().byteSize();
         MemorySegment entries = arena.allocate(entryStride * 3).fill((byte) 0);
@@ -286,50 +290,8 @@ public final class EntityPipeline implements AutoCloseable {
         sampler = createSampler(WebGPU.WGPUFilterMode_Nearest());
         lightSampler = createSampler(WebGPU.WGPUFilterMode_Linear());
 
-        MemorySegment vertex = arena.allocate(WGPUVertexState.layout()).fill((byte) 0);
-        WGPUVertexState.module(vertex, shader);
-        WGPUVertexState.entryPoint(vertex, Wgpu.stringView(arena, "vs"));
-        WGPUVertexState.bufferCount(vertex, 0);
-
-        MemorySegment target = arena.allocate(WGPUColorTargetState.layout()).fill((byte) 0);
-        WGPUColorTargetState.format(target, surfaceFormat);
-        WGPUColorTargetState.writeMask(target, 0xFL);
-        MemorySegment blend = arena.allocate(WGPUBlendState.layout()).fill((byte) 0);
-        MemorySegment blendColor = WGPUBlendState.color(blend);
-        WGPUBlendComponent.operation(blendColor, WebGPU.WGPUBlendOperation_Add());
-        WGPUBlendComponent.srcFactor(blendColor, WebGPU.WGPUBlendFactor_SrcAlpha());
-        WGPUBlendComponent.dstFactor(blendColor, WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
-        MemorySegment blendAlpha = WGPUBlendState.alpha(blend);
-        WGPUBlendComponent.operation(blendAlpha, WebGPU.WGPUBlendOperation_Add());
-        WGPUBlendComponent.srcFactor(blendAlpha, WebGPU.WGPUBlendFactor_One());
-        WGPUBlendComponent.dstFactor(blendAlpha, WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
-        WGPUColorTargetState.blend(target, blend);
-
-        MemorySegment fragment = arena.allocate(WGPUFragmentState.layout()).fill((byte) 0);
-        WGPUFragmentState.module(fragment, shader);
-        WGPUFragmentState.entryPoint(fragment, Wgpu.stringView(arena, "fs"));
-        WGPUFragmentState.targetCount(fragment, 1);
-        WGPUFragmentState.targets(fragment, target);
-
-        MemorySegment primitive = arena.allocate(WGPUPrimitiveState.layout()).fill((byte) 0);
-        WGPUPrimitiveState.topology(primitive, WebGPU.WGPUPrimitiveTopology_TriangleList());
-        WGPUPrimitiveState.frontFace(primitive, WebGPU.WGPUFrontFace_CCW());
-
-        MemorySegment multisample = arena.allocate(WGPUMultisampleState.layout()).fill((byte) 0);
-        WGPUMultisampleState.count(multisample, 1);
-        WGPUMultisampleState.mask(multisample, -1);
-
-        MemorySegment depthStencil = arena.allocate(WGPUDepthStencilState.layout()).fill((byte) 0);
-        WGPUDepthStencilState.format(depthStencil, WebGPU.WGPUTextureFormat_Depth32Float());
-        WGPUDepthStencilState.depthWriteEnabled(depthStencil, 1);
-        WGPUDepthStencilState.depthCompare(depthStencil, WebGPU.WGPUCompareFunction_LessEqual());
-        Wgpu.stencilDefaults(WGPUDepthStencilState.stencilFront(depthStencil));
-        Wgpu.stencilDefaults(WGPUDepthStencilState.stencilBack(depthStencil));
-
-        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_Back());
-        pipelineCull = createPipeline(vertex, primitive, multisample, fragment, depthStencil, "entity pipeline");
-        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_None());
-        pipelineNoCull = createPipeline(vertex, primitive, multisample, fragment, depthStencil, "entity pipeline nocull");
+        // Pipelines are state variants now — created lazily by variant() as
+        // draws with distinct GL state (cull, blend, depth func/write) arrive.
 
         // Six slots: the world batch and the hand batch each upload once per
         // frame, so a frame consumes two — keep three frames of buffering.
@@ -391,6 +353,154 @@ public final class EntityPipeline implements AutoCloseable {
         MemorySegment moduleDescriptor = arena.allocate(WGPUShaderModuleDescriptor.layout()).fill((byte) 0);
         WGPUShaderModuleDescriptor.nextInChain(moduleDescriptor, wgsl);
         return Wgpu.require(WebGPU.wgpuDeviceCreateShaderModule(device, moduleDescriptor), "entity shader");
+    }
+
+    // GL blend factor enum → small index for the variant key. gl 0/1,
+    // 768-776, 32769-32772.
+    private static int factorIndex(int gl) {
+        if (gl == 0) {
+            return 0;
+        }
+        if (gl == 1) {
+            return 1;
+        }
+        if (gl >= 768 && gl <= 776) {
+            return gl - 768 + 2;
+        }
+        return gl - 32769 + 11;
+    }
+
+    private static int factorWgpu(int index) {
+        return switch (index) {
+            case 0 -> WebGPU.WGPUBlendFactor_Zero();
+            case 1 -> WebGPU.WGPUBlendFactor_One();
+            case 2 -> WebGPU.WGPUBlendFactor_Src();
+            case 3 -> WebGPU.WGPUBlendFactor_OneMinusSrc();
+            case 4 -> WebGPU.WGPUBlendFactor_SrcAlpha();
+            case 5 -> WebGPU.WGPUBlendFactor_OneMinusSrcAlpha();
+            case 6 -> WebGPU.WGPUBlendFactor_DstAlpha();
+            case 7 -> WebGPU.WGPUBlendFactor_OneMinusDstAlpha();
+            case 8 -> WebGPU.WGPUBlendFactor_Dst();
+            case 9 -> WebGPU.WGPUBlendFactor_OneMinusDst();
+            case 10 -> WebGPU.WGPUBlendFactor_SrcAlphaSaturated();
+            case 11, 13 -> WebGPU.WGPUBlendFactor_Constant();
+            default -> WebGPU.WGPUBlendFactor_OneMinusConstant();
+        };
+    }
+
+    private static int compareWgpu(int gl) {
+        return switch (gl) {
+            case 512 -> WebGPU.WGPUCompareFunction_Never();
+            case 513 -> WebGPU.WGPUCompareFunction_Less();
+            case 514 -> WebGPU.WGPUCompareFunction_Equal();
+            case 516 -> WebGPU.WGPUCompareFunction_Greater();
+            case 517 -> WebGPU.WGPUCompareFunction_NotEqual();
+            case 518 -> WebGPU.WGPUCompareFunction_GreaterEqual();
+            case 519 -> WebGPU.WGPUCompareFunction_Always();
+            default -> WebGPU.WGPUCompareFunction_LessEqual();
+        };
+    }
+
+    /** GL state key: cull bit0, depth-write bit1, depth func bits2-4
+     * (gl 512-519 minus 512), blend-on bit5, then the four blend factors at
+     * 4 bits each (bits 6-21), equations bits 22-27 (gl 32774-32779 minus
+     * 32774, rgb then alpha). */
+    public static long variantKey(boolean cull, boolean depthWrite, int depthFunc,
+            boolean blendOn, int[] blend) {
+        long key = (cull ? 1 : 0) | (depthWrite ? 2 : 0) | ((long) (depthFunc - 512) << 2)
+                | (blendOn ? 32 : 0);
+        if (blendOn) {
+            key |= ((long) factorIndex(blend[0])) << 6 | ((long) factorIndex(blend[1])) << 10
+                    | ((long) factorIndex(blend[2])) << 14 | ((long) factorIndex(blend[3])) << 18
+                    | ((long) (blend[4] - 32774)) << 22 | ((long) (blend[5] - 32774)) << 25;
+        }
+        return key;
+    }
+
+    /** The variant pipeline for one GL state key, created on first use. */
+    public MemorySegment variant(long key) {
+        MemorySegment known = variants.get(key);
+        if (known != null) {
+            return known;
+        }
+        boolean cull = (key & 1) != 0;
+        boolean depthWrite = (key & 2) != 0;
+        int depthFunc = (int) ((key >>> 2) & 7) + 512;
+        boolean blendOn = (key & 32) != 0;
+
+        MemorySegment vertex = arena.allocate(WGPUVertexState.layout()).fill((byte) 0);
+        WGPUVertexState.module(vertex, shaderModule);
+        WGPUVertexState.entryPoint(vertex, Wgpu.stringView(arena, "vs"));
+        WGPUVertexState.bufferCount(vertex, 0);
+
+        MemorySegment target = arena.allocate(WGPUColorTargetState.layout()).fill((byte) 0);
+        WGPUColorTargetState.format(target, colorFormat);
+        WGPUColorTargetState.writeMask(target, 0xFL);
+        MemorySegment blend = arena.allocate(WGPUBlendState.layout()).fill((byte) 0);
+        MemorySegment blendColor = WGPUBlendState.color(blend);
+        MemorySegment blendAlpha = WGPUBlendState.alpha(blend);
+        if (blendOn) {
+            int srcRgb = (int) ((key >>> 6) & 15);
+            int dstRgb = (int) ((key >>> 10) & 15);
+            int srcA = (int) ((key >>> 14) & 15);
+            int dstA = (int) ((key >>> 18) & 15);
+            WGPUBlendComponent.operation(blendColor, operationWgpu((int) ((key >>> 22) & 7)));
+            WGPUBlendComponent.srcFactor(blendColor, factorWgpu(srcRgb));
+            WGPUBlendComponent.dstFactor(blendColor, factorWgpu(dstRgb));
+            WGPUBlendComponent.operation(blendAlpha, operationWgpu((int) ((key >>> 25) & 7)));
+            WGPUBlendComponent.srcFactor(blendAlpha, factorWgpu(srcA));
+            WGPUBlendComponent.dstFactor(blendAlpha, factorWgpu(dstA));
+        } else {
+            // Blending disabled: the target carries no blend state — but a
+            // non-null blend pointer with One/Zero keeps the same result if
+            // wgpu insists on the struct, so use the classic off state.
+            WGPUBlendComponent.operation(blendColor, WebGPU.WGPUBlendOperation_Add());
+            WGPUBlendComponent.srcFactor(blendColor, WebGPU.WGPUBlendFactor_One());
+            WGPUBlendComponent.dstFactor(blendColor, WebGPU.WGPUBlendFactor_Zero());
+            WGPUBlendComponent.operation(blendAlpha, WebGPU.WGPUBlendOperation_Add());
+            WGPUBlendComponent.srcFactor(blendAlpha, WebGPU.WGPUBlendFactor_One());
+            WGPUBlendComponent.dstFactor(blendAlpha, WebGPU.WGPUBlendFactor_Zero());
+        }
+        WGPUColorTargetState.blend(target, blendOn ? blend : MemorySegment.NULL);
+
+        MemorySegment fragment = arena.allocate(WGPUFragmentState.layout()).fill((byte) 0);
+        WGPUFragmentState.module(fragment, shaderModule);
+        WGPUFragmentState.entryPoint(fragment, Wgpu.stringView(arena, "fs"));
+        WGPUFragmentState.targetCount(fragment, 1);
+        WGPUFragmentState.targets(fragment, target);
+
+        MemorySegment primitive = arena.allocate(WGPUPrimitiveState.layout()).fill((byte) 0);
+        WGPUPrimitiveState.topology(primitive, WebGPU.WGPUPrimitiveTopology_TriangleList());
+        WGPUPrimitiveState.frontFace(primitive, WebGPU.WGPUFrontFace_CCW());
+        WGPUPrimitiveState.cullMode(primitive,
+                cull ? WebGPU.WGPUCullMode_Back() : WebGPU.WGPUCullMode_None());
+
+        MemorySegment multisample = arena.allocate(WGPUMultisampleState.layout()).fill((byte) 0);
+        WGPUMultisampleState.count(multisample, 1);
+        WGPUMultisampleState.mask(multisample, -1);
+
+        MemorySegment depthStencil = arena.allocate(WGPUDepthStencilState.layout()).fill((byte) 0);
+        WGPUDepthStencilState.format(depthStencil, WebGPU.WGPUTextureFormat_Depth32Float());
+        WGPUDepthStencilState.depthWriteEnabled(depthStencil, depthWrite ? 1 : 0);
+        WGPUDepthStencilState.depthCompare(depthStencil, compareWgpu(depthFunc));
+        Wgpu.stencilDefaults(WGPUDepthStencilState.stencilFront(depthStencil));
+        Wgpu.stencilDefaults(WGPUDepthStencilState.stencilBack(depthStencil));
+
+        MemorySegment created = createPipeline(vertex, primitive, multisample, fragment, depthStencil,
+                "entity variant " + key);
+        variants.put(key, created);
+        return created;
+    }
+
+    private static int operationWgpu(int index) {
+        return switch (index) {
+            case 0 -> WebGPU.WGPUBlendOperation_Add();
+            case 1 -> WebGPU.WGPUBlendOperation_Subtract();
+            case 2 -> WebGPU.WGPUBlendOperation_ReverseSubtract();
+            case 3 -> WebGPU.WGPUBlendOperation_Min();
+            case 4 -> WebGPU.WGPUBlendOperation_Max();
+            default -> WebGPU.WGPUBlendOperation_Add();
+        };
     }
 
     private MemorySegment createBindGroup0() {
@@ -550,7 +660,7 @@ public final class EntityPipeline implements AutoCloseable {
      * modelview; the record layout matches the WGSL Draw struct. */
     public boolean draw(float[] mv, float[] color, float[] overlay, float lightU, float lightV,
             int alphaFunc, float alphaRef, int flags, int glTexture, int baseVertex, int quadCount, int cull,
-            float[] texMatrix) {
+            float[] texMatrix, long variantKey) {
         if (quadCount <= 0 || baseVertex < 0) {
             return true;
         }
@@ -568,6 +678,7 @@ public final class EntityPipeline implements AutoCloseable {
             drawVerts = java.util.Arrays.copyOf(drawVerts, grown);
             drawTexture = java.util.Arrays.copyOf(drawTexture, grown);
             drawCull = java.util.Arrays.copyOf(drawCull, grown);
+            drawKey = java.util.Arrays.copyOf(drawKey, grown);
         }
         MemorySegment staging = ring.staging();
         long base = CAMERA_SLOT + (long) drawCount * DRAW_WORDS * 4;
@@ -591,6 +702,7 @@ public final class EntityPipeline implements AutoCloseable {
         }
         drawTexture[drawCount] = glTexture;
         drawCull[drawCount] = cull;
+        drawKey[drawCount] = variantKey;
         drawVerts[drawCount] = quadCount * 6;
         drawCount++;
         return true;
@@ -606,7 +718,7 @@ public final class EntityPipeline implements AutoCloseable {
         dynamicOffsets.set(ValueLayout.JAVA_INT, 4, (int) (slot + CAMERA_SLOT));
         WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 0, bindGroup0, 2, dynamicOffsets);
         int currentTexture = -1;
-        int currentCull = -1;
+        long currentKey = -1;
         boolean lightOk = lightView != null && !lightView.equals(MemorySegment.NULL);
         for (int i = 0; i < drawCount; i++) {
             int texture = drawTexture[i];
@@ -623,10 +735,10 @@ public final class EntityPipeline implements AutoCloseable {
                         MemorySegment.NULL);
                 currentTexture = texture;
             }
-            int cull = drawCull[i];
-            if (cull != currentCull) {
-                WebGPU.wgpuRenderPassEncoderSetPipeline(pass, cull != 0 ? pipelineCull : pipelineNoCull);
-                currentCull = cull;
+            long key = drawKey[i];
+            if (key != currentKey) {
+                WebGPU.wgpuRenderPassEncoderSetPipeline(pass, variant(key));
+                currentKey = key;
             }
             // The draw index addresses the draws array from the slot base, so
             // the shader's instance index must be the record ordinal.

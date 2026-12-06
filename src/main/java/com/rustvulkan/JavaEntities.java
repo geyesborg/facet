@@ -67,6 +67,7 @@ public final class JavaEntities {
     private static final int[] HAND_QUADS = new int[64];
     private static final int[] HAND_CULL = new int[64];
     private static final float[][] HAND_TEXMAT = new float[64][];
+    private static final long[] HAND_KEY = new long[64];
     private static int handDraws;
 
     // Matrix scratch, reused per pose evaluation on the client thread.
@@ -220,7 +221,7 @@ public final class JavaEntities {
                 nodeDraws++;
                 target.draw(composed, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
                         com.rustvulkan.EntityTextures.glForHandle(material.texture()), vertices[i],
-                        node.quads().size(), cull, material.rawTex());
+                        node.quads().size(), cull, material.rawTex(), keyFor(material, cull));
             }
         }
     }
@@ -325,7 +326,8 @@ public final class JavaEntities {
             }
             nodeDraws++;
             target.draw(BASE, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
-                    gl, vertices[i], itemQuadCount(model, vertices[i]), cull, material.rawTex());
+                    gl, vertices[i], itemQuadCount(model, vertices[i]), cull, material.rawTex(),
+                    keyFor(material, cull));
         }
     }
 
@@ -411,7 +413,16 @@ public final class JavaEntities {
                 tm = HAND_TEXMAT[at] = new float[16];
             }
             System.arraycopy(material.rawTex(), 0, tm, 0, 16);
+            HAND_KEY[at] = keyFor(material, cull);
         }
+    }
+
+    /** Pipeline variant key from the captured GL state: cull bit 1,
+     * depth-test 2, depth-write 4, blend 8 in the material's flags. */
+    private static long keyFor(EntityModels.Material material, int cull) {
+        int f = material.flags();
+        return com.rustvulkan.javagpu.EntityPipeline.variantKey(cull != 0, (f & 4) != 0,
+                material.depth(), (f & 8) != 0, material.rawBlend());
     }
 
     /** Per-node base vertices for a flat item model, registering on first use. */
@@ -491,7 +502,7 @@ public final class JavaEntities {
         for (int i = 0; i < handDraws; i++) {
             target.draw(HAND_MV[i], HAND_COLOR[i], HAND_OVERLAY[i], HAND_LU[i], HAND_LV[i],
                     HAND_ALPHA_FUNC[i], HAND_ALPHA_REF[i], HAND_FLAGS[i], HAND_TEXTURE[i], HAND_BASE[i],
-                    HAND_QUADS[i], HAND_CULL[i], HAND_TEXMAT[i]);
+                    HAND_QUADS[i], HAND_CULL[i], HAND_TEXMAT[i], HAND_KEY[i]);
         }
         target.draw(pass, lightView);
         handDraws = 0;
