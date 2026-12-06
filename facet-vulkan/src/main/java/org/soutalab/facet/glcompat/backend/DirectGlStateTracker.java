@@ -811,10 +811,10 @@ final class DirectGlStateTracker {
         // A pname this tracker does not hold still answers 0.0f rather than inventing a value.
         return switch (pname) {
             case 0x0B21 -> this.lineWidth; // GL_LINE_WIDTH
-            case 0x0B1D -> this.pointSize; // GL_POINT_SIZE
+            case 0x0B11 -> this.pointSize; // GL_POINT_SIZE
             case 0x0B12, 0x846D -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeRangeMin();
             case 0x0B13 -> org.soutalab.facet.vulkan.GlDeviceLimits.pointSizeGranularity();
-            case 0x0803 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
+            case 0x8038 -> this.polygonOffsetFactor; // GL_POLYGON_OFFSET_FACTOR
             case 0x2A00 -> this.polygonOffsetUnits; // GL_POLYGON_OFFSET_UNITS
             case 0x0B73 -> (float) this.clearDepth; // GL_DEPTH_CLEAR_VALUE
             default -> 0.0f;

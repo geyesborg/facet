@@ -156,8 +156,12 @@ public final class ProgramBinaryCache {
     }
 
     public static void save(Key key, int program) {
-        if (!saveBinary(key, program) && fullCompileWrites != null) {
-            fullCompileWrites.add(CompletableFuture.completedFuture(false));
+        if (!saveBinary(key, program)) {
+            synchronized (WRITE_LOCK) {
+                if (fullCompileWrites != null) {
+                    fullCompileWrites.add(CompletableFuture.completedFuture(false));
+                }
+            }
         }
     }
 
@@ -184,8 +188,9 @@ public final class ProgramBinaryCache {
                     return deletesBefore == deleteCount && ShaderDiskCache.putBlob(diskKey, formatTag, binary);
                 }
             });
-            final List<CompletableFuture<Boolean>> writes = fullCompileWrites;
-            if (writes != null) writes.add(write);
+            synchronized (WRITE_LOCK) {
+                if (fullCompileWrites != null) fullCompileWrites.add(write);
+            }
             creditFolder(diskKey, write);
             return true;
         } finally {
@@ -196,7 +201,9 @@ public final class ProgramBinaryCache {
     }
 
     public static boolean isFullCompileRunning() {
-        return keysInUse != null;
+        synchronized (WRITE_LOCK) {
+            return keysInUse != null;
+        }
     }
 
     public static boolean saveRetained(Key key, int program) {
@@ -514,8 +521,9 @@ public final class ProgramBinaryCache {
 
     private static void keep(ShaderDiskCache.Key diskKey) {
         final String hex = diskKey.hex();
-        final Set<String> used = keysInUse;
-        if (used != null) used.add(hex);
+        synchronized (WRITE_LOCK) {
+            if (keysInUse != null) keysInUse.add(hex);
+        }
     }
 
     private static String driverId() {
