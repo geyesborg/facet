@@ -1,10 +1,12 @@
 package org.soutalab.facet.forge.lod;
 
 import net.minecraft.init.Blocks;
+import net.minecraft.init.Bootstrap;
 import net.minecraft.nbt.CompressedStreamTools;
 import net.minecraft.nbt.NBTTagByteArray;
 import net.minecraft.nbt.NBTTagCompound;
 import net.minecraft.nbt.NBTTagList;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -26,6 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * live chunk path produces, without any live World.
  */
 class LodMcaDecoderTest {
+
+    @BeforeAll
+    static void bootstrap() {
+        Bootstrap.register();
+    }
 
     /** Writes one chunk NBT into {@code r.0.0.mca} inside {@code regionDir} at sector 2. */
     private static void writeRegionWithChunk(Path regionDir, int chunkX, int chunkZ,
