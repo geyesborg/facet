@@ -84,6 +84,7 @@ public final class JavaGpuProbe {
     private com.rustvulkan.javagpu.EntityPipeline entityPipeline;
     private com.rustvulkan.javagpu.SelectionPipeline selectionPipeline;
     private com.rustvulkan.javagpu.ParticlePipeline crackPipeline;
+    private com.rustvulkan.javagpu.ParticlePipeline weatherPipeline;
     private int format;
     private boolean failed;
     private boolean closed;
@@ -210,6 +211,9 @@ public final class JavaGpuProbe {
         crackPipeline = new com.rustvulkan.javagpu.ParticlePipeline(device, queue, arena, format, true);
         com.rustvulkan.JavaDamage.attach(crackPipeline);
         JavaTextures.attachParticles(crackPipeline);
+        weatherPipeline = new com.rustvulkan.javagpu.ParticlePipeline(device, queue, arena, format, false, true);
+        com.rustvulkan.JavaWeather.attach(weatherPipeline);
+        JavaTextures.attachParticles(weatherPipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
     }
 
@@ -564,6 +568,10 @@ public final class JavaGpuProbe {
             if (selectionPipeline != null) {
                 selectionPipeline.close();
                 selectionPipeline = null;
+            }
+            if (weatherPipeline != null) {
+                weatherPipeline.close();
+                weatherPipeline = null;
             }
             if (crackPipeline != null) {
                 crackPipeline.close();

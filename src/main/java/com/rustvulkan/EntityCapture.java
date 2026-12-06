@@ -540,6 +540,9 @@ public final class EntityCapture {
                 view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks);
         int radius = mc.gameSettings.fancyGraphics ? 10 : 5;
         int[] columns = weatherColumns(world, camX, camY, camZ, lightY, radius);
+        JavaWeather.capture(strength, partialTicks,
+                ((com.rustvulkan.mixin.EntityRendererAccessor) mc.entityRenderer).getRvRendererUpdateCount(),
+                radius, camX, camY, camZ, view.posX, view.posZ, columns);
         feed.begin(FeedBuffer.TAG_WEATHER, 52L + 4L * columns.length)
                 .putInt(Float.floatToRawIntBits(strength)).putInt(Float.floatToRawIntBits(partialTicks))
                 .putInt(((com.rustvulkan.mixin.EntityRendererAccessor) mc.entityRenderer).getRvRendererUpdateCount())

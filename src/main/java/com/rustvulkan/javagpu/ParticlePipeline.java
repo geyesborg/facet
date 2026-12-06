@@ -142,11 +142,20 @@ public final class ParticlePipeline implements AutoCloseable {
 
     /** {@code crack} switches the draw state to vanilla's dig-crack overlay:
      * multiply blend (DST_COLOR/SRC_COLOR), back-face culling, depth writes
-     * and Forge's polygon offset (-1 factor, -10 units) as wgpu depth bias. */
+     * and Forge's polygon offset (-1 factor, -10 units) as wgpu depth bias.
+     * {@code repeat} switches the texture sampler to REPEAT addressing —
+     * weather streak UVs scroll far outside 0..1. */
     private final boolean crack;
+    private final boolean repeat;
 
     public ParticlePipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat, boolean crack) {
+        this(device, queue, arena, surfaceFormat, crack, false);
+    }
+
+    public ParticlePipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat, boolean crack,
+            boolean repeat) {
         this.crack = crack;
+        this.repeat = repeat;
         this.device = device;
         this.queue = queue;
         this.arena = arena;
@@ -288,9 +297,10 @@ public final class ParticlePipeline implements AutoCloseable {
     private MemorySegment createSampler(int filter) {
         try (Arena scratch = Arena.ofConfined()) {
             MemorySegment descriptor = scratch.allocate(WGPUSamplerDescriptor.layout()).fill((byte) 0);
-            WGPUSamplerDescriptor.addressModeU(descriptor, WebGPU.WGPUAddressMode_ClampToEdge());
-            WGPUSamplerDescriptor.addressModeV(descriptor, WebGPU.WGPUAddressMode_ClampToEdge());
-            WGPUSamplerDescriptor.addressModeW(descriptor, WebGPU.WGPUAddressMode_ClampToEdge());
+            int address = repeat ? WebGPU.WGPUAddressMode_Repeat() : WebGPU.WGPUAddressMode_ClampToEdge();
+            WGPUSamplerDescriptor.addressModeU(descriptor, address);
+            WGPUSamplerDescriptor.addressModeV(descriptor, address);
+            WGPUSamplerDescriptor.addressModeW(descriptor, address);
             WGPUSamplerDescriptor.magFilter(descriptor, filter);
             WGPUSamplerDescriptor.minFilter(descriptor, filter);
             WGPUSamplerDescriptor.mipmapFilter(descriptor, filter == WebGPU.WGPUFilterMode_Linear()
