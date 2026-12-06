@@ -97,6 +97,56 @@ public final class FacetCustomSky {
     }
 
     /**
+     * Resolves the texture the vanilla sun bind (renderSky bindTexture ordinal 0)
+     * should use for {@code world}: the pack's {@code sun.properties} override for
+     * the world's dimension when one is installed, otherwise {@code vanilla}
+     * unchanged. The dimension source matches {@link #renderSky}'s layer lookup.
+     */
+    public static ResourceLocation sunTexture(World world, ResourceLocation vanilla) {
+        if (world == null || world.provider == null) {
+            return vanilla;
+        }
+        return sunTexture(world.provider.getDimension(), vanilla);
+    }
+
+    /** Dimension-keyed form of {@link #sunTexture(World, ResourceLocation)}. */
+    public static ResourceLocation sunTexture(int dimension, ResourceLocation vanilla) {
+        return resolveCelestial(activeResult.sunByDimension().get(dimension), vanilla);
+    }
+
+    /**
+     * Resolves the texture the vanilla moon-phases bind (renderSky bindTexture
+     * ordinal 1) should use for {@code world}: the pack's
+     * {@code moon_phases.properties} override for the world's dimension when one
+     * is installed, otherwise {@code vanilla} unchanged.
+     */
+    public static ResourceLocation moonTexture(World world, ResourceLocation vanilla) {
+        if (world == null || world.provider == null) {
+            return vanilla;
+        }
+        return moonTexture(world.provider.getDimension(), vanilla);
+    }
+
+    /** Dimension-keyed form of {@link #moonTexture(World, ResourceLocation)}. */
+    public static ResourceLocation moonTexture(int dimension, ResourceLocation vanilla) {
+        return resolveCelestial(activeResult.moonByDimension().get(dimension), vanilla);
+    }
+
+    /**
+     * Pure celestial bind substitution rule: an installed override replaces the
+     * vanilla texture; no override (or an unconvertible override path) passes
+     * the vanilla texture through untouched.
+     */
+    static ResourceLocation resolveCelestial(SkyPackScanner.CelestialOverride override,
+                                             ResourceLocation vanilla) {
+        if (override == null) {
+            return vanilla;
+        }
+        ResourceLocation converted = toResourceLocation(override.sourceTexture());
+        return converted != null ? converted : vanilla;
+    }
+
+    /**
      * Evaluates and draws all active Custom Sky layers for {@code world} in load order.
      *
      * <p>Called from {@code RenderGlobal.renderSky} right after the vanilla {@code rotate(-90, 0, 1, 0)}
