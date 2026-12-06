@@ -1234,9 +1234,9 @@ class FacetPackCompilerTest {
             assertTrue(deferred.inputTargets().contains("shadowtex0"),
                     "a shadow target the deferred program samples is transitioned before the pass: "
                             + deferred.inputTargets());
-            assertTrue(deferred.inputTargets().contains("colortex0")
-                            && deferred.inputTargets().contains("depthtex0"),
-                    "the hardcoded floor stays: " + deferred.inputTargets());
+            assertFalse(deferred.inputTargets().contains("depthtex0"),
+                    "undeclared depthtex0 must not be injected as a fake input edge: "
+                            + deferred.inputTargets());
         }
     }
 

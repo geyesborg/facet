@@ -229,12 +229,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 // player's draws (the pack-space entity id cannot name the
                 // player), and shadowPlayer - whose grammar default is off -
                 // decides whether they cast.
-                boolean disabled = switch (input.kind()) {
-                    case ENTITY, MODEL -> !shadowRenderEntities
-                            || (isPlayerCaster(input) && !shadowRenderPlayer);
-                    case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
-                    default -> false;
-                };
+                boolean disabled = isShadowInputDisabled(input);
                 if (disabled) {
                     session.ledger().consumeSkippedShadow(input.id(),
                             Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
@@ -249,6 +244,48 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                             Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
                 } else {
                     emit(input, input.shadowProgramName(), true, cmd, target);
+                }
+            }
+        }
+    }
+
+    private boolean isShadowInputDisabled(Lane2CaptureLedger.Input input) {
+        return switch (input.kind()) {
+            case ENTITY, MODEL -> !shadowRenderEntities
+                    || (isPlayerCaster(input) && !shadowRenderPlayer);
+            case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
+            default -> false;
+        };
+    }
+
+    @Override
+    public boolean hasTranslucentShadowDraws() {
+        if (executor == null) {
+            return false;
+        }
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isShadowInput(input, true)
+                    && !isShadowInputDisabled(input)
+                    && !shadowDistanceCulled(input)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public void consumeSkippedTranslucentShadowDraws() {
+        if (executor == null) {
+            return;
+        }
+        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
+            if (isShadowInput(input, true)) {
+                if (isShadowInputDisabled(input)) {
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+                } else if (shadowDistanceCulled(input)) {
+                    session.ledger().consumeSkippedShadow(input.id(),
+                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
                 }
             }
         }
