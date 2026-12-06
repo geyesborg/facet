@@ -2955,6 +2955,14 @@ public final class GuiCapture {
                 && fontCharWidth != null && fontGlyphWidth != null;
     }
 
+    public static int[] fontCharWidth() {
+        return fontCharWidth;
+    }
+
+    public static byte[] fontGlyphWidth() {
+        return fontGlyphWidth;
+    }
+
     public static void fontMetrics(int[] charWidth, byte[] glyphWidth) {
         fontMetrics(charWidth, glyphWidth, false);
     }

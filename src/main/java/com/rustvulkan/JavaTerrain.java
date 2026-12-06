@@ -125,6 +125,7 @@ public final class JavaTerrain {
         JavaDamage.beginFrame(pj, mv, FOG);
         JavaWeather.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
         JavaLeashes.beginFrame(viewX, viewY, viewZ);
+        JavaNameplates.beginFrame(viewX, viewY, viewZ);
         frameOpen = true;
         terrainBegun = true;
         atlasId = 0;
