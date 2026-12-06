@@ -124,16 +124,15 @@ values measured once under the same conditions.
 Three sessions on this GPU; the rows are not from the same run, so each row names its
 own build, form, and date. All are generated-world measurements at render distance 12
 with present mode MAILBOX and validation layers and present readback off (speed
-form). For the static-pose and G4 rows, Facet FPS is the measured average over the
-measurement window (512 frames); for the direct A/B row it is derived from the
-median (p50) frame time — p50 is the typical frame. Reference FPS is likewise
-derived from the pinned median frame time (Demonica + BSL 6.170 ms; Celeritas
-vanilla 0.779 ms).
+form). Facet FPS is the measured average over the measurement window (512
+frames). Reference FPS is derived from the pinned median (p50) frame time —
+p50 is the typical frame (Demonica + BSL 6.170 ms; Celeritas vanilla 0.779 ms,
+pinned from the direct A/B of 2026-12-05).
 
 | Scene | Facet | Reference | Build / form |
 | --- | ---: | ---: | --- |
 | Vanilla (static pose) | 932.8 FPS | — | `39da5ff50` (PR #678 integration build), static high-altitude pose, 2026-12-07. Runs: `auditc3-0461` |
-| Vanilla (in flight) | 258 FPS | Celeritas: 1,284 FPS | `067dd0a3a` (main), direct A/B against Celeritas 2.5.0-dev, 2026-12-05. Runs: `celeritas-vanilla-ab-1205` |
+| Vanilla (in flight) | 785.6 FPS | Celeritas: 1,284 FPS | `d0855182` (main), in flight (G4 benchmark form), 2026-12-07. Runs: `g4remeasure-1207` |
 | BSL v10.1.8 | 216.3 FPS | Demonica (OpenGL) + BSL: 162 FPS | `d0855182` (main), in flight (G4 benchmark form), 2026-12-07. Runs: `g4remeasure-1207` |
 
 Complementary has no established measurement on this GPU yet: a defect in Facet's
