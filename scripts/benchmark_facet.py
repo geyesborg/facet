@@ -507,7 +507,7 @@ def frame_statistics(samples):
 PASS_LINE = re.compile(r"^(?P<pass>[A-Za-z_]+) - (?P<sections>\d+) sections, (?P<time>.+)$")
 DURATION = re.compile(r"(?P<value>[0-9.]+)\s*(?P<unit>ns|us|µs|ms|s)\b")
 VULKAN_CHECK = re.compile(r"facet/vulkan-check passes=(\d+) skipped=(\d+) errors=(\d+) "
-                          r"lastDraw=(\d+) lastSections=(\d+) skipReason=(\S+)")
+                          r"skipReason=(\S+)")
 TERRAIN_COUNTERS = re.compile(r"terrainPasses=(\d+)")
 IMMEDIATE_COUNTERS = re.compile(r"immediateTaken=(\d+)")
 NATIVE_DEVICE = re.compile(r'FACET_NATIVE_DEVICE name="([^"]*)" uuid=([0-9a-fA-F]*) matchedOpenGl=(\w+)')
@@ -796,8 +796,7 @@ def run_configuration(config_key, run_ordinal, args, bench_jar, out_root, pinned
     if vulkan:
         record["vulkanCheck"] = {
             "passes": int(vulkan.group(1)), "skipped": int(vulkan.group(2)),
-            "errors": int(vulkan.group(3)), "lastDraw": int(vulkan.group(4)),
-            "lastSections": int(vulkan.group(5)), "skipReason": vulkan.group(6),
+            "errors": int(vulkan.group(3)), "skipReason": vulkan.group(4),
         }
 
     # ---- derived numbers

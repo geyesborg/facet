@@ -459,7 +459,7 @@ class EverythingCullingContractTest {
     void frustumOnlyDispatchSkipsSectionVisibilityReset() throws IOException {
         String frontend = read(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java");
-        assertTrue(frontend.contains("if (this.hiZ) {\n"
+        assertTrue(frontend.contains("if (hiZActive) {\n"
                 + "            System.arraycopy(stagedSectionKeys,"));
         assertTrue(frontend.contains("if (this.hiZ) {\n"
                 + "                // A Hi-Z-enabled slot keeps frustum-culled sections visible,"));

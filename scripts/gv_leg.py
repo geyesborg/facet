@@ -157,6 +157,8 @@ HARNESS_KEYS = {
     "facet.vulkan.frameStats": "frameStats",
     "facet.vulkan.batchTimings": "batchTimings",
     "facet.vulkan.gpuPassTimings": "gpuPassTimings",
+    "facet.vulkan.memoryBudget": "memoryBudget",
+    "facet.vulkan.scene": "scene",
     "facet.vulkan.loopSpan": "loopSpan",
     "facet.vulkan.otherSplit": "otherSplit",
     "facet.vulkan.presentInterval": "presentInterval",

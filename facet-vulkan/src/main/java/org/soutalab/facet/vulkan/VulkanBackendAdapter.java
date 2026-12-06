@@ -793,6 +793,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     org.soutalab.facet.core.shader.TerrainPassKind.values()[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
+            // Item 359's pipeline-statistics bracket, wired at last (q-facet-v040-0318): the
+            // instrument's begin/end existed in FrameCoordinator with no caller anywhere in the
+            // jar, so terrainStats filed samples=0 on every leg and FACET_TERRAIN_STATS never
+            // printed (S6-BANDWIDTH-2026-12-06). The bracket sits with the pass's timestamp
+            // bracket - begin ahead of beginRendering, end after endRendering in the finally
+            // below - under the same lane1_* name the timestamp report files, so one pass's
+            // GPU time and pipeline statistics describe the same recording. When the probe is
+            // off begin returns -1 and both calls are no-ops.
+            String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(kind);
+            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
             org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
                     this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
                     VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
@@ -861,6 +871,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             } finally {
                 org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
                 this.frameCoordinator.commandState.endPass();
+                this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
                 this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
             }
         }
@@ -1397,6 +1408,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * is the one exception: that instance stays alive as the window backend, so its registration must stay.
      */
     void facet$detachRegistration() {
+        this.funnel.fontBatch.close();
         org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
         if (org.soutalab.facet.vulkan.FacetBackends.current() == this) {
             org.soutalab.facet.vulkan.FacetBackends.install(null);
