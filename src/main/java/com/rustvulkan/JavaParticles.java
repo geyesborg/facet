@@ -40,6 +40,10 @@ public final class JavaParticles {
         pipeline = target;
     }
 
+    public static ParticlePipeline pipeline() {
+        return pipeline;
+    }
+
     public static boolean active() {
         return pipeline != null && JavaTerrain.enabled();
     }
@@ -47,12 +51,18 @@ public final class JavaParticles {
     /** {@code JavaTerrain.beginLayer}: a new frame's run, with the same
      * rotation-only modelview the entity path composes — particle positions
      * are already camera-relative. */
-    public static void beginFrame(float[] proj, float[] mv, float[] fog) {
+    private static double viewX, viewY, viewZ;
+
+    public static void beginFrame(float[] proj, float[] mv, float[] fog, double x, double y, double z) {
         System.arraycopy(proj, 0, PROJ, 0, 16);
         System.arraycopy(mv, 0, MV, 0, 16);
         System.arraycopy(fog, 0, FOG, 0, 8);
+        viewX = x;
+        viewY = y;
+        viewZ = z;
         count = 0;
         frameOpen = true;
+        JavaShadows.beginFrame();
     }
 
     /** {@code JavaTerrain.draw}: expands the frame's particles into the
@@ -63,13 +73,14 @@ public final class JavaParticles {
             return;
         }
         target.beginFrame(MV, PROJ, FOG);
+        JavaShadows.flush(viewX, viewY, viewZ, JavaShadows.texture());
         flush();
         target.draw(pass, lightView);
     }
 
     public static String digest() {
         ParticlePipeline target = pipeline;
-        return "part=" + count + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
+        return "part=" + count + "/" + JavaShadows.entities() + "sh" + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
     }
 
     /** {@code GuiCapture.particle}: one base-implementation particle. The

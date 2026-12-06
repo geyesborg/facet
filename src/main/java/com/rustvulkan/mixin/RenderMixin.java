@@ -19,7 +19,8 @@ public abstract class RenderMixin {
      * capture the generated quads (never replayed). */
     @Inject(method = "renderShadow", at = @At("HEAD"), cancellable = true)
     private void rv$shadowBegin(Entity entity, double x, double y, double z, float alpha, float partial, CallbackInfo ci) {
-        if (NativeShadow.render(entity, alpha, partial, ((RenderAccessor) this).rvShadowSize())) {
+        if (com.rustvulkan.JavaShadows.render(entity, alpha, partial, ((RenderAccessor) this).rvShadowSize())
+                || NativeShadow.render(entity, alpha, partial, ((RenderAccessor) this).rvShadowSize())) {
             ci.cancel();
             return;
         }

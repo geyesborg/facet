@@ -120,7 +120,7 @@ public final class JavaTerrain {
         FogCapture.snapshot(FOG);
         target.beginFrame(MVP, mv, FOG);
         JavaEntities.beginFrame(pj, mv, viewX, viewY, viewZ);
-        JavaParticles.beginFrame(pj, mv, FOG);
+        JavaParticles.beginFrame(pj, mv, FOG, viewX, viewY, viewZ);
         frameOpen = true;
         terrainBegun = true;
         atlasId = 0;
