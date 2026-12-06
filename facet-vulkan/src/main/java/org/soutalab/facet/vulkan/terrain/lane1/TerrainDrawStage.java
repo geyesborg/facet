@@ -464,7 +464,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         int layer = layerOf(kind);
         TerrainSectionStore store = world.store();
-        long generation = store.generation();
+        long generation = translucentOnly ? store.translucentGeneration() : store.generation();
         // The published frustum planes are camera-relative, so the cull test needs the view's
         // pose to shift section AABBs by the camera origin (NEON-G1-DEPTH-RULING defect #1).
         // The pose is part of the cache key: a reused FrustumPlanes instance must not pin a
@@ -484,16 +484,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
-            // W2: one snapshot call replaces the per-section synchronized lookups
-            // (a binary search and a hash lookup per visible section per rebuild).
-            // The snapshot's arrays are consistent under one generation; a residency
-            // change after it was built bumps the generation and the next pass
-            // rebuilds, and the slab ranges it carries are timeline-deferred frees,
-            // so reading them for this pass stays valid.
-            TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
-            SectionDesc[] descriptors = snapshot.descs();
-            int[] candidateSlots = translucentOnly ? store.translucentSlots() : null;
-            int candidateCount = translucentOnly ? candidateSlots.length : descriptors.length;
+            // Read directly from the store's persistent stable slot table (zero array allocation).
+            // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
+            // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
+            TerrainSectionStore.SlotView view = store.slotView();
+            int[] candidateSlots = translucentOnly ? view.translucentSlots : view.activeSlots;
+            int candidateCount = translucentOnly ? view.translucentCount : view.activeCount;
+            SectionDesc[] descriptors = view.descs;
             if (candidateCount > cacheSlots.length) {
                 int capacity = Math.max(candidateCount, Math.max(16, cacheSlots.length * 2));
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
@@ -522,16 +519,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             double poseX = pose.x();
             double poseY = pose.y();
             double poseZ = pose.z();
-            int[] coords = snapshot.sectionCoords();
-            TerrainSectionStore.LayerRange[][] snapLayers = snapshot.layers();
-            int[][] snapFaceCounts = snapshot.axisFaceCounts();
-            float[][] snapCentroids = snapshot.translucentCentroids();
-            boolean[] snapCoplanar = snapshot.translucentCoplanar();
+            int[] coords = view.sectionCoords;
+            TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
+            int[][] snapFaceCounts = view.axisFaceCounts;
+            float[][] snapCentroids = view.translucentCentroids;
+            boolean[] snapCoplanar = view.translucentCoplanar;
             int[] visBits = shadowPass
-                    ? visibilityGraph.computeShadowVisibility(snapshot)
-                    : visibilityGraph.computeMainVisibility(snapshot, pose, frustum);
-            for (int ci = 0; ci < candidateCount; ci++) {
-                int slot = translucentOnly ? candidateSlots[ci] : ci;
+                    ? visibilityGraph.computeShadowVisibility(view)
+                    : visibilityGraph.computeMainVisibility(view, pose, frustum);
+            for (int idx = 0; idx < candidateCount; idx++) {
+                int slot = candidateSlots[idx];
                 if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
                     continue;
                 }
@@ -647,11 +644,17 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int generalCount = 0;
         long quads = 0L;
         int emissionCount = translucent ? sort.count : cacheCount;
-        // Only SOLID (layer 0) uses backface culling; CUTOUT (grass/vines) is double-sided.
-        boolean shadowSolid = kind == TerrainPassKind.SHADOW_SOLID;
-        boolean faceCullActive = layer == TerrainSectionStore.LAYER_SOLID
-                && pose != null && (shadowSolid || faceBucketCulling);
-        int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        // The axis streams of SOLID and CUTOUT render with back-face culling in
+        // every program that draws them (the built-in axis records declare it for
+        // all kinds, and the pack compiler applies the same terrain rule), so the
+        // per-section face buckets facing away from the view can be dropped at
+        // emission: the rasterizer would discard those triangles anyway. The
+        // general stream is never bucketed - its quads carry no face direction.
+        boolean faceCullActive = (layer == TerrainSectionStore.LAYER_SOLID
+                || layer == TerrainSectionStore.LAYER_CUTOUT)
+                && pose != null && (kind.isShadow() || faceBucketCulling);
+        int shadowFaceKeepMask = kind.isShadow() && pose != null
+                ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
@@ -690,7 +693,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (fc != null) {
                     int fcBase = layer * 6;
                     int visMask = shadowFaceKeepMask;
-                    if (!shadowSolid) {
+                    if (!kind.isShadow()) {
                         double sx0 = desc.sectionX() * 16.0;
                         double sy0 = desc.sectionY() * 16.0;
                         double sz0 = desc.sectionZ() * 16.0;
@@ -1062,32 +1065,59 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
     }
 
+    private static final int OPAQUE_SORT_BUCKETS = 128;
+    private final int[] opaqueBucketCounts = new int[OPAQUE_SORT_BUCKETS];
+    private final int[] opaqueBucketOffsets = new int[OPAQUE_SORT_BUCKETS];
+
     /**
      * Sorts visible section cache indices {@code [0, count)} front-to-back (ascending
      * squared distance from {@code pose} to each section centre) for main opaque passes
      * on the CPU visible-set path, improving Early-Z rejection for heavy shader-pack
      * gbuffer shaders on integrated GPUs where GPU cull/Hi-Z is disabled.
+     * Uses a single-pass O(N) 128-bucket counting sort instead of O(N log N) merge sort.
      */
     private void buildOpaqueFrontToBackOrder(CameraPose pose, int count) {
         if (opaqueOrder.length < count) {
             int capacity = Math.max(count, Math.max(16, opaqueOrder.length * 2));
             opaqueOrder = new int[capacity];
             opaqueOrderScratch = new int[capacity];
-            opaqueDistances = new double[capacity];
-            opaqueDistanceScratch = new double[capacity];
         }
         double px = pose.x();
         double py = pose.y();
         double pz = pose.z();
+        int[] bucketCounts = opaqueBucketCounts;
+        Arrays.fill(bucketCounts, 0);
+        int[] bucketOf = opaqueOrderScratch;
+        // Bucket by quantized squared distance (~16-block radial bands up to ~32 chunks).
+        // Using sqrt-free bit-width / linear-near + coarse-far mapping keeps near sections
+        // finely ordered for Early-Z while remaining strictly O(N).
         for (int i = 0; i < count; i++) {
             SectionDesc desc = cacheDescs[i];
             double cx = desc.sectionX() * 16.0 + 8.0 - px;
             double cy = desc.sectionY() * 16.0 + 8.0 - py;
             double cz = desc.sectionZ() * 16.0 + 8.0 - pz;
-            opaqueOrder[i] = i;
-            opaqueDistances[i] = cx * cx + cy * cy + cz * cz;
+            double dSq = cx * cx + cy * cy + cz * cz;
+            int b;
+            if (dSq < 16384.0) { // within 128 blocks: fine 64 buckets (256 sq-block steps)
+                b = (int) (dSq * (1.0 / 256.0));
+            } else { // 128..512+ blocks: 64 coarse buckets
+                b = 64 + (int) ((dSq - 16384.0) * (1.0 / 4096.0));
+                if (b >= OPAQUE_SORT_BUCKETS) {
+                    b = OPAQUE_SORT_BUCKETS - 1;
+                }
+            }
+            bucketOf[i] = b;
+            bucketCounts[b]++;
         }
-        mergeSortFrontToBack(0, count);
+        int[] offsets = opaqueBucketOffsets;
+        int sum = 0;
+        for (int b = 0; b < OPAQUE_SORT_BUCKETS; b++) {
+            offsets[b] = sum;
+            sum += bucketCounts[b];
+        }
+        for (int i = 0; i < count; i++) {
+            opaqueOrder[offsets[bucketOf[i]]++] = i;
+        }
     }
 
     private void mergeSortFrontToBack(int lo, int hi) {
