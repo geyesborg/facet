@@ -729,6 +729,10 @@ public final class EntityModels {
                 || (body.length - BODY_MATERIAL_INTS) / NODE_INTS != registered.nodes().size()) {
             throw new IllegalArgumentException("Model must be registered before submitting a pose");
         }
+        if (JavaEntities.active()) {
+            JavaEntities.captureFor(material.texture());
+            JavaEntities.pose(binding.model(), registered.nodes(), x, y, z, root, material, body);
+        }
         writePose(feed, binding.model(), entity, x, y, z, root, material, body, body.length);
         return true;
     }

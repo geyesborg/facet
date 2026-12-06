@@ -45,6 +45,7 @@ public final class JavaTextures {
     private static SkyPipeline skyPipeline;
 
     private static CloudPipeline cloudPipeline;
+    private static EntityPipeline entityPipeline;
 
     public static void attachClouds(CloudPipeline clouds) {
         cloudPipeline = clouds;
@@ -165,6 +166,11 @@ public final class JavaTextures {
         meshPipeline = meshes;
     }
 
+    /** Same registration for the world-space entity pipeline. */
+    public static void attachEntities(EntityPipeline entities) {
+        entityPipeline = entities;
+    }
+
     public static void detach() {
         if (terrainPipeline != null) {
             terrainPipeline.forgetTextures();
@@ -206,6 +212,35 @@ public final class JavaTextures {
 
     public static void captureAtEmission(int glId) {
         captureBound(glId, 1);
+    }
+
+    /** Captures {@code glId} when the emitter can't guarantee it is still
+     * bound (entity poses flush at scope end, after the renderer has moved on):
+     * binds it, captures, restores. In GL-less mode the stub owns the binding
+     * state, so this costs nothing but mirror updates. */
+    public static void captureRebinding(int glId, int unit) {
+        if (glId <= 0) {
+            return;
+        }
+        Entry known = ENTRIES.get(glId);
+        if (known != null && !known.samplerDirty) {
+            return;
+        }
+        int active = com.rustvulkan.gl.GlState.activeUnit();
+        int previous = com.rustvulkan.gl.GlState.boundTexture(unit);
+        boolean switchUnit = active != unit;
+        if (switchUnit) {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0 + unit);
+        }
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, glId);
+        try {
+            captureAtEmission(glId);
+        } finally {
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D, previous);
+            if (switchUnit) {
+                GL13.glActiveTexture(active);
+            }
+        }
     }
 
     /** Like {@link #captureAtEmission(int, int)} with a full mip chain generated in
@@ -480,6 +515,9 @@ public final class JavaTextures {
         }
         if (cloudPipeline != null) {
             cloudPipeline.forgetTextures();
+        }
+        if (entityPipeline != null) {
+            entityPipeline.invalidate(glId);
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);

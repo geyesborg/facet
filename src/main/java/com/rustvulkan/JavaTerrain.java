@@ -80,6 +80,11 @@ public final class JavaTerrain {
         pipeline = null;
     }
 
+    /** The synthetic key of the per-frame lightmap texture (entities sample it too). */
+    public static int lightKey() {
+        return LIGHT_KEY;
+    }
+
     /** {@code VertexBuffer.bufferData} TAIL (client thread). */
     public static void uploaded(int glBuffer, net.minecraft.client.renderer.vertex.VertexFormat format, int vertexCount,
             ByteBuffer data) {
@@ -114,6 +119,7 @@ public final class JavaTerrain {
         }
         FogCapture.snapshot(FOG);
         target.beginFrame(MVP, mv, FOG);
+        JavaEntities.beginFrame(pj, mv, viewX, viewY, viewZ);
         frameOpen = true;
         terrainBegun = true;
         atlasId = 0;
@@ -225,6 +231,7 @@ public final class JavaTerrain {
         if (clouds != null && JavaClouds.beforeTerrain) {
             clouds.draw(pass, JavaTextures.viewFor(JavaClouds.texture));
         }
+        JavaEntities.draw(pass);
         target.draw(pass, JavaTextures.viewFor(atlasId), JavaTextures.viewFor(LIGHT_KEY));
         com.rustvulkan.javagpu.CloudPipeline cloudTarget = clouds;
         if (cloudTarget != null && !JavaClouds.beforeTerrain) {

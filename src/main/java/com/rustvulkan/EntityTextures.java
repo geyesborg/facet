@@ -47,6 +47,11 @@ public final class EntityTextures {
     private static final java.nio.FloatBuffer IMAGING_MATRIX = BufferUtils.createFloatBuffer(16);
     private static final it.unimi.dsi.fastutil.ints.IntOpenHashSet SENT = new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
     private static final Map<Integer, Integer> VERSIONS = new HashMap<>();
+    /** Reverse of {@link #VERSIONS}: wire handle → the GL name it was captured
+     * from. The in-process Java renderer keys textures by GL name; the wire
+     * handles exist for the Rust side. Overwrites are fine: file-backed handles
+     * decode to the same pixels from any of their GL names. */
+    private static final Map<Integer, Integer> HANDLE_GL = new HashMap<>();
     private static final Map<Integer, Integer> SAMPLERS = new HashMap<>();
     private static final Map<Integer, Size> DIMENSIONS = new HashMap<>();
     /** Per wire handle: the captured texture has no alpha channel (TEXTURE_RGB flag). */
@@ -160,6 +165,7 @@ public final class EntityTextures {
         forgetHits();
         SENT.clear();
         VERSIONS.clear();
+        HANDLE_GL.clear();
         SAMPLERS.clear();
         DIMENSIONS.clear();
         NO_ALPHA.clear();
@@ -175,6 +181,13 @@ public final class EntityTextures {
         // (the font's handle became a mob skin's, dropping all GUI text).
         pixels = null;
         paramVersion++;
+    }
+
+    /** The GL name a wire handle was captured from, or 0 — the in-process
+     * Java renderer's texture store keys by GL name. */
+    public static int glForHandle(int handle) {
+        Integer gl = HANDLE_GL.get(handle);
+        return gl == null ? 0 : gl;
     }
 
     record Binding(int texture, int sampler) {
@@ -371,11 +384,17 @@ public final class EntityTextures {
                 CaptureResult result = captureBound(id, handle);
                 if (result == CaptureResult.OK) {
                     Integer old = VERSIONS.put(id, handle);
+                    if (handle != 0) {
+                        HANDLE_GL.put(handle, id);
+                    }
                     if (old != null && old != 0 && old != handle) {
                         retire(old);
                     }
                 } else if (result == CaptureResult.DEFERRED) {
                     VERSIONS.put(id, handle);
+                    if (handle != 0) {
+                        HANDLE_GL.put(handle, id);
+                    }
                 } else {
                     // Overwrite (not putIfAbsent): a stale deferred handle would
                     // bind draws to a texture that never completes.
