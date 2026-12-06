@@ -44,6 +44,9 @@ public final class SkySmoothState {
      * {@code transitionSeconds} at wall-clock timestamp {@code nowSeconds}.
      */
     public float update(float target, float transitionSeconds, double nowSeconds) {
+        if (!Float.isFinite(target) || !Double.isFinite(nowSeconds)) {
+            return value;
+        }
         if (!initialized) {
             value = target;
             lastTimeSeconds = nowSeconds;
@@ -54,11 +57,12 @@ public final class SkySmoothState {
         double dt = nowSeconds - lastTimeSeconds;
         lastTimeSeconds = nowSeconds;
 
-        if (dt <= 0.0) {
+        if (!(dt > 0.0) || !Double.isFinite(dt)) {
             return value;
         }
         float diff = target - value;
-        if (Math.abs(diff) <= SNAP_EPSILON || transitionSeconds <= 0.0f || dt >= transitionSeconds) {
+        if (Math.abs(diff) <= SNAP_EPSILON || !(transitionSeconds > 0.0f) || !Float.isFinite(transitionSeconds)
+                || dt >= transitionSeconds) {
             value = target;
             return value;
         }
