@@ -1,7 +1,12 @@
 package org.soutalab.facet.shader.compiler;
 
 import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -43,8 +48,8 @@ class SpirvRelaxedPrecisionTest {
     private static final int OP_DECORATE = 71;
     private static final int OP_SAMPLED_IMAGE = 86;
     private static final int OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87;
-    private static final int OP_F_ADD = 128;
-    private static final int OP_F_MUL = 130;
+    private static final int OP_F_ADD = 129;
+    private static final int OP_F_MUL = 133;
     private static final int OP_MATRIX_TIMES_VECTOR = 145;
     private static final int OP_RETURN_VALUE = 254;
     private static final int OP_SELECT = 169;
@@ -146,7 +151,7 @@ class SpirvRelaxedPrecisionTest {
         for (int i = 5; i < words.length;) {
             int wc = words[i] >>> 16;
             int opcode = words[i] & 0xFFFF;
-            if (opcode == OP_DECORATE && wc >= 3 && words[i + 2] == 31) {
+            if (opcode == OP_DECORATE && wc >= 3 && words[i + 2] == 0) {
                 targets.add(words[i + 1]);
             }
             i += wc;
@@ -312,5 +317,61 @@ class SpirvRelaxedPrecisionTest {
                 SpirvRelaxedPrecision.relaxFragment(first.words(), Set.of(0));
         assertEquals(0, second.decorated());
         assertEquals(first.words().length, second.words().length);
+    }
+
+    @Test
+    void compiledFragmentShaderEmitsValidRelaxedPrecisionDecoration() throws Exception {
+        String fragGlsl = """
+                #version 450
+                layout(set = 0, binding = 0) uniform sampler2D colorTex;
+                layout(set = 0, binding = 1) uniform sampler2D depthTex;
+                layout(location = 0) in vec2 vUv;
+                layout(location = 0) out vec4 fragColor;
+                void main() {
+                    vec4 c = texture(colorTex, vUv);
+                    float d = texture(depthTex, vUv).r;
+                    vec3 lit = c.rgb * 0.8 + vec3(0.1);
+                    fragColor = vec4(lit + vec3(d * 0.01), c.a);
+                }
+                """;
+        byte[] spvBytes = ModShaderCompiler.compile(fragGlsl, false);
+        int[] words = new int[spvBytes.length / 4];
+        ByteBuffer.wrap(spvBytes).order(ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(words);
+
+        SpirvRelaxedPrecision.Result result = SpirvRelaxedPrecision.relaxFragment(words, Set.of(1));
+        assertTrue(result.decorated() > 0, "Expected at least one relaxed arithmetic op in compiled fragment shader");
+        assertTrue(!relaxedTargets(result.words()).isEmpty(), "Expected DecorationRelaxedPrecision (0) targets");
+
+        // Ensure no malformed 3-word OpDecorate with decoration 31 (Component) was emitted (VUID-08737).
+        int[] out = result.words();
+        for (int i = 5; i < out.length;) {
+            int wc = out[i] >>> 16;
+            int op = out[i] & 0xFFFF;
+            if (op == OP_DECORATE && wc == 3) {
+                assertTrue(out[i + 2] != 31,
+                        "Malformed 3-word OpDecorate Component (31) emitted instead of RelaxedPrecision (0)");
+            }
+            i += wc;
+        }
+
+        Path spirvVal = Path.of("/usr/bin/spirv-val");
+        if (Files.isExecutable(spirvVal)) {
+            ByteBuffer buf = ByteBuffer.allocate(out.length * 4).order(ByteOrder.LITTLE_ENDIAN);
+            for (int w : out) {
+                buf.putInt(w);
+            }
+            Path tmp = Files.createTempFile("facet-relaxed-prec-q0476-", ".spv");
+            try {
+                Files.write(tmp, buf.array());
+                Process proc = new ProcessBuilder(spirvVal.toString(), tmp.toString())
+                        .redirectErrorStream(true)
+                        .start();
+                String output = new String(proc.getInputStream().readAllBytes());
+                int exit = proc.waitFor();
+                assertEquals(0, exit, "spirv-val rejected rewritten module:\n" + output);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+        }
     }
 }
