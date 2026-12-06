@@ -62,8 +62,8 @@ public final class EntityPipeline implements AutoCloseable {
     private static final int VERTEX_FLOATS = 8;
     private static final int START_DRAWS = 1024;
     private static final long MAX_SLOT_BYTES = 16L << 20;
-    /** Per-draw record: 32 words (128 bytes), layout mirroring the WGSL struct. */
-    private static final int DRAW_WORDS = 32;
+    /** Per-draw record: 48 words (192 bytes), layout mirroring the WGSL struct. */
+    private static final int DRAW_WORDS = 48;
     /** Camera block size and its padding inside the ring slot (uniform and
      * storage offset alignment are both 256 on every desktop adapter). */
     private static final int CAMERA_BYTES = 176;
@@ -95,6 +95,10 @@ public final class EntityPipeline implements AutoCloseable {
             basev: u32,
             pad0: u32,
             pad1: u32,
+            tm0: vec4<f32>,
+            tm1: vec4<f32>,
+            tm2: vec4<f32>,
+            tm3: vec4<f32>,
         };
         struct Draws { items: array<Draw> };
         @group(0) @binding(1) var<storage, read> draws: Draws;
@@ -128,7 +132,8 @@ public final class EntityPipeline implements AutoCloseable {
             out.clip = cam.proj * eye4;
             // GL NDC z is [-w, w]; wgpu's is [0, w].
             out.clip.z = (out.clip.z + out.clip.w) * 0.5;
-            out.uv = vec2<f32>(verts.items[base + 3u], verts.items[base + 4u]);
+            let tm = mat4x4<f32>(d.tm0, d.tm1, d.tm2, d.tm3);
+            out.uv = (tm * vec4<f32>(verts.items[base + 3u], verts.items[base + 4u], 0.0, 1.0)).xy;
             out.instance = ii;
             out.lit = textureSampleLevel(light, light_sam, (d.luv + vec2<f32>(8.0)) / 256.0, 0.0).rgb;
             // RenderHelper.enableStandardItemLighting — GL COLOR_MATERIAL: the
@@ -544,7 +549,8 @@ public final class EntityPipeline implements AutoCloseable {
     /** Queues one node draw. {@code mv} is the fully composed column-major
      * modelview; the record layout matches the WGSL Draw struct. */
     public boolean draw(float[] mv, float[] color, float[] overlay, float lightU, float lightV,
-            int alphaFunc, float alphaRef, int flags, int glTexture, int baseVertex, int quadCount, int cull) {
+            int alphaFunc, float alphaRef, int flags, int glTexture, int baseVertex, int quadCount, int cull,
+            float[] texMatrix) {
         if (quadCount <= 0 || baseVertex < 0) {
             return true;
         }
@@ -580,6 +586,9 @@ public final class EntityPipeline implements AutoCloseable {
         staging.set(ValueLayout.JAVA_INT, base + 116, baseVertex);
         staging.set(ValueLayout.JAVA_INT, base + 120, 0);
         staging.set(ValueLayout.JAVA_INT, base + 124, 0);
+        for (int i = 0; i < 16; i++) {
+            staging.set(ValueLayout.JAVA_FLOAT, base + 128 + i * 4L, texMatrix[i]);
+        }
         drawTexture[drawCount] = glTexture;
         drawCull[drawCount] = cull;
         drawVerts[drawCount] = quadCount * 6;

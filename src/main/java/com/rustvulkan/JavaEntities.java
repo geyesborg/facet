@@ -66,6 +66,7 @@ public final class JavaEntities {
     private static final int[] HAND_BASE = new int[64];
     private static final int[] HAND_QUADS = new int[64];
     private static final int[] HAND_CULL = new int[64];
+    private static final float[][] HAND_TEXMAT = new float[64][];
     private static int handDraws;
 
     // Matrix scratch, reused per pose evaluation on the client thread.
@@ -219,7 +220,7 @@ public final class JavaEntities {
                 nodeDraws++;
                 target.draw(composed, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
                         com.rustvulkan.EntityTextures.glForHandle(material.texture()), vertices[i],
-                        node.quads().size(), cull);
+                        node.quads().size(), cull, material.rawTex());
             }
         }
     }
@@ -285,6 +286,47 @@ public final class JavaEntities {
         out[8] = r02 * sz; out[9] = r12 * sz; out[10] = r22 * sz; out[11] = 0;
         out[12] = x; out[13] = y; out[14] = z; out[15] = 1;
         return out;
+    }
+
+    /** {@code EntityModels.flatPose}: a world-space flat item model pose —
+     * enchant glint redraws, item entities, item frames. Same composition as
+     * {@link #pose} but keyed by flat model id with per-tint-group identity
+     * transforms, so every group draws under the pose's base matrix. */
+    public static void flatPose(int model, int entity, double x, double y, double z,
+            float[] root, EntityModels.Material material, java.util.List<EntityModels.Transform> parts) {
+        EntityPipeline target = pipeline;
+        if (target == null || !frameOpen) {
+            return;
+        }
+        int[] vertices = itemBases(target, model);
+        if (vertices == null) {
+            return;
+        }
+        translation(TMP, (float) (x - viewX), (float) (y - viewY), (float) (z - viewZ));
+        multiply(BASE, MV, TMP);
+        multiply(TMP, BASE, root);
+        System.arraycopy(TMP, 0, BASE, 0, 16);
+
+        int flags = material.flags();
+        int shaderFlags = (flags & 16) != 0 ? 1 : 0;
+        if ((flags & EntityDrawState.FOG) != 0) {
+            shaderFlags |= 2;
+        }
+        int alphaFunc = (flags & 32) != 0 ? material.alphaFunc() : 519;
+        float alphaRef = material.alphaRef();
+        int cull = (flags & 1) != 0 ? 1 : 0;
+        float[] color = material.color();
+        float[] overlay = material.overlay();
+        float[] lightmap = material.lightmap();
+        int gl = com.rustvulkan.EntityTextures.glForHandle(material.texture());
+        for (int i = 0; i < parts.size() && i < vertices.length; i++) {
+            if (!parts.get(i).visible() || vertices[i] < 0) {
+                continue;
+            }
+            nodeDraws++;
+            target.draw(BASE, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
+                    gl, vertices[i], itemQuadCount(model, vertices[i]), cull, material.rawTex());
+        }
     }
 
     /** {@code EntityModels.framePose}: a frame-scoped pose outside the entity
@@ -364,6 +406,11 @@ public final class JavaEntities {
             HAND_BASE[at] = vertices[i];
             HAND_QUADS[at] = itemQuadCount(model, vertices[i]);
             HAND_CULL[at] = cull;
+            float[] tm = HAND_TEXMAT[at];
+            if (tm == null) {
+                tm = HAND_TEXMAT[at] = new float[16];
+            }
+            System.arraycopy(material.rawTex(), 0, tm, 0, 16);
         }
     }
 
@@ -444,7 +491,7 @@ public final class JavaEntities {
         for (int i = 0; i < handDraws; i++) {
             target.draw(HAND_MV[i], HAND_COLOR[i], HAND_OVERLAY[i], HAND_LU[i], HAND_LV[i],
                     HAND_ALPHA_FUNC[i], HAND_ALPHA_REF[i], HAND_FLAGS[i], HAND_TEXTURE[i], HAND_BASE[i],
-                    HAND_QUADS[i], HAND_CULL[i]);
+                    HAND_QUADS[i], HAND_CULL[i], HAND_TEXMAT[i]);
         }
         target.draw(pass, lightView);
         handDraws = 0;

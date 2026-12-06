@@ -746,6 +746,10 @@ public final class EntityModels {
         if (feed == null || !EntityCapture.recording()) {
             return false;
         }
+        if (JavaEntities.active()) {
+            JavaEntities.captureFor(material.texture());
+            JavaEntities.flatPose(model, entity, x, y, z, root, material, parts);
+        }
         int length = body(material, parts);
         writePose(feed, model, entity, x, y, z, root, material, BODY_SCRATCH, length);
         return true;
