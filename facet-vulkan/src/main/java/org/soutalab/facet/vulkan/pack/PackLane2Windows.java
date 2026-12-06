@@ -190,13 +190,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     /**
-     * Binds the frame's window policy beside the distance bind above (called by
-     * the executor itself): the shadow player gate, the clouds-off tail skip,
-     * the particle ordering and the sky/weather directives.
+     * Binds the frame's complete window policy in one call (called by the
+     * executor itself): shadow caster toggles, shadow player gate, resolved
+     * entity shadow cull distance, clouds-off tail skip, particle ordering and
+     * sky/weather directives.
      */
     void bind(PackFrameExecutor executor, int slot, PackFrameEnvironment env,
               boolean shadowRenderEntities, boolean shadowRenderBlockEntities,
-              boolean shadowRenderPlayer, boolean cloudsOff,
+              boolean shadowRenderPlayer, float shadowEntityCullDistance, boolean cloudsOff,
               org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering,
               PackSkyWeatherDirectives skyWeatherDirectives) {
         this.executor = executor;
@@ -205,6 +206,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRenderEntities = shadowRenderEntities;
         this.shadowRenderBlockEntities = shadowRenderBlockEntities;
         this.shadowRenderPlayer = shadowRenderPlayer;
+        this.shadowEntityCullDistance = shadowEntityCullDistance;
         this.cloudsOff = cloudsOff;
         this.particleOrdering = particleOrdering;
         this.skyWeatherDirectives = skyWeatherDirectives == null

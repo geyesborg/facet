@@ -70,7 +70,11 @@ final class PackTextures implements AutoCloseable {
     private final PackSubmitter submitter;
     private final TransientAttachmentSlab slab;
     private final List<OwnedImage> ownedImages = new ArrayList<>();
-    private final Map<String, Long> samplers = new LinkedHashMap<>();
+    /**
+     * Bit-packed sampler cache indexed by {@link #samplerKey(boolean, boolean, boolean, boolean)}
+     * (4 booleans -> 16 slots): zero string concatenation or boxed-map lookup per bind.
+     */
+    private final long[] samplers = new long[16];
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
     /**
      * Stage-scoped custom textures (hunt H3-05 evidence 3): the executor used
@@ -322,27 +326,38 @@ final class PackTextures implements AutoCloseable {
         return sampler(filtering, comparison, true);
     }
 
+    /** Bit-packed 4-bit index for the 16 sampler combinations (zero-allocation cache key). */
+    static int samplerKey(boolean blur, boolean clamp, boolean comparison, boolean mipChain) {
+        return (blur ? 1 : 0)
+                | (clamp ? 2 : 0)
+                | (comparison ? 4 : 0)
+                | (mipChain ? 8 : 0);
+    }
+
     /** A sampler for the given filtering shape, with the LOD reach of one image's mip chain. */
     long sampler(TextureFilteringData filtering, boolean comparison, boolean mipChain) {
-        String key = (filtering.shouldBlur() ? "linear" : "nearest") + "|"
-                + (filtering.shouldClamp() ? "clamp" : "repeat") + "|" + comparison
-                + "|" + (mipChain ? "chain" : "lod0");
-        Long existing = samplers.get(key);
-        if (existing != null) {
+        return sampler(filtering.shouldBlur(), filtering.shouldClamp(), comparison, mipChain);
+    }
+
+    /** Zero-allocation overload taking the four sampler booleans directly. */
+    long sampler(boolean blur, boolean clamp, boolean comparison, boolean mipChain) {
+        int key = samplerKey(blur, clamp, comparison, mipChain);
+        long existing = samplers[key];
+        if (existing != 0L) {
             return existing;
         }
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-                    .magFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
-                    .minFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
-                    .mipmapMode(samplerMipmapMode(filtering))
-                    .addressModeU(filtering.shouldClamp()
+                    .magFilter(blur ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
+                    .minFilter(blur ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
+                    .mipmapMode(blur ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .addressModeU(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
-                    .addressModeV(filtering.shouldClamp()
+                    .addressModeV(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
-                    .addressModeW(filtering.shouldClamp()
+                    .addressModeW(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
                     .compareEnable(comparison)
                     .compareOp(comparison ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS)
@@ -352,9 +367,10 @@ final class PackTextures implements AutoCloseable {
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreateSampler failed: " + result);
             }
-            samplers.put(key, handle.get(0));
+            long created = handle.get(0);
+            samplers[key] = created;
             noteTextureMutation();
-            return handle.get(0);
+            return created;
         }
     }
 
@@ -1167,11 +1183,14 @@ final class PackTextures implements AutoCloseable {
     @Override
     public void close() {
         noteTextureMutation();
+        context.noteImageViewRetired();
         VkDevice device = context.device();
-        for (long sampler : samplers.values()) {
-            vkDestroySampler(device, sampler, null);
+        for (int i = 0; i < samplers.length; i++) {
+            if (samplers[i] != 0L) {
+                vkDestroySampler(device, samplers[i], null);
+                samplers[i] = 0L;
+            }
         }
-        samplers.clear();
         for (OwnedImage owned : ownedImages) {
             if (owned.view != 0L) {
                 vkDestroyImageView(device, owned.view, null);

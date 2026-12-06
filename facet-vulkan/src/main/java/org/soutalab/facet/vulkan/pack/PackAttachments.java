@@ -102,18 +102,77 @@ final class PackAttachments implements AutoCloseable {
         long requirementAlignment;
     }
 
+    /**
+     * Exact read-side parity tracker for all ping-pong targets (U-2 descriptor cache):
+     * uses a single 64-bit bitmask when at most 64 ping-pong targets exist (every real
+     * shader pack) and spills to an extra long[] word array if more than 64 are ever
+     * registered, so {@link #stateHash()} returns an identical value whenever every
+     * ping-pong target is back on the same read side instead of monotonically growing
+     * on every flip.
+     */
+    static final class PingPongState {
+        private long lowMask;
+        private long[] extraMasks;
+        private int count;
+
+        int register() {
+            int bit = count++;
+            if (bit >= 64) {
+                int word = (bit - 64) >>> 6;
+                if (extraMasks == null) {
+                    extraMasks = new long[word + 1];
+                } else if (word >= extraMasks.length) {
+                    extraMasks = java.util.Arrays.copyOf(extraMasks, word + 1);
+                }
+            }
+            return bit;
+        }
+
+        void toggle(int bit) {
+            if (bit < 0) {
+                return;
+            }
+            if (bit < 64) {
+                lowMask ^= (1L << bit);
+            } else {
+                int word = (bit - 64) >>> 6;
+                extraMasks[word] ^= (1L << (bit & 63));
+            }
+        }
+
+        void reset() {
+            lowMask = 0L;
+            if (extraMasks != null) {
+                java.util.Arrays.fill(extraMasks, 0L);
+            }
+        }
+
+        long stateHash() {
+            if (extraMasks == null) {
+                return lowMask;
+            }
+            long h = lowMask * 0x9E3779B97F4A7C15L;
+            for (long word : extraMasks) {
+                h = Long.rotateLeft(h ^ word, 13) * 0xBF58476D1CE4E5B9L;
+            }
+            return h;
+        }
+    }
+
     /** A plan target: one image, or two for ping-pong. */
     private static final class Target {
         final PackExecutionPlan.RenderTargetSpec spec;
         final TargetImage[] images;
+        final int pingPongBit;
         int readIndex;
         int width;
         int height;
         int mipLevels = 1;
         boolean spdMipEligible;
 
-        Target(PackExecutionPlan.RenderTargetSpec spec) {
+        Target(PackExecutionPlan.RenderTargetSpec spec, int pingPongBit) {
             this.spec = spec;
+            this.pingPongBit = pingPongBit;
             this.images = new TargetImage[spec.pingPong() ? 2 : 1];
             for (int i = 0; i < images.length; i++) {
                 images[i] = new TargetImage();
@@ -139,6 +198,8 @@ final class PackAttachments implements AutoCloseable {
     private final TransientAttachmentSlab slab;
     private final PackMipSpd mipSpd;
     private final Map<String, Target> targets = new LinkedHashMap<>();
+    private final Target[] distinctTargets;
+    private final PingPongState pingPongState = new PingPongState();
     private final Set<String> storageTargets;
     private final int shadowExtent;
     /** R-333 Plan D: true when both depthtex1 and depthtex2 are consumed and hand depth echoes into depthtex1. */
@@ -171,7 +232,8 @@ final class PackAttachments implements AutoCloseable {
                 plan, storageTargets, boundTargetNames);
         for (PackExecutionPlan.RenderTargetSpec spec : plan.renderTargets()) {
             if (shouldAllocateTarget(spec, referencedTargets)) {
-                targets.put(spec.name(), new Target(spec));
+                int pingPongBit = spec.pingPong() ? pingPongState.register() : -1;
+                targets.put(spec.name(), new Target(spec, pingPongBit));
             }
         }
         // depthtex2 is depthtex1 under its second name (P0-2) whenever the pack
@@ -182,6 +244,7 @@ final class PackAttachments implements AutoCloseable {
         if (!distinctDepthtex2 && depthtex1 != null && targets.containsKey("depthtex2")) {
             targets.put("depthtex2", depthtex1);
         }
+        this.distinctTargets = new LinkedHashSet<>(targets.values()).toArray(new Target[0]);
     }
 
     boolean hasDistinctDepthtex2() {
@@ -289,12 +352,13 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
-     * The distinct physical targets: an aliased name (depthtex2) shares its
-     * Target with the name it aliases, and the lifecycle loops below must
-     * create, arm and destroy each physical target once.
+     * The distinct physical targets, pre-materialized once at construction: an
+     * aliased name (depthtex2) shares its Target with the name it aliases, and
+     * the lifecycle loops below must create, arm and destroy each physical target
+     * once without allocating a LinkedHashSet every frame.
      */
-    private Collection<Target> distinctTargets() {
-        return new LinkedHashSet<>(targets.values());
+    private Target[] distinctTargets() {
+        return distinctTargets;
     }
 
     // ------------------------------------------------------------------
@@ -485,6 +549,16 @@ final class PackAttachments implements AutoCloseable {
 
     long attachmentVersion() {
         return attachmentVersion;
+    }
+
+    /**
+     * Current read-side parity state of all ping-pong targets (U-2 descriptor cache):
+     * combined with {@link #resizeGeneration()}, uniquely identifies the exact set of
+     * {@code VkImageView} handles {@code resolveWrites()} can read from this tracker
+     * without monotonically invalidating the cache on every flip.
+     */
+    long pingPongStateHash() {
+        return pingPongState.stateHash();
     }
 
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
@@ -823,6 +897,7 @@ final class PackAttachments implements AutoCloseable {
         Target target = targets.get(name);
         if (target != null && target.spec.pingPong()) {
             target.flip();
+            pingPongState.toggle(target.pingPongBit);
             attachmentVersion++;
         }
     }
@@ -1440,6 +1515,8 @@ final class PackAttachments implements AutoCloseable {
             }
             target.readIndex = 0;
         }
+        pingPongState.reset();
+        context.noteImageViewRetired();
         mipSpd.resetDescriptorSets();
     }
 
