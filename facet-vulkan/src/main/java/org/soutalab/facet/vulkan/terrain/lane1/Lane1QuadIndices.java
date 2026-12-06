@@ -47,23 +47,20 @@ final class Lane1QuadIndices {
     }
 
     void ensureCapacity(int quads) {
-        if (!sixteenBitForPeak(quads)) {
-            // The peak request left the 16-bit range: rebuild 32-bit below and stay there.
-            sixteenBit = false;
-        }
-        if (buffer != null && quads <= capacity) {
+        boolean nextSixteenBit = sixteenBit && sixteenBitForPeak(quads);
+        if (buffer != null && quads <= capacity && nextSixteenBit == sixteenBit) {
             return;
         }
-        int newCapacity = sixteenBit
+        int newCapacity = nextSixteenBit
                 ? UINT16_MAX_QUADS
                 : Math.max(1024, Math.max(quads, capacity * 2));
         int indexCount = newCapacity * 6;
-        long bytes = (long) indexCount * (sixteenBit ? Short.BYTES : Integer.BYTES);
+        long bytes = (long) indexCount * (nextSixteenBit ? Short.BYTES : Integer.BYTES);
         VulkanBuffer replacement = new VulkanBuffer(context, bytes, VK10.VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
         try (Arena staging = Arena.ofConfined()) {
             MemorySegment pattern = staging.allocate(
-                    sixteenBit ? ValueLayout.JAVA_SHORT : ValueLayout.JAVA_INT, indexCount);
-            if (sixteenBit) {
+                    nextSixteenBit ? ValueLayout.JAVA_SHORT : ValueLayout.JAVA_INT, indexCount);
+            if (nextSixteenBit) {
                 fill16(pattern.asByteBuffer().order(ByteOrder.nativeOrder()).asShortBuffer(),
                         newCapacity, general);
             } else {
@@ -78,6 +75,7 @@ final class Lane1QuadIndices {
         VulkanBuffer previous = buffer;
         buffer = replacement;
         capacity = newCapacity;
+        sixteenBit = nextSixteenBit;
         if (previous != null) {
             context.facet$retireCleanup("lane1.quadIndices", previous::delete);
         }
@@ -112,6 +110,8 @@ final class Lane1QuadIndices {
     void delete() {
         if (buffer != null) {
             buffer.delete();
+            buffer = null;
+            capacity = 0;
         }
     }
 }

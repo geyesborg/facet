@@ -1,0 +1,128 @@
+package org.soutalab.facet.forge.mcpatcher;
+
+import java.util.Map;
+import java.util.WeakHashMap;
+
+import net.minecraft.client.model.ModelBase;
+import net.minecraft.client.model.ModelRenderer;
+import net.minecraft.entity.EntityLivingBase;
+import org.soutalab.facet.core.cem.CemProgram;
+import org.soutalab.facet.core.cem.CemRenderContext;
+import org.soutalab.facet.core.cem.CemState;
+import org.soutalab.facet.core.cem.CemVariableType;
+
+/**
+ * Render-side consumer of loaded CEM programs (issue #429 §7 / D1 follow-up, SHADOW-Q0020
+ * item A): called from the {@code RenderLivingBase} mixin seat immediately before the vanilla
+ * {@code ModelBase.render} invocation. When the entity's kind has both a registered adapter
+ * ({@link CemAdapterRegistry}) and a loaded {@link CemProgram}, the program is evaluated once
+ * for this frame and the resulting per-part variables are written onto the vanilla
+ * {@link ModelRenderer}s (rotation point = {@code tx/ty/tz}, offset = {@code ox/oy/oz},
+ * angles = {@code rx/ry/rz}), replacing the vanilla pose for the covered parts.
+ *
+ * <p>State is strictly per entity (a {@link WeakHashMap} keyed by the entity instance, recreated
+ * when the loaded program instance changes) — no global evaluation state is shared between
+ * entities, per the PR #635 "no global state" rule. Custom (non-vanilla) parts carry geometry
+ * composition handled by {@link CemProgram#compose}; this seat applies transforms to vanilla
+ * parts only.</p>
+ */
+public final class CemRenderRuntime {
+
+    private record Entry(CemProgram program, CemState state) {}
+
+    private static final Map<EntityLivingBase, Entry> STATES = new WeakHashMap<>();
+    private static final Map<ModelBase, Map<String, ModelRenderer>> PART_CACHE = new WeakHashMap<>();
+
+    private CemRenderRuntime() {}
+
+    /** Drops all per-entity states and resolved part tables (resource reload hook). */
+    public static synchronized void invalidateAll() {
+        STATES.clear();
+        PART_CACHE.clear();
+    }
+
+    /** Pure seat decision: adapter registered AND program loaded for this entity kind. */
+    public static boolean shouldApply(EntityLivingBase entity) {
+        String modelName = CemAdapterRegistry.modelNameForEntity(entity);
+        return modelName != null
+                && CemAdapterRegistry.adapterForModel(modelName) != null
+                && FacetCem.program(modelName) != null;
+    }
+
+    public static synchronized void apply(ModelBase model, EntityLivingBase entity,
+            float limbSwing, float limbSwingAmount, float ageInTicks,
+            float netHeadYaw, float headPitch, float scaleFactor) {
+        if (model == null || entity == null) {
+            return;
+        }
+        String modelName = CemAdapterRegistry.modelNameForEntity(entity);
+        if (modelName == null) {
+            return;
+        }
+        CemAdapterRegistry.Adapter adapter = CemAdapterRegistry.adapterForModel(modelName);
+        CemProgram program = FacetCem.program(modelName);
+        if (adapter == null || program == null) {
+            return;
+        }
+
+        Entry entry = STATES.get(entity);
+        if (entry == null || entry.program() != program) {
+            entry = new Entry(program, program.createState());
+            STATES.put(entity, entry);
+        }
+
+        CemRenderContext ctx = CemRenderContext.builder()
+                .limbSwing(limbSwing)
+                .limbSpeed(limbSwingAmount)
+                .age(ageInTicks)
+                .headYaw(netHeadYaw)
+                .headPitch(headPitch)
+                .scale(scaleFactor)
+                .health(entity.getHealth())
+                .maxHealth(entity.getMaxHealth())
+                .hurtTime(entity.hurtTime)
+                .revengeTime(entity.getRevengeTimer())
+                .swingProgress(entity.getSwingProgress(0.0f))
+                .posX((float) entity.posX)
+                .posY((float) entity.posY)
+                .posZ((float) entity.posZ)
+                .isAlive(entity.isEntityAlive())
+                .isBurning(entity.isBurning())
+                .isChild(entity.isChild())
+                .isGlowing(entity.isGlowing())
+                .isHurt(entity.hurtTime > 0)
+                .isInWater(entity.isInWater())
+                .isInvisible(entity.isInvisible())
+                .isOnGround(entity.onGround)
+                .isRiding(entity.isRiding())
+                .isSneaking(entity.isSneaking())
+                .isSprinting(entity.isSprinting())
+                .totalWorldTime(entity.world == null ? 0L : entity.world.getTotalWorldTime())
+                .nowSeconds(System.nanoTime() / 1.0e9d)
+                .build();
+        program.updateAll(entry.state(), ctx);
+
+        Map<String, ModelRenderer> parts = PART_CACHE.computeIfAbsent(model,
+                m -> CemAdapterRegistry.resolveParts(m, adapter));
+        CemState state = entry.state();
+        for (CemProgram.PartSlot slot : program.parts()) {
+            if (!slot.vanilla()) {
+                continue;
+            }
+            ModelRenderer renderer = parts.get(slot.id());
+            if (renderer == null) {
+                continue;
+            }
+            int i = slot.index();
+            renderer.rotationPointX = state.get(i, CemVariableType.TX);
+            renderer.rotationPointY = state.get(i, CemVariableType.TY);
+            renderer.rotationPointZ = state.get(i, CemVariableType.TZ);
+            renderer.offsetX = state.get(i, CemVariableType.OX);
+            renderer.offsetY = state.get(i, CemVariableType.OY);
+            renderer.offsetZ = state.get(i, CemVariableType.OZ);
+            renderer.rotateAngleX = state.get(i, CemVariableType.RX);
+            renderer.rotateAngleY = state.get(i, CemVariableType.RY);
+            renderer.rotateAngleZ = state.get(i, CemVariableType.RZ);
+        }
+    }
+}

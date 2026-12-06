@@ -2735,6 +2735,22 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.commandPool = 0;
             this.commandBuffer = null;
         }
+        destroyReadback();
+    }
+
+    void destroyReadback() {
+        if (this.readbackMapped != 0L && this.readbackMemory != 0L) {
+            vkUnmapMemory(this.context.device(), this.readbackMemory);
+            this.readbackMapped = 0L;
+        }
+        if (this.readbackBuffer != 0L) {
+            vkDestroyBuffer(this.context.device(), this.readbackBuffer, null);
+            this.readbackBuffer = 0L;
+        }
+        if (this.readbackMemory != 0L) {
+            vkFreeMemory(this.context.device(), this.readbackMemory, null);
+            this.readbackMemory = 0L;
+        }
     }
 
 
@@ -3342,14 +3358,17 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.readbackBuffer != 0) {
             return;
         }
+        long buffer = 0L;
+        long memory = 0L;
+        long mapped = 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkBufferCreateInfo create = org.lwjgl.vulkan.VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(READBACK_SLOTS * 64L).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE);
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreateBuffer(this.context.device(), create, null, handle), "vkCreateBuffer(readback)");
-            this.readbackBuffer = handle.get(0);
+            buffer = handle.get(0);
             org.lwjgl.vulkan.VkMemoryRequirements requirements = org.lwjgl.vulkan.VkMemoryRequirements.calloc(stack);
-            vkGetBufferMemoryRequirements(this.context.device(), this.readbackBuffer, requirements);
+            vkGetBufferMemoryRequirements(this.context.device(), buffer, requirements);
             org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties properties =
                     org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties.calloc(stack);
             vkGetPhysicalDeviceMemoryProperties(this.context.physicalDevice(), properties);
@@ -3372,12 +3391,26 @@ public void setLastFrameReachedQueue(boolean reached) {
                 throw new IllegalStateException("injected allocation failure: FrameCoordinator:readbackStaging");
             }
             check(VulkanContext.allocateMemory(this.context.device(), allocate, handle, "readbackStaging"), "vkAllocateMemory(readback)");
-            this.readbackMemory = handle.get(0);
-            check(vkBindBufferMemory(this.context.device(), this.readbackBuffer, this.readbackMemory, 0),
+            memory = handle.get(0);
+            check(vkBindBufferMemory(this.context.device(), buffer, memory, 0),
                     "vkBindBufferMemory(readback)");
             org.lwjgl.PointerBuffer pointer = stack.mallocPointer(1);
-            check(vkMapMemory(this.context.device(), this.readbackMemory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
-            this.readbackMapped = pointer.get(0);
+            check(vkMapMemory(this.context.device(), memory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
+            mapped = pointer.get(0);
+            this.readbackBuffer = buffer;
+            this.readbackMemory = memory;
+            this.readbackMapped = mapped;
+        } catch (RuntimeException | Error error) {
+            if (mapped != 0L && memory != 0L) {
+                vkUnmapMemory(this.context.device(), memory);
+            }
+            if (buffer != 0L) {
+                vkDestroyBuffer(this.context.device(), buffer, null);
+            }
+            if (memory != 0L) {
+                vkFreeMemory(this.context.device(), memory, null);
+            }
+            throw error;
         }
     }
 
