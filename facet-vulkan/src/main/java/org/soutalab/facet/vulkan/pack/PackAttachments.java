@@ -39,6 +39,7 @@ import static org.lwjgl.vulkan.VK13.VK_FILTER_NEAREST;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_ASPECT_COLOR_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_ASPECT_DEPTH_BIT;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_GENERAL;
 import static org.lwjgl.vulkan.VK13.VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -386,6 +387,11 @@ final class PackAttachments implements AutoCloseable {
             case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ->
                     org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
                             | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+            case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL ->
+                    org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL ->
                     org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
                             | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
@@ -1118,6 +1124,19 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
+     * Transitions the read image of a depth target to {@code VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL}
+     * so it can be simultaneously bound as a read-only depth attachment (for hardware Early-Z /
+     * Depth Bounds Test) and sampled by the fragment shader in the same rendering scope.
+     */
+    void transitionReadToDepthReadOnly(VkCommandBuffer cmd, String name) {
+        Target target = targets.get(name);
+        if (target == null || !isDepth(target.spec)) {
+            return;
+        }
+        transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
+    }
+
+    /**
      * Rewrites every colour attachment whose load op is {@code CLEAR} to
      * {@code DONT_CARE} (C-3a): a fullscreen pass that is opaque (blending off,
      * full RGBA write mask on every attachment it declares) and covers its whole
@@ -1383,6 +1402,8 @@ final class PackAttachments implements AutoCloseable {
                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL ->
                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            case VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL ->
+                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
             case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL -> VK_ACCESS_SHADER_READ_BIT;
             // Storage images live in GENERAL and are both read and written by
             // shaders: a transition out of (or within) GENERAL with a zero
