@@ -13,6 +13,8 @@ import org.soutalab.facet.core.shader.PackVertexRepack;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -42,6 +44,19 @@ import java.util.List;
  * never drawn with another draw's values.
  */
 public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows {
+
+    // Pre-resolved PackDrawData std430 field offsets (eliminates per-draw String lookups).
+    private static final int OFF_MODEL_VIEW = PackDrawData.offsetOf("iris_ModelViewMatrix");
+    private static final int OFF_MODEL_VIEW_INVERSE =
+            PackDrawData.offsetOf("iris_ModelViewMatrixInverse");
+    private static final int OFF_NORMAL_MATRIX = PackDrawData.offsetOf("iris_NormalMatrix");
+    private static final int OFF_PROJECTION = PackDrawData.offsetOf("iris_ProjectionMatrix");
+    private static final int OFF_PROJECTION_INVERSE =
+            PackDrawData.offsetOf("iris_ProjectionMatrixInverse");
+    private static final int OFF_COLOR_MODULATOR = PackDrawData.offsetOf("iris_ColorModulator");
+    private static final int OFF_RENDER_STAGE = PackDrawData.offsetOf("renderStage");
+    private static final int OFF_CURRENT_RENDERED_ITEM_ID =
+            PackDrawData.offsetOf("currentRenderedItemId");
 
     private final Lane2CaptureSession session;
     private PackFrameExecutor executor;
@@ -114,6 +129,27 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private boolean lastModelViewHasInverse;
     private int modelViewInversions;
 
+    // Reusable per-frame window buckets populated lazily in a single pass over inputs().
+    private final ArrayList<Lane2CaptureLedger.Input> shadowOpaqueBucket = new ArrayList<>();
+    private final ArrayList<Lane2CaptureLedger.Input> shadowTranslucentBucket = new ArrayList<>();
+    private final ArrayList<Lane2CaptureLedger.Input> skyBucket = new ArrayList<>();
+    private final ArrayList<Lane2CaptureLedger.Input> entitiesBucket = new ArrayList<>();
+    private final ArrayList<Lane2CaptureLedger.Input> tailBucket = new ArrayList<>();
+    private final ArrayList<Lane2CaptureLedger.Input> handBucket = new ArrayList<>();
+    private boolean bucketsBuilt;
+
+    // Frame-scoped cross-pass (Shadow -> Main) staged vertex cache keyed by (input.id() - 1).
+    private static final int INITIAL_STAGED_CACHE_CAPACITY = 1024;
+    private int[] stagedCacheGen = new int[INITIAL_STAGED_CACHE_CAPACITY];
+    @SuppressWarnings("unchecked")
+    private List<PackVertexRepack.Attribute>[] stagedCacheAttributes =
+            new List[INITIAL_STAGED_CACHE_CAPACITY];
+    private long[] stagedCacheBuffer = new long[INITIAL_STAGED_CACHE_CAPACITY];
+    private long[] stagedCacheOffset = new long[INITIAL_STAGED_CACHE_CAPACITY];
+    private int[] stagedCacheVertexCount = new int[INITIAL_STAGED_CACHE_CAPACITY];
+    private int stagedCacheGeneration = 1;
+    private int stagedCacheHighWater;
+
     private static boolean mat4Equals(float[] a, float[] b) {
         for (int i = 0; i < 16; i++) {
             if (Float.floatToRawIntBits(a[i]) != Float.floatToRawIntBits(b[i])) {
@@ -149,6 +185,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowProjectionHasInverse = false;
         this.lastMainProjectionValid = false;
         this.lastModelViewValid = false;
+        clearBuckets();
+        clearStagedVertexCache();
     }
 
     /**
@@ -178,6 +216,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowProjectionHasInverse = false;
         this.lastMainProjectionValid = false;
         this.lastModelViewValid = false;
+        clearBuckets();
+        clearStagedVertexCache();
     }
 
     /** Releases the frame binding at the end of the recording. */
@@ -187,6 +227,173 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
+        clearBuckets();
+        clearStagedVertexCache();
+    }
+
+    private void clearBuckets() {
+        shadowOpaqueBucket.clear();
+        shadowTranslucentBucket.clear();
+        skyBucket.clear();
+        entitiesBucket.clear();
+        tailBucket.clear();
+        handBucket.clear();
+        bucketsBuilt = false;
+    }
+
+    /**
+     * Lazily partitions {@code session.ledger().inputs()} into the six reusable
+     * window buckets in a single linear pass per frame.
+     */
+    void ensureBuckets() {
+        if (bucketsBuilt) {
+            return;
+        }
+        shadowOpaqueBucket.clear();
+        shadowTranslucentBucket.clear();
+        skyBucket.clear();
+        entitiesBucket.clear();
+        tailBucket.clear();
+        handBucket.clear();
+        List<Lane2CaptureLedger.Input> inputs = session.ledger().inputs();
+        boolean particlesBefore = particleOrdering
+                == org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.BEFORE;
+        for (int i = 0, n = inputs.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = inputs.get(i);
+            if (input.castsShadow() || input.shadowOnly()) {
+                if (input.translucent()) {
+                    shadowTranslucentBucket.add(input);
+                } else {
+                    shadowOpaqueBucket.add(input);
+                }
+            }
+            if (input.window() == Lane2CaptureLedger.Window.SKY) {
+                skyBucket.add(input);
+            }
+            if (input.window() == Lane2CaptureLedger.Window.ENTITIES && !input.translucent()) {
+                entitiesBucket.add(input);
+            } else if (particlesBefore && input.kind() == Lane2CaptureLedger.InputKind.PARTICLE) {
+                entitiesBucket.add(input);
+            }
+            if (isTailInput(input, particleOrdering)) {
+                tailBucket.add(input);
+            }
+            if (isHandInput(input)) {
+                handBucket.add(input);
+            }
+        }
+        bucketsBuilt = true;
+    }
+
+    List<Lane2CaptureLedger.Input> shadowOpaqueBucket() {
+        ensureBuckets();
+        return shadowOpaqueBucket;
+    }
+
+    List<Lane2CaptureLedger.Input> shadowTranslucentBucket() {
+        ensureBuckets();
+        return shadowTranslucentBucket;
+    }
+
+    List<Lane2CaptureLedger.Input> skyBucket() {
+        ensureBuckets();
+        return skyBucket;
+    }
+
+    List<Lane2CaptureLedger.Input> entitiesBucket() {
+        ensureBuckets();
+        return entitiesBucket;
+    }
+
+    List<Lane2CaptureLedger.Input> tailBucket() {
+        ensureBuckets();
+        return tailBucket;
+    }
+
+    List<Lane2CaptureLedger.Input> handBucket() {
+        ensureBuckets();
+        return handBucket;
+    }
+
+    void clearStagedVertexCache() {
+        if (stagedCacheHighWater > 0) {
+            Arrays.fill(stagedCacheAttributes, 0, stagedCacheHighWater, null);
+            stagedCacheHighWater = 0;
+        }
+        stagedCacheGeneration++;
+        if (stagedCacheGeneration == 0) {
+            Arrays.fill(stagedCacheGen, 0);
+            stagedCacheGeneration = 1;
+        }
+    }
+
+    private void ensureStagedCacheCapacity(int required) {
+        if (required <= stagedCacheGen.length) {
+            return;
+        }
+        int next = stagedCacheGen.length;
+        while (next < required) {
+            next <<= 1;
+        }
+        stagedCacheGen = Arrays.copyOf(stagedCacheGen, next);
+        stagedCacheAttributes = Arrays.copyOf(stagedCacheAttributes, next);
+        stagedCacheBuffer = Arrays.copyOf(stagedCacheBuffer, next);
+        stagedCacheOffset = Arrays.copyOf(stagedCacheOffset, next);
+        stagedCacheVertexCount = Arrays.copyOf(stagedCacheVertexCount, next);
+    }
+
+    static boolean attributesEqual(List<PackVertexRepack.Attribute> a,
+                                   List<PackVertexRepack.Attribute> b) {
+        if (a == b) {
+            return true;
+        }
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        for (int i = 0, n = a.size(); i < n; i++) {
+            if (!a.get(i).equals(b.get(i))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    int findCachedStagedVertexIndex(long inputId, List<PackVertexRepack.Attribute> attributes) {
+        int idx = (int) (inputId - 1L);
+        if (idx < 0 || idx >= stagedCacheGen.length
+                || stagedCacheGen[idx] != stagedCacheGeneration) {
+            return -1;
+        }
+        return attributesEqual(stagedCacheAttributes[idx], attributes) ? idx : -1;
+    }
+
+    void cacheStagedVertices(long inputId, List<PackVertexRepack.Attribute> attributes,
+                             long buffer, long offset, int vertexCount) {
+        int idx = (int) (inputId - 1L);
+        if (idx < 0) {
+            return;
+        }
+        ensureStagedCacheCapacity(idx + 1);
+        stagedCacheGen[idx] = stagedCacheGeneration;
+        stagedCacheAttributes[idx] = attributes;
+        stagedCacheBuffer[idx] = buffer;
+        stagedCacheOffset[idx] = offset;
+        stagedCacheVertexCount[idx] = vertexCount;
+        if (idx + 1 > stagedCacheHighWater) {
+            stagedCacheHighWater = idx + 1;
+        }
+    }
+
+    long cachedStagedBuffer(int cacheIdx) {
+        return stagedCacheBuffer[cacheIdx];
+    }
+
+    long cachedStagedOffset(int cacheIdx) {
+        return stagedCacheOffset[cacheIdx];
+    }
+
+    int cachedStagedVertexCount(int cacheIdx) {
+        return stagedCacheVertexCount[cacheIdx];
     }
 
     // ------------------------------------------------------------------ shadow
@@ -217,34 +424,36 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isShadowInput(input, translucentPhase)) {
-                // The pack's content directives gate the caster kinds: a kind
-                // the pack turned off is consumed as skipped under its own
-                // reason, never drawn and never lost. Water casters carry no
-                // directive and always cast. The phase filter above runs
-                // first, so a disabled caster is consumed exactly once - in
-                // its own phase's call (BH10-3). The player rides the entity
-                // gate with its own directive on top: the capture stamps the
-                // player's draws (the pack-space entity id cannot name the
-                // player), and shadowPlayer - whose grammar default is off -
-                // decides whether they cast.
-                boolean disabled = isShadowInputDisabled(input);
-                if (disabled) {
-                    session.ledger().consumeSkippedShadow(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-                } else if (shadowDistanceCulled(input)) {
-                    // The pack's entity shadow distance gates entity casters
-                    // only (issue #442): a caster whose captured model view
-                    // sits beyond the scaled base distance is consumed as
-                    // skipped under its own reason. Water casters are not
-                    // entity casters and are never distance-gated; a caster
-                    // without a captured model view is drawn, not guessed at.
-                    session.ledger().consumeSkippedShadow(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
-                } else {
-                    emit(input, input.shadowProgramName(), true, cmd, target);
-                }
+        ensureBuckets();
+        ArrayList<Lane2CaptureLedger.Input> bucket =
+                translucentPhase ? shadowTranslucentBucket : shadowOpaqueBucket;
+        for (int i = 0, n = bucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = bucket.get(i);
+            // The pack's content directives gate the caster kinds: a kind
+            // the pack turned off is consumed as skipped under its own
+            // reason, never drawn and never lost. Water casters carry no
+            // directive and always cast. The phase filter above runs
+            // first, so a disabled caster is consumed exactly once - in
+            // its own phase's call (BH10-3). The player rides the entity
+            // gate with its own directive on top: the capture stamps the
+            // player's draws (the pack-space entity id cannot name the
+            // player), and shadowPlayer - whose grammar default is off -
+            // decides whether they cast.
+            boolean disabled = isShadowInputDisabled(input);
+            if (disabled) {
+                session.ledger().consumeSkippedShadow(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+            } else if (shadowDistanceCulled(input)) {
+                // The pack's entity shadow distance gates entity casters
+                // only (issue #442): a caster whose captured model view
+                // sits beyond the scaled base distance is consumed as
+                // skipped under its own reason. Water casters are not
+                // entity casters and are never distance-gated; a caster
+                // without a captured model view is drawn, not guessed at.
+                session.ledger().consumeSkippedShadow(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
+            } else {
+                emit(input, input.shadowProgramName(), true, cmd, target);
             }
         }
     }
@@ -294,11 +503,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     @Override
     public void skipShadowForCacheReuse() {
         session.noteShadowGatheredBlockEntities(0);
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.shadowOnly() || input.castsShadow()) {
-                session.ledger().consumeSkippedShadow(input.id(),
-                        Lane2CaptureLedger.SkipReason.SHADOW_CACHE_REUSED);
-            }
+        ensureBuckets();
+        Lane2CaptureLedger ledger = session.ledger();
+        for (int i = 0, n = shadowOpaqueBucket.size(); i < n; i++) {
+            ledger.consumeSkippedShadow(shadowOpaqueBucket.get(i).id(),
+                    Lane2CaptureLedger.SkipReason.SHADOW_CACHE_REUSED);
+        }
+        for (int i = 0, n = shadowTranslucentBucket.size(); i < n; i++) {
+            ledger.consumeSkippedShadow(shadowTranslucentBucket.get(i).id(),
+                    Lane2CaptureLedger.SkipReason.SHADOW_CACHE_REUSED);
         }
     }
 
@@ -367,18 +580,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.window() == Lane2CaptureLedger.Window.SKY) {
-                // The pack's sky display directives gate the feature parts: an
-                // input whose feature the pack turned off is consumed as
-                // skipped under its own reason, never drawn and never lost -
-                // the same consumption shape as the shadow window's casters.
-                if (skyInputDisabled(skyWeatherDirectives, input)) {
-                    session.ledger().consumeSkippedMain(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-                } else {
-                    emit(input, input.programName(), false, cmd, target);
-                }
+        ensureBuckets();
+        for (int i = 0, n = skyBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = skyBucket.get(i);
+            // The pack's sky display directives gate the feature parts: an
+            // input whose feature the pack turned off is consumed as
+            // skipped under its own reason, never drawn and never lost -
+            // the same consumption shape as the shadow window's casters.
+            if (skyInputDisabled(skyWeatherDirectives, input)) {
+                session.ledger().consumeSkippedMain(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+            } else {
+                emit(input, input.programName(), false, cmd, target);
             }
         }
     }
@@ -410,19 +623,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (input.window() == Lane2CaptureLedger.Window.ENTITIES && !input.translucent()) {
-                emit(input, input.programName(), false, cmd, target);
-            } else if (particleOrdering
-                    == org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.BEFORE
-                    && input.kind() == Lane2CaptureLedger.InputKind.PARTICLE) {
-                // particles.ordering=before: the particles are consumed here,
-                // in the entity window's seat ahead of the translucent terrain,
-                // in capture order among this window's inputs - the tail
-                // window's predicate excludes them for this ordering, so each
-                // particle is still consumed exactly once.
-                emit(input, input.programName(), false, cmd, target);
-            }
+        ensureBuckets();
+        for (int i = 0, n = entitiesBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = entitiesBucket.get(i);
+            emit(input, input.programName(), false, cmd, target);
         }
     }
 
@@ -435,21 +639,21 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isTailInput(input, particleOrdering)) {
-                // The pack's directives gate two tail families: the weather
-                // directive gates the weather inputs, and clouds=off gates
-                // the captured vanilla clouds. A turned-off input is consumed
-                // as skipped under its own reason, never drawn and never
-                // lost - the pack's own cloud work, if any, is its
-                // programs', not this captured geometry's.
-                if (tailInputDisabled(skyWeatherDirectives, input)
-                        || (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
-                    session.ledger().consumeSkippedMain(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-                } else {
-                    emit(input, input.programName(), false, cmd, target);
-                }
+        ensureBuckets();
+        for (int i = 0, n = tailBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = tailBucket.get(i);
+            // The pack's directives gate two tail families: the weather
+            // directive gates the weather inputs, and clouds=off gates
+            // the captured vanilla clouds. A turned-off input is consumed
+            // as skipped under its own reason, never drawn and never
+            // lost - the pack's own cloud work, if any, is its
+            // programs', not this captured geometry's.
+            if (tailInputDisabled(skyWeatherDirectives, input)
+                    || (cloudsOff && input.kind() == Lane2CaptureLedger.InputKind.CLOUD)) {
+                session.ledger().consumeSkippedMain(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+            } else {
+                emit(input, input.programName(), false, cmd, target);
             }
         }
     }
@@ -478,10 +682,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isHandInput(input)) {
-                emit(input, input.programName(), false, cmd, target);
-            }
+        ensureBuckets();
+        for (int i = 0, n = handBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = handBucket.get(i);
+            emit(input, input.programName(), false, cmd, target);
         }
     }
 
@@ -490,12 +694,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return false;
         }
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isHandInput(input)) {
-                return true;
-            }
-        }
-        return false;
+        ensureBuckets();
+        return !handBucket.isEmpty();
     }
 
     @Override
@@ -505,12 +705,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         resetBindDiff();
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isHandInput(input)) {
-                // Depth-only echo into depthtex1 (R-333 Plan D): replay without
-                // re-consuming the ledger entry that drawMainHand already settled.
-                tryDraw(input, input.programName(), false, cmd, target);
-            }
+        ensureBuckets();
+        for (int i = 0, n = handBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = handBucket.get(i);
+            // Depth-only echo into depthtex1 (R-333 Plan D): replay without
+            // re-consuming the ledger entry that drawMainHand already settled.
+            tryDraw(input, input.programName(), false, cmd, target);
         }
     }
 
@@ -654,28 +854,49 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
-        // The repack writes straight into the staging chain's mapped span
-        // (P0-4): the span's size is the expansion's own arithmetic, known
-        // before a single vertex is converted, so the draw's bytes are
-        // converted exactly once, in place - no intermediate array, no
-        // staging copy behind it.
-        long byteSize = PackVertexRepack.expandedByteSize(
-                payload.drawMode(), payload.vertexCount(), attributes);
-        if (byteSize < 0L) {
-            return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
-        }
-        PackFrameExecutor.WindowStagingLease staged =
-                executor.stageWindowVertices(slot, byteSize);
-        PackFrameExecutor.WindowDraw draw = executor.nextWindowDraw(slot, slice);
-        if (staged == null || draw == null) {
-            return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
-        }
-        int vertexCount = PackVertexRepack.repackExpandedInto(
-                payload.vertices(), payload.formatId(), payload.vertexCount(),
-                payload.drawMode(), attributes, payload.entityId(), payload.constants(),
-                staged.segment(), 0L);
-        if (vertexCount <= 0) {
-            return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+        long vb;
+        long off;
+        int vertexCount;
+        PackFrameExecutor.WindowDraw draw;
+        int cacheIdx = findCachedStagedVertexIndex(input.id(), attributes);
+        if (cacheIdx >= 0) {
+            // Cross-pass (Shadow -> Main / Hand -> HandDepthOnly) vertex reuse:
+            // the same input was already repacked with identical attributes into
+            // this frame's staging chain, so skip repacking and staging reservation.
+            draw = executor.nextWindowDraw(slot, slice);
+            if (draw == null) {
+                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+            }
+            vb = stagedCacheBuffer[cacheIdx];
+            off = stagedCacheOffset[cacheIdx];
+            vertexCount = stagedCacheVertexCount[cacheIdx];
+        } else {
+            // The repack writes straight into the staging chain's mapped span
+            // (P0-4): the span's size is the expansion's own arithmetic, known
+            // before a single vertex is converted, so the draw's bytes are
+            // converted exactly once, in place - no intermediate array, no
+            // staging copy behind it.
+            long byteSize = PackVertexRepack.expandedByteSize(
+                    payload.drawMode(), payload.vertexCount(), attributes);
+            if (byteSize < 0L) {
+                return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+            }
+            PackFrameExecutor.WindowStagingLease staged =
+                    executor.stageWindowVertices(slot, byteSize);
+            draw = executor.nextWindowDraw(slot, slice);
+            if (staged == null || draw == null) {
+                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+            }
+            vertexCount = PackVertexRepack.repackExpandedInto(
+                    payload.vertices(), payload.formatId(), payload.vertexCount(),
+                    payload.drawMode(), attributes, payload.entityId(), payload.constants(),
+                    staged.segment(), 0L);
+            if (vertexCount <= 0) {
+                return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+            }
+            vb = staged.buffer();
+            off = staged.offset();
+            cacheStagedVertices(input.id(), attributes, vb, off, vertexCount);
         }
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
                 payload, input, shadow);
@@ -692,8 +913,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 diffWidth = width;
                 diffHeight = height;
             }
-            long vb = staged.buffer();
-            long off = staged.offset();
             if (vb != diffVertexBuffer || off != diffVertexOffset) {
                 org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(vb), stack.longs(off));
@@ -749,11 +968,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         // colour keeps the frame value (the state's, white by default) -
         // which is where the record started: nextWindowDraw initialised it
         // from the frame block.
-        writeInt(record, "renderStage", renderStageOrdinal(input));
-        writeInt(record, "currentRenderedItemId", payload.renderedItemId());
+        writeInt(record, OFF_RENDER_STAGE, renderStageOrdinal(input));
+        writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, payload.renderedItemId());
         float[] color = payload.constants() != null ? payload.constants().color() : null;
         if (color != null && color.length > 0) {
-            writeVec4(record, "iris_ColorModulator",
+            writeVec4(record, OFF_COLOR_MODULATOR,
                     color[0],
                     color.length > 1 ? color[1] : 1.0f,
                     color.length > 2 ? color[2] : 1.0f,
@@ -767,25 +986,25 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 PackMatrixMath.multiply(rebase, payload.modelView(), modelView);
             }
         }
-        writeMatrix(record, "iris_ModelViewMatrix", modelView);
+        writeMatrix(record, OFF_MODEL_VIEW, modelView);
         if (resolveModelViewInverse(modelView)) {
-            writeMatrix(record, "iris_ModelViewMatrixInverse", lastModelViewInverse);
-            writeNormalMatrix(record, "iris_NormalMatrix", lastNormalMatrix);
+            writeMatrix(record, OFF_MODEL_VIEW_INVERSE, lastModelViewInverse);
+            writeNormalMatrix(record, OFF_NORMAL_MATRIX, lastNormalMatrix);
         }
         if (shadow) {
             if (resolveShadowProjection(frame)) {
-                writeMatrix(record, "iris_ProjectionMatrix", shadowProjectionMatrix);
+                writeMatrix(record, OFF_PROJECTION, shadowProjectionMatrix);
                 if (shadowProjectionHasInverse) {
-                    writeMatrix(record, "iris_ProjectionMatrixInverse",
+                    writeMatrix(record, OFF_PROJECTION_INVERSE,
                             shadowProjectionInverseMatrix);
                 }
             }
         } else {
             float[] projection = payload.projection();
             if (projection != null) {
-                writeMatrix(record, "iris_ProjectionMatrix", projection);
+                writeMatrix(record, OFF_PROJECTION, projection);
                 if (resolveMainProjectionInverse(projection)) {
-                    writeMatrix(record, "iris_ProjectionMatrixInverse", lastMainProjectionInverse);
+                    writeMatrix(record, OFF_PROJECTION_INVERSE, lastMainProjectionInverse);
                 }
             }
         }
@@ -988,19 +1207,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * normal matrix of the draw's model view, derived from its inverse by
      * {@link PackMatrixMath#normalMatrix}.
      */
-    private void writeNormalMatrix(MemorySegment record, String fieldName,
+    private void writeNormalMatrix(MemorySegment record, int offset,
                                    float[] normalMatrix) {
-        int offset = PackDrawData.offsetOf(fieldName);
         if (offset < 0) {
             return;
         }
-        for (int col = 0; col < 3; col++) {
-            for (int row = 0; row < 3; row++) {
-                record.set(ValueLayout.JAVA_FLOAT,
-                        offset + (long) col * 16 + (long) row * Float.BYTES,
-                        normalMatrix[col * 3 + row]);
-            }
-        }
+        MemorySegment.copy(normalMatrix, 0, record, ValueLayout.JAVA_FLOAT, offset, 3);
+        MemorySegment.copy(normalMatrix, 3, record, ValueLayout.JAVA_FLOAT, offset + 16L, 3);
+        MemorySegment.copy(normalMatrix, 6, record, ValueLayout.JAVA_FLOAT, offset + 32L, 3);
     }
 
     /** Reads one mat4 field of the frame block into {@code out}; false when undeclared. */
@@ -1009,33 +1223,26 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (offset < 0) {
             return false;
         }
-        for (int i = 0; i < 16; i++) {
-            out[i] = frame.get(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES);
-        }
+        MemorySegment.copy(frame, ValueLayout.JAVA_FLOAT, offset, out, 0, 16);
         return true;
     }
 
-    private void writeMatrix(MemorySegment record, String fieldName, float[] matrix) {
-        int offset = PackDrawData.offsetOf(fieldName);
+    private void writeMatrix(MemorySegment record, int offset, float[] matrix) {
         if (offset < 0) {
             return;
         }
-        for (int i = 0; i < 16; i++) {
-            record.set(ValueLayout.JAVA_FLOAT, offset + (long) i * Float.BYTES, matrix[i]);
-        }
+        MemorySegment.copy(matrix, 0, record, ValueLayout.JAVA_FLOAT, offset, 16);
     }
 
-    private void writeInt(MemorySegment record, String fieldName, int value) {
-        int offset = PackDrawData.offsetOf(fieldName);
+    private void writeInt(MemorySegment record, int offset, int value) {
         if (offset < 0) {
             return;
         }
         record.set(ValueLayout.JAVA_INT, offset, value);
     }
 
-    private void writeVec4(MemorySegment record, String fieldName,
+    private void writeVec4(MemorySegment record, int offset,
                            float x, float y, float z, float w) {
-        int offset = PackDrawData.offsetOf(fieldName);
         if (offset < 0) {
             return;
         }
