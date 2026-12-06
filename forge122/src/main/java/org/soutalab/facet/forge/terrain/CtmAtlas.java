@@ -43,6 +43,8 @@ public final class CtmAtlas {
     public static void register(TextureMap atlas, IResourceManager resources, int mipLevels) {
         stitchedRules = List.of();
         org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.clear();
+        org.soutalab.facet.forge.mcpatcher.FacetCustomSky.clear();
+        org.soutalab.facet.forge.mcpatcher.FacetCem.clear();
         var repository = Minecraft.getMinecraft().getResourcePackRepository();
         var packs = new ArrayList<>(repository.getRepositoryEntries().stream()
                 .map(net.minecraft.client.resources.ResourcePackRepository.Entry::getResourcePack).toList());
@@ -80,8 +82,10 @@ public final class CtmAtlas {
         };
         try {
             var scanned = McPatcherPackScanner.scan(source);
-            // CIT rules and Custom Colors ride the same scan (q-facet-v041-0055).
+            // CIT rules, Custom Colors, and Custom Sky ride the same scan (q-facet-v041-0055, #429 §7).
             org.soutalab.facet.forge.mcpatcher.McPatcherRuntime.install(scanned.index(), source);
+            org.soutalab.facet.forge.mcpatcher.FacetCustomSky.install(source);
+            org.soutalab.facet.forge.mcpatcher.FacetCem.reload(source);
             var rules = new ArrayList<ScannedCtmRule>();
             var names = new HashSet<TileRef>();
             var compact = new HashMap<List<TileRef>, List<TileRef>>();

@@ -12,9 +12,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class ReadPixelsTransferBytesTest {
     private static final int GL_RGBA = 0x1908, GL_BGRA = 0x80E1, GL_RGB = 0x1907, GL_BGR = 0x80E0;
-    private static final int GL_DEPTH_COMPONENT = 0x1902, GL_RED = 0x8D94;
+    private static final int GL_DEPTH_COMPONENT = 0x1902, GL_RED = 0x1903;
     private static final int GL_UNSIGNED_BYTE = 0x1401, GL_FLOAT = 0x1406, GL_UNSIGNED_SHORT = 0x1403;
-    private static final int GL_UNSIGNED_INT_8_8_8_8_REV = 0x8367, GL_UNSIGNED_SHORT_5_6_5 = 0x8D99;
+    private static final int GL_UNSIGNED_INT_8_8_8_8_REV = 0x8367, GL_UNSIGNED_SHORT_5_6_5 = 0x8363;
 
     @Test
     void byteFormsAreComponentsTimesOne() {

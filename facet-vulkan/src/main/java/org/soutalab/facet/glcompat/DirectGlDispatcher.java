@@ -2,6 +2,7 @@ package org.soutalab.facet.glcompat;
 
 import org.soutalab.facet.core.state.LightStateRegister;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
+import org.soutalab.facet.vulkan.BackendCallCounters;
 
 /**
  * The converter lane's front door (v0.4.0 plan section 2.3, interface 3): the GL 3.3 / FFP /
@@ -49,6 +50,10 @@ public final class DirectGlDispatcher {
             LANE3_DEPTH.set(depth + 1);
             return;
         }
+        // The 0->1 transition is one excursion (PERF-SCOUT4 V-2 census): it pairs 1:1 with the
+        // register sync below, and it is counted even with no register attached - the excursion
+        // exists either way. Nested entries (depth > 0) return above and never reach this line.
+        BackendCallCounters.noteLane3Excursion();
         LightStateRegister current = register;
         if (current != null) {
             DirectGlExecutor.EXECUTOR.syncFromRegister(current);

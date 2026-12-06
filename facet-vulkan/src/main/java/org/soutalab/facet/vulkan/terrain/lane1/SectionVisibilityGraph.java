@@ -37,6 +37,7 @@ public final class SectionVisibilityGraph {
     private static final int MAX_GRID_Y = 48;
 
     private long gridGeneration = -1L;
+    private boolean gridFromSlotView;
     private int gridMinX, gridMinY, gridMinZ;
     private int gridSizeX, gridSizeY, gridSizeZ;
     private int gridVolume;
@@ -54,6 +55,7 @@ public final class SectionVisibilityGraph {
 
     // Cached main-view result
     private long mainCacheGen = -1L;
+    private boolean mainCacheSlotView;
     private CameraPose mainCachePose;
     private FrustumPlanes mainCacheFrustum;
     private int[] mainVisibleBits = new int[0];
@@ -62,6 +64,7 @@ public final class SectionVisibilityGraph {
 
     // Cached shadow-view result (depends only on store generation!)
     private long shadowCacheGen = -1L;
+    private boolean shadowCacheSlotView;
     private int[] shadowVisibleBits = new int[0];
     private int shadowVisibleCount;
     private int shadowSectionCount;
@@ -97,6 +100,46 @@ public final class SectionVisibilityGraph {
     }
 
     /**
+     * Computes (or returns cached) main-view visibility bitset for a zero-allocation
+     * {@link TerrainSectionStore.SlotView} under {@code (pose, frustum)}. Bit {@code slot} is 1
+     * iff stable slot {@code slot} is reachable from the camera and intersects {@code frustum}.
+     */
+    public int[] computeMainVisibility(TerrainSectionStore.SlotView view,
+                                       CameraPose pose, FrustumPlanes frustum) {
+        int slotCount = view.slotHighWater;
+        int words = (slotCount + 31) >>> 5;
+        if (mainVisibleBits.length < words) {
+            mainVisibleBits = new int[Math.max(words, 16)];
+        }
+        long gen = view.generation;
+        if (mainCacheGen == gen && mainCacheSlotView
+                && java.util.Objects.equals(mainCachePose, pose)
+                && java.util.Objects.equals(mainCacheFrustum, frustum)) {
+            return mainVisibleBits;
+        }
+        mainCacheGen = gen;
+        mainCacheSlotView = true;
+        mainCachePose = pose;
+        mainCacheFrustum = frustum;
+        mainSectionCount = view.activeCount;
+
+        if (!ENABLED || view.activeCount == 0 || pose == null || frustum == null) {
+            fillAllVisible(mainVisibleBits, slotCount);
+            mainVisibleCount = view.activeCount;
+            return mainVisibleBits;
+        }
+
+        ensureGrid(view);
+        if (!gridValid || !hasAnyBakedFlags) {
+            fillAllVisible(mainVisibleBits, slotCount);
+            mainVisibleCount = view.activeCount;
+            return mainVisibleBits;
+        }
+
+        return runMainBfs(pose, frustum, slotCount, view.activeCount, words);
+    }
+
+    /**
      * Computes (or returns cached) main-view visibility bitset for {@code snapshot} under
      * {@code (pose, frustum)}. Bit {@code slot} is 1 iff section {@code slot} is reachable from
      * the camera via monotone 6-face visibility traversal and intersects {@code frustum}.
@@ -109,12 +152,13 @@ public final class SectionVisibilityGraph {
             mainVisibleBits = new int[Math.max(words, 16)];
         }
         long gen = snapshot.generation();
-        if (mainCacheGen == gen
+        if (mainCacheGen == gen && !mainCacheSlotView
                 && java.util.Objects.equals(mainCachePose, pose)
                 && java.util.Objects.equals(mainCacheFrustum, frustum)) {
             return mainVisibleBits;
         }
         mainCacheGen = gen;
+        mainCacheSlotView = false;
         mainCachePose = pose;
         mainCacheFrustum = frustum;
         mainSectionCount = sectionCount;
@@ -132,6 +176,11 @@ public final class SectionVisibilityGraph {
             return mainVisibleBits;
         }
 
+        return runMainBfs(pose, frustum, sectionCount, sectionCount, words);
+    }
+
+    private int[] runMainBfs(CameraPose pose, FrustumPlanes frustum,
+                             int bitCount, int fallbackVisibleCount, int words) {
         int camSX = Math.floorDiv((int) Math.floor(pose.x()), 16);
         int camSY = Math.floorDiv((int) Math.floor(pose.y()), 16);
         int camSZ = Math.floorDiv((int) Math.floor(pose.z()), 16);
@@ -141,8 +190,8 @@ public final class SectionVisibilityGraph {
         int relZ = camSZ - gridMinZ;
         if (relX < 0 || relX >= gridSizeX || relZ < 0 || relZ >= gridSizeZ) {
             // Camera outside loaded horizontal bounds: stay conservative.
-            fillAllVisible(mainVisibleBits, sectionCount);
-            mainVisibleCount = sectionCount;
+            fillAllVisible(mainVisibleBits, bitCount);
+            mainVisibleCount = fallbackVisibleCount;
             return mainVisibleBits;
         }
 
@@ -282,6 +331,41 @@ public final class SectionVisibilityGraph {
     }
 
     /**
+     * Computes (or returns cached) shadow-view sky-reachable visibility bitset for a
+     * zero-allocation {@link TerrainSectionStore.SlotView}. Bit {@code slot} corresponds to
+     * stable slot {@code slot}.
+     */
+    public int[] computeShadowVisibility(TerrainSectionStore.SlotView view) {
+        int slotCount = view.slotHighWater;
+        int words = (slotCount + 31) >>> 5;
+        if (shadowVisibleBits.length < words) {
+            shadowVisibleBits = new int[Math.max(words, 16)];
+        }
+        long gen = view.generation;
+        if (shadowCacheGen == gen && shadowCacheSlotView) {
+            return shadowVisibleBits;
+        }
+        shadowCacheGen = gen;
+        shadowCacheSlotView = true;
+        shadowSectionCount = view.activeCount;
+
+        if (!ENABLED || view.activeCount == 0) {
+            fillAllVisible(shadowVisibleBits, slotCount);
+            shadowVisibleCount = view.activeCount;
+            return shadowVisibleBits;
+        }
+
+        ensureGrid(view);
+        if (!gridValid || !hasAnyBakedFlags) {
+            fillAllVisible(shadowVisibleBits, slotCount);
+            shadowVisibleCount = view.activeCount;
+            return shadowVisibleBits;
+        }
+
+        return runShadowBfs(words);
+    }
+
+    /**
      * Computes (or returns cached) shadow-view sky-reachable visibility bitset for {@code snapshot}.
      * Cached strictly by {@code snapshot.generation()} (zero steady-frame CPU cost): every
      * sky-exposed section and every section reachable from sky-exposed sections or open sky via
@@ -295,10 +379,11 @@ public final class SectionVisibilityGraph {
             shadowVisibleBits = new int[Math.max(words, 16)];
         }
         long gen = snapshot.generation();
-        if (shadowCacheGen == gen) {
+        if (shadowCacheGen == gen && !shadowCacheSlotView) {
             return shadowVisibleBits;
         }
         shadowCacheGen = gen;
+        shadowCacheSlotView = false;
         shadowSectionCount = sectionCount;
 
         if (!ENABLED || sectionCount == 0) {
@@ -313,6 +398,11 @@ public final class SectionVisibilityGraph {
             shadowVisibleCount = sectionCount;
             return shadowVisibleBits;
         }
+
+        return runShadowBfs(words);
+    }
+
+    private int[] runShadowBfs(int words) {
 
         Arrays.fill(shadowVisibleBits, 0, words, 0);
         Arrays.fill(visitedOutDirs, 0, gridVolume, (byte) 0);
@@ -400,12 +490,94 @@ public final class SectionVisibilityGraph {
         return shadowVisibleBits;
     }
 
-    private void ensureGrid(TerrainSectionStore.ResidentSnapshot snapshot) {
-        long gen = snapshot.generation();
-        if (gridGeneration == gen) {
+    private void ensureGrid(TerrainSectionStore.SlotView view) {
+        long gen = view.generation;
+        if (gridGeneration == gen && gridFromSlotView) {
             return;
         }
         gridGeneration = gen;
+        gridFromSlotView = true;
+        int activeCount = view.activeCount;
+        if (activeCount == 0) {
+            gridValid = false;
+            hasAnyBakedFlags = false;
+            return;
+        }
+        int[] activeSlots = view.activeSlots;
+        SectionDesc[] descs = view.descs;
+        int[] coords = view.sectionCoords;
+        int minX = Integer.MAX_VALUE, maxX = Integer.MIN_VALUE;
+        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE;
+        int minZ = Integer.MAX_VALUE, maxZ = Integer.MIN_VALUE;
+        boolean baked = false;
+        for (int idx = 0; idx < activeCount; idx++) {
+            int slot = activeSlots[idx];
+            int cBase = slot * 3;
+            int sx = coords[cBase];
+            int sy = coords[cBase + 1];
+            int sz = coords[cBase + 2];
+            if (sx < minX) minX = sx;
+            if (sx > maxX) maxX = sx;
+            if (sy < minY) minY = sy;
+            if (sy > maxY) maxY = sy;
+            if (sz < minZ) minZ = sz;
+            if (sz > maxZ) maxZ = sz;
+            if ((descs[slot].flags() & SectionDesc.FLAG_VISIBILITY_BAKED) != 0) {
+                baked = true;
+            }
+        }
+        hasAnyBakedFlags = baked;
+        if (!baked) {
+            gridValid = false;
+            return;
+        }
+        minY = Math.min(minY, 0);
+        maxY = Math.max(maxY, 15);
+        int sizeX = maxX - minX + 1;
+        int sizeY = maxY - minY + 1;
+        int sizeZ = maxZ - minZ + 1;
+        if (sizeX <= 0 || sizeY <= 0 || sizeZ <= 0
+                || sizeX > MAX_GRID_XZ || sizeY > MAX_GRID_Y || sizeZ > MAX_GRID_XZ) {
+            gridValid = false;
+            return;
+        }
+        int volume = sizeX * sizeY * sizeZ;
+        if (slotAtCell.length < volume) {
+            slotAtCell = new int[volume];
+            flagsAtCell = new int[volume];
+            visitedOutDirs = new byte[volume];
+        } else {
+            Arrays.fill(slotAtCell, 0, volume, 0);
+            Arrays.fill(flagsAtCell, 0, volume, 0);
+        }
+        gridMinX = minX;
+        gridMinY = minY;
+        gridMinZ = minZ;
+        gridSizeX = sizeX;
+        gridSizeY = sizeY;
+        gridSizeZ = sizeZ;
+        gridVolume = volume;
+        gridValid = true;
+
+        for (int idx = 0; idx < activeCount; idx++) {
+            int slot = activeSlots[idx];
+            int cBase = slot * 3;
+            int rx = coords[cBase] - minX;
+            int ry = coords[cBase + 1] - minY;
+            int rz = coords[cBase + 2] - minZ;
+            int cell = rx + sizeX * (rz + sizeZ * ry);
+            slotAtCell[cell] = slot + 1;
+            flagsAtCell[cell] = descs[slot].flags();
+        }
+    }
+
+    private void ensureGrid(TerrainSectionStore.ResidentSnapshot snapshot) {
+        long gen = snapshot.generation();
+        if (gridGeneration == gen && !gridFromSlotView) {
+            return;
+        }
+        gridGeneration = gen;
+        gridFromSlotView = false;
         SectionDesc[] descs = snapshot.descs();
         int count = descs.length;
         if (count == 0) {

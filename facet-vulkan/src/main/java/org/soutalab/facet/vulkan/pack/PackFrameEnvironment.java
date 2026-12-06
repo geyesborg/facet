@@ -121,6 +121,23 @@ public interface PackFrameEnvironment {
         }
 
         /**
+         * Whether this frame has any translucent shadow casters that will actually emit
+         * draws in the translucent shadow phase ({@code translucentPhase == true}).
+         * Defaults to {@code true} so stubs keep the full shadow snapshot path.
+         */
+        default boolean hasTranslucentShadowDraws() {
+            return true;
+        }
+
+        /**
+         * Accounts for any translucent shadow inputs skipped by directive or distance
+         * culling when the translucent shadow phase is elided because zero translucent
+         * draws would be emitted (PR-A).
+         */
+        default void consumeSkippedTranslucentShadowDraws() {
+        }
+
+        /**
          * The sky inside the gbuffer stage, ahead of every terrain kind (the opaque side,
          * before TRANSLUCENT): the seat the Sol ruling (SOL-LANE2WINDOWS-RULING-2026-11-29)
          * found empty - sky programs compiled but nothing emitted sky geometry into them.

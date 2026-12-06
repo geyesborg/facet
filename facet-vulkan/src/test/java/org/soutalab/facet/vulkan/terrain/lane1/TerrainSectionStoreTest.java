@@ -846,4 +846,45 @@ class TerrainSectionStoreTest {
         assertArrayEquals(viaObject.translucentCentroids()[0],
                 viaRaw.translucentCentroids()[0], 0.0f);
     }
+
+    @Test
+    void persistentSlotsStayStableAndReportOnlyDirtyDelta() {
+        TerrainSectionStore store = newStore();
+        store.upload(1, 0, 0, geometry(2, new short[0]), 1L);
+        store.upload(0, 0, 0, translucentGeometry(List.of(waterQuad(0, 0, 16, 16)), List.of()), 1L);
+        store.upload(2, 0, 0, geometry(3, new short[0]), 1L);
+
+        TerrainSectionStore.SlotView view = store.slotView();
+        assertEquals(3, view.slotHighWater);
+        assertEquals(3, view.activeCount);
+        assertEquals(1, view.translucentCount);
+        assertEquals(1, view.translucentSlots[0], "section (0,0,0) occupies persistent slot 1");
+
+        long seq = store.slotMutationSeq();
+        int[] dirty = new int[16];
+        assertEquals(0, store.collectDirtySlots(seq, dirty), "no mutations since seq");
+
+        // Remove slot 0 and verify slot 1 & 2 stay at their exact indices.
+        store.remove(1, 0, 0, 2L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(0, dirty[0], "only removed slot 0 is dirty");
+        assertNull(store.slotView().descs[0], "vacated slot 0 is cleared");
+        assertEquals(0, store.slotView().descs[1].sectionX(), "slot 1 stays anchored to (0,0,0)");
+        assertEquals(2, store.slotView().descs[2].sectionX(), "slot 2 stays anchored to (2,0,0)");
+        seq = store.slotMutationSeq();
+
+        // New upload reuses free-list slot 0 without moving slot 1 or 2.
+        store.upload(5, 0, 0, geometry(4, new short[0]), 3L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(0, dirty[0], "new upload reused free slot 0");
+        assertEquals(5, store.slotView().descs[0].sectionX());
+        assertEquals(3, store.slotView().slotHighWater, "highWater did not grow");
+
+        // In-place re-upload of slot 1 without translucent removes it from translucentSlots.
+        seq = store.slotMutationSeq();
+        store.upload(0, 0, 0, geometry(2, new short[0]), 4L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(1, dirty[0], "in-place re-upload updated slot 1 only");
+        assertEquals(0, store.slotView().translucentCount, "translucentSlots updated incrementally");
+    }
 }
