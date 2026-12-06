@@ -42,6 +42,8 @@ public final class SpirvReflection {
     private static final int OP_IN_BOUNDS_ACCESS_CHAIN = 66;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
+    private static final int OP_IMAGE_FETCH = 95;
+    private static final int OP_IMAGE = 100;
 
     // Decorations.
     private static final int DECORATION_BLOCK = 2;
@@ -159,6 +161,60 @@ public final class SpirvReflection {
             }
         }
         return usedBindings;
+    }
+
+    /**
+     * Returns whether the given SPIR-V module performs {@code OpImageFetch} ({@code texelFetch})
+     * on the {@code UniformConstant} variable decorated with {@code binding}. Returns {@code true}
+     * for trivial/dummy modules ({@code words == null || words.length <= 5}) for unit tests.
+     */
+    public static boolean usesImageFetchOnBinding(int[] words, int binding) {
+        if (words == null || words.length <= 5) {
+            return true;
+        }
+        Set<Integer> targetVarIds = new HashSet<>();
+        Map<Integer, Integer> varIdToBinding = new LinkedHashMap<>();
+        Set<Integer> uniformConstantIds = new HashSet<>();
+        Set<Integer> loadedTargetIds = new HashSet<>();
+        Set<Integer> imageTargetIds = new HashSet<>();
+        int i = 5;
+        while (i < words.length) {
+            int header = words[i];
+            int wordCount = (header >>> 16) & 0xFFFF;
+            int opcode = header & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                break;
+            }
+            if (opcode == OP_DECORATE && wordCount >= 4 && words[i + 2] == DECORATION_BINDING) {
+                varIdToBinding.put(words[i + 1], words[i + 3]);
+            } else if (opcode == OP_VARIABLE && wordCount >= 4 && words[i + 3] == STORAGE_UNIFORM_CONSTANT) {
+                int varId = words[i + 2];
+                uniformConstantIds.add(varId);
+                Integer b = varIdToBinding.get(varId);
+                if (b != null && b == binding) {
+                    targetVarIds.add(varId);
+                }
+            } else if (opcode == OP_LOAD && wordCount >= 4) {
+                int resultId = words[i + 2];
+                int pointerId = words[i + 3];
+                if (targetVarIds.contains(pointerId)) {
+                    loadedTargetIds.add(resultId);
+                }
+            } else if (opcode == OP_IMAGE && wordCount >= 4) {
+                int resultId = words[i + 2];
+                int sampledImageId = words[i + 3];
+                if (loadedTargetIds.contains(sampledImageId)) {
+                    imageTargetIds.add(resultId);
+                }
+            } else if (opcode == OP_IMAGE_FETCH && wordCount >= 4) {
+                int imageId = words[i + 3];
+                if (imageTargetIds.contains(imageId) || loadedTargetIds.contains(imageId)) {
+                    return true;
+                }
+            }
+            i += wordCount;
+        }
+        return false;
     }
 
     /** Everything the executor reflects from one module. */

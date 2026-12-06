@@ -185,10 +185,13 @@ public final class HalfResCompositePlanner {
                 continue;
             }
 
-            // Tier 2: volumetric shadow-raymarching CompositePass that reads colortex0 + depth + shadow
-            // and flips colortex0 so the pre-pass full-res read image remains intact for color-guided upsample.
+            // Tier 2: volumetric shadow-raymarching CompositePass that reads colortex0 + depth + shadow,
+            // flips colortex0 (preserving full-res pre-pass colortex0 for guided upsample), and reads
+            // colortex0 via point-sampled texelFetch (OpImageFetch) so half-res outputs align 1:1 with
+            // full-res guide texels (2*q+1) without softening high-frequency textures (e.g. grass/leaves).
             if (isComposite && writesColor0 && readsColor0 && readsDepth && readsShadow
-                    && containsCanonical(((OrderedPass.CompositePass) pass).flipTargets(), "colortex0")) {
+                    && containsCanonical(((OrderedPass.CompositePass) pass).flipTargets(), "colortex0")
+                    && readsColor0ViaImageFetch(pass.name(), fragWordsByPass.get(pass.name()), namedBindings)) {
                 Map<String, UpsampleMode> upsamples = new LinkedHashMap<>();
                 for (String out : outputs) {
                     String canonical = PackImageNames.canonical(out);
@@ -204,6 +207,27 @@ public final class HalfResCompositePlanner {
             }
         }
         return result;
+    }
+
+    private static boolean readsColor0ViaImageFetch(
+            String passName,
+            int[] fragWords,
+            Map<String, List<NamedDescriptorBinding>> namedBindings) {
+        if (namedBindings == null) {
+            return false;
+        }
+        List<NamedDescriptorBinding> list = namedBindings.get(passName);
+        if (list == null) {
+            return false;
+        }
+        for (NamedDescriptorBinding b : list) {
+            if (b.name() != null && "colortex0".equals(PackImageNames.canonical(b.name()))) {
+                if (SpirvReflection.usesImageFetchOnBinding(fragWords, b.binding())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isAlreadyScaled(RenderTargetSpec spec) {

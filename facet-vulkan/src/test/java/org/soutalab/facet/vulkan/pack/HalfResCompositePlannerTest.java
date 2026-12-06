@@ -267,4 +267,38 @@ class HalfResCompositePlannerTest {
         assertEquals(Set.of("composite4"), plans.keySet());
         assertEquals(UpsampleMode.BILINEAR, plans.get("composite4").outputUpsamples().get("colortex3"));
     }
+
+    @Test
+    void tier2RequiresOpImageFetchOnColortex0ToPreserveTextureSharpness() {
+        String fetchFrag = """
+                #version 450
+                layout(location = 0) in vec2 vUv;
+                layout(location = 0) out vec4 oColor;
+                layout(set = 0, binding = 0) uniform sampler2D colortex0;
+                void main() {
+                    oColor = texelFetch(colortex0, ivec2(gl_FragCoord.xy), 0);
+                }
+                """;
+        String sampleFrag = """
+                #version 450
+                layout(location = 0) in vec2 vUv;
+                layout(location = 0) out vec4 oColor;
+                layout(set = 0, binding = 0) uniform sampler2D colortex0;
+                void main() {
+                    oColor = texture(colortex0, vUv);
+                }
+                """;
+        byte[] fetchBytes = ModShaderCompiler.compile(fetchFrag, false);
+        int[] fetchWords = new int[fetchBytes.length / 4];
+        java.nio.ByteBuffer.wrap(fetchBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(fetchWords);
+
+        byte[] sampleBytes = ModShaderCompiler.compile(sampleFrag, false);
+        int[] sampleWords = new int[sampleBytes.length / 4];
+        java.nio.ByteBuffer.wrap(sampleBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(sampleWords);
+
+        assertTrue(SpirvReflection.usesImageFetchOnBinding(fetchWords, 0),
+                "texelFetch on binding 0 must be detected as OpImageFetch");
+        assertFalse(SpirvReflection.usesImageFetchOnBinding(sampleWords, 0),
+                "bilinear texture() on binding 0 must NOT be detected as OpImageFetch");
+    }
 }

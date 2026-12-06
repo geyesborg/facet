@@ -215,36 +215,44 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         vec4 bestColor = vec4(0.0);
                         float bestDiff = 1e20;
 
-                        for (int dy = -1; dy <= 1; dy++) {
-                            for (int dx = -1; dx <= 1; dx++) {
-                                ivec2 q = clamp(qCenter + ivec2(dx, dy), ivec2(0), halfMax);
-                                ivec2 qFull = min(q * 2 + ivec2(1), fullMax);
-                                float dSample = texelFetch(uFullDepth, qFull, 0).r;
-                                float zSample = linearDepth(dSample);
-                                bool skySample = dSample >= 0.99999;
+                        // 5-tap cross guided filter: 44% fewer texture fetches than 3x3 while
+                        // preserving full 2D horizontal+vertical luminance/color slope estimation.
+                        const ivec2 offsets[5] = ivec2[5](
+                            ivec2( 0,  0),
+                            ivec2(-1,  0),
+                            ivec2( 1,  0),
+                            ivec2( 0, -1),
+                            ivec2( 0,  1)
+                        );
+                        const float spatialWeights[5] = float[5](1.0, 0.5, 0.5, 0.5, 0.5);
 
-                                vec4 oSample = texelFetch(uHalfColor, q, 0);
-                                vec3 iSample = texelFetch(uFullGuide, qFull, 0).rgb;
+                        for (int k = 0; k < 5; k++) {
+                            ivec2 q = clamp(qCenter + offsets[k], ivec2(0), halfMax);
+                            ivec2 qFull = min(q * 2 + ivec2(1), fullMax);
+                            float dSample = texelFetch(uFullDepth, qFull, 0).r;
+                            float zSample = linearDepth(dSample);
+                            bool skySample = dSample >= 0.99999;
 
-                                float spatialW = (dx == 0 && dy == 0) ? 1.0 : ((dx == 0 || dy == 0) ? 0.5 : 0.25);
-                                float relDiff = abs(zFull - zSample) / max(zFull, 0.05);
-                                float depthW = (skyFull != skySample)
-                                        ? 1e-5
-                                        : 1.0 / (1.0 + 64.0 * relDiff * relDiff);
-                                float w = spatialW * depthW;
+                            vec4 oSample = texelFetch(uHalfColor, q, 0);
+                            vec3 iSample = texelFetch(uFullGuide, qFull, 0).rgb;
 
-                                sumI += iSample * w;
-                                sumO += oSample.rgb * w;
-                                sumII += (iSample * iSample) * w;
-                                sumIO += (iSample * oSample.rgb) * w;
-                                sumAlpha += oSample.a * w;
-                                weightSum += w;
+                            float relDiff = abs(zFull - zSample) / max(zFull, 0.05);
+                            float depthW = (skyFull != skySample)
+                                    ? 1e-5
+                                    : 1.0 / (1.0 + 64.0 * relDiff * relDiff);
+                            float w = spatialWeights[k] * depthW;
 
-                                float absDiff = (skyFull != skySample) ? 1e10 : relDiff;
-                                if (absDiff < bestDiff) {
-                                    bestDiff = absDiff;
-                                    bestColor = oSample;
-                                }
+                            sumI += iSample * w;
+                            sumO += oSample.rgb * w;
+                            sumII += (iSample * iSample) * w;
+                            sumIO += (iSample * oSample.rgb) * w;
+                            sumAlpha += oSample.a * w;
+                            weightSum += w;
+
+                            float absDiff = (skyFull != skySample) ? 1e10 : relDiff;
+                            if (absDiff < bestDiff) {
+                                bestDiff = absDiff;
+                                bestColor = oSample;
                             }
                         }
 
