@@ -9,6 +9,10 @@ import org.soutalab.facet.vulkan.terrain.lane1.SlabSpace;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -146,5 +150,23 @@ class Lane4VulkanContractsTest {
         // Translation from modelView was stripped so m30/m31 are 0
         assertEquals(0.0f, out[12], 1e-6f);
         assertEquals(0.0f, out[13], 1e-6f);
+    }
+
+    @Test
+    void lane4WriteDescriptorSetsAlwaysSpecifyDescriptorCount() throws Exception {
+        Path src = Path.of("src/main/java/org/soutalab/facet/vulkan/terrain/lane4/Lane4LodFrontend.java");
+        if (!Files.exists(src)) {
+            src = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane4/Lane4LodFrontend.java");
+        }
+        String text = Files.readString(src);
+        Matcher m = Pattern.compile("writes\\.get\\(\\d+\\)[^;]+;").matcher(text);
+        int count = 0;
+        while (m.find()) {
+            count++;
+            String stmt = m.group();
+            assertTrue(stmt.contains(".descriptorCount(1)"),
+                    "VkWriteDescriptorSet must set descriptorCount(1) (VUID-08114): " + stmt);
+        }
+        assertEquals(4, count, "Expected 4 VkWriteDescriptorSet writes in Lane4LodFrontend");
     }
 }
