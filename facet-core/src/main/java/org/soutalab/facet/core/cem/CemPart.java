@@ -1,0 +1,40 @@
+package org.soutalab.facet.core.cem;
+
+import java.util.List;
+
+/**
+ * Immutable value representation of one custom CEM part (or submodel).
+ * {@code rotateX/Y/Z} are stored in radians (converted from JSON degrees at parse time);
+ * {@code translateX/Y/Z}, {@code rotateX/Y/Z}, and {@code boxes}/{@code sprites} already reflect
+ * {@code invertAxis}. Child draw order is strictly {@code submodels} insertion order.
+ */
+public record CemPart(
+        int index,
+        int parentIndex,
+        String id,
+        float translateX,
+        float translateY,
+        float translateZ,
+        float rotateX,
+        float rotateY,
+        float rotateZ,
+        float scale,
+        float offsetX,
+        float offsetY,
+        float offsetZ,
+        int textureWidth,
+        int textureHeight,
+        boolean mirrorU,
+        boolean mirrorV,
+        String invertAxis,
+        List<CemBox> boxes,
+        List<CemSprite> sprites,
+        List<CemPart> submodels) {
+
+    public CemPart {
+        boxes = List.copyOf(boxes);
+        sprites = List.copyOf(sprites);
+        submodels = List.copyOf(submodels);
+        invertAxis = invertAxis == null ? "" : invertAxis;
+    }
+}

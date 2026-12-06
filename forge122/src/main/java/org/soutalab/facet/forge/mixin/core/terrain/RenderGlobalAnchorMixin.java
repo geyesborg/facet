@@ -474,4 +474,23 @@ public abstract class RenderGlobalAnchorMixin {
     private void facet$skyVoidBoxEnd(float partialTicks, int pass, CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.end("skyVoid");
     }
+
+    // -- Custom Sky (issue #429 §7 / D5) --------------------------------------
+    // Drawn right after vanilla's sky dome, sunset fan, and the -90 deg Y rotation
+    // (GlStateManager.rotate ordinal 3), immediately before the celestial body
+    // rotation for sun/moon. Vanilla stars are suppressed in dimensions that have
+    // active custom sky layers by zeroing the star brightness read in renderSky.
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179114_b(FFFF)V", ordinal = 3, shift = At.Shift.AFTER), require = 0)
+    private void facet$renderCustomSky(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.forge.mcpatcher.FacetCustomSky.renderSky(this.mc, this.world, partialTicks);
+    }
+
+    @Redirect(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/WorldClient;func_72880_h(F)F"), require = 0)
+    private float facet$suppressStarsWhenCustomSkyActive(WorldClient worldClient, float partialTicks) {
+        if (org.soutalab.facet.forge.mcpatcher.FacetCustomSky.hasSkyLayers(worldClient)) {
+            return 0.0F;
+        }
+        return worldClient.getStarBrightness(partialTicks);
+    }
 }
