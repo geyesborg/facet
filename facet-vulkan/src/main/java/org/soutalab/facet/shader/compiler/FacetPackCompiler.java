@@ -236,6 +236,15 @@ public final class FacetPackCompiler {
     };
 
     private final PackSpirvCompiler spirvCompiler;
+    /**
+     * State-variant registry of the compile in flight (q-facet-v040-0487):
+     * non-null only while a {@code compile} call runs with probe
+     * {@code facet.pack.stateSpec} on; program seats register their base
+     * fragment words + lowered source here and the finished table rides the
+     * {@link CompiledShaderPack}. With the probe off the field stays null,
+     * nothing registers and the compiled pack is exactly the legacy shape.
+     */
+    private PackStateVariants activeStateVariants;
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
     private Map<ComputeSource, String> activeComputePatches;
@@ -293,6 +302,8 @@ public final class FacetPackCompiler {
                 ? PackCompilerCapabilities.DEFAULT_VULKAN_13
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
+        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")
+                ? new PackStateVariants() : null;
 
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);
         PackDirectives directives = programSet.getPackDirectives();
@@ -505,6 +516,8 @@ public final class FacetPackCompiler {
                     withFetchNames(compiled.namedBindings(), false));
             namedBindings.put("terrain:" + kind.name() + ":general",
                     withFetchNames(compiledGeneral.namedBindings(), true));
+            registerStateVariant("terrain:" + kind.name(), compiled);
+            registerStateVariant("terrain:" + kind.name() + ":general", compiledGeneral);
 
             BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
                     effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
@@ -571,6 +584,7 @@ public final class FacetPackCompiler {
                             fragment, patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put(id.getSourceName(), compiled.namedBindings());
+            registerStateVariant(id.getSourceName(), compiled);
 
             // The program id's built-in defaults are the last word before the
             // kind default: a pack that declares no blend (and no alpha test)
@@ -708,6 +722,8 @@ public final class FacetPackCompiler {
                 terrainPatches, catalogPatches, orderedFullscreenPatches,
                 orderedComputePatches, namedBindings);
 
+        PackStateVariants stateVariants = this.activeStateVariants;
+        this.activeStateVariants = null;
         return new CompiledShaderPack(
                 executionPlan,
                 terrainProgramSet,
@@ -721,7 +737,48 @@ public final class FacetPackCompiler {
                 directives.getNoiseTextureResolution(),
                 dimensionName,
                 uniformPacker.unsuppliedUniformCount(),
-                usesCenterDepthSmooth);
+                usesCenterDepthSmooth,
+                stateVariants);
+    }
+
+    /**
+     * Registers one program's state-variant base with the compile's registry
+     * (q-facet-v040-0487): only when the registry is live (probe
+     * {@code facet.pack.stateSpec} on), the compiled program carries a base
+     * (see {@link PackSpirvCompiler.CompiledProgram#stateVariantBaseFragmentWords()}),
+     * and the program's final fragment words still equal that base in content
+     * - a post-compile rewrite (clip/cull trim, explicit-LOD, RADV FP16) that
+     * changed the fragment words invalidates the base, and the program simply
+     * keeps the legacy single pipeline in the executor.
+     * Keys are the executor's own program keys ({@code terrain:<kind>},
+     * catalog program names, {@code pass:<pass name>}).
+     */
+    private void registerStateVariant(String executorKey, PackSpirvCompiler.CompiledProgram compiled) {
+        PackStateVariants registry = this.activeStateVariants;
+        if (registry == null || compiled == null) {
+            return;
+        }
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        String lowered = compiled.stateVariantLoweredFragment();
+        if (base == null || lowered == null || compiled.spirv() == null
+                || !java.util.Arrays.equals(base, compiled.spirv().fragmentWords())) {
+            return;
+        }
+        registry.register(executorKey, base, lowered);
+    }
+
+    /** The variant base a rewritten program keeps: its own, only when the rewrite left the fragment words unchanged in content. */
+    private static int[] stateBaseFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        if (base == null || bundle == null || bundle.fragmentWords() == null
+                || !java.util.Arrays.equals(base, bundle.fragmentWords())) {
+            return null;
+        }
+        return base;
+    }
+
+    private static String stateLoweredFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        return stateBaseFor(compiled, bundle) == null ? null : compiled.stateVariantLoweredFragment();
     }
 
     private static boolean detectCenterDepthSmoothUsage(
@@ -2823,6 +2880,7 @@ public final class FacetPackCompiler {
                             compiled.depthPrepassFragmentWords());
                 }
             }
+            registerStateVariant("pass:" + src.getName(), compiled);
             return compiled;
         });
     }
@@ -2881,6 +2939,10 @@ public final class FacetPackCompiler {
                         caps);
                 spirv = recompiled.spirv();
                 namedBindings.put(pass.name(), recompiled.namedBindings());
+                // The half-res recompile replaces the pass' module, so its
+                // registration replaces the fullscreen seat's (register()
+                // overwrites by key).
+                registerStateVariant("pass:" + pass.name(), recompiled);
                 fragCoordScaled = true;
             }
             PackExecutionPlan.HalfResPassPlan finalPlan = new PackExecutionPlan.HalfResPassPlan(
@@ -2965,10 +3027,12 @@ public final class FacetPackCompiler {
         if (patchedVertex == null || patchedFragment == null) {
             return Optional.empty();
         }
-        return Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
+        Optional<PackSpirvCompiler.CompiledProgram> present = Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
                 spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
                 caps)));
+        present.ifPresent(compiled -> registerStateVariant("pass:" + PRESENT_FINAL_NAME, compiled));
+        return present;
     }
 
     /**
@@ -3068,7 +3132,8 @@ public final class FacetPackCompiler {
             return (dropped == bundle && trimmedPrepassVert == origPrepassVert) ? compiled
                     : new PackSpirvCompiler.CompiledProgram(
                             dropped, compiled.bindings(), compiled.namedBindings(),
-                            compiled.depthPrepassFragmentWords(), trimmedPrepassVert);
+                            compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                            stateBaseFor(compiled, dropped), stateLoweredFor(compiled, dropped));
         }
         SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
         SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());
@@ -3082,7 +3147,8 @@ public final class FacetPackCompiler {
                 caps.maxCombinedClipAndCullDistances());
         return new PackSpirvCompiler.CompiledProgram(
                 trimmed, compiled.bindings(), compiled.namedBindings(),
-                compiled.depthPrepassFragmentWords(), trimmedPrepassVert);
+                compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                stateBaseFor(compiled, trimmed), stateLoweredFor(compiled, trimmed));
     }
 
     /**

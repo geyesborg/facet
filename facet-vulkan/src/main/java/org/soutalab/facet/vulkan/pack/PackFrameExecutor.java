@@ -362,6 +362,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final boolean hasPlannedShadowPass;
     private final boolean needsShadowUniformSlice;
     private final boolean usesCenterDepthSmooth;
+    /**
+     * State-bucket variant selection (q-facet-v040-0487, SPEC-CONST-FULL
+     * section 4 item 1): true only when the compiled pack carries a
+     * {@link org.soutalab.facet.shader.compiler.PackStateVariants} table,
+     * which {@code FacetPackCompiler} builds only under probe
+     * {@code facet.pack.stateSpec}. While false every pipeline seat below
+     * takes exactly the legacy path - same fragment words, same cache keys.
+     */
+    private final boolean stateSpecEnabled;
+    /** The bucket of the frame in flight, captured at {@link #executeFrame} entry. */
+    private int currentFrameBucket;
     private final PackBilateralUpsampler bilateralUpsampler;
     private final boolean halfResCompositeEnabled;
     private final boolean halfResTier2Enabled;
@@ -388,6 +399,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
         this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
+        this.stateSpecEnabled = pack.stateVariants() != null;
         this.halfResCompositeEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
                 "facet.debug.packHalfResComposite", true);
         this.halfResTier2Enabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
@@ -1082,6 +1094,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 long seatFrameId, int seatFrameSlot) {
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
+        // The frame's state bucket (q-facet-v040-0487): captured once, at the
+        // frame head, from the frame state the runtime already fed - every
+        // pipeline this frame selects is the variant for this bucket, and a
+        // bucket transition mid-frame never splits a frame across variants.
+        currentFrameBucket = stateSpecEnabled
+                ? org.soutalab.facet.shader.uniforms.PackStateBucket.of(pack.frameState())
+                : org.soutalab.facet.shader.uniforms.PackStateBucket.CLEAR;
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
             attachments.resize(swapchain.width(), swapchain.height());
@@ -2347,6 +2366,34 @@ public final class PackFrameExecutor implements AutoCloseable {
                 | ((long) (colorCount & 0xFF) << 16) | (depthFormat & 0xFFFFL);
     }
 
+    // -------------------------------------------------- state-bucket variants (q-0487)
+
+    /**
+     * The fragment words {@code key}'s pipeline for the current frame must be
+     * built from: the (program, bucket) variant of the base words when state
+     * specialization is enabled and the program is registered, else the base
+     * words themselves. Variant production is the pure word fold of
+     * {@link org.soutalab.facet.shader.compiler.PackStateVariants} - a bucket
+     * transition never recompiles GLSL.
+     */
+    private int[] stateVariantFragmentWords(String key, int[] baseFragmentWords) {
+        if (!stateSpecEnabled || baseFragmentWords == null) {
+            return baseFragmentWords;
+        }
+        int[] variant = pack.stateVariants().wordsFor(key, currentFrameBucket);
+        return variant != null ? variant : baseFragmentWords;
+    }
+
+    /** The bucket's contribution to a long pipeline cache key: 0 while disabled, so legacy keys are bit-identical. */
+    static long stateBucketKeyMix(boolean enabled, int bucket) {
+        return enabled ? 0x9E3779B97F4A7C15L * (bucket + 1L) : 0L;
+    }
+
+    /** The bucket's contribution to a string pipeline cache key: empty while disabled, so legacy keys are identical. */
+    static String stateBucketKeySuffix(boolean enabled, int bucket) {
+        return enabled ? "#state" + bucket : "";
+    }
+
     private long nonTerrainPipeline(String programName, ActiveRenderTargets targets) {
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         // The format hash rides along: two scopes of the same extent/count can
@@ -2355,7 +2402,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         // alone would hand back the first variant for both.
         long shapeKey = shapeKeyOf(targets.width(), targets.height(),
                 targets.colorAttachments().size(), depthFormat)
-                ^ fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
+                ^ fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = nonTerrainPipelines.get(programName);
         if (byShape != null) {
             long existing = byShape.get(shapeKey);
@@ -2373,10 +2421,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         // same shape with a real format there (VUID-08912).
         String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
                 + "/" + colorFormats
-                + "/" + depthFormat;
+                + "/" + depthFormat
+                + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
-                spec.spirv().vertexWords(), spec.spirv().fragmentWords(), spec.spirv().geometryWords(),
+                spec.spirv().vertexWords(),
+                stateVariantFragmentWords(programName, spec.spirv().fragmentWords()),
+                spec.spirv().geometryWords(),
                 descriptors.pipelineLayout(programName),
                 // The blend spec is composed to the scope it will draw into: the spec is
                 // sized by the program's declared draw buffers, the scope by the stage's
@@ -2481,7 +2532,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                     : null;
             effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
         } else {
-            effectiveFragmentWords = program.spirv().fragmentWords();
+            // The (program, bucket) variant is the colour pass' fragment
+            // module (q-0487); the EQUAL colour pass' early-fragment-tests
+            // injection composes on top of whichever variant was selected.
+            // The depth prepass keeps its own DCE module in the branch above
+            // and stays bucket-independent.
+            effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
             if (equalColor && effectiveFragmentWords != null
                     && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false)) {
                 effectiveFragmentWords = org.soutalab.facet.shader.compiler.SpirvAnvOptimizer
@@ -2507,15 +2563,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             colorFormats.add(format);
         }
+        boolean bucketKeyed = stateSpecEnabled && mode != TerrainBindMode.DEPTH_PREPASS;
         long shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
                 effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal())
-                ^ ((long) mode.ordinal() << 48);
+                ^ ((long) mode.ordinal() << 48)
+                ^ stateBucketKeyMix(bucketKeyed, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
         long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
         if (pipeline == 0L) {
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
                     + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
-                    + "/" + effectiveDepthOp + "/" + mode;
+                    + "/" + effectiveDepthOp + "/" + mode
+                    + stateBucketKeySuffix(bucketKeyed, currentFrameBucket);
             int[] effectiveVertexWords = (depthPrepass && program.depthPrepassVertexWords() != null)
                     ? program.depthPrepassVertexWords()
                     : program.spirv().vertexWords();
@@ -3149,7 +3208,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
-                ^ (useReadOnlyDepthEarlyZ ? 0x9E3779B97F4A7C15L : 0L);
+                ^ (useReadOnlyDepthEarlyZ ? 0x9E3779B97F4A7C15L : 0L)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
         long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
         if (pipeline == 0L) {
@@ -3158,10 +3218,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 colorFormats.add(view.format());
             }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                    + (useReadOnlyDepthEarlyZ ? "#roDepthBounds" : "");
+                    + (useReadOnlyDepthEarlyZ ? "#roDepthBounds" : "")
+                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                     cacheKey,
-                    program.vertexWords(), program.fragmentWords(), null,
+                    program.vertexWords(),
+                    stateVariantFragmentWords(key, program.fragmentWords()), null,
                     descriptors.pipelineLayout(key),
                     // The pass' blend state, composed from its blend.* directives in
                     // draw-buffer order (audit EXE-03): the spec is widened to the
@@ -3301,7 +3363,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         ActiveRenderTargets halfTargets = attachments.halfResActiveTargets(halfResScratchList);
 
         // 2. Look up or build the fullscreen graphics pipeline (same VkFormat list as full-res).
-        long fsKey = fullscreenFormatKeyOf(halfTargets.colorAttachments(), 0);
+        long fsKey = fullscreenFormatKeyOf(halfTargets.colorAttachments(), 0)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
         long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
         if (pipeline == 0L) {
@@ -3309,10 +3372,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             for (ActiveRenderTargets.RenderTargetView view : halfTargets.colorAttachments()) {
                 colorFormats.add(view.format());
             }
-            String cacheKey = key + "@" + colorFormats + "/0";
+            String cacheKey = key + "@" + colorFormats + "/0"
+                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                     cacheKey,
-                    program.vertexWords(), program.fragmentWords(), null,
+                    program.vertexWords(),
+                    stateVariantFragmentWords(key, program.fragmentWords()), null,
                     descriptors.pipelineLayout(key),
                     colorFormats, 0,
                     blendSpec == null ? null : blendSpec.covering(colorFormats.size()),

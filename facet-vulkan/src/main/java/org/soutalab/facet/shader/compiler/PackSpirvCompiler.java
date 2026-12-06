@@ -28,28 +28,40 @@ public interface PackSpirvCompiler {
     record CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
                            java.util.List<NamedDescriptorBinding> namedBindings,
                            @Nullable int[] depthPrepassFragmentWords,
-                           @Nullable int[] depthPrepassVertexWords) {
+                           @Nullable int[] depthPrepassVertexWords,
+                           @Nullable int[] stateVariantBaseFragmentWords,
+                           @Nullable String stateVariantLoweredFragment) {
         public CompiledProgram {
             Objects.requireNonNull(spirv, "spirv");
             Objects.requireNonNull(bindings, "bindings");
             namedBindings = namedBindings == null ? java.util.List.of() : java.util.List.copyOf(namedBindings);
             depthPrepassFragmentWords = depthPrepassFragmentWords == null ? null : depthPrepassFragmentWords.clone();
             depthPrepassVertexWords = depthPrepassVertexWords == null ? null : depthPrepassVertexWords.clone();
+            stateVariantBaseFragmentWords = stateVariantBaseFragmentWords == null
+                    ? null : stateVariantBaseFragmentWords.clone();
+        }
+
+        public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
+                               java.util.List<NamedDescriptorBinding> namedBindings,
+                               @Nullable int[] depthPrepassFragmentWords,
+                               @Nullable int[] depthPrepassVertexWords) {
+            this(spirv, bindings, namedBindings, depthPrepassFragmentWords,
+                    depthPrepassVertexWords, null, null);
         }
 
         public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
                                java.util.List<NamedDescriptorBinding> namedBindings,
                                @Nullable int[] depthPrepassFragmentWords) {
-            this(spirv, bindings, namedBindings, depthPrepassFragmentWords, null);
+            this(spirv, bindings, namedBindings, depthPrepassFragmentWords, null, null, null);
         }
 
         public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
                                java.util.List<NamedDescriptorBinding> namedBindings) {
-            this(spirv, bindings, namedBindings, null, null);
+            this(spirv, bindings, namedBindings, null, null, null, null);
         }
 
         public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings) {
-            this(spirv, bindings, java.util.List.of(), null, null);
+            this(spirv, bindings, java.util.List.of(), null, null, null, null);
         }
 
         @Override
@@ -60,6 +72,23 @@ public interface PackSpirvCompiler {
         @Override
         public @Nullable int[] depthPrepassVertexWords() {
             return depthPrepassVertexWords == null ? null : depthPrepassVertexWords.clone();
+        }
+
+        /**
+         * The unfolded (base) fragment words the state-bucket variants are
+         * folded from (q-facet-v040-0487): non-null only when the compiler
+         * ran with probe {@code facet.pack.stateSpec} on, in which case the
+         * bundle's fragment words are these same base words (the fold no
+         * longer happens at compile time - the executor selects the folded
+         * variant per frame bucket). {@link #stateVariantLoweredFragment()}
+         * is the lowered fragment source {@link SpirvStateFoldPass} resolves
+         * its fold target from. Both stay null with the probe off, and the
+         * compiled output is then exactly the pre-wiring shape.
+         */
+        @Override
+        public @Nullable int[] stateVariantBaseFragmentWords() {
+            return stateVariantBaseFragmentWords == null
+                    ? null : stateVariantBaseFragmentWords.clone();
         }
     }
 
@@ -660,7 +689,32 @@ public interface PackSpirvCompiler {
                         + " disabled=" + fp16Disabled
                         + " loweredIds=" + fp16LoweredIds);
             }
-            fragWords = applyStateFold(programName, fragWords, lowered.fragment());
+            // State-variant base capture (q-facet-v040-0487, SPEC-CONST-FULL
+            // section 4 item 1): with probe facet.pack.stateSpec ON the fold
+            // no longer happens here - the unfolded words stay the bundle's
+            // fragment module and ride the CompiledProgram together with the
+            // lowered source, so FacetPackCompiler can register them in the
+            // pack's PackStateVariants and PackFrameExecutor can select the
+            // per-bucket folded variant per frame. With the probe OFF this
+            // seat is word-identical to the pre-wiring shape (applyStateFold
+            // itself is probe-gated and returns its input).
+            int[] stateVariantBaseWords = null;
+            String stateVariantLowered = null;
+            if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
+                SpirvStateFoldPass.FoldTarget target =
+                        SpirvStateFoldPass.resolveTarget(lowered.fragment(), STATE_FOLD_FIELDS);
+                if (target != null) {
+                    stateVariantBaseWords = fragWords;
+                    stateVariantLowered = lowered.fragment();
+                    System.out.println("[Facet] FACET_STATE_SPEC program=" + programName
+                            + " binding=" + target.binding()
+                            + " members=" + target.memberIndices().size()
+                            + " variantBaseWords=" + fragWords.length
+                            + " (executor bucket selection)");
+                }
+            } else {
+                fragWords = applyStateFold(programName, fragWords, lowered.fragment());
+            }
             int[] geomWords = lowered.geometry() == null ? null
                     : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 
@@ -714,7 +768,8 @@ public interface PackSpirvCompiler {
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
                     windowSupply);
-            return new CompiledProgram(bundle, plan, named, depthPrepassFragWords, depthPrepassVertWords);
+            return new CompiledProgram(bundle, plan, named, depthPrepassFragWords, depthPrepassVertWords,
+                    stateVariantBaseWords, stateVariantLowered);
         }
 
         /**
