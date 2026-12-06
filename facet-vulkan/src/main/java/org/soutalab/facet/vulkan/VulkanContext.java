@@ -1164,6 +1164,23 @@ public final class VulkanContext {
     private long generation;
 
     /**
+     * Monotonic generation bumped whenever a {@code VkImageView} or {@code VkSampler}
+     * that may be referenced by a cached descriptor set is retired or destroyed (audit X8).
+     */
+    private final java.util.concurrent.atomic.AtomicLong imageViewRetireGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Returns the monotonic image-view / sampler retirement generation for this context. */
+    public long imageViewRetireGeneration() {
+        return this.imageViewRetireGeneration.get();
+    }
+
+    /** Records that a {@code VkImageView} or {@code VkSampler} on this context has been retired or destroyed. */
+    public void noteImageViewRetired() {
+        this.imageViewRetireGeneration.incrementAndGet();
+    }
+
+    /**
      * The most recent device-loss report in this process, in the form {@link #facet$deviceCreationFailure}
      * quotes (item 529, candidate (a)). Static because the reader is a <em>successor</em> context: after a
      * loss, a renderer reload creates a new context whose {@code vkCreateDevice} refusal is the downstream
