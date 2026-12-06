@@ -519,4 +519,66 @@ public abstract class RenderGlobalAnchorMixin {
         }
         return worldClient.getStarBrightness(partialTicks);
     }
+
+    // -- Pack gbuffers_skybasic horizon/lower sky enclosure --------------------
+    // Vanilla 1.12.2 renderSky draws only the upper sky plane (glSkyList / skyVBO at y=+16)
+    // when playerY >= world.getHorizon() (and the tail glSkyList2 call is a no-op when useVBOs
+    // is enabled, leaving the horizon band between y=+16 and distant terrain uncovered).
+    // Shader packs that shade the sky in gbuffers_skybasic rather than deferred (e.g. BSL with
+    // SKY_DEFERRED off and ALPHA_BLEND=0) encode sqrt(GetSkyColor) into colortex0 and square it
+    // in deferred1; uncovered horizon pixels retain the raw vanilla fogColor clear and blow out
+    // into a stark white horizon band. Emitting the four horizon walls and lower cap right before
+    // the upper sky dome (under the exact same GL state, depthMask=false, sky colour, and plain
+    // SKY stage) ensures gbuffers_skybasic covers the full horizon and below-horizon sky without
+    // affecting vanilla rendering or terrain depth prepass.
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179148_o(I)V", ordinal = 0), require = 0)
+    private void facet$packSkyHorizonListBackdrop(float partialTicks, int pass, CallbackInfo info) {
+        facet$drawPackSkyHorizonEnclosure();
+    }
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/vertex/VertexBuffer;func_177358_a(I)V", ordinal = 0), require = 0)
+    private void facet$packSkyHorizonVboBackdrop(float partialTicks, int pass, CallbackInfo info) {
+        facet$drawPackSkyHorizonEnclosure();
+    }
+
+    private static void facet$drawPackSkyHorizonEnclosure() {
+        if (!org.soutalab.facet.vulkan.pack.ShaderPackRuntime.builtInPackActive()) {
+            return;
+        }
+        final double s = 24.0D;
+        net.minecraft.client.renderer.GlStateManager.disableCull();
+        net.minecraft.client.renderer.Tessellator tessellator =
+                net.minecraft.client.renderer.Tessellator.getInstance();
+        net.minecraft.client.renderer.BufferBuilder buffer = tessellator.getBuffer();
+        buffer.begin(org.lwjgl.opengl.GL11.GL_QUADS,
+                net.minecraft.client.renderer.vertex.DefaultVertexFormats.POSITION);
+        // +X wall
+        buffer.pos(s, s, -s).endVertex();
+        buffer.pos(s, -s, -s).endVertex();
+        buffer.pos(s, -s, s).endVertex();
+        buffer.pos(s, s, s).endVertex();
+        // -X wall
+        buffer.pos(-s, s, s).endVertex();
+        buffer.pos(-s, -s, s).endVertex();
+        buffer.pos(-s, -s, -s).endVertex();
+        buffer.pos(-s, s, -s).endVertex();
+        // +Z wall
+        buffer.pos(s, s, s).endVertex();
+        buffer.pos(s, -s, s).endVertex();
+        buffer.pos(-s, -s, s).endVertex();
+        buffer.pos(-s, s, s).endVertex();
+        // -Z wall
+        buffer.pos(-s, s, -s).endVertex();
+        buffer.pos(-s, -s, -s).endVertex();
+        buffer.pos(s, -s, -s).endVertex();
+        buffer.pos(s, s, -s).endVertex();
+        // Bottom cap (-Y)
+        buffer.pos(-s, -s, -s).endVertex();
+        buffer.pos(-s, -s, s).endVertex();
+        buffer.pos(s, -s, s).endVertex();
+        buffer.pos(s, -s, -s).endVertex();
+        tessellator.draw();
+        net.minecraft.client.renderer.GlStateManager.enableCull();
+    }
 }
