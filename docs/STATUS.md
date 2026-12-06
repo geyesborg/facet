@@ -3525,36 +3525,26 @@ inventory (SendKeys keystrokes DO reach the game — only mouse clicks don't),
 `build/type-command.ps1 -Command '/give ...'` types chat commands. Crop-zoom
 with `build/cropimg.ps1`. Findings:
 
-- Enchanted items in GUI (hotbar/creative) render as uniform PURPLE SLABS
-  (`/give @p enchanted_book` or diamond_sword with ench). Non-enchanted
-  items render correctly. The glint pass in GUI has no entity scope, so
-  `JavaModelCapture.glintModel` returns false and the glint quads fall
-  through to the ordinary tessellator capture (GuiQuadCapture ->
-  ItemPipeline). PARTIAL FIX IN PLACE: GuiQuadCapture now folds the texture
-  matrix into quad UVs on the CPU at emission (the affine rows; convert
-  output is fresh per call). RESULT: still uniform purple — because the
-  ROOT CAUSE is now confirmed by inspection: the item pipeline's single
-  shared sampler is ClampToEdge on all axes (ItemPipeline.java ~line 201).
-  With UVs scaled 8x by the glint sweep, nearly every texel samples outside
-  0-1 and clamps to the glint texture's purple edge pixels — a uniform
-  purple slab regardless of animation. Repeat-wrap is REQUIRED for glint
-  (vanilla sets the glint texture to repeat). FIX DESIGN: per-texture
-  sampler selection in ItemPipeline — JavaTextures already captures sampler
-  flags per texture (`entry.sampler`); create bind groups keyed on
-  (glId, samplerFlags) with 2-3 prebuilt sampler objects (repeat /
-  clamp / mirrored) instead of one shared clamp sampler. MeshPipeline
-  already passes samplerFlags into its bindGroupFor — copy that pattern.
-  NOTE: normal item UVs never leave 0-1, so repeat-by-default would also
-  be visually harmless in practice — but keyed-per-texture is exact.
-  Remaining refinement after that: vanilla glint blend is SRC_COLOR/ONE
-  additive with depth EQUAL/no-write vs the pipeline's alpha/LEQUAL/write —
-  needs keyed pipeline variants like EntityPipeline got, with the op
-  stream carrying a state key per run (capture blend/depth in
-  GuiQuadCapture.draw alongside the texture matrix).
-- Plain blocks in the creative grid mostly render with correct textures
-  and roughly correct face shading, but cube silhouettes look slightly
-  rounded/soft at the corners vs vanilla's crisp hexagons — possibly mip
-  blur or subtle depth-ordering inside one item (the pipeline derives
-  depth from sz with a tiny affine, 0.5 - sz*0.00001). Not yet root-caused;
-  Matthew reported "textures for blocks are broken in the creative menu"
-  and the exact symptom he means needs confirming against this list.
+- Enchanted items in GUI — FIXED and verified in game (commit 53a9aa9):
+  books and swords render with their base textures plus the purple glint
+  sheen confined to the item shape, animating with the sweep. Three
+  compounding defects, all fixed in the item pipeline: (1) the shared
+  sampler was clamp-to-edge, so the 8x-scaled glint sweep UVs clamped to
+  the glint texture's purple edge — samplers are now keyed per texture on
+  the captured GL sampler flags (MeshPipeline's pattern); (2) the fixed
+  alpha-blend/LEQUAL pipeline is now lazy state-keyed variants (same key
+  layout as the mesh floor) replicating vanilla's SRC_COLOR/ONE additive
+  glint with EQUAL depth and no writes, batches splitting at state
+  transitions; (3) the whole-slot glint spill was the missing alpha test —
+  the base pass discards a sprite's transparent fragments before depth
+  writes, so the glint's EQUAL-depth redraw only survives on item pixels.
+  The shader now replicates the per-draw fixed-function alpha test (raw GL
+  enum + ref in the instance). The texture-matrix sweep folds into quad
+  UVs on the CPU at emission.
+- Tooltip backgrounds — FIXED (commit 7dc6ddb): Forge's
+  GuiUtils.drawGradientRect (every drawHoveringText tooltip in the game)
+  captured into the Rust feed and cancelled vanilla but never emitted into
+  JavaGui — a one-line omission. The vanilla Gui helpers already did both.
+- Creative-menu cube shading/culling — FIXED earlier (commit ca98096):
+  vanilla's two-light GUI diffuse gated on the captured GL_LIGHTING state,
+  plus back-face culling. Matthew confirmed.
