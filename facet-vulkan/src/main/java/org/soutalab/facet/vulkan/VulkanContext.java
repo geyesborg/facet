@@ -5144,6 +5144,8 @@ public final class VulkanContext {
     /** Vulkan loader version, queried once and guarded: a missing loader must not break a support line. */
     private static volatile String loaderVersion = "unqueried";
     private static volatile String driverName = "unavailable";
+    /** The {@code VkDriverId} of the live device, or -1 before {@code reportDriverInfo} has run. */
+    private static volatile int driverId = -1;
     private static volatile String driverVersion = "unavailable";
     private static volatile String deviceLine = "unavailable";
 
@@ -5165,6 +5167,11 @@ public final class VulkanContext {
     /** {@return the driver's own name} ({@code driverName}), or "unavailable". */
     public static String driverName() {
         return driverName;
+    }
+
+    /** {@return the live device's {@code VkDriverId}, or -1 before the driver info has been queried}. */
+    public static int driverId() {
+        return driverId;
     }
 
     /** {@return the rendering device and its API version}, or "unavailable". */
@@ -5236,6 +5243,7 @@ public final class VulkanContext {
         }
         String versionText = decodeDriverVersion(id, version);
         driverName = name;
+        driverId = id;
         driverVersion = versionText;
         deviceLine = this.deviceName + " api=" + VK_VERSION_MAJOR(this.deviceApiVersion) + "."
                 + VK_VERSION_MINOR(this.deviceApiVersion) + " type=" + this.deviceType;
