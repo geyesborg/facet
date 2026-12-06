@@ -65,6 +65,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private final TerrainWorld world;
     private final DrawSink drawSink;
+    private final SectionVisibilityGraph visibilityGraph = new SectionVisibilityGraph();
     private long lastDrawnQuads;
     private int lastVisibleSections;
 
@@ -207,6 +208,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {
         this.world = world;
         this.drawSink = drawSink;
+    }
+
+    public SectionVisibilityGraph visibilityGraph() {
+        return visibilityGraph;
     }
 
     private java.util.function.IntFunction<org.soutalab.facet.core.shader.TerrainFetchBuffers>
@@ -522,8 +527,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[][] snapFaceCounts = snapshot.axisFaceCounts();
             float[][] snapCentroids = snapshot.translucentCentroids();
             boolean[] snapCoplanar = snapshot.translucentCoplanar();
+            int[] visBits = shadowPass
+                    ? visibilityGraph.computeShadowVisibility(snapshot)
+                    : visibilityGraph.computeMainVisibility(snapshot, pose, frustum);
             for (int ci = 0; ci < candidateCount; ci++) {
                 int slot = translucentOnly ? candidateSlots[ci] : ci;
+                if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                    continue;
+                }
                 int cBase = slot * 3;
                 if (!shadowPass && gate < 0.0f) {
                     if (!frustum.intersectsSectionAabb(

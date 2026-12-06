@@ -333,7 +333,7 @@ public final class TerrainSectionStore {
             generalCounts[layer] = geometry.generalLayer(layer).size();
         }
         int[] cornerLight = geometry.cornerLight();
-        return doUpload(sectionX, sectionY, sectionZ, axisCounts, generalCounts,
+        return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
                 geometry.mcEntityIds(), geometry.midTexCoords(),
                 geometry.midBlock(), new LightWriter() {
                     @Override
@@ -413,7 +413,7 @@ public final class TerrainSectionStore {
                 }
             };
         }
-        return doUpload(sectionX, sectionY, sectionZ, raw.axisCounts(), raw.generalCounts(),
+        return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
                 raw.midBlockColumn(), lightWriter, new LayerWriter() {
                     @Override
@@ -479,7 +479,7 @@ public final class TerrainSectionStore {
         void writeLight(MemorySegment segment);
     }
 
-    private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ,
+    private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
                                  float[] midTexCoords, int[] midBlock,
                                  LightWriter lightWriter, LayerWriter writer, long timelineValue) {
@@ -682,7 +682,7 @@ public final class TerrainSectionStore {
             midBlockBase = (int) (midBlockOffset / 4L);
         }
         FramePassTimings.end("stSlabWrite");
-        resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, 0,
+        resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, sectionFlags,
                 axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase,
                 midTexCoordBase, midBlockBase);
 

@@ -227,6 +227,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final HeldMainDrawEntry[] heldEntryPool = new HeldMainDrawEntry[MAX_POOLED_HELD_ENTRIES];
     private int heldEntryPoolSize;
     private ExtendedFixedState extendedState = ExtendedFixedState.DEFAULT;
+    /** V-1 ledger of the dynamic state last recorded into the current command buffer. */
+    private final DynamicStateLedger dynamicStateLedger = new DynamicStateLedger();
 
     public VulkanDirectGlSink(VulkanContext context, VulkanTextureRegistry textures,
                               TransientAttachmentSlab attachmentSlab) {
@@ -375,6 +377,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 closeOpenMainRendering(cmd);
                 beginSideRendering(cmd, stack, fbo, targets);
+                this.dynamicStateLedger.invalidate();
             } else {
                 // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
                 // on the main target passes during the window - ordinary mods keep
@@ -1011,6 +1014,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         closeOpenMainRendering(cmd);
         beginMainRendering(cmd, stack, main);
+        this.dynamicStateLedger.invalidate();
         this.openMainCmd = cmd;
         this.openMainTarget = main;
     }
@@ -1027,6 +1031,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (cmd != null) {
             closeOpenMainRendering(cmd);
         }
+    }
+
+    /**
+     * K-7: drops every value the dynamic-state ledger believes is recorded, ahead of a
+     * new recording of the frame's unified buffer. The frame owner calls this at its
+     * recording-begin seat (through {@link DirectGlFrameBridge}), beside the push-cache
+     * invalidation that guards the same hazard: a reset buffer keeps its address, so
+     * the ledger's address key alone cannot see the re-recording, and a stale ledger
+     * would elide dynamic state the new recording never received. Bracket reopens
+     * already invalidate per draw; this seat makes the recording boundary explicit
+     * instead of depending on the published targets being a fresh object each frame.
+     */
+    void invalidateDynamicStateLedger() {
+        this.dynamicStateLedger.invalidate();
     }
 
     /**
@@ -1201,7 +1219,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return range;
     }
 
-    private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
+    private void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
                                           ExtendedFixedState state, long pipelineLayout, boolean mainTarget) {
         // P21: a main-target draw over the borrowed present image takes the flipped form -
         // the guest's GL-order viewport and scissor convert to the image's display order.
@@ -1211,43 +1229,186 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int frameHeight = targets.height();
         int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
         int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
-        VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-        viewport.get(0)
-                .x(state.viewportX())
-                .y(flip ? PresentFlip.flipViewportY(frameHeight, state.viewportY())
-                        : state.viewportY())
-                .width(vpWidth)
-                .height(flip ? -vpHeight : vpHeight)
-                // The guest's glDepthRange, carried in the extended state: this seat
-                // used to hardcode the full range, so a narrowed range never reached
-                // the viewport (state census A-1).
-                .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
-        VK10.vkCmdSetViewport(cmd, 0, viewport);
+        // V-1: the six recordings below are dynamic state the pipeline declares, and the
+        // steady-state draw repeats the same values draw after draw. The ledger remembers
+        // what this command buffer was last told, so an unchanged group is not recorded
+        // again; the ledger is invalidated at every command-buffer boundary and every
+        // rendering-bracket reopen (see DynamicStateLedger), so a skipped recording is
+        // always one whose value is still in effect for this recording.
+        DynamicStateLedger ledger = this.dynamicStateLedger;
+        ledger.bindCommandBuffer(cmd.address());
+        float vpY = flip ? PresentFlip.flipViewportY(frameHeight, state.viewportY()) : state.viewportY();
+        float vpH = flip ? -vpHeight : vpHeight;
+        if (ledger.markViewport(state.viewportX(), vpY, vpWidth, vpH,
+                state.depthRangeNear(), state.depthRangeFar())) {
+            VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
+            viewport.get(0)
+                    .x(state.viewportX())
+                    .y(vpY)
+                    .width(vpWidth)
+                    .height(vpH)
+                    // The guest's glDepthRange, carried in the extended state: this seat
+                    // used to hardcode the full range, so a narrowed range never reached
+                    // the viewport (state census A-1).
+                    .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
+            VK10.vkCmdSetViewport(cmd, 0, viewport);
+        }
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
         writeDrawScissor(scissor.get(0), state, targets.width(), targets.height(), flip);
-        VK10.vkCmdSetScissor(cmd, 0, scissor);
+        if (ledger.markScissor(scissor.get(0).offset().x(), scissor.get(0).offset().y(),
+                scissor.get(0).extent().width(), scissor.get(0).extent().height())) {
+            VK10.vkCmdSetScissor(cmd, 0, scissor);
+        }
         // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
         // is in the pipeline's dynamic list): without this call a guest's glBlendColor
         // was recorded in the extended state and never reached a draw (state census A-2).
-        VK10.vkCmdSetBlendConstants(cmd, stack.floats(
-                state.blendConstantR(), state.blendConstantG(),
-                state.blendConstantB(), state.blendConstantA()));
+        if (ledger.markBlendConstants(state.blendConstantR(), state.blendConstantG(),
+                state.blendConstantB(), state.blendConstantA())) {
+            VK10.vkCmdSetBlendConstants(cmd, stack.floats(
+                    state.blendConstantR(), state.blendConstantG(),
+                    state.blendConstantB(), state.blendConstantA()));
+        }
         // The tracked line width rides the dynamic state too (VK_DYNAMIC_STATE_LINE_WIDTH
         // is in the pipeline's dynamic list): the snapshot carries GL's unclamped width,
         // and the clamp into the device's effective range happens only here, at the issue
         // seat, so the stored width glGetFloatv answers is never rewritten by the range
         // (and a device without wideLines always receives exactly 1.0, VUID-00788).
-        VK10.vkCmdSetLineWidth(cmd, GlDeviceLimits.clampLineWidth(state.lineWidth()));
+        float lineWidth = GlDeviceLimits.clampLineWidth(state.lineWidth());
+        if (ledger.markLineWidth(lineWidth)) {
+            VK10.vkCmdSetLineWidth(cmd, lineWidth);
+        }
         // The pipelines declare VK_DYNAMIC_STATE_FRONT_FACE, so the face is issued at every
         // draw: the state's baked base, inverted on the borrowed target (whose negative
         // viewport mirrors the winding). The facet_fragCoordY push is likewise always
         // written, so a fragment that took the translator's flip injection never reads an
         // unwritten push constant.
-        VK13.vkCmdSetFrontFace(cmd, PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip));
-        VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                stack.floats(PresentFlip.fragCoordScale(flip),
-                        PresentFlip.fragCoordBias(flip, frameHeight)));
+        int frontFace = PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip);
+        if (ledger.markFrontFace(frontFace)) {
+            VK13.vkCmdSetFrontFace(cmd, frontFace);
+        }
+        float fragScale = PresentFlip.fragCoordScale(flip);
+        float fragBias = PresentFlip.fragCoordBias(flip, frameHeight);
+        if (ledger.markFragCoordPush(pipelineLayout, fragScale, fragBias)) {
+            VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                    stack.floats(fragScale, fragBias));
+        }
 
+    }
+
+    /**
+     * V-1: the ledger of dynamic-state values last recorded into the command buffer
+     * currently being recorded by {@link #applyDynamicState}. Each {@code mark*} call
+     * answers whether its group must be recorded now (first use, or a value different
+     * from the one last recorded) and remembers the value when it answers true.
+     * Floats compare by {@link Float#floatToIntBits}, so a NaN or a signed zero can
+     * never alias a different bit pattern the guest actually set.
+     *
+     * <p>Invalidation is deliberately conservative - wider than the Vulkan letter
+     * requires, never narrower: a new command buffer address invalidates everything
+     * (a reset recording starts with undefined dynamic state), the sink invalidates
+     * explicitly at every rendering-bracket reopen (main resume and side begin), and
+     * the frame owner invalidates explicitly at its recording-begin seat through
+     * {@link #invalidateDynamicStateLedger()} (K-7), so a same-address re-recording
+     * starts empty even before its first bracket reopen. The
+     * fragCoord push is keyed by pipeline layout as well as value, because a push only
+     * lands in the layout it was issued against. Anything the ledger has not seen in
+     * this recording is recorded unconditionally.
+     */
+    static final class DynamicStateLedger {
+        private long commandBuffer;
+        private boolean viewportSet;
+        private float viewportX, viewportY, viewportWidth, viewportHeight, viewportMinDepth, viewportMaxDepth;
+        private boolean scissorSet;
+        private int scissorX, scissorY, scissorWidth, scissorHeight;
+        private boolean blendSet;
+        private float blendR, blendG, blendB, blendA;
+        private boolean lineWidthSet;
+        private float lineWidth;
+        private boolean frontFaceSet;
+        private int frontFace;
+        private boolean fragPushSet;
+        private long fragPushLayout;
+        private float fragPushScale, fragPushBias;
+
+        void bindCommandBuffer(long address) {
+            if (address != this.commandBuffer) {
+                this.commandBuffer = address;
+                invalidate();
+            }
+        }
+
+        void invalidate() {
+            this.viewportSet = false;
+            this.scissorSet = false;
+            this.blendSet = false;
+            this.lineWidthSet = false;
+            this.frontFaceSet = false;
+            this.fragPushSet = false;
+        }
+
+        boolean markViewport(float x, float y, float width, float height, float minDepth, float maxDepth) {
+            if (this.viewportSet && same(x, this.viewportX) && same(y, this.viewportY)
+                    && same(width, this.viewportWidth) && same(height, this.viewportHeight)
+                    && same(minDepth, this.viewportMinDepth) && same(maxDepth, this.viewportMaxDepth)) {
+                return false;
+            }
+            this.viewportSet = true;
+            this.viewportX = x; this.viewportY = y; this.viewportWidth = width;
+            this.viewportHeight = height; this.viewportMinDepth = minDepth; this.viewportMaxDepth = maxDepth;
+            return true;
+        }
+
+        boolean markScissor(int x, int y, int width, int height) {
+            if (this.scissorSet && x == this.scissorX && y == this.scissorY
+                    && width == this.scissorWidth && height == this.scissorHeight) {
+                return false;
+            }
+            this.scissorSet = true;
+            this.scissorX = x; this.scissorY = y; this.scissorWidth = width; this.scissorHeight = height;
+            return true;
+        }
+
+        boolean markBlendConstants(float r, float g, float b, float a) {
+            if (this.blendSet && same(r, this.blendR) && same(g, this.blendG)
+                    && same(b, this.blendB) && same(a, this.blendA)) {
+                return false;
+            }
+            this.blendSet = true;
+            this.blendR = r; this.blendG = g; this.blendB = b; this.blendA = a;
+            return true;
+        }
+
+        boolean markLineWidth(float width) {
+            if (this.lineWidthSet && same(width, this.lineWidth)) {
+                return false;
+            }
+            this.lineWidthSet = true;
+            this.lineWidth = width;
+            return true;
+        }
+
+        boolean markFrontFace(int face) {
+            if (this.frontFaceSet && face == this.frontFace) {
+                return false;
+            }
+            this.frontFaceSet = true;
+            this.frontFace = face;
+            return true;
+        }
+
+        boolean markFragCoordPush(long layout, float scale, float bias) {
+            if (this.fragPushSet && layout == this.fragPushLayout
+                    && same(scale, this.fragPushScale) && same(bias, this.fragPushBias)) {
+                return false;
+            }
+            this.fragPushSet = true;
+            this.fragPushLayout = layout; this.fragPushScale = scale; this.fragPushBias = bias;
+            return true;
+        }
+
+        private static boolean same(float a, float b) {
+            return Float.floatToIntBits(a) == Float.floatToIntBits(b);
+        }
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
