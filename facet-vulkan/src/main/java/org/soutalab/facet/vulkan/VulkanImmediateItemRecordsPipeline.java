@@ -85,7 +85,16 @@ public final class VulkanImmediateItemRecordsPipeline {
                 + " sampler=" + Long.toHexString(texture.sampler())
                 + " maxLod=" + texture.samplerMaxLod()
                 + " key=" + Long.toHexString(texture.key()));
+        // q-0448: the descriptor's own texture object is the one place the real image can be read back;
+        // once per texture key, dump its device image level 0 (realimg- tiles) beside this line.
+        if (REAL_IMAGE_DUMPED_KEYS.add(texture.key())) {
+            texture.facet$dumpRealImageLevel0();
+        }
     }
+
+    /** Texture keys whose real image has already been dumped this run (q-0448, once per key). */
+    private static final java.util.Set<Long> REAL_IMAGE_DUMPED_KEYS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /** Prints the layout of the descriptor write about to be issued, bounded, so the offending write names itself. */
     static void facet$noteDescWrite(org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer write, long image) {
