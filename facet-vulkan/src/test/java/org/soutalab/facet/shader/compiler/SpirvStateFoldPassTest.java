@@ -66,6 +66,11 @@ class SpirvStateFoldPassTest {
         }
     }
 
+    // The fold only rewrites a load when a zero constant of its result type
+    // already exists in the module, so the fixture pins both: max(x, 0.0)
+    // emits a float zero constant and max(x, 0) an int zero constant,
+    // deterministically in either emission form (CI run 47711458305 folded
+    // fewer than 3 loads without them).
     private static final String STATE_GLSL = """
             #version 450
             layout(set = 0, binding = 5, std140) uniform FacetModUniforms {
@@ -78,8 +83,8 @@ class SpirvStateFoldPassTest {
             layout(location = 0) out vec4 outColor;
             void main() {
                 float rain = rainStrength * 2.0 + wetness;
-                float water = isEyeInWater == 1 ? 0.25 : 1.0;
-                float night = nightVision * 0.5;
+                float water = max(isEyeInWater, 0) == 1 ? 0.25 : 1.0;
+                float night = max(nightVision, 0.0) * 0.5;
                 outColor = vec4(rain + water + night + frameTime);
             }
             """;
