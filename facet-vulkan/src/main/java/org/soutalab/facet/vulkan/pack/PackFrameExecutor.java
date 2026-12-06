@@ -266,6 +266,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
     private int stageQueryCursor;
     private final List<String> stageQueryNames = new ArrayList<>();
+    // Opt-in (-Dfacet.vulkan.terrainStatistics=true) pipeline statistics pool: 2 queries/slot (0=shadow, 1=gbuffers).
+    private static final int PACK_STATS_QUERIES_PER_SLOT = 2;
+    private long pipelineStatsPool;
+    private final boolean[] statsShadowRecorded;
+    private final boolean[] statsGbufRecorded;
+    private final long[] lastShadowStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
+    private final long[] lastGbufStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
 
     private int skippedComputePasses;
     private int skippedFinalPasses;
@@ -326,6 +333,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pack = pack;
         this.terrainDriver = terrainDriver;
         this.framesInFlight = Math.max(1, framesInFlight);
+        this.statsShadowRecorded = new boolean[this.framesInFlight];
+        this.statsGbufRecorded = new boolean[this.framesInFlight];
 
         PackExecutionPlan plan = pack.executionPlan();
         this.shadowReuse = new ShadowMapReuseController(plan);
@@ -1185,6 +1194,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             stageQueryCursor = 0;
             stageQueryNames.clear();
         }
+        if (pipelineStatsPool != 0L) {
+            vkCmdResetQueryPool(cmd, pipelineStatsPool,
+                    slot * PACK_STATS_QUERIES_PER_SLOT, PACK_STATS_QUERIES_PER_SLOT);
+            statsShadowRecorded[slot] = false;
+            statsGbufRecorded[slot] = false;
+        }
 
         // The setup stage is due on the first recorded frame and on any frame
         // whose extent differs from the extent setup last ran at; on every
@@ -1265,7 +1280,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                     setupRanThisFrame = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT, 0);
+                }
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT);
+                    statsShadowRecorded[slot] = true;
+                }
                 shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
                         pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
@@ -1282,7 +1304,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
+                }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
+                    statsGbufRecorded[slot] = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
                 if ("depthtex0".equals(copy.sourceTarget())
@@ -3705,6 +3734,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.physicalDevice(), properties);
             timestampPeriodNanos = properties.limits().timestampPeriod();
+            if (org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled()
+                    && context.pipelineStatisticsQuerySupported()) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo statsInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK_QUERY_TYPE_PIPELINE_STATISTICS)
+                                .queryCount(PACK_STATS_QUERIES_PER_SLOT * framesInFlight)
+                                .pipelineStatistics(org.soutalab.facet.vulkan.TerrainStatisticsReport.STATISTICS_MASK);
+                if (vkCreateQueryPool(context.device(), statsInfo, null, handle) == VK_SUCCESS) {
+                    pipelineStatsPool = handle.get(0);
+                }
+            }
         }
     }
 
@@ -3734,6 +3775,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void readBackTimings(int slot) {
+        readBackPipelineStats(slot);
         List<String> pendingSpans = pendingSpansBySlot.getOrDefault(slot, List.of());
         if (timestampPool == 0L || pendingSpans.isEmpty()) {
             return;
@@ -3807,6 +3849,61 @@ public final class PackFrameExecutor implements AutoCloseable {
     public void reportTimings(long frameId) {
         GpuPassTimingReport.printIfDue(frameId, Map.of(), stageTimingsNanos,
                 0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "");
+        if (pipelineStatsPool != 0L
+                && org.soutalab.facet.vulkan.TerrainStatisticsReport.windowDue(frameId)) {
+            int resident = -1;
+            int mainVis = -1;
+            int shadowVis = -1;
+            if (terrainDriver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage ds) {
+                var vg = ds.visibilityGraph();
+                resident = vg.lastMainSectionCount();
+                mainVis = vg.lastMainVisibleCount();
+                shadowVis = vg.lastShadowVisibleCount();
+            }
+            System.out.printf(java.util.Locale.ROOT,
+                    "[Facet] FACET_PACK_TERRAIN_STATS frame=%d visGraph=%b resident=%d mainVis=%d shadowVis=%d"
+                            + " shadowIaVerts=%d shadowVs=%d shadowFs=%d"
+                            + " gbufIaVerts=%d gbufVs=%d gbufFs=%d%n",
+                    frameId,
+                    org.soutalab.facet.vulkan.terrain.lane1.SectionVisibilityGraph.isEnabled(),
+                    resident, mainVis, shadowVis,
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS]);
+        }
+    }
+
+    private void readBackPipelineStats(int slot) {
+        if (pipelineStatsPool == 0L || slot < 0 || slot >= framesInFlight) {
+            return;
+        }
+        int strideLongs = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_LONGS_PER_QUERY;
+        long strideBytes = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_STRIDE_BYTES;
+        int flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            java.nio.LongBuffer buf = stack.mallocLong(strideLongs);
+            if (statsShadowRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastShadowStats.length; i++) {
+                        lastShadowStats[i] = buf.get(i);
+                    }
+                }
+            }
+            if (statsGbufRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT + 1, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastGbufStats.length; i++) {
+                        lastGbufStats[i] = buf.get(i);
+                    }
+                }
+            }
+        }
     }
 
     /** Notes the active pack's name for the pipeline creation record (Q9-5). */
@@ -3841,6 +3938,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (timestampPool != 0L) {
             vkDestroyQueryPool(context.device(), timestampPool, null);
             timestampPool = 0L;
+        }
+        if (pipelineStatsPool != 0L) {
+            vkDestroyQueryPool(context.device(), pipelineStatsPool, null);
+            pipelineStatsPool = 0L;
         }
         descriptors.close();
         pipelines.close();

@@ -54,6 +54,7 @@ public final class MeshBuffers {
     private boolean auxEnabled;
     private boolean midEnabled;
     private boolean midBlockEnabled;
+    private int sectionFlags;
 
     // The distinct texture indices this build's quads sample, in first-use order. The
     // animation gate's residency ledger (AnimatedTextureActivity) is fed from this set:
@@ -100,6 +101,7 @@ public final class MeshBuffers {
         this.auxEnabled = aux;
         this.midEnabled = mid;
         this.midBlockEnabled = midBlock;
+        this.sectionFlags = 0;
         distinctTextureCount = 0;
         if (++textureStampSerial == Integer.MAX_VALUE) {
             Arrays.fill(textureStamps, 0);
@@ -141,6 +143,14 @@ public final class MeshBuffers {
 
     public boolean auxEnabled() {
         return auxEnabled;
+    }
+
+    public int sectionFlags() {
+        return sectionFlags;
+    }
+
+    public void setSectionFlags(int sectionFlags) {
+        this.sectionFlags = sectionFlags;
     }
 
     public boolean midEnabled() {
