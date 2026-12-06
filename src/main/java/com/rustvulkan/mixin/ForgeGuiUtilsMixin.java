@@ -19,6 +19,7 @@ public abstract class ForgeGuiUtilsMixin {
     @Inject(method = "drawGradientRect", at = @At("HEAD"), cancellable = true)
     private static void rustvulkan$drawGradientRect(int zLevel, int left, int top, int right, int bottom,
             int startColor, int endColor, CallbackInfo ci) {
+        com.rustvulkan.JavaGui.gradient(left, top, right, bottom, startColor, endColor);
         if (GuiCapture.rect(GuiCapture.RECT_GRADIENT, left, top, right, bottom, zLevel,
                 0.0F, 0.0F, 0.0F, 0.0F, startColor, endColor)) {
             ci.cancel();
