@@ -46,4 +46,20 @@ class DirectGlFramebufferControllerTest {
         assertFalse(fb.framebuffers.containsKey(fbo));
         assertEquals(0, fb.boundFramebufferId(GL_FRAMEBUFFER), "deleting bound FBO must unbind to 0");
     }
+
+    @Test
+    void checkFramebufferStatusRejectsZeroHeightAttachment() {
+        DirectGlRuntime runtime = new DirectGlRuntime();
+        DirectGlFramebufferController fb = runtime.framebufferController;
+
+        int fbo = fb.genFramebuffers();
+        fb.bindFramebuffer(GL_FRAMEBUFFER, fbo);
+        int tex = runtime.resourceStore.genTextures();
+        runtime.resourceStore.bindTexture(GL_TEXTURE_2D, tex);
+        runtime.resourceStore.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 16, 0, 0, GL_RGBA, GL_UNSIGNED_BYTE, (java.nio.ByteBuffer) null);
+        fb.framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+
+        assertNotEquals(GL_FRAMEBUFFER_COMPLETE, fb.checkFramebufferStatus(GL_FRAMEBUFFER),
+                "16x0 texture attachment must not report GL_FRAMEBUFFER_COMPLETE");
+    }
 }

@@ -99,11 +99,18 @@ public final class McPatcherProperties {
             key = s.substring(0, sep).trim();
             value = s.substring(sep + 1).trim();
         } else {
-            // whitespace separator: value is everything after the first run
+            // whitespace separator: skip whitespace, plus an optional '=' or ':' separator
+            // (standard .properties "key = value" / "key : value" form).
             key = s.substring(0, sep).trim();
             int j = sep;
             while (j < s.length() && Character.isWhitespace(s.charAt(j))) {
                 j++;
+            }
+            if (j < s.length() && (s.charAt(j) == '=' || s.charAt(j) == ':')) {
+                j++;
+                while (j < s.length() && Character.isWhitespace(s.charAt(j))) {
+                    j++;
+                }
             }
             value = s.substring(j).trim();
         }
