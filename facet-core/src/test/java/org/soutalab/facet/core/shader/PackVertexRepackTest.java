@@ -723,4 +723,36 @@ class PackVertexRepackTest {
                 PackVertexRepack.GL_QUADS, attributes, 0, NONE,
                 MemorySegment.ofArray(new byte[Math.toIntExact(needed) - 1]), 0L));
     }
+
+    @Test
+    void repeatedRepackCallsDoNotLeakThreadLocalScratchAcrossDraws() {
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        List<PackVertexRepack.Attribute> fullAttrs =
+                List.of(VERTEX4, COLOR4, UV0, mid, TANGENT4, ENTITY_UINT);
+        float[][] uvA = {{0f, 0f}, {0f, 1f}, {1f, 1f}, {1f, 0f}};
+        float[][] uvB = {{0.5f, 0.25f}, {0.5f, 0.75f}, {0.25f, 0.75f}, {0.25f, 0.25f}};
+        byte[] quadA = upFaceQuad(uvA);
+        byte[] quadB = upFaceQuad(uvB);
+
+        var expectedA = PackVertexRepack.repackExpanded(quadA, 4, 4,
+                PackVertexRepack.GL_QUADS, fullAttrs, 101, NONE);
+        var expectedB = PackVertexRepack.repackExpanded(quadB, 4, 4,
+                PackVertexRepack.GL_QUADS, fullAttrs, 202, NONE);
+        assertNotNull(expectedA);
+        assertNotNull(expectedB);
+
+        byte[] targetA = new byte[expectedA.vertices().length];
+        byte[] targetB = new byte[expectedB.vertices().length];
+        for (int iter = 0; iter < 4; iter++) {
+            assertEquals(6, PackVertexRepack.repackExpandedInto(quadA, 4, 4,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 101, NONE,
+                    MemorySegment.ofArray(targetA), 0L));
+            assertArrayEquals(expectedA.vertices(), targetA, "iter " + iter + " quadA");
+            assertEquals(6, PackVertexRepack.repackExpandedInto(quadB, 4, 4,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 202, NONE,
+                    MemorySegment.ofArray(targetB), 0L));
+            assertArrayEquals(expectedB.vertices(), targetB, "iter " + iter + " quadB");
+        }
+    }
 }

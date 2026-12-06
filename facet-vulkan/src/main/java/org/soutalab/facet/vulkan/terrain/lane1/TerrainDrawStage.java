@@ -437,6 +437,70 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * one bracket.
      */
     @Override
+    public boolean hasShadowTranslucentSections() {
+        TerrainSectionStore store = world.store();
+        TerrainSectionStore.SlotView view = store.slotView();
+        if (view.translucentCount == 0) {
+            return false;
+        }
+        FrustumPlanes frustum = world.shadowFrustum();
+        CameraPose pose = world.shadowPose();
+        if (frustum == null || pose == null) {
+            return true;
+        }
+        float gate = shadowGateDistance;
+        org.soutalab.facet.core.shader.ShadowCulling culling = world.shadowCulling();
+        FrustumPlanes mainFrustum = world.mainFrustum();
+        CameraPose mainPose = world.mainPose();
+        float shadowDistance = world.shadowDistance();
+        long generation = cachedTranslucentOnly ? store.translucentGeneration() : store.generation();
+        if (cachedShadow
+                && java.util.Objects.equals(cachedFrustum, frustum)
+                && java.util.Objects.equals(cachedPose, pose)
+                && cachedGeneration == generation
+                && cachedShadowGate == gate
+                && cachedShadowDistance == shadowDistance
+                && java.util.Objects.equals(cachedCulling, culling)
+                && java.util.Objects.equals(cachedMainFrustum, mainFrustum)
+                && java.util.Objects.equals(cachedMainPose, mainPose)) {
+            return translucentVisibleCount > 0;
+        }
+        double yaw = Math.toRadians(pose.yawDegrees());
+        double pitch = Math.toRadians(pose.pitchDegrees());
+        double cosPitch = Math.cos(pitch);
+        double shadowLightDirX = -Math.sin(yaw) * cosPitch;
+        double shadowLightDirY = -Math.sin(pitch);
+        double shadowLightDirZ = Math.cos(yaw) * cosPitch;
+        int[] visBits = visibilityGraph.computeShadowVisibility(view);
+        int[] candidateSlots = view.translucentSlots;
+        int candidateCount = view.translucentCount;
+        SectionDesc[] descriptors = view.descs;
+        TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
+        for (int idx = 0; idx < candidateCount; idx++) {
+            int slot = candidateSlots[idx];
+            if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                continue;
+            }
+            TerrainSectionStore.LayerRange translucentRange =
+                    snapLayers[slot][TerrainSectionStore.LAYER_TRANSLUCENT];
+            if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() <= 0) {
+                continue;
+            }
+            SectionDesc desc = descriptors[slot];
+            if (gate >= 0.0f && !TerrainCullStage.sectionWithinDistance(pose, desc, gate)) {
+                continue;
+            }
+            if (TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
+                    mainFrustum, mainPose,
+                    shadowLightDirX, shadowLightDirY, shadowLightDirZ,
+                    shadowDistance, desc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
     public void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                           TerrainStageProgram program) {
         long activeFrameId = kind.isShadow() ? world.shadowFrameId() : world.mainFrameId();
@@ -484,6 +548,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsCacheBuild");
             // Read directly from the store's persistent stable slot table (zero array allocation).
             // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
             // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
@@ -607,7 +672,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedCulling = culling;
             cachedMainFrustum = mainFrustum;
             cachedMainPose = mainPose;
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsCacheBuild");
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmit");
         // Opaque passes group streams to limit pipeline switches. Translucent passes emit
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
@@ -765,6 +832,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
             count += generalCount;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmit");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkDraw");
         TerrainStageProgram generalVariant = program.generalStreamVariant();
         if (generalVariant == null) {
             cmd.bindTerrainProgram(program);
@@ -791,6 +860,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         lastDrawnQuads = quads;
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkDraw");
     }
 
     private void emit(int index, int quadCount, int firstQuad, int slot, int stream) {
@@ -1064,32 +1134,66 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
     }
 
+    private static final int OPAQUE_SORT_BUCKETS = 128;
+    private final int[] opaqueBucketCounts = new int[OPAQUE_SORT_BUCKETS];
+    private final int[] opaqueBucketOffsets = new int[OPAQUE_SORT_BUCKETS];
+
     /**
      * Sorts visible section cache indices {@code [0, count)} front-to-back (ascending
      * squared distance from {@code pose} to each section centre) for main opaque passes
      * on the CPU visible-set path, improving Early-Z rejection for heavy shader-pack
      * gbuffer shaders on integrated GPUs where GPU cull/Hi-Z is disabled.
+     * Uses a single-pass O(N) 128-bucket counting sort instead of O(N log N) merge sort.
      */
     private void buildOpaqueFrontToBackOrder(CameraPose pose, int count) {
         if (opaqueOrder.length < count) {
             int capacity = Math.max(count, Math.max(16, opaqueOrder.length * 2));
             opaqueOrder = new int[capacity];
             opaqueOrderScratch = new int[capacity];
-            opaqueDistances = new double[capacity];
-            opaqueDistanceScratch = new double[capacity];
         }
         double px = pose.x();
         double py = pose.y();
         double pz = pose.z();
+        int[] bucketCounts = opaqueBucketCounts;
+        Arrays.fill(bucketCounts, 0);
+        int[] bucketOf = opaqueOrderScratch;
+        // Bucket by quantized squared distance (~16-block radial bands up to ~32 chunks).
+        // Using sqrt-free bit-width / linear-near + coarse-far mapping keeps near sections
+        // finely ordered for Early-Z while remaining strictly O(N).
         for (int i = 0; i < count; i++) {
             SectionDesc desc = cacheDescs[i];
             double cx = desc.sectionX() * 16.0 + 8.0 - px;
             double cy = desc.sectionY() * 16.0 + 8.0 - py;
             double cz = desc.sectionZ() * 16.0 + 8.0 - pz;
-            opaqueOrder[i] = i;
-            opaqueDistances[i] = cx * cx + cy * cy + cz * cz;
+            double dSq = cx * cx + cy * cy + cz * cz;
+            int b;
+            if (!(dSq > 0.0)) {
+                b = 0;
+            } else if (dSq < 16384.0) { // within 128 blocks: fine 64 buckets (256 sq-block steps)
+                b = (int) (dSq * (1.0 / 256.0));
+                if (b >= 64) {
+                    b = 63;
+                }
+            } else if (dSq >= 16384.0 + (OPAQUE_SORT_BUCKETS - 64) * 4096.0) {
+                b = OPAQUE_SORT_BUCKETS - 1;
+            } else { // 128..512+ blocks: 64 coarse buckets
+                b = 64 + (int) ((dSq - 16384.0) * (1.0 / 4096.0));
+                if (b >= OPAQUE_SORT_BUCKETS) {
+                    b = OPAQUE_SORT_BUCKETS - 1;
+                }
+            }
+            bucketOf[i] = b;
+            bucketCounts[b]++;
         }
-        mergeSortFrontToBack(0, count);
+        int[] offsets = opaqueBucketOffsets;
+        int sum = 0;
+        for (int b = 0; b < OPAQUE_SORT_BUCKETS; b++) {
+            offsets[b] = sum;
+            sum += bucketCounts[b];
+        }
+        for (int i = 0; i < count; i++) {
+            opaqueOrder[offsets[bucketOf[i]]++] = i;
+        }
     }
 
     private void mergeSortFrontToBack(int lo, int hi) {

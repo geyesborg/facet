@@ -60,6 +60,21 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     VulkanBackendAdapter owner;
 
     /**
+     * Cached factory passed to {@link ShaderPackRuntime#beginNativeFrame} so each frame avoids
+     * allocating a capturing lambda closure.
+     */
+    private final java.util.function.Function<VulkanContext, org.soutalab.facet.core.shader.PackTerrainDriver> terrainDriverFactory =
+            ctx -> this.owner.facet$lane1().terrainDriver();
+
+    /**
+     * Frame-begin completed timeline value confirmed by {@link #waitForSlot(int)} (or -1 when unset),
+     * shared across bindless release draining and completed-slot polling within the same
+     * {@link #beginFrame(boolean)} to avoid redundant {@code vkGetSemaphoreCounterValue} ioctls.
+     */
+    private long frameConfirmedTimelineValue = -1L;
+    private boolean inBeginFramePoll;
+
+    /**
      * The one live coordinator, for the seats that must read the pack window without an
      * instance handle (the frame target's clear application, the Lane 3 sink): the same
      * single-backend fact {@code ShaderPackRuntime.builtInPackActive} is published for.
@@ -886,46 +901,53 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
         this.fence = this.slotFences[this.frameSlot];
         this.commandState = this.slotCommandStates[this.frameSlot];
-        if (this.scheduler.isPending(this.frameSlot)) {
-            long waitStart = System.nanoTime();
-            // This slot's own previous submission is still in flight: only this one blocks the reset below. Every
-            // submission older than it has completed by the queue's own ordering, which is what the sequence watermark
-            // records after a successful wait.
-            this.scheduler.noteSlotReuseWait(this.frameSlot);
-            if (!waitForSlot(this.frameSlot)) {
-                this.noteStalled();
-                this.submissionStatistics.noteStalledStops();
-                this.reports.record("gpu stalled: frame slot " + this.frameSlot + " did not complete; drawing is refused from here");
-                throw new IllegalStateException("pending frame slot command buffer did not complete");
-            }
-            long waitNanos = System.nanoTime() - waitStart;
-            this.slotWaitNanos += waitNanos;
-            FrameBudgetTimings.addSlotWait(waitNanos);
-            if (waitNanos > 50_000_000L) {
-                System.out.println("[Facet] FACET_SLOT_WAIT millis=" + (waitNanos / 1_000_000L)
-                        + " slot=" + this.frameSlot + " frame=" + this.frameId);
-            }
-        }
-        if (this.submissionPending) {
-            // Confirmation, not a drain: whatever has completed frees what its sequence covers, and whatever is
-            // still in flight is paid for by the next user of ITS slot - never by this recording. The queue-wide
-            // wait that used to sit here is the stall this branch removes: it stopped the render thread on every
-            // begin until the whole device was idle again.
-            int confirmed = facet$pollCompletedSlots();
-            if (confirmed > 0 && !this.funnel.facet$recordingOpen()
-                    && this.scheduler.completedSubmitSequence() >= this.scheduler.submitSequence()) {
-                this.submissionPending = false;
-                // Nothing is in flight: the same "device genuinely idle" statement the drain used to establish, so
-                // the retire queue may flush here (audit S12) and any off-target copy recorded for the previous
-                // frame has certainly completed.
-                int drained = VulkanRetireQueue.flushFor(this.context.device().address());
-                if (drained > 0) {
-                    this.submissionStatistics.addRetiredFlushes(drained);
+        this.frameConfirmedTimelineValue = -1L;
+        this.inBeginFramePoll = true;
+        try {
+            if (this.scheduler.isPending(this.frameSlot)) {
+                long waitStart = System.nanoTime();
+                // This slot's own previous submission is still in flight: only this one blocks the reset below. Every
+                // submission older than it has completed by the queue's own ordering, which is what the sequence watermark
+                // records after a successful wait.
+                this.scheduler.noteSlotReuseWait(this.frameSlot);
+                if (!waitForSlot(this.frameSlot)) {
+                    this.noteStalled();
+                    this.submissionStatistics.noteStalledStops();
+                    this.reports.record("gpu stalled: frame slot " + this.frameSlot + " did not complete; drawing is refused from here");
+                    throw new IllegalStateException("pending frame slot command buffer did not complete");
+                }
+                long waitNanos = System.nanoTime() - waitStart;
+                this.slotWaitNanos += waitNanos;
+                FrameBudgetTimings.addSlotWait(waitNanos);
+                if (waitNanos > 50_000_000L) {
+                    System.out.println("[Facet] FACET_SLOT_WAIT millis=" + (waitNanos / 1_000_000L)
+                            + " slot=" + this.frameSlot + " frame=" + this.frameId);
                 }
             }
-            // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
-            // in flight from reporting fiction.
-            updateTimings();
+            if (this.submissionPending) {
+                // Confirmation, not a drain: whatever has completed frees what its sequence covers, and whatever is
+                // still in flight is paid for by the next user of ITS slot - never by this recording. The queue-wide
+                // wait that used to sit here is the stall this branch removes: it stopped the render thread on every
+                // begin until the whole device was idle again.
+                int confirmed = facet$pollCompletedSlots();
+                if (confirmed > 0 && !this.funnel.facet$recordingOpen()
+                        && this.scheduler.completedSubmitSequence() >= this.scheduler.submitSequence()) {
+                    this.submissionPending = false;
+                    // Nothing is in flight: the same "device genuinely idle" statement the drain used to establish, so
+                    // the retire queue may flush here (audit S12) and any off-target copy recorded for the previous
+                    // frame has certainly completed.
+                    int drained = VulkanRetireQueue.flushFor(this.context.device().address());
+                    if (drained > 0) {
+                        this.submissionStatistics.addRetiredFlushes(drained);
+                    }
+                }
+                // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
+                // in flight from reporting fiction.
+                updateTimings();
+            }
+        } finally {
+            this.inBeginFramePoll = false;
+            this.frameConfirmedTimelineValue = -1L;
         }
         if (this.funnel.drawRecords != null) {
             // The records store's frame boundary for this slot: its previous submission has
@@ -1001,7 +1023,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             if (seatTargets != null) {
                 org.soutalab.facet.vulkan.pack.ShaderPackRuntime.beginNativeFrame(
                         this.context, this.commandBuffer, seatTargets,
-                        ctx -> this.owner.facet$lane1().terrainDriver(), this.frameId,
+                        this.terrainDriverFactory, this.frameId,
                         this.frameSlot, this);
             }
             // The coordinator's frame opens at the same point (plan 2.2 template pick).
@@ -1095,8 +1117,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         this.statisticsDroppedSamples += unread;
                     }
                 }
-                vkCmdResetQueryPool(this.commandBuffer, this.statisticsPool,
-                        this.frameSlot * STATS_PER_SLOT, STATS_PER_SLOT);
+                if (shouldResetStatisticsQueryPool(TerrainStatisticsReport.enabled(), written,
+                        this.statisticsSlotReset[this.frameSlot])) {
+                    vkCmdResetQueryPool(this.commandBuffer, this.statisticsPool,
+                            this.frameSlot * STATS_PER_SLOT, STATS_PER_SLOT);
+                    this.statisticsSlotReset[this.frameSlot] = true;
+                }
                 this.statisticsSlotCounts[this.frameSlot] = 0;
                 this.statisticsSlotConsumed[this.frameSlot] = 0;
             }
@@ -1315,6 +1341,46 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.hiZReduction = null;
         // The batched path ends the buffer here rather than in submit(), so the frame's GPU-time pair closes here too.
         this.recordFrameEndTimestamp();
+        // Fold the direct-present swapchain image transition directly into the frame's own command buffer
+        // before vkEndCommandBuffer so direct present needs only ONE command buffer and ONE VkSubmitInfo
+        // (eliminating the separate SIMULTANEOUS_USE_BIT transition buffer on the hot path).
+        int layoutBeforePresentFold = -1;
+        GllessFrameTarget foldedTarget = null;
+        if (!SKIP_PRESENT && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
+                && gllessTarget.hasLivePresentBorrow()) {
+            int restingLayout = gllessTarget.colorImageLayout();
+            if (restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    || restingLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                long borrowedImage = gllessTarget.colorImage();
+                if (borrowedImage != VK_NULL_HANDLE) {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        int srcAccess = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT)
+                                : 0;
+                        int srcStage = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                        org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                                org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+                        barrier.get(0).sType$Default()
+                                .srcAccessMask(srcAccess)
+                                .dstAccessMask(0)
+                                .oldLayout(restingLayout)
+                                .newLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .image(borrowedImage);
+                        barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                        BackendCallCounters.noteBarrier();
+                        vkCmdPipelineBarrier(this.commandBuffer, srcStage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                0, null, null, barrier);
+                    }
+                    layoutBeforePresentFold = restingLayout;
+                    foldedTarget = gllessTarget;
+                    gllessTarget.noteColorImageLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                }
+            }
+        }
         // Direct present path: when the frame renders into a borrowed swapchain image, the first
         // submission that touches it waits on the borrow's acquire semaphore - the presentation
         // engine's release of the image is the one ordering fact queue order cannot give. The wait/done
@@ -1353,6 +1419,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             }
             this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
         } catch (RuntimeException | Error failure) {
+            if (foldedTarget != null && layoutBeforePresentFold >= 0) {
+                foldedTarget.noteColorImageLayout(layoutBeforePresentFold);
+            }
             // The submission never reached the queue, so the borrow's acquire wait consumed
             // above is still owed: hand it back (BH1-2), as on the direct submit path.
             if (waitArray != null) {
@@ -1611,6 +1680,17 @@ public void setLastFrameReachedQueue(boolean reached) {
     final int[] statisticsSlotCounts = new int[FRAME_SLOTS];
 
     final int[] statisticsSlotConsumed = new int[FRAME_SLOTS];
+
+    /** Per-slot flag tracking whether that slot's slice of {@link #statisticsPool} is currently reset and clean. */
+    final boolean[] statisticsSlotReset = new boolean[FRAME_SLOTS];
+
+    /**
+     * Returns whether a slot's slice of {@link #statisticsPool} requires {@code vkCmdResetQueryPool} at frame begin.
+     * Skips the reset when statistics collection is disabled and no query was written in the slot's previous recording.
+     */
+    static boolean shouldResetStatisticsQueryPool(boolean statsEnabled, int writtenInPrevRecording, boolean slotReset) {
+        return writtenInPrevRecording > 0 || (statsEnabled && !slotReset);
+    }
 
     /** Per-slot, per-query snapshots taken at record time: the pass and its charge. */
     final String[][] statisticsSlotPasses = new String[FRAME_SLOTS][STATS_PER_SLOT];
@@ -2362,6 +2442,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             return -1;
         }
         vkCmdBeginQuery(this.commandBuffer, this.statisticsPool, (this.frameSlot * STATS_PER_SLOT) + index, 0);
+        this.statisticsSlotReset[this.frameSlot] = false;
         this.statisticsSlotPasses[this.frameSlot][index] = pass;
         this.statisticsChargeAccum = 0L;
         return index;
@@ -2691,6 +2772,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 LongBuffer statisticsHandle = stack.mallocLong(1);
                 if (vkCreateQueryPool(this.context.device(), statisticsPoolInfo, null, statisticsHandle) == VK_SUCCESS) {
                     this.statisticsPool = statisticsHandle.get(0);
+                    java.util.Arrays.fill(this.statisticsSlotReset, false);
                 } else {
                     this.reports.record("the pipeline statistics query pool could not be created, so terrain statistics are disabled; the backend registers anyway");
                 }
@@ -2717,6 +2799,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.statisticsPool != 0) {
             vkDestroyQueryPool(this.context.device(), this.statisticsPool, null);
             this.statisticsPool = 0;
+            java.util.Arrays.fill(this.statisticsSlotReset, false);
         }
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (this.slotFences[slot] != 0) {
@@ -2734,6 +2817,22 @@ public void setLastFrameReachedQueue(boolean reached) {
             vkDestroyCommandPool(this.context.device(), this.commandPool, null);
             this.commandPool = 0;
             this.commandBuffer = null;
+        }
+        destroyReadback();
+    }
+
+    void destroyReadback() {
+        if (this.readbackMapped != 0L && this.readbackMemory != 0L) {
+            vkUnmapMemory(this.context.device(), this.readbackMemory);
+            this.readbackMapped = 0L;
+        }
+        if (this.readbackBuffer != 0L) {
+            vkDestroyBuffer(this.context.device(), this.readbackBuffer, null);
+            this.readbackBuffer = 0L;
+        }
+        if (this.readbackMemory != 0L) {
+            vkFreeMemory(this.context.device(), this.readbackMemory, null);
+            this.readbackMemory = 0L;
         }
     }
 
@@ -3034,8 +3133,22 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // callback, once, rather than here - polling also frees every earlier entry the timeline
                 // value covered. A device the wait reported lost surfaces from the poll instead: the poll's
                 // counter read is where the loss is detected on this path.
-                this.context.facet$pollDeferredSubmits();
-                facet$drainBindlessReleases();
+                // When awaitValueResult returned VK_SUCCESS, the timeline is guaranteed >= timelineValue;
+                // forward that confirmed value to the deferred poll and bindless drain so neither issues a
+                // redundant vkGetSemaphoreCounterValue ioctl.
+                long confirmedTimeline = result == org.lwjgl.vulkan.VK10.VK_SUCCESS ? timelineValue : -1L;
+                long previousConfirmed = this.frameConfirmedTimelineValue;
+                if (confirmedTimeline > 0L && confirmedTimeline > this.frameConfirmedTimelineValue) {
+                    this.frameConfirmedTimelineValue = confirmedTimeline;
+                }
+                try {
+                    this.context.facet$pollDeferredSubmits(confirmedTimeline);
+                    facet$drainBindlessReleases();
+                } finally {
+                    if (!this.inBeginFramePoll) {
+                        this.frameConfirmedTimelineValue = previousConfirmed;
+                    }
+                }
                 // The timeline wait confirmed this slot - a success the bounded retries reached is
                 // still the timeline's confirmation, so the final result decides the verdict.
                 TIMELINE_WAIT_PATH.fast();
@@ -3158,7 +3271,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                 this.context.facet$bindlessBindingOrNull();
         if (binding != null) {
-            binding.advance(this.context.facet$slabCompletedValue());
+            long knownCompleted = this.frameConfirmedTimelineValue;
+            if (knownCompleted > 0L && this.context.frameTimeline() != null) {
+                binding.advance(knownCompleted);
+            } else {
+                binding.advance(this.context.facet$slabCompletedValue());
+            }
             // Slot dump instrument tick (no-op unless -Dfacet.debug.bindlessSlotDump is set).
             this.owner.facet$registry().facet$maybeDumpBindlessSlots();
         }
@@ -3177,6 +3295,10 @@ public void setLastFrameReachedQueue(boolean reached) {
     int facet$pollCompletedSlots() {
         this.scheduler.notePoll(false);
         int confirmed = 0;
+        org.soutalab.facet.vulkan.hal.FrameTimeline timeline = this.context.frameTimeline();
+        long timelineCompleted = this.frameConfirmedTimelineValue;
+        boolean queriedTimeline = false;
+        boolean timelinePolled = false;
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (!this.scheduler.isPending(slot) || this.slotFences[slot] == 0) {
                 continue;
@@ -3187,15 +3309,28 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // context poll - a confirmed batch reclaims the entry, which runs the slot confirmation
                 // exactly once. On a timeline device the confirmation is the counter reaching the batch's
                 // value (R-56: the batch has no fence to query; a lost device surfaces from the counter
-                // read itself, as the check inside completedValue). On the fallback path the batch's fence,
+                // read itself, as the check inside completedValue). Read the timeline counter at most once
+                // across all slots and pass that value into facet$pollDeferredSubmits so the poll does not
+                // issue redundant vkGetSemaphoreCounterValue ioctls. On the fallback path the batch's fence,
                 // resolved from the token, is queried as before.
-                org.soutalab.facet.vulkan.hal.FrameTimeline timeline = this.context.frameTimeline();
                 if (timeline != null) {
                     long timelineValue = this.context.facet$timelineValueForDeferredToken(deferredToken);
-                    if (timelineValue > 0L && timeline.isComplete(timelineValue)) {
-                        this.context.facet$pollDeferredSubmits();
-                        confirmed++;
-                        this.scheduler.notePollConfirmation();
+                    if (timelineValue > 0L) {
+                        if (timelineCompleted < timelineValue && !queriedTimeline) {
+                            timelineCompleted = timeline.completedValue();
+                            queriedTimeline = true;
+                            if (this.inBeginFramePoll && timelineCompleted > this.frameConfirmedTimelineValue) {
+                                this.frameConfirmedTimelineValue = timelineCompleted;
+                            }
+                        }
+                        if (timelineCompleted >= timelineValue) {
+                            if (!timelinePolled) {
+                                this.context.facet$pollDeferredSubmits(timelineCompleted);
+                                timelinePolled = true;
+                            }
+                            confirmed++;
+                            this.scheduler.notePollConfirmation();
+                        }
                     }
                     continue;
                 }
@@ -3368,14 +3503,17 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.readbackBuffer != 0) {
             return;
         }
+        long buffer = 0L;
+        long memory = 0L;
+        long mapped = 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkBufferCreateInfo create = org.lwjgl.vulkan.VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(READBACK_SLOTS * 64L).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE);
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreateBuffer(this.context.device(), create, null, handle), "vkCreateBuffer(readback)");
-            this.readbackBuffer = handle.get(0);
+            buffer = handle.get(0);
             org.lwjgl.vulkan.VkMemoryRequirements requirements = org.lwjgl.vulkan.VkMemoryRequirements.calloc(stack);
-            vkGetBufferMemoryRequirements(this.context.device(), this.readbackBuffer, requirements);
+            vkGetBufferMemoryRequirements(this.context.device(), buffer, requirements);
             org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties properties =
                     org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties.calloc(stack);
             vkGetPhysicalDeviceMemoryProperties(this.context.physicalDevice(), properties);
@@ -3398,12 +3536,26 @@ public void setLastFrameReachedQueue(boolean reached) {
                 throw new IllegalStateException("injected allocation failure: FrameCoordinator:readbackStaging");
             }
             check(VulkanContext.allocateMemory(this.context.device(), allocate, handle, "readbackStaging"), "vkAllocateMemory(readback)");
-            this.readbackMemory = handle.get(0);
-            check(vkBindBufferMemory(this.context.device(), this.readbackBuffer, this.readbackMemory, 0),
+            memory = handle.get(0);
+            check(vkBindBufferMemory(this.context.device(), buffer, memory, 0),
                     "vkBindBufferMemory(readback)");
             org.lwjgl.PointerBuffer pointer = stack.mallocPointer(1);
-            check(vkMapMemory(this.context.device(), this.readbackMemory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
-            this.readbackMapped = pointer.get(0);
+            check(vkMapMemory(this.context.device(), memory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
+            mapped = pointer.get(0);
+            this.readbackBuffer = buffer;
+            this.readbackMemory = memory;
+            this.readbackMapped = mapped;
+        } catch (RuntimeException | Error error) {
+            if (mapped != 0L && memory != 0L) {
+                vkUnmapMemory(this.context.device(), memory);
+            }
+            if (buffer != 0L) {
+                vkDestroyBuffer(this.context.device(), buffer, null);
+            }
+            if (memory != 0L) {
+                vkFreeMemory(this.context.device(), memory, null);
+            }
+            throw error;
         }
     }
 

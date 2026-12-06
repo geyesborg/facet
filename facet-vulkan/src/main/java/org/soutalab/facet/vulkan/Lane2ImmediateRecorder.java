@@ -7573,6 +7573,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
+            new org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass();
     private HudCacheCompositePass hudCacheCompositePass;
 
     @Override
@@ -16328,50 +16330,50 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.passAttachedDepthImage = 0L;
         boolean hudCacheClear = false;
         boolean hudBackFaceWindow = false;
-        if (offTarget == null && this.hudCacheRedirectActive) {
-            org.soutalab.facet.vulkan.hud.HudCacheRuntime.ensureTargetSize(this.targetWidth, this.targetHeight);
-            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget =
-                    org.soutalab.facet.vulkan.hud.HudCacheRuntime.target();
-            if (hudTarget != null && hudTarget.allocated()
-                    && hudTarget.width() == this.targetWidth && hudTarget.height() == this.targetHeight
-                    && hudTarget.colorFormat() == passColorFormat && hudTarget.depthFormat() == passDepthFormat) {
-                int backFace = org.soutalab.facet.vulkan.hud.HudCacheRuntime.backFace();
-                long backImage = hudTarget.faceImage(backFace);
-                long backView = hudTarget.faceView(backFace);
-                long cacheDepthImage = hudTarget.depthImage();
-                long cacheDepthView = hudTarget.depthView();
-                if (backImage != 0L && backView != 0L && cacheDepthImage != 0L && cacheDepthView != 0L) {
-                    int backLayout = hudTarget.faceLayout(backFace);
-                    if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
-                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, backImage,
-                                VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
-                                VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
-                                VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                                VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
-                                        | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-                        hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
-                    }
-                    int depthLayout = hudTarget.depthLayout();
-                    if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
-                        int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
-                                | (VulkanDepthFormat.hasStencil(passDepthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
-                        FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, cacheDepthImage,
-                                depthAspect, depthLayout,
-                                VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
-                                VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
-                                        | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
-                                VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
-                                        | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
-                        hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
-                    }
-                    passColorViews.put(0, backView);
-                    passDepthView = cacheDepthView;
-                    this.passAttachedColorImage = backImage;
-                    this.passAttachedDepthImage = cacheDepthImage;
-                    hudBackFaceWindow = true;
-                    hudCacheClear = org.soutalab.facet.vulkan.hud.HudCacheRuntime.consumeBackFaceClear();
-                }
+        if (offTarget == null && this.hudCacheRedirectActive
+                && org.soutalab.facet.vulkan.hud.HudCacheRuntime.acquireBackFacePass(
+                        this.targetWidth, this.targetHeight, passColorFormat, passDepthFormat,
+                        this.hudBackFacePass)) {
+            org.soutalab.facet.vulkan.hud.HudCacheTarget hudTarget = this.hudBackFacePass.target;
+            int backFace = this.hudBackFacePass.backFace;
+            long backImage = hudTarget.faceImage(backFace);
+            long backView = hudTarget.faceView(backFace);
+            long cacheDepthImage = hudTarget.depthImage();
+            long cacheDepthView = hudTarget.depthView();
+            int backLayout = hudTarget.faceLayout(backFace);
+            if (backLayout != VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+                FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, backImage,
+                        VK_IMAGE_ASPECT_COLOR_BIT, backLayout,
+                        VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                        FullscreenPassPipeline.hudCacheSrcStage(backLayout),
+                        FullscreenPassPipeline.hudCacheSrcAccess(backLayout),
+                        VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                        VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                                | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                hudTarget.noteFaceLayout(backFace, VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT);
             }
+            int depthLayout = hudTarget.depthLayout();
+            if (depthLayout != VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+                int depthAspect = VK_IMAGE_ASPECT_DEPTH_BIT
+                        | (VulkanDepthFormat.hasStencil(passDepthFormat) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
+                FullscreenPassPipeline.transition(this.frame.commandBuffer, stack, cacheDepthImage,
+                        depthAspect, depthLayout,
+                        VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                        FullscreenPassPipeline.hudCacheSrcStage(depthLayout),
+                        FullscreenPassPipeline.hudCacheSrcAccess(depthLayout),
+                        VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                                | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                        VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                hudTarget.noteDepthLayout(VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT);
+            }
+            passColorViews.put(0, backView);
+            passDepthView = cacheDepthView;
+            this.passAttachedColorImage = backImage;
+            this.passAttachedDepthImage = cacheDepthImage;
+            hudBackFaceWindow = true;
+            hudCacheClear = this.hudBackFacePass.needsClear;
+            this.hudBackFacePass.target = null;
         }
         if (WINDOW_SPLIT) {
             long now = System.nanoTime();

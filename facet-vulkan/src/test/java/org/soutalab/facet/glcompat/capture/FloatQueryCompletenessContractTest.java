@@ -28,8 +28,8 @@ final class FloatQueryCompletenessContractTest {
     private static final int GL_CURRENT_NORMAL = 0x0B02;
     private static final int GL_CURRENT_TEXTURE_COORDS = 0x0B03;
     private static final int GL_CURRENT_RASTER_COLOR = 0x0B04;
-    private static final int GL_CURRENT_RASTER_TEXTURE_COORDS = 0x0B05;
-    private static final int GL_CURRENT_RASTER_POSITION = 0x0B06;
+    private static final int GL_CURRENT_RASTER_TEXTURE_COORDS = 0x0B06;
+    private static final int GL_CURRENT_RASTER_POSITION = 0x0B07;
     private static final int GL_MAP1_GRID_DOMAIN = 0x0DD0;
     private static final int GL_MAP2_GRID_DOMAIN = 0x0DD2;
 
