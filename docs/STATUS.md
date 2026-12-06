@@ -3437,7 +3437,19 @@ each ported from its proven Rust implementation and verified in game:
   skipped, inverted V scrolling, snow brightening, edge fade. Verified in
   game with /weather rain.
 
+- **Leashes** (): port of  — two 24-segment
+  catenary ribbons interpolated linearly in x/z and on (t2+t)/2 in y with the
+  (24-j)/18 + 0.125 neck-to-hand ramp, alternating dark/bright brown segments
+  and both strips' corner offsets verbatim, vertex-lit through the entity's
+  brightness over the untextured white fallback. Expansion is deferred to the
+  particle-pass flush because the pipeline's beginFrame resets its vertex
+  buffer at draw time — vertices written during the entity pass would be
+  wiped. Verified in game: leashed cow on a fence post shows the rope with
+  the correct sag, thickness, anchor points and striping. Test-harness note:
+  summoning a fence-leashed animal needs  alongside the
+   compound, and the fence must exist before the summon.
+
 Still missing in the Java renderer: enchant glint (texture matrix), nameplates,
-leads, sign text (world-space font). The entity hurt
+sign text (world-space font). The entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
