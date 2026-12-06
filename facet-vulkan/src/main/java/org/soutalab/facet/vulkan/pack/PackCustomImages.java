@@ -336,9 +336,20 @@ final class PackCustomImages implements AutoCloseable {
      * before all-command shader reads and writes begin.
      */
     void clearFrameImages(VkCommandBuffer cmd) {
+        clearFrameImages(cmd, java.util.Set.of());
+    }
+
+    /**
+     * PR-A: clears every {@code clear=true} custom image except those in
+     * {@code skipImageNames} (used on shadow-reuse frames to preserve custom
+     * images written exclusively by {@code ShadowPass}, such as {@code voxel_img},
+     * so downstream {@code shadowcomp.csh} reads the cached voxel volume instead
+     * of an all-zero buffer).
+     */
+    void clearFrameImages(VkCommandBuffer cmd, java.util.Set<String> skipImageNames) {
         List<Owned> clearing = new ArrayList<>();
         for (Owned owned : liveImages) {
-            if (owned.spec != null && owned.spec.clear()) {
+            if (owned.spec != null && shouldClearFrameImage(owned.spec, skipImageNames)) {
                 clearing.add(owned);
             }
         }
@@ -378,6 +389,15 @@ final class PackCustomImages implements AutoCloseable {
             org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
+    }
+
+    /** Pure selection predicate for per-frame custom image clearing (PR-A). */
+    static boolean shouldClearFrameImage(
+            PackExecutionPlan.CustomImageSpec spec, java.util.Set<String> skipImageNames) {
+        if (spec == null || !spec.clear()) {
+            return false;
+        }
+        return skipImageNames == null || !skipImageNames.contains(spec.name());
     }
 
     /**
