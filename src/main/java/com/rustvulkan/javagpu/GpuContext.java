@@ -56,7 +56,12 @@ public final class GpuContext implements AutoCloseable {
             context.initialize(hwnd, libraryOverride);
             return context;
         } catch (Throwable t) {
-            context.close();
+            // Cleanup after a partial start may itself fail; keep the original cause.
+            try {
+                context.close();
+            } catch (Throwable cleanup) {
+                t.addSuppressed(cleanup);
+            }
             throw t;
         }
     }
@@ -197,7 +202,9 @@ public final class GpuContext implements AutoCloseable {
         AtomicReference<String> error = new AtomicReference<>("");
         MemorySegment callback = WGPURequestDeviceCallback.allocate((status, value, message, userdata1, userdata2) -> {
             if (status == WebGPU.WGPURequestDeviceStatus_Success()) {
-                result.set(value);
+                // Upcall arguments may be scoped to the callback; keep only the
+                // handle's address, not the callback's segment.
+                result.set(MemorySegment.ofAddress(value.address()));
             } else {
                 error.set(Wgpu.stringView(message));
             }
