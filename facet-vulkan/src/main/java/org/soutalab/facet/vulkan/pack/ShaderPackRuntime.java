@@ -954,6 +954,7 @@ public final class ShaderPackRuntime {
                 VkSubmitInfo submitInfo = VkSubmitInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                         .pCommandBuffers(cmdPointer);
+                context.facet$awaitAsyncPresentIdle();
                 if (vkQueueSubmit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit failed for " + label);
                 }
