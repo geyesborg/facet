@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -40,15 +41,56 @@ class BugHunt10FixContractTest {
                 "BH10-1: the copy read side carries the capture lightmap read");
     }
 
+    /**
+     * BH10-2, executed (issue #451): the three world-pass tail sections are
+     * depth counters driven by the real bracket dispatch in
+     * {@link org.soutalab.facet.vulkan.FramePassTimings}. Opening a bracket
+     * must make its section answerable, nesting must keep it answerable, and
+     * closing the outer bracket must close the section - with the timings
+     * off, which is the shipping configuration the capture seat reads in.
+     * This replaces the former source-grep pin of the three accessor names.
+     */
+    @Test
+    void worldPassTailSectionsAreAnswerableWhileTheirBracketsAreOpen() {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("wpDestroyProgress");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("wpDestroyProgress");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("wpWorldBorder");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("wpRenderLast");
+        try {
+            assertTrue(org.soutalab.facet.vulkan.FramePassTimings.destroyProgressSectionActive(),
+                    "BH10-2: destroy progress is active inside its bracket");
+            assertTrue(org.soutalab.facet.vulkan.FramePassTimings.worldBorderSectionActive(),
+                    "BH10-2: world border is active inside its bracket");
+            assertTrue(org.soutalab.facet.vulkan.FramePassTimings.renderLastSectionActive(),
+                    "BH10-2: RenderWorldLast is active inside its bracket");
+            org.soutalab.facet.vulkan.FramePassTimings.end("wpDestroyProgress");
+            assertTrue(org.soutalab.facet.vulkan.FramePassTimings.destroyProgressSectionActive(),
+                    "BH10-2: a nested bracket keeps the section active until the outer close");
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("wpDestroyProgress");
+            org.soutalab.facet.vulkan.FramePassTimings.end("wpWorldBorder");
+            org.soutalab.facet.vulkan.FramePassTimings.end("wpRenderLast");
+        }
+        assertFalse(org.soutalab.facet.vulkan.FramePassTimings.destroyProgressSectionActive());
+        assertFalse(org.soutalab.facet.vulkan.FramePassTimings.worldBorderSectionActive());
+        assertFalse(org.soutalab.facet.vulkan.FramePassTimings.renderLastSectionActive());
+    }
+
+    /** BH10-5's signal, executed the same way: the block-entities bracket. */
+    @Test
+    void blockEntitiesSectionIsAnswerableWhileItsBracketIsOpen() {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("blockEntities");
+        try {
+            assertTrue(org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive(),
+                    "BH10-5: block entities are active inside their bracket");
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("blockEntities");
+        }
+        assertFalse(org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive());
+    }
+
     @Test
     void worldPassTailsClassifyIntoTheirPhasePrograms() throws IOException {
-        String timings = source("org/soutalab/facet/vulkan/FramePassTimings.java");
-        assertTrue(timings.contains("destroyProgressSectionActive()"),
-                "BH10-2: the destroy-progress depth is answerable at the capture seat");
-        assertTrue(timings.contains("worldBorderSectionActive()"),
-                "BH10-2: the world-border depth is answerable at the capture seat");
-        assertTrue(timings.contains("renderLastSectionActive()"),
-                "BH10-2: the RenderWorldLast depth is answerable at the capture seat");
         String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
         assertTrue(recorder.contains("InputKind.DESTROY"),
                 "BH10-2: destroy-progress batches classify as DESTROY");
