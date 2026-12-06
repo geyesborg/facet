@@ -120,7 +120,7 @@ class PackShadowDistanceWindowContractTest {
         String windows = source("org/soutalab/facet/vulkan/pack/PackLane2Windows.java");
         assertTrue(windows.contains(
                         "consumeSkippedShadow(input.id(),\n"
-                                + "                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED)"),
+                                + "                        Lane2CaptureLedger.SkipReason.DISTANCE_CULLED)"),
                 "a distance-culled caster is consumed as skipped, never drawn and never lost");
         assertTrue(windows.contains("float shadowEntityCullDistance"),
                 "the bind carries the frame's resolved entity cull distance");
@@ -131,8 +131,8 @@ class PackShadowDistanceWindowContractTest {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(executor.contains("shadowPass.entityCullDistance(env.shadowDistance())"),
                 "the executor resolves the plan's multiplier against the base shadow distance");
-        assertTrue(executor.contains("windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,\n"
-                        + "                    shadowEntityCullDistance)"),
-                "the resolved distance rides the window bind");
+        assertTrue(executor.contains("windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,\n"
+                        + "                    shadowEntityCullDistance,"),
+                "the resolved distance rides the unified window bind");
     }
 }
