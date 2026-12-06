@@ -70,8 +70,11 @@ public final class HiZOcclusion {
         double uvMinY = Double.MAX_VALUE;
         double uvMaxX = -Double.MAX_VALUE;
         double uvMaxY = -Double.MAX_VALUE;
-        // The box's farthest face, in the projection's own direction (see the class comment).
-        double farDepth = reverseZ ? Double.MAX_VALUE : -Double.MAX_VALUE;
+        // The box's nearest face, in the projection's own direction: a cell only occludes the box
+        // when its farthest occluder is strictly in front of the box's nearest face (matching
+        // Lane1Shaders GPU cull). Testing the box's farthest face would falsely cull a box whose
+        // front face protrudes in front of an intervening occluder.
+        double nearDepth = reverseZ ? -Double.MAX_VALUE : Double.MAX_VALUE;
         for (int corner = 0; corner < 8; corner++) {
             double x = (corner & 1) == 0 ? loX : hiX;
             double y = (corner & 2) == 0 ? loY : hiY;
@@ -94,7 +97,7 @@ public final class HiZOcclusion {
             uvMinY = Math.min(uvMinY, v);
             uvMaxX = Math.max(uvMaxX, u);
             uvMaxY = Math.max(uvMaxY, v);
-            farDepth = reverseZ ? Math.min(farDepth, ndcZ) : Math.max(farDepth, ndcZ);
+            nearDepth = reverseZ ? Math.max(nearDepth, ndcZ) : Math.min(nearDepth, ndcZ);
         }
 
         int baseSize = pyramid.size(0);
@@ -120,7 +123,7 @@ public final class HiZOcclusion {
         for (int y = cellMinY; y <= cellMaxY; y++) {
             for (int x = cellMinX; x <= cellMaxX; x++) {
                 float occluder = pyramid.depth(level, x, y);
-                boolean covered = reverseZ ? occluder > farDepth : occluder < farDepth;
+                boolean covered = reverseZ ? occluder > nearDepth : occluder < nearDepth;
                 if (!covered) {
                     return false;
                 }

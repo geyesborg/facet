@@ -1,0 +1,746 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Pure value type and parser for a Custom Sky layer (issue #429 §7 / D5).
+ *
+ * <p>Supports two distinct grammar profiles without conflating their semantics:
+ * <ul>
+ *   <li>{@link Profile#MCPATCHER} — MCPatcher Better Skies: cosine 3-point fade,
+ *       optional {@code fade=false}, {@code hh:mm[:ss]} time spelling,
+ *       {@code color}/{@code none}/numeric {@code <src> <dst>} blend forms,
+ *       and no weather/biome/height/day/transition conditions.</li>
+ *   <li>{@link Profile#OPTIFINE_G5} — OptiFine 1.12.2 HD U G5 Custom Sky:
+ *       piecewise-linear fade, mandatory {@code startFadeIn}/{@code endFadeIn}/{@code endFadeOut},
+ *       {@code startFadeOut} derivation and overlap clamp, 24000-tick total check,
+ *       {@code hh:mm} time spelling (6:00 = tick 0), weather/biomes/heights/days/transition,
+ *       and 9 named blend modes (unknown falls back to {@code add}).</li>
+ * </ul>
+ * </p>
+ */
+public final class SkyLayer {
+
+    public static final int TICKS_PER_DAY = 24000;
+    public static final int SECONDS_PER_DAY = 86400;
+    public static final int DEFAULT_DAYS_LOOP = 8;
+    public static final float DEFAULT_TRANSITION_SECONDS = 1.0f;
+    public static final int MAX_LIST_ENTRIES = 256;
+
+    /** Effective default rotation axis corresponding to input {@code 0 0 1} -> {@code [1, 0, 0]}. */
+    public static final Axis DEFAULT_AXIS = new Axis(1.0f, 0.0f, 0.0f);
+
+    public enum Profile {
+        MCPATCHER,
+        OPTIFINE_G5
+    }
+
+    public enum Weather {
+        CLEAR,
+        RAIN,
+        THUNDER
+    }
+
+    public enum BlendMode {
+        ALPHA(false),
+        ADD(false),
+        SUBTRACT(false),
+        MULTIPLY(false),
+        DODGE(false),
+        BURN(false),
+        SCREEN(false),
+        OVERLAY(false),
+        REPLACE(false),
+        /** MCPatcher-only named alias. */
+        COLOR(true),
+        /** MCPatcher-only named alias (no blending). */
+        NONE(true),
+        /** MCPatcher-only custom numeric {@code <src> <dst>} blend factors. */
+        CUSTOM(true);
+
+        private final boolean mcpatcherOnly;
+
+        BlendMode(boolean mcpatcherOnly) {
+            this.mcpatcherOnly = mcpatcherOnly;
+        }
+
+        public boolean isMcpatcherOnly() {
+            return mcpatcherOnly;
+        }
+    }
+
+    /**
+     * Parsed blend specification. For non-{@link BlendMode#CUSTOM} modes,
+     * {@code srcFactor} and {@code dstFactor} are {@code -1}.
+     */
+    public record Blend(BlendMode mode, int srcFactor, int dstFactor) {
+        public static Blend of(BlendMode mode) {
+            return new Blend(Objects.requireNonNull(mode, "mode"), -1, -1);
+        }
+
+        public static Blend custom(int srcFactor, int dstFactor) {
+            return new Blend(BlendMode.CUSTOM, srcFactor, dstFactor);
+        }
+
+        /**
+         * Parses a {@code blend} property value under the given profile.
+         *
+         * @return parsed blend, or {@code null} when rejected (MCPatcher unknown blend).
+         */
+        public static Blend parse(String raw, Profile profile, List<String> warnings) {
+            if (raw == null || raw.isBlank()) {
+                return of(BlendMode.ADD);
+            }
+            String trimmed = raw.trim();
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            switch (lower) {
+                case "alpha" -> { return of(BlendMode.ALPHA); }
+                case "add" -> { return of(BlendMode.ADD); }
+                case "subtract" -> { return of(BlendMode.SUBTRACT); }
+                case "multiply" -> { return of(BlendMode.MULTIPLY); }
+                case "dodge" -> { return of(BlendMode.DODGE); }
+                case "burn" -> { return of(BlendMode.BURN); }
+                case "screen" -> { return of(BlendMode.SCREEN); }
+                case "overlay" -> { return of(BlendMode.OVERLAY); }
+                case "replace" -> { return of(BlendMode.REPLACE); }
+                case "color" -> {
+                    if (profile == Profile.MCPATCHER) {
+                        return of(BlendMode.COLOR);
+                    }
+                    warnings.add("blend=color is MCPatcher-only; falling back to add in OPTIFINE_G5");
+                    return of(BlendMode.ADD);
+                }
+                case "none" -> {
+                    if (profile == Profile.MCPATCHER) {
+                        return of(BlendMode.NONE);
+                    }
+                    warnings.add("blend=none is MCPatcher-only; falling back to add in OPTIFINE_G5");
+                    return of(BlendMode.ADD);
+                }
+                default -> {
+                    if (profile == Profile.MCPATCHER) {
+                        String[] parts = trimmed.split("\\s+");
+                        if (parts.length == 2) {
+                            try {
+                                int src = Integer.parseInt(parts[0]);
+                                int dst = Integer.parseInt(parts[1]);
+                                return custom(src, dst);
+                            } catch (NumberFormatException ignored) {
+                                // fall through to invalid
+                            }
+                        }
+                        return null;
+                    }
+                    warnings.add("unknown blend '" + trimmed + "'; falling back to add");
+                    return of(BlendMode.ADD);
+                }
+            }
+        }
+    }
+
+    /** Effective rotation axis after input {@code (x, y, z) -> (z, y, -x)} reordering. */
+    public record Axis(float x, float y, float z) {
+    }
+
+    /** Inclusive integer range {@code [min, max]}. */
+    public record IntRange(int min, int max) {
+        public IntRange {
+            if (min > max) {
+                int tmp = min;
+                min = max;
+                max = tmp;
+            }
+        }
+
+        public boolean contains(int value) {
+            return value >= min && value <= max;
+        }
+    }
+
+    /** Result of parsing a single sky layer properties file. */
+    public record ParseResult(SkyLayer layer, String rejectionReason, List<String> warnings) {
+        public boolean isValid() {
+            return layer != null;
+        }
+
+        static ParseResult valid(SkyLayer layer, List<String> warnings) {
+            return new ParseResult(layer, null, List.copyOf(warnings));
+        }
+
+        static ParseResult rejected(String reason, List<String> warnings) {
+            return new ParseResult(null, reason, List.copyOf(warnings));
+        }
+    }
+
+    private final Profile profile;
+    private final String propertiesPath;
+    private final String source;
+    private final int startFadeInTicks;
+    private final int endFadeInTicks;
+    private final int startFadeOutTicks;
+    private final int endFadeOutTicks;
+    private final Blend blend;
+    private final boolean rotate;
+    private final float speed;
+    private final Axis axis;
+    private final Set<Weather> weather;
+    private final Set<String> biomes;
+    private final List<IntRange> heights;
+    private final List<IntRange> days;
+    private final int daysLoop;
+    private final float transitionSeconds;
+    private final boolean fade;
+    // Precomputed MCPatcher cosine fade coefficients: f(x) = cosA*cos(x) + cosB*sin(x) + cosC.
+    private final double cosA;
+    private final double cosB;
+    private final double cosC;
+
+    private SkyLayer(
+            Profile profile,
+            String propertiesPath,
+            String source,
+            int startFadeInTicks,
+            int endFadeInTicks,
+            int startFadeOutTicks,
+            int endFadeOutTicks,
+            Blend blend,
+            boolean rotate,
+            float speed,
+            Axis axis,
+            Set<Weather> weather,
+            Set<String> biomes,
+            List<IntRange> heights,
+            List<IntRange> days,
+            int daysLoop,
+            float transitionSeconds,
+            boolean fade,
+            double cosA,
+            double cosB,
+            double cosC) {
+        this.profile = profile;
+        this.propertiesPath = propertiesPath;
+        this.source = source;
+        this.startFadeInTicks = startFadeInTicks;
+        this.endFadeInTicks = endFadeInTicks;
+        this.startFadeOutTicks = startFadeOutTicks;
+        this.endFadeOutTicks = endFadeOutTicks;
+        this.blend = blend;
+        this.rotate = rotate;
+        this.speed = speed;
+        this.axis = axis;
+        this.weather = weather;
+        this.biomes = biomes;
+        this.heights = heights;
+        this.days = days;
+        this.daysLoop = daysLoop;
+        this.transitionSeconds = transitionSeconds;
+        this.fade = fade;
+        this.cosA = cosA;
+        this.cosB = cosB;
+        this.cosC = cosC;
+    }
+
+    public Profile profile() { return profile; }
+    public String propertiesPath() { return propertiesPath; }
+    public String source() { return source; }
+    public int startFadeInTicks() { return startFadeInTicks; }
+    public int endFadeInTicks() { return endFadeInTicks; }
+    public int startFadeOutTicks() { return startFadeOutTicks; }
+    public int endFadeOutTicks() { return endFadeOutTicks; }
+    public Blend blend() { return blend; }
+    public boolean rotate() { return rotate; }
+    public float speed() { return speed; }
+    public Axis axis() { return axis; }
+    public Set<Weather> weather() { return weather; }
+    public Set<String> biomes() { return biomes; }
+    public List<IntRange> heights() { return heights; }
+    public List<IntRange> days() { return days; }
+    public int daysLoop() { return daysLoop; }
+    public float transitionSeconds() { return transitionSeconds; }
+    public boolean fade() { return fade; }
+    public double cosA() { return cosA; }
+    public double cosB() { return cosB; }
+    public double cosC() { return cosC; }
+
+    /**
+     * Parses a {@link SkyLayer} from {@link McPatcherProperties} under the specified {@link Profile}.
+     *
+     * @param props          parsed key-value properties
+     * @param propertiesPath pack-relative path of the {@code .properties} file
+     *                       (e.g. {@code assets/minecraft/optifine/sky/world0/sky1.properties})
+     * @param profile        grammar profile ({@link Profile#MCPATCHER} or {@link Profile#OPTIFINE_G5})
+     */
+    public static ParseResult parse(McPatcherProperties props, String propertiesPath, Profile profile) {
+        Objects.requireNonNull(props, "props");
+        Objects.requireNonNull(propertiesPath, "propertiesPath");
+        Objects.requireNonNull(profile, "profile");
+
+        List<String> warnings = new ArrayList<>();
+
+        String source = resolveSource(props.get("source"), propertiesPath);
+        if (source == null || source.isBlank()) {
+            return ParseResult.rejected("missing or unsafe source path", warnings);
+        }
+
+        Blend blend = Blend.parse(props.get("blend"), profile, warnings);
+        if (blend == null) {
+            return ParseResult.rejected("invalid blend '" + props.get("blend") + "'", warnings);
+        }
+
+        boolean rotate = props.getBoolean("rotate", true);
+        float speed = parseFloat(props.get("speed"), 1.0f, "speed", warnings);
+        if (profile == Profile.OPTIFINE_G5 && (Float.isNaN(speed) || Float.isInfinite(speed) || speed < 0.0f)) {
+            return ParseResult.rejected("invalid speed: " + speed, warnings);
+        }
+
+        Axis axis = parseAxis(props.get("axis"), warnings);
+
+        if (profile == Profile.OPTIFINE_G5) {
+            return parseOptifineG5(props, propertiesPath, source, blend, rotate, speed, axis, warnings);
+        } else {
+            return parseMcpatcher(props, propertiesPath, source, blend, rotate, speed, axis, warnings);
+        }
+    }
+
+    private static ParseResult parseOptifineG5(
+            McPatcherProperties props,
+            String propertiesPath,
+            String source,
+            Blend blend,
+            boolean rotate,
+            float speed,
+            Axis axis,
+            List<String> warnings) {
+        int s0 = parseG5TimeTicks(props.get("startFadeIn"));
+        int s1 = parseG5TimeTicks(props.get("endFadeIn"));
+        int e1 = parseG5TimeTicks(props.get("endFadeOut"));
+        if (s0 < 0 || s1 < 0 || e1 < 0) {
+            return ParseResult.rejected("missing or invalid required fade times (startFadeIn/endFadeIn/endFadeOut)",
+                    warnings);
+        }
+
+        int e0;
+        String rawStartFadeOut = props.get("startFadeOut");
+        if (rawStartFadeOut != null && !rawStartFadeOut.isBlank()) {
+            e0 = parseG5TimeTicks(rawStartFadeOut);
+            if (e0 < 0) {
+                return ParseResult.rejected("invalid startFadeOut: " + rawStartFadeOut, warnings);
+            }
+        } else {
+            e0 = SkyEvaluator.normalizeTicks(e1 - (s1 - s0));
+            if (SkyEvaluator.timeBetween(e0, s0, s1)) {
+                e0 = s1;
+            }
+        }
+
+        int segIn = SkyEvaluator.normalizeTicks(s1 - s0);
+        int segPlateau = SkyEvaluator.normalizeTicks(e0 - s1);
+        int segOut = SkyEvaluator.normalizeTicks(e1 - e0);
+        int segNight = SkyEvaluator.normalizeTicks(s0 - e1);
+        int total = segIn + segPlateau + segOut + segNight;
+        if (total != TICKS_PER_DAY) {
+            return ParseResult.rejected("fade segments do not sum to 24000 ticks (got " + total + ")", warnings);
+        }
+
+        Set<Weather> weather = parseWeather(props, warnings);
+        Set<String> biomes = parseBiomes(props, warnings);
+        List<IntRange> heights = parseRangeList(props.tokens("heights"), "heights", warnings);
+        List<IntRange> days = parseRangeList(props.tokens("days"), "days", warnings);
+
+        int daysLoop = DEFAULT_DAYS_LOOP;
+        String rawDaysLoop = props.get("daysLoop");
+        if (rawDaysLoop != null && !rawDaysLoop.isBlank()) {
+            try {
+                daysLoop = Integer.parseInt(rawDaysLoop.trim());
+            } catch (NumberFormatException e) {
+                return ParseResult.rejected("invalid daysLoop: " + rawDaysLoop, warnings);
+            }
+        }
+        if (daysLoop <= 0) {
+            return ParseResult.rejected("daysLoop must be > 0 (got " + daysLoop + ")", warnings);
+        }
+
+        float transition = parseFloat(props.get("transition"), DEFAULT_TRANSITION_SECONDS, "transition", warnings);
+        if (Float.isNaN(transition) || Float.isInfinite(transition) || transition < 0.0f) {
+            transition = DEFAULT_TRANSITION_SECONDS;
+        }
+
+        SkyLayer layer = new SkyLayer(
+                Profile.OPTIFINE_G5,
+                propertiesPath,
+                source,
+                s0, s1, e0, e1,
+                blend,
+                rotate,
+                speed,
+                axis,
+                weather,
+                biomes,
+                heights,
+                days,
+                daysLoop,
+                transition,
+                true,
+                0.0, 0.0, 0.0);
+        return ParseResult.valid(layer, warnings);
+    }
+
+    private static ParseResult parseMcpatcher(
+            McPatcherProperties props,
+            String propertiesPath,
+            String source,
+            Blend blend,
+            boolean rotate,
+            float speed,
+            Axis axis,
+            List<String> warnings) {
+        boolean fade = props.getBoolean("fade", true);
+        int s0Ticks = -1;
+        int s1Ticks = -1;
+        int e0Ticks = -1;
+        int e1Ticks = -1;
+        double cosA = 0.0;
+        double cosB = 0.0;
+        double cosC = 0.0;
+
+        if (fade) {
+            int s0Sec = parseMcpatcherTimeSeconds(props.get("startFadeIn"));
+            int s1Sec = parseMcpatcherTimeSeconds(props.get("endFadeIn"));
+            int e1Sec = parseMcpatcherTimeSeconds(props.get("endFadeOut"));
+            if (s0Sec < 0 || s1Sec < 0 || e1Sec < 0) {
+                return ParseResult.rejected(
+                        "missing or invalid fade times with fade=true (startFadeIn/endFadeIn/endFadeOut)", warnings);
+            }
+            // MCPatcher fixes ordering by adding 1 day until s0 < s1 < e1.
+            while (s1Sec <= s0Sec) {
+                s1Sec += SECONDS_PER_DAY;
+            }
+            while (e1Sec <= s1Sec) {
+                e1Sec += SECONDS_PER_DAY;
+            }
+            // MCPatcher always derives startFadeOut = s0 + e1 - s1 (ignores startFadeOut property).
+            int e0Sec = s0Sec + e1Sec - s1Sec;
+
+            double r0 = secondsToAngleRadians(s0Sec);
+            double r1 = secondsToAngleRadians(s1Sec);
+            double r2 = secondsToAngleRadians(e1Sec);
+
+            double c0 = Math.cos(r0);
+            double sn0 = Math.sin(r0);
+            double c1 = Math.cos(r1);
+            double sn1 = Math.sin(r1);
+            double c2 = Math.cos(r2);
+            double sn2 = Math.sin(r2);
+
+            // Solve a*cos(x) + b*sin(x) + c = {0 at r0, 1 at r1, 0 at r2}.
+            double det = c0 * (sn1 - sn2) - sn0 * (c1 - c2) + (c1 * sn2 - sn1 * c2);
+            if (Math.abs(det) < 1e-9) {
+                return ParseResult.rejected("degenerate cosine fade times (singular matrix)", warnings);
+            }
+            cosA = (sn2 - sn0) / det;
+            cosB = (c0 - c2) / det;
+            cosC = (sn0 * c2 - c0 * sn2) / det;
+
+            s0Ticks = secondsToTicks(s0Sec);
+            s1Ticks = secondsToTicks(s1Sec);
+            e0Ticks = secondsToTicks(e0Sec);
+            e1Ticks = secondsToTicks(e1Sec);
+        }
+
+        SkyLayer layer = new SkyLayer(
+                Profile.MCPATCHER,
+                propertiesPath,
+                source,
+                s0Ticks, s1Ticks, e0Ticks, e1Ticks,
+                blend,
+                rotate,
+                speed,
+                axis,
+                Collections.unmodifiableSet(EnumSet.of(Weather.CLEAR)),
+                Set.of(),
+                List.of(),
+                List.of(),
+                DEFAULT_DAYS_LOOP,
+                0.0f,
+                fade,
+                cosA, cosB, cosC);
+        return ParseResult.valid(layer, warnings);
+    }
+
+    /**
+     * Parses OptiFine G5 {@code hh:mm} into ticks with 6:00 as tick 0.
+     *
+     * @return ticks in {@code [0, 23999]}, or {@code -1} if invalid.
+     */
+    public static int parseG5TimeTicks(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return -1;
+        }
+        String[] parts = raw.trim().split(":");
+        if (parts.length != 2) {
+            return -1;
+        }
+        int hh;
+        int mm;
+        try {
+            hh = Integer.parseInt(parts[0].trim());
+            mm = Integer.parseInt(parts[1].trim());
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+        if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
+            return -1;
+        }
+        int shiftedHour = hh - 6;
+        if (shiftedHour < 0) {
+            shiftedHour += 24;
+        }
+        return shiftedHour * 1000 + (int) Math.floor((mm / 60.0) * 1000.0);
+    }
+
+    /**
+     * Parses MCPatcher {@code hh:mm[:ss]} into seconds from 00:00:00.
+     *
+     * @return seconds in {@code [0, 86399]}, or {@code -1} if invalid.
+     */
+    public static int parseMcpatcherTimeSeconds(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return -1;
+        }
+        String[] parts = raw.trim().split(":");
+        if (parts.length < 2 || parts.length > 3) {
+            return -1;
+        }
+        int hh;
+        int mm;
+        int ss = 0;
+        try {
+            hh = Integer.parseInt(parts[0].trim());
+            mm = Integer.parseInt(parts[1].trim());
+            if (parts.length == 3) {
+                ss = Integer.parseInt(parts[2].trim());
+            }
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+        if (hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 59) {
+            return -1;
+        }
+        return hh * 3600 + mm * 60 + ss;
+    }
+
+    private static double secondsToAngleRadians(int seconds) {
+        return 2.0 * Math.PI * (seconds / (double) SECONDS_PER_DAY - 0.25);
+    }
+
+    private static int secondsToTicks(int seconds) {
+        int shifted = Math.floorMod(seconds - 6 * 3600, SECONDS_PER_DAY);
+        return (int) Math.floor((shifted / (double) SECONDS_PER_DAY) * TICKS_PER_DAY);
+    }
+
+    /**
+     * Normalizes a biome name according to G5 rules: lowercased, whitespace removed,
+     * with {@code nether} aliased to {@code hell}.
+     */
+    public static String normalizeBiomeName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (!Character.isWhitespace(c)) {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        String normalized = sb.toString();
+        if (normalized.isEmpty()) {
+            return null;
+        }
+        return "nether".equals(normalized) ? "hell" : normalized;
+    }
+
+    /**
+     * Resolves {@code source} against the properties file path, rejecting path traversal ({@code ..}).
+     */
+    static String resolveSource(String rawSource, String propertiesPath) {
+        String normalizedProps = propertiesPath.replace('\\', '/');
+        String dir = normalizedProps.contains("/")
+                ? normalizedProps.substring(0, normalizedProps.lastIndexOf('/'))
+                : "";
+        String namespace = extractNamespace(normalizedProps);
+        String root = extractRoot(normalizedProps);
+
+        String resolved;
+        if (rawSource == null || rawSource.isBlank()) {
+            if (normalizedProps.endsWith(".properties")) {
+                resolved = normalizedProps.substring(0, normalizedProps.length() - ".properties".length()) + ".png";
+            } else {
+                return null;
+            }
+        } else {
+            String s = rawSource.trim().replace('\\', '/');
+            if (s.startsWith("./")) {
+                resolved = dir.isEmpty() ? s.substring(2) : dir + "/" + s.substring(2);
+            } else if (s.startsWith("~/")) {
+                resolved = "assets/" + namespace + "/" + root + "/" + s.substring(2);
+            } else if (s.startsWith("assets/")) {
+                resolved = s;
+            } else if (s.indexOf(':') >= 0) {
+                int colon = s.indexOf(':');
+                String ns = s.substring(0, colon);
+                String rest = s.substring(colon + 1);
+                if (rest.startsWith("/")) {
+                    rest = rest.substring(1);
+                }
+                resolved = "assets/" + ns + "/" + rest;
+            } else if (s.startsWith("/")) {
+                resolved = "assets/" + namespace + "/" + s.substring(1);
+            } else if (s.indexOf('/') < 0) {
+                resolved = dir.isEmpty() ? s : dir + "/" + s;
+            } else {
+                resolved = "assets/" + namespace + "/" + s;
+            }
+        }
+
+        // Reject any path traversal outside the pack.
+        for (String seg : resolved.split("/")) {
+            if ("..".equals(seg)) {
+                return null;
+            }
+        }
+        return resolved;
+    }
+
+    private static String extractNamespace(String path) {
+        String[] seg = path.split("/");
+        return (seg.length >= 2 && "assets".equals(seg[0])) ? seg[1] : "minecraft";
+    }
+
+    private static String extractRoot(String path) {
+        String[] seg = path.split("/");
+        if (seg.length >= 3 && "assets".equals(seg[0])
+                && ("mcpatcher".equals(seg[2]) || "optifine".equals(seg[2]))) {
+            return seg[2];
+        }
+        return "mcpatcher";
+    }
+
+    private static Axis parseAxis(String raw, List<String> warnings) {
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_AXIS;
+        }
+        String[] parts = raw.trim().split("\\s+");
+        if (parts.length != 3) {
+            warnings.add("invalid axis '" + raw + "'; using default");
+            return DEFAULT_AXIS;
+        }
+        try {
+            float x = Float.parseFloat(parts[0]);
+            float y = Float.parseFloat(parts[1]);
+            float z = Float.parseFloat(parts[2]);
+            if (Float.isNaN(x) || Float.isNaN(y) || Float.isNaN(z)
+                    || x < -1.0f || x > 1.0f
+                    || y < -1.0f || y > 1.0f
+                    || z < -1.0f || z > 1.0f) {
+                warnings.add("axis components out of [-1, 1]: '" + raw + "'; using default");
+                return DEFAULT_AXIS;
+            }
+            float lenSq = x * x + y * y + z * z;
+            if (lenSq < 1e-5f) {
+                warnings.add("axis magnitude too small: '" + raw + "'; using default");
+                return DEFAULT_AXIS;
+            }
+            // Input (x, y, z) reorders to effective axis (z, y, -x).
+            float ex = z;
+            float ey = y;
+            float ez = -x == 0.0f ? 0.0f : -x;
+            return new Axis(ex, ey, ez);
+        } catch (NumberFormatException e) {
+            warnings.add("unparseable axis '" + raw + "'; using default");
+            return DEFAULT_AXIS;
+        }
+    }
+
+    private static Set<Weather> parseWeather(McPatcherProperties props, List<String> warnings) {
+        if (!props.contains("weather")) {
+            return Collections.unmodifiableSet(EnumSet.of(Weather.CLEAR));
+        }
+        EnumSet<Weather> set = EnumSet.noneOf(Weather.class);
+        for (String token : props.tokens("weather")) {
+            switch (token.toLowerCase(Locale.ROOT)) {
+                case "clear" -> set.add(Weather.CLEAR);
+                case "rain" -> set.add(Weather.RAIN);
+                case "thunder" -> set.add(Weather.THUNDER);
+                default -> warnings.add("unknown weather token '" + token + "' ignored");
+            }
+        }
+        return Collections.unmodifiableSet(set);
+    }
+
+    private static Set<String> parseBiomes(McPatcherProperties props, List<String> warnings) {
+        List<String> tokens = props.tokens("biomes");
+        if (tokens.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> out = new LinkedHashSet<>();
+        for (String token : tokens) {
+            if (out.size() >= MAX_LIST_ENTRIES) {
+                warnings.add("biomes list truncated at " + MAX_LIST_ENTRIES);
+                break;
+            }
+            String norm = normalizeBiomeName(token);
+            if (norm != null) {
+                out.add(norm);
+            }
+        }
+        return Collections.unmodifiableSet(out);
+    }
+
+    private static List<IntRange> parseRangeList(List<String> tokens, String key, List<String> warnings) {
+        if (tokens.isEmpty()) {
+            return List.of();
+        }
+        List<IntRange> out = new ArrayList<>();
+        for (String token : tokens) {
+            if (out.size() >= MAX_LIST_ENTRIES) {
+                warnings.add(key + " list truncated at " + MAX_LIST_ENTRIES);
+                break;
+            }
+            String t = token.trim();
+            int dash = t.indexOf('-', 1);
+            try {
+                if (dash > 0) {
+                    int a = Integer.parseInt(t.substring(0, dash).trim());
+                    int b = Integer.parseInt(t.substring(dash + 1).trim());
+                    out.add(new IntRange(a, b));
+                } else {
+                    int v = Integer.parseInt(t);
+                    out.add(new IntRange(v, v));
+                }
+            } catch (NumberFormatException e) {
+                warnings.add("invalid " + key + " range token '" + token + "' ignored");
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static float parseFloat(String raw, float fallback, String key, List<String> warnings) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Float.parseFloat(raw.trim());
+        } catch (NumberFormatException e) {
+            warnings.add("invalid float for " + key + ": '" + raw + "'; using default " + fallback);
+            return fallback;
+        }
+    }
+}
