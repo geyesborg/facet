@@ -66,11 +66,14 @@ class FrameImageLayoutContractTest {
 
     @Test
     void thePublicationPublishesWithTheDeclaredLayout() throws IOException {
+        // The registry pin below spans the signature's line break, so the read is normalised to LF:
+        // a CRLF checkout (Windows CI) carries the same signature with \r\n and must not defeat the pin.
         String source = presentSource();
         assertTrue(source.contains("facet$publishedDeclaredLayout(frameImage)"),
                 "the frame texture publication publishes through the declared-layout decision");
         String registry = Files.readString(findRepoFile(
-                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java"));
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java"))
+                .replace("\r\n", "\n");
         assertTrue(registry.contains("publishExternalImage(int glTextureId, long image, long view, int width,"
                         + " int height,\n            int declaredLayout)"),
                 "the registry offers the declared-layout publication overload");
