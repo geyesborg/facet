@@ -3416,7 +3416,21 @@ each ported from its proven Rust implementation and verified in game:
   of `selection_box.rs` — screen-space fat lines replicating glLineWidth(2),
   static 72-vertex mesh in a storage buffer, black 0.4 alpha, no depth write.
 
+- **Block-break crack overlay** (`JavaDamage` + a crack variant of the particle
+  pipeline): the `drawBlockDamageTexture` scan resolves Forge's `getDamageModel`
+  retextured quads in Java exactly as vanilla's `renderBlockDamage` consumes
+  them — DST_COLOR/SRC_COLOR double-multiply, depth bias mirroring Forge's
+  polygon offset, per-face neighbour lighting, halved vertex alpha matching
+  vanilla's colour for the alpha test. Verified with a DevAuto `crackTest`
+  hook (injecting+refreshing a `DestroyBlockProgress`; vanilla expires entries
+  after 400 cloud ticks).
+- **TESRs** (chests, signs, beds, banners, skulls, shulker boxes): one-line
+  capture fix — `ModelBase.isChild` defaults true and entity renderers re-set
+  it per render, but TESR models never touch it, so the isChild gate rejected
+  every tile-entity pose in both renderers. The gate now only applies to
+  entity owners. Verified in game: bed, chest and sign post render correctly.
+
 Still missing in the Java renderer: enchant glint (texture matrix), nameplates,
-leads, weather (rain/snow), block-break crack overlay, TESRs; the entity hurt
+leads, weather (rain/snow), sign text (world-space font). The entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
