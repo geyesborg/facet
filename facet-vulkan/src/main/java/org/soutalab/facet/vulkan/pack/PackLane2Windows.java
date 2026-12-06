@@ -589,13 +589,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     // so the drawn inputs and their expanded vertex counts are tallied per
     // window and printed every 512 tail calls (one per frame in practice).
     private int censusWindow;
-    private long censusTailCalls;
-    private final long[] censusInputs = new long[4];
-    private final long[] censusVertices = new long[4];
-    private long censusShadowInputs;
-    private long censusShadowVertices;
+    private static long censusTailCalls;
+    private static final long[] censusInputs = new long[4];
+    private static final long[] censusVertices = new long[4];
+    private static long censusShadowInputs;
+    private static long censusShadowVertices;
 
-    private void censusPrint() {
+    private static void censusPrint() {
         System.out.println("[Facet] FACET_L2_CENSUS tailCalls=" + censusTailCalls
                 + " sky[inputs=" + censusInputs[1] + " vertices=" + censusVertices[1] + "]"
                 + " entities[inputs=" + censusInputs[2] + " vertices=" + censusVertices[2] + "]"
