@@ -1493,8 +1493,8 @@ class ModGlslTranslatorTest {
         // shafts call is guarded.
         ModGlslTranslator.Result result = translateWithPowGuardUnset(QUAD_VERTEX, SHAFTS_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.fragment().contains("facet_pow_guard(vl / 32.0, vec3(0.25))"),
-                () -> "the default lowering must route the call through the guard:\n"
+        assertTrue(result.fragment().contains("facet_pow_guard_quarter(vl / 32.0, vec3(0.25))"),
+                () -> "the default lowering must route the 0.25 call through the quarter fastSqrt guard:\n"
                         + result.fragment());
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
@@ -1516,8 +1516,8 @@ class ModGlslTranslatorTest {
         ModGlslTranslator.Result off = translateWithPowGuard(false, QUAD_VERTEX, SHAFTS_FRAGMENT);
         ModGlslTranslator.Result result = translateWithPowGuard(true, QUAD_VERTEX, SHAFTS_FRAGMENT);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.fragment().contains("facet_pow_guard(vl / 32.0, vec3(0.25))"),
-                () -> "the shafts call must be routed through the guard:\n" + result.fragment());
+        assertTrue(result.fragment().contains("facet_pow_guard_quarter(vl / 32.0, vec3(0.25))"),
+                () -> "the shafts call must be routed through the quarter fastSqrt guard:\n" + result.fragment());
         assertTrue(result.fragment().contains("float facet_pow_guard(float facet_base, float facet_exp)"),
                 () -> "the overload set must be injected into the stage that gained a rewrite:\n"
                         + result.fragment());
@@ -1545,12 +1545,12 @@ class ModGlslTranslatorTest {
                 """;
         ModGlslTranslator.Result result = translateWithPowGuard(true, QUAD_VERTEX, fragment);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.fragment().contains("facet_pow_guard(uv.x, 0.25)"),
-                () -> "scalar base and exponent:\n" + result.fragment());
+        assertTrue(result.fragment().contains("facet_pow_guard_quarter(uv.x, 0.25)"),
+                () -> "scalar base and 0.25 exponent:\n" + result.fragment());
         assertTrue(result.fragment().contains("facet_pow_guard(tint, vec3(0.25, 0.5, 2.2))"),
-                () -> "vector exponent with fractional components:\n" + result.fragment());
-        assertTrue(result.fragment().contains("facet_pow_guard(uv, 0.5)"),
-                () -> "vector base with a scalar exponent:\n" + result.fragment());
+                () -> "vector exponent with non-uniform fractional components:\n" + result.fragment());
+        assertTrue(result.fragment().contains("facet_pow_guard_half(uv, 0.5)"),
+                () -> "vector base with a 0.5 scalar exponent:\n" + result.fragment());
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 
@@ -1593,9 +1593,9 @@ class ModGlslTranslatorTest {
                 """;
         ModGlslTranslator.Result result = translateWithPowGuard(true, QUAD_VERTEX, fragment);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.fragment().contains("facet_pow_guard(facet_pow_guard(uv.x, 0.5), 0.25)"),
+        assertTrue(result.fragment().contains("facet_pow_guard_quarter(facet_pow_guard_half(uv.x, 0.5), 0.25)"),
                 () -> "the inner call is guarded inside the outer one:\n" + result.fragment());
-        assertTrue(result.fragment().contains("#define SHAFT(x) facet_pow_guard(x, 0.25)"),
+        assertTrue(result.fragment().contains("#define SHAFT(x) facet_pow_guard_quarter(x, 0.25)"),
                 () -> "a call in a macro body is guarded in place, so expansions inherit it:\n"
                         + result.fragment());
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
@@ -1642,7 +1642,7 @@ class ModGlslTranslatorTest {
                 """;
         ModGlslTranslator.Result result = translateWithPowGuard(true, vertex, fragment);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.vertex().contains("facet_pow_guard(position.x * 0.5 + 0.5, 0.5)"),
+        assertTrue(result.vertex().contains("facet_pow_guard_half(position.x * 0.5 + 0.5, 0.5)"),
                 () -> "the vertex stage is guarded by the same rule:\n" + result.vertex());
         assertFalse(result.fragment().contains("facet_pow_guard"));
         assertCompiles(result.vertex(), Shaderc.shaderc_vertex_shader);
@@ -1667,7 +1667,7 @@ class ModGlslTranslatorTest {
     }
 
     @Test
-    void fractionalPowGuardUsesTheGeneralGuardForHalfAndQuarterExponents() {
+    void fractionalPowGuardUsesFastSqrtForHalfAndQuarterExponents() {
         String fragment = """
                 #version 120
                 varying vec2 uv;
@@ -1675,17 +1675,18 @@ class ModGlslTranslatorTest {
                 void main() {
                     float a = pow(uv.x, 0.5);
                     vec3 b = pow(tint, vec3(0.25));
-                    gl_FragColor = vec4(b + vec3(a), 1.0);
+                    float c = pow(uv.y, 0.33);
+                    gl_FragColor = vec4(b + vec3(a + c), 1.0);
                 }
                 """;
         ModGlslTranslator.Result result = translateWithPowGuard(true, QUAD_VERTEX, fragment);
         assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
-        assertTrue(result.fragment().contains("facet_pow_guard(uv.x, 0.5)"),
-                () -> "the general guard is used:\n" + result.fragment());
-        assertTrue(result.fragment().contains("facet_pow_guard(tint, vec3(0.25))"),
-                () -> "the general guard is used:\n" + result.fragment());
-        assertFalse(result.fragment().contains("facet_pow_guard_half"));
-        assertFalse(result.fragment().contains("facet_pow_guard_quarter"));
+        assertTrue(result.fragment().contains("facet_pow_guard_half(uv.x, 0.5)"),
+                () -> "0.5 exponent must route to fastSqrt half helper:\n" + result.fragment());
+        assertTrue(result.fragment().contains("facet_pow_guard_quarter(tint, vec3(0.25))"),
+                () -> "0.25 exponent must route to fastSqrt quarter helper:\n" + result.fragment());
+        assertTrue(result.fragment().contains("facet_pow_guard(uv.y, 0.33)"),
+                () -> "non-0.5/0.25 fractional exponent must keep general guard:\n" + result.fragment());
         assertCompiles(result.fragment(), Shaderc.shaderc_fragment_shader);
     }
 

@@ -43,7 +43,7 @@ public class Color4 implements ISettableState<Color4> {
      * @return the component clamped into [0,1]
      */
     public static float clamp01(float value) {
-        if (value < 0.0F) return 0.0F;
+        if (!(value > 0.0F)) return 0.0F;
         if (value > 1.0F) return 1.0F;
         return value;
     }

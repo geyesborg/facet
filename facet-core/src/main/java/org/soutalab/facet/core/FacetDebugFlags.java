@@ -21,7 +21,7 @@ public final class FacetDebugFlags {
      * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
      * raises are abolished: registering a key past a 16-key boundary moves the ceiling
      * mechanically, and the basis (the registered count at the time) is recorded here.
-     * Current basis: 73 registered keys -> ceil(73 / 16) * 16 + 16 = 96.
+     * Current basis: 74 registered keys -> ceil(74 / 16) * 16 + 16 = 96.
      * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
      * then hand-raised to 72 the same day for the quickbench corpus capture switches,
      * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
@@ -45,6 +45,7 @@ public final class FacetDebugFlags {
             "facet.luxColoredLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.asyncPresent",
             "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
@@ -57,6 +58,7 @@ public final class FacetDebugFlags {
             "facet.shaderc.timeoutMs",
             "facet.spirvCache.dir",
             "facet.spirvCache.enabled",
+            "facet.pack.gpuVertexRepack",
             // Active test / script / verification-traps switches
             "facet.debug.bindlessSlotDump",
             "facet.debug.drawDiagnostics",

@@ -286,9 +286,18 @@ public final class Lane4Shaders {
                 // visibility the pack's own gbuffers fog would produce, and let the
                 // blend alpha fall toward 0 at fogEnd so colortex0's existing deferred
                 // pack sky shows through seamlessly at the horizon (§3.2)
-                float fogStart = pc.fogParams.x;
-                float fogEnd = max(fogStart + 16.0, pc.fogParams.y);
-                float fogVisibility = clamp((fogEnd - vCamDist) / (fogEnd - fogStart), 0.0, 1.0);
+                int fogMode = int(pc.fogColor.a + 0.5);
+                float fogVisibility = 1.0;
+                if (fogMode == 1) {
+                    float fogStart = pc.fogParams.x;
+                    float fogEnd = max(fogStart + 16.0, pc.fogParams.y);
+                    fogVisibility = clamp((fogEnd - vCamDist) / (fogEnd - fogStart), 0.0, 1.0);
+                } else if (fogMode == 2) {
+                    fogVisibility = clamp(exp(-pc.fogParams.z * vCamDist), 0.0, 1.0);
+                } else if (fogMode == 3) {
+                    float d = pc.fogParams.z * vCamDist;
+                    fogVisibility = clamp(exp(-(d * d)), 0.0, 1.0);
+                }
                 rgb = mix(pc.fogColor.rgb, rgb, fogVisibility);
                 float finalAlpha = vColor.a * fogVisibility;
                 if (finalAlpha < 0.004) {

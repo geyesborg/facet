@@ -4,6 +4,7 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRDriverProperties;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
@@ -17,11 +18,13 @@ import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
+import org.lwjgl.vulkan.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
 import org.lwjgl.vulkan.VkVertexInputBindingDescription;
+import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.core.shader.BlendOp;
@@ -59,6 +62,13 @@ final class PackPipelineFactory implements AutoCloseable {
      */
     static final int FRONT_FACE = VK_FRONT_FACE_CLOCKWISE;
 
+    /** Required subgroup size for heavy fullscreen fragment shaders on AMD RADV (RDNA2 Wave32). */
+    static final int RADV_WAVE32_SUBGROUP_SIZE = 32;
+    /** Minimum fragment SPIR-V word count before requesting RADV Wave32 subgroup size control. */
+    static final int RADV_WAVE32_MIN_FRAGMENT_WORDS = 2_500;
+    /** Probe name under {@code -Dfacet.debug.probes} for A/B toggling RADV fragment Wave32 (default on). */
+    static final String RADV_WAVE32_PROBE = "facet.pack.radvWave32";
+
     /** Everything a graphics pipeline is built from; the executor composes the cache key. */
     record GraphicsRequest(
             String cacheKey,
@@ -73,7 +83,68 @@ final class PackPipelineFactory implements AutoCloseable {
             boolean depthWrite,
             boolean cullBack,
             int topology,
-            DepthCompareOp depthCompareOp) {
+            DepthCompareOp depthCompareOp,
+            boolean fullscreenPass,
+            boolean depthBoundsTest,
+            float minDepthBounds,
+            float maxDepthBounds) {
+
+        GraphicsRequest(
+                String cacheKey,
+                int[] vertexWords,
+                int[] fragmentWords,
+                int[] geometryWords,
+                long pipelineLayout,
+                List<Integer> colorFormats,
+                int depthFormat,
+                BlendStateSpec blendSpec,
+                boolean depthTest,
+                boolean depthWrite,
+                boolean cullBack,
+                int topology,
+                DepthCompareOp depthCompareOp) {
+            this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
+                    colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
+                    topology, depthCompareOp, false, false, 0.0f, 1.0f);
+        }
+    }
+
+    /**
+     * Pure-function gate for chaining {@code VkPipelineShaderStageRequiredSubgroupSizeCreateInfo}
+     * with {@code requiredSubgroupSize = 32} on a fragment stage.
+     *
+     * <p>Strictly restricted to AMD RADV ({@code VK_DRIVER_ID_MESA_RADV_KHR}) with Vulkan 1.3
+     * {@code subgroupSizeControl} enabled, {@code VK_SHADER_STAGE_FRAGMENT_BIT} present in
+     * {@code requiredSubgroupSizeStages} (VUID-VkPipelineShaderStageCreateInfo-pNext-02756),
+     * {@code minSubgroupSize <= 32 <= maxSubgroupSize}, and heavy fullscreen fragment shaders
+     * ({@code fragmentWords.length >= 2500}). Never fires on Intel or other drivers.
+     */
+    static boolean shouldRequestRadvFragmentWave32(
+            int driverId,
+            boolean subgroupSizeControlEnabled,
+            int requiredSubgroupSizeStages,
+            int minSubgroupSize,
+            int maxSubgroupSize,
+            boolean fullscreenPass,
+            int[] fragmentWords,
+            boolean probeEnabled) {
+        if (!probeEnabled || !fullscreenPass || fragmentWords == null) {
+            return false;
+        }
+        if (driverId != KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR) {
+            return false;
+        }
+        if (!subgroupSizeControlEnabled) {
+            return false;
+        }
+        if ((requiredSubgroupSizeStages & VK_SHADER_STAGE_FRAGMENT_BIT) == 0) {
+            return false;
+        }
+        if (minSubgroupSize <= 0 || minSubgroupSize > RADV_WAVE32_SUBGROUP_SIZE
+                || maxSubgroupSize < RADV_WAVE32_SUBGROUP_SIZE) {
+            return false;
+        }
+        return fragmentWords.length >= RADV_WAVE32_MIN_FRAGMENT_WORDS;
     }
 
     private final VulkanContext context;
@@ -151,6 +222,23 @@ final class PackPipelineFactory implements AutoCloseable {
                     + "' carries no depth comparison; the comparison is spec-carried"
                     + " (DepthCompareOp.DEFAULT where a program resolves no other value)"
                     + " and a missing one must fail here, not at the driver");
+        }
+        if (request.depthBoundsTest()) {
+            if (depthFormat == VK_FORMAT_UNDEFINED) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' enables depthBoundsTest without a depth attachment format");
+            }
+            if (request.depthWrite()) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' enables depthBoundsTest with depthWrite=true; read-only Early-Z"
+                        + " requires depthWrite=false");
+            }
+            if (request.minDepthBounds() < 0.0f || request.maxDepthBounds() > 1.0f
+                    || request.minDepthBounds() > request.maxDepthBounds()) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' carries invalid depth bounds [" + request.minDepthBounds()
+                        + ", " + request.maxDepthBounds() + "]");
+            }
         }
     }
 
@@ -358,11 +446,26 @@ final class PackPipelineFactory implements AutoCloseable {
                     .module(vertexModule)
                     .pName(stack.UTF8("main"));
             if (hasFragment) {
-                stages.get(stageIdx++)
+                VkPipelineShaderStageCreateInfo fragStage = stages.get(stageIdx++)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                         .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
                         .module(fragmentModule)
                         .pName(stack.UTF8("main"));
+                if (shouldRequestRadvFragmentWave32(
+                        VulkanContext.driverId(),
+                        context.subgroupSizeControlEnabled(),
+                        context.requiredSubgroupSizeStages(),
+                        context.minSubgroupSize(),
+                        context.maxSubgroupSize(),
+                        request.fullscreenPass(),
+                        request.fragmentWords(),
+                        FacetDebugFlags.probeBool(RADV_WAVE32_PROBE, true))) {
+                    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroupSize =
+                            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.calloc(stack)
+                                    .sType$Default()
+                                    .requiredSubgroupSize(RADV_WAVE32_SUBGROUP_SIZE);
+                    fragStage.pNext(reqSubgroupSize.address());
+                }
             }
             if (hasGeometry) {
                 stages.get(stageIdx)
@@ -442,13 +545,16 @@ final class PackPipelineFactory implements AutoCloseable {
                     .sampleShadingEnable(false)
                     .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
 
+            boolean useDepthBounds = request.depthBoundsTest() && context.depthBoundsEnabled();
             VkPipelineDepthStencilStateCreateInfo depthStencil =
                     VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                             .depthTestEnable(request.depthTest())
                             .depthWriteEnable(request.depthWrite())
                             .depthCompareOp(depthCompareOp(request.depthCompareOp()))
-                            .depthBoundsTestEnable(false)
+                            .depthBoundsTestEnable(useDepthBounds)
+                            .minDepthBounds(useDepthBounds ? request.minDepthBounds() : 0.0f)
+                            .maxDepthBounds(useDepthBounds ? request.maxDepthBounds() : 1.0f)
                             .stencilTestEnable(false);
 
             int colorCount = request.colorFormats().size();

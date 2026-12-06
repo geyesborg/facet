@@ -450,4 +450,39 @@ class TerrainDrawStageTest {
         assertEquals(1, cull.visibleSections(xPositive()).size());
         assertEquals(10, TerrainCullStage.hiZPyramidLevels(1920, 1080));
     }
+
+    @Test
+    void hasShadowTranslucentSectionsDetectsVisibleAndZeroTranslucentCases() {
+        PackedAxisQuad sampleQuad = PackedAxisQuad.of(0, 0, 0, 0, false,
+                1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0);
+
+        // World with zero translucent sections -> false immediately.
+        TerrainSectionStore opaqueStore = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        opaqueStore.upload(0, 0, 0, new SectionGeometry(List.of(sampleQuad), List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld opaqueOnly = new TerrainWorld(opaqueStore);
+        TerrainDrawStage opaqueStage = new TerrainDrawStage(opaqueOnly, new TerrainCullStage(opaqueOnly),
+                (stream, kind, packed, offset, count) -> {});
+        opaqueStage.prepareShadowView(new CameraPose(0, 0, 0, 0, 0), allInside(), 128.0f, 1L);
+        assertFalse(opaqueStage.hasShadowTranslucentSections(),
+                "opaque-only world must report zero shadow translucent sections");
+
+        // World with translucent section inside shadow frustum -> true.
+        TerrainSectionStore transStore = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        transStore.upload(2, 0, 0, new SectionGeometry(List.of(), List.of(), List.of(sampleQuad),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld withTranslucent = new TerrainWorld(transStore);
+        TerrainDrawStage transStage = new TerrainDrawStage(withTranslucent, new TerrainCullStage(withTranslucent),
+                (stream, kind, packed, offset, count) -> {});
+        transStage.prepareShadowView(new CameraPose(0, 0, 0, 0, 0), allInside(), 128.0f, 1L);
+        assertTrue(transStage.hasShadowTranslucentSections(),
+                "visible translucent section inside shadow frustum must return true");
+
+        // Tight shadow distance gate excludes section at x=32..48 -> false.
+        transStage.prepareShadowDistanceGate(8.0f);
+        assertFalse(transStage.hasShadowTranslucentSections(),
+                "translucent section outside shadow distance gate must return false");
+    }
 }
