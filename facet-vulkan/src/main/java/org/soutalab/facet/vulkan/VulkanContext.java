@@ -4617,6 +4617,8 @@ public final class VulkanContext {
     private boolean dynamicRenderingSupported;
     /** Whether synchronization2 (Vulkan 1.3 core) was enabled on the device: the barrier2 surface the frame executor is built on. */
     private boolean synchronization2Supported;
+    /** Whether this device is an Intel GPU ({@code vendorID == 0x8086}). */
+    private boolean intelGpu;
     /** Whether subgroupSizeControl (Vulkan 1.3 core) was enabled on the device. */
     private boolean subgroupSizeControlSupported;
     /** Whether this Intel GPU supports fragment-stage {@code requiredSubgroupSize = 16}. */
@@ -4648,6 +4650,11 @@ public final class VulkanContext {
     /** {@return whether synchronization2 is enabled on this device}. */
     public boolean synchronization2Supported() {
         return synchronization2Supported;
+    }
+
+    /** {@return whether this device is an Intel GPU ({@code vendorID == 0x8086})}. */
+    public boolean isIntelGpu() {
+        return intelGpu;
     }
 
     /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
@@ -5669,6 +5676,7 @@ public final class VulkanContext {
                     throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
                             + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
                 }
+                this.intelGpu = deviceProperties.vendorID() == 0x8086;
                 this.intelFragmentSimd16Preferred = probeIntelFragmentSimd16(stack, deviceProperties);
                 if (this.dynamicRenderingSupported || this.synchronization2Supported
                         || this.subgroupSizeControlSupported) {

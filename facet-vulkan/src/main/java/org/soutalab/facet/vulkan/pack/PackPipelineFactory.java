@@ -347,15 +347,14 @@ final class PackPipelineFactory implements AutoCloseable {
         long vertexModule = shaderModule(request.vertexWords());
         boolean hasFragment = request.fragmentWords() != null;
         boolean hasGeometry = request.geometryWords() != null;
-        boolean anvOptEnabled = hasFragment && context.intelFragmentSimd16Preferred()
-                && !FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false);
+        boolean anvOptAllowed = hasFragment && !FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false);
         int[] effectiveFragmentWords = request.fragmentWords();
-        if (anvOptEnabled) {
+        if (anvOptAllowed && context.isIntelGpu()) {
             effectiveFragmentWords = SpirvAnvOptimizer.applyDontUnrollForHeavyLoops(
                     effectiveFragmentWords, SpirvAnvOptimizer.HEAVY_LOOP_THRESHOLD);
         }
         long fragmentModule = hasFragment ? shaderModule(effectiveFragmentWords) : 0L;
-        boolean requestFragSimd16 = anvOptEnabled
+        boolean requestFragSimd16 = anvOptAllowed && context.intelFragmentSimd16Preferred()
                 && SpirvAnvOptimizer.shouldRequestSimd16(effectiveFragmentWords);
         SpirvReflection.ModuleInfo vertexInfo = SpirvReflection.reflect(request.vertexWords());
 
