@@ -912,13 +912,31 @@ final class PackAttachments implements AutoCloseable {
     }
 
     void transitionToAttachment(VkCommandBuffer cmd, String name, boolean alternate) {
+        transitionToAttachment(cmd, name, alternate, false);
+    }
+
+    /**
+     * Transitions a target's write (or read, when {@code alternate == false}) image to its
+     * attachment layout. When {@code discardPrevious} is true for a colour target, the barrier
+     * keeps the prior layout's source stage/access masks for synchronization while declaring
+     * {@code oldLayout = VK_IMAGE_LAYOUT_UNDEFINED}, letting Mesa ANV / RADV discard prior
+     * colour and CCS/DCC aux contents without a decompress/resolve before full-screen overwrite.
+     */
+    void transitionToAttachment(VkCommandBuffer cmd, String name, boolean alternate,
+                                boolean discardPrevious) {
         Target target = targets.get(name);
         if (target == null) {
             return;
         }
-        transition(cmd, target, alternate ? target.write() : target.read(),
-                isDepth(target.spec) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        boolean depth = isDepth(target.spec);
+        int newLayout = depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        TargetImage image = alternate ? target.write() : target.read();
+        if (discardPrevious && !depth) {
+            transitionDiscarding(cmd, target, image, newLayout);
+        } else {
+            transition(cmd, target, image, newLayout);
+        }
     }
 
     /** Transitions the read image of a target to shader-read layout, mip chain requested. */
@@ -1148,6 +1166,18 @@ final class PackAttachments implements AutoCloseable {
         appendFolded(pendingBarriers, new PendingBarrier(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 0, target.mipLevels, image.layout, newLayout,
+                stageMaskForLayout(image.layout), accessMaskFor(image.layout),
+                stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
+        image.layout = newLayout;
+    }
+
+    private void transitionDiscarding(VkCommandBuffer cmd, Target target, TargetImage image, int newLayout) {
+        if (image.layout == newLayout) {
+            return;
+        }
+        appendFolded(pendingBarriers, new PendingBarrier(image.image,
+                isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
+                0, target.mipLevels, VK_IMAGE_LAYOUT_UNDEFINED, newLayout,
                 stageMaskForLayout(image.layout), accessMaskFor(image.layout),
                 stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
         image.layout = newLayout;
