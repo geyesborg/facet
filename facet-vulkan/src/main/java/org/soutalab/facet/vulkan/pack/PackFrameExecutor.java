@@ -976,15 +976,6 @@ public final class PackFrameExecutor implements AutoCloseable {
     public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
                                 long seatFrameId, int seatFrameSlot) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("packExec");
-        try {
-            return executeFrameBody(cmd, ctx, env, seatFrameId, seatFrameSlot);
-        } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.end("packExec");
-        }
-    }
-
-    private boolean executeFrameBody(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
-                                long seatFrameId, int seatFrameSlot) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHead");
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
@@ -1007,6 +998,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             // before any pass can read them.
             recordArenaZeroFills(cmd);
         } else if (!sized) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecHead");
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExec");
             return false; // no extent known yet: nothing can be recorded honestly
         }
         // Custom images flagged clear=true start every frame at zero, not
@@ -1473,6 +1466,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
         org.soutalab.facet.vulkan.FramePassTimings.end("packExecTail");
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExec");
         return true;
     }
 
@@ -2315,22 +2309,6 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         org.soutalab.facet.vulkan.FramePassTimings.begin("packExecFullscreen");
-        try {
-            return runFullscreenPassBody(cmd, key, program, inputs, outputs, barrier,
-                    slot, env, swapchain, flipTargets, blendSpec, viewport);
-        } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
-        }
-    }
-
-    private boolean runFullscreenPassBody(VkCommandBuffer cmd, String key,
-                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
-                                   List<String> inputs, List<String> outputs,
-                                   PackExecutionPlan.BarrierSpec barrier,
-                                   int slot, PackFrameEnvironment env,
-                                   ActiveRenderTargets swapchain, List<String> flipTargets,
-                                   BlendStateSpec blendSpec,
-                                   PackExecutionPlan.PassViewport viewport) {
         applyBarrier(cmd, barrier);
         // Every attachment this program binds reaches its read layout here,
         // before the rendering scope opens; descriptor resolution inside the
@@ -2435,6 +2413,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         flipTargets.forEach(attachments::flip);
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
         return true;
     }
 

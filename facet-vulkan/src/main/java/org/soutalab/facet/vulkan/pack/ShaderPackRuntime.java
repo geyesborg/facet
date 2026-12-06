@@ -759,14 +759,6 @@ public final class ShaderPackRuntime {
 
     public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
-        try {
-            return finishSeatedCaptureBody(ctx, env);
-        } finally {
-            org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
-        }
-    }
-
-    private boolean finishSeatedCaptureBody(FrameContext ctx, PackFrameEnvironment env) {
         VulkanContext context;
         VkCommandBuffer cmd;
         Function<VulkanContext, PackTerrainDriver> factory;
@@ -802,6 +794,7 @@ public final class ShaderPackRuntime {
                         env == null ? "missing" : "present");
                 machine.frameFailed(frameId);
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
             return false;
         }
         if (session != null) {
@@ -841,6 +834,7 @@ public final class ShaderPackRuntime {
         if (success && sink != null) {
             sink.promote(frameId);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
         return recorded;
     }
 
