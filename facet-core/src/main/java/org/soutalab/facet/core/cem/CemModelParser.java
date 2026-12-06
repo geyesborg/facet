@@ -1,0 +1,686 @@
+package org.soutalab.facet.core.cem;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Parses G5 CEM {@code .jem} files (and referenced {@code .jpm} part models) into a validated
+ * {@link CemProgram}. Any unknown part, unknown variable/function, type mismatch, missing
+ * {@code .jpm}/{@code baseId}, or exceeded load-time bound throws {@link CemParseException} so the
+ * entire {@code .jem} is rejected without partial application.
+ */
+public final class CemModelParser {
+
+    /** Resolves pack-relative resource paths (e.g. {@code assets/minecraft/optifine/cem/hat.jpm}). */
+    @FunctionalInterface
+    public interface ResourceLoader {
+        byte[] read(String packRelativePath) throws IOException;
+    }
+
+    private static final ResourceLoader NO_RESOURCES = path -> null;
+
+    private CemModelParser() {}
+
+    public static CemProgram parse(String modelName, String jemJson) {
+        return parse(modelName, "assets/minecraft/optifine/cem/" + modelName + ".jem",
+                jemJson, NO_RESOURCES, null);
+    }
+
+    public static CemProgram parse(
+            String modelName,
+            String jemPath,
+            String jemJson,
+            ResourceLoader loader,
+            Set<String> validVanillaParts) {
+        CemJson.Obj root = CemJson.parseObject(jemJson);
+        return new Session(modelName, jemPath, loader == null ? NO_RESOURCES : loader, validVanillaParts)
+                .parseRoot(root);
+    }
+
+    /**
+     * Resolves an external {@code .jpm} reference against the {@code .jem} file path.
+     * <ul>
+     *   <li>{@code ./foo} or bare {@code foo} -> relative to the {@code .jem} directory</li>
+     *   <li>{@code ~/foo} -> relative to {@code assets/<namespace>/optifine/}</li>
+     *   <li>path with {@code /} -> relative to {@code assets/<namespace>/}</li>
+     * </ul>
+     * Always appends {@code .jpm} if absent and rejects {@code ..} traversal.
+     */
+    public static String resolveJpmPath(String jemPath, String modelRef) {
+        if (modelRef == null || modelRef.isEmpty()) {
+            throw new CemParseException("Empty external model reference");
+        }
+        String normalizedRef = modelRef.replace('\\', '/');
+        if (normalizedRef.contains("..")) {
+            throw new CemParseException("External model path escapes pack root: " + modelRef);
+        }
+        String withExt = normalizedRef.endsWith(".jpm") ? normalizedRef : normalizedRef + ".jpm";
+        String jemNorm = jemPath.replace('\\', '/');
+        int lastSlash = jemNorm.lastIndexOf('/');
+        String jemDir = lastSlash >= 0 ? jemNorm.substring(0, lastSlash + 1) : "";
+        String assetRoot = extractAssetRoot(jemNorm);
+
+        String resolved;
+        if (withExt.startsWith("./")) {
+            resolved = jemDir + withExt.substring(2);
+        } else if (withExt.startsWith("~/")) {
+            resolved = assetRoot + "optifine/" + withExt.substring(2);
+        } else if (withExt.indexOf('/') < 0) {
+            resolved = jemDir + withExt;
+        } else if (withExt.startsWith("/")) {
+            resolved = assetRoot + withExt.substring(1);
+        } else {
+            resolved = assetRoot + withExt;
+        }
+        return collapseSlashes(resolved);
+    }
+
+    private static String extractAssetRoot(String jemNorm) {
+        if (jemNorm.startsWith("assets/")) {
+            int nsEnd = jemNorm.indexOf('/', "assets/".length());
+            if (nsEnd > 0) {
+                return jemNorm.substring(0, nsEnd + 1);
+            }
+        }
+        return "assets/minecraft/";
+    }
+
+    private static String collapseSlashes(String path) {
+        StringBuilder sb = new StringBuilder(path.length());
+        boolean prevSlash = false;
+        for (int i = 0; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '/') {
+                if (!prevSlash) {
+                    sb.append(c);
+                }
+                prevSlash = true;
+            } else {
+                sb.append(c);
+                prevSlash = false;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static final class Session {
+        private final String modelName;
+        private final String jemPath;
+        private final ResourceLoader loader;
+        private final Set<String> validVanillaParts;
+
+        private final List<CemProgram.PartSlot> parts = new ArrayList<>();
+        private final Map<String, Integer> vanillaIndices = new LinkedHashMap<>();
+        private final List<Float> initialValues = new ArrayList<>();
+        private final Set<Integer> smoothIds = new HashSet<>();
+        private int totalBoxes;
+        private int totalAnimations;
+
+        Session(String modelName, String jemPath, ResourceLoader loader, Set<String> validVanillaParts) {
+            this.modelName = modelName;
+            this.jemPath = jemPath;
+            this.loader = loader;
+            this.validVanillaParts = validVanillaParts;
+        }
+
+        CemProgram parseRoot(CemJson.Obj root) {
+            String texturePath = optionalString(root, "texture");
+            int[] rootTexSize = optionalIntPair(root, "textureSize", 64, 32);
+
+            if (validVanillaParts != null) {
+                for (String vp : validVanillaParts) {
+                    ensureVanillaPart(vp);
+                }
+            }
+
+            CemJson modelsJson = root.get("models");
+            if (modelsJson == null) {
+                return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1],
+                        parts, List.of(), smoothIds, toFloatArray(initialValues));
+            }
+            if (!(modelsJson instanceof CemJson.Arr modelsArr)) {
+                throw new CemParseException("'models' must be a JSON array");
+            }
+            if (modelsArr.size() > CemLimits.MAX_MODELS) {
+                throw new CemParseException("models count exceeds max " + CemLimits.MAX_MODELS);
+            }
+
+            // Pass 1: merge baseId / external .jpm in models order and build all parts first
+            Map<String, CemJson.Obj> baseById = new HashMap<>();
+            List<PendingEntry> pending = new ArrayList<>(modelsArr.size());
+
+            for (CemJson elem : modelsArr.elements()) {
+                if (!(elem instanceof CemJson.Obj rawObj)) {
+                    throw new CemParseException("Each element of 'models' must be a JSON object");
+                }
+                CemJson.Obj merged = mergeBaseAndExternal(rawObj, baseById, 0);
+                String partName = optionalString(merged, "part");
+                if (partName == null || partName.isEmpty()) {
+                    throw new CemParseException("Model entry is missing required 'part'");
+                }
+                if (validVanillaParts != null && !validVanillaParts.contains(partName)) {
+                    throw new CemParseException("Unknown vanilla part '" + partName + "'");
+                }
+                int vanillaIdx = ensureVanillaPart(partName);
+                boolean attach = optionalBool(merged, "attach", false);
+                CemPart customPart = buildPart(merged, vanillaIdx, rootTexSize[0], rootTexSize[1]);
+                pending.add(new PendingEntry(partName, vanillaIdx, attach, customPart, merged.get("animations")));
+            }
+
+            // Pass 2: parse animations after all parts exist so cross-part references resolve cleanly
+            List<CemModelEntry> entries = new ArrayList<>(pending.size());
+            for (PendingEntry pe : pending) {
+                List<CemAnimation> anims = parseAnimations(pe);
+                entries.add(new CemModelEntry(pe.vanillaPart, pe.vanillaPartIndex, pe.attach,
+                        pe.customPart, anims));
+            }
+
+            return new CemProgram(modelName, texturePath, rootTexSize[0], rootTexSize[1],
+                    parts, entries, smoothIds, toFloatArray(initialValues));
+        }
+
+        private record PendingEntry(
+                String vanillaPart,
+                int vanillaPartIndex,
+                boolean attach,
+                CemPart customPart,
+                CemJson animationsJson) {}
+
+        /**
+         * G5 merge order: baseId defaults -> external .jpm defaults -> register own id.
+         * Inline keys always win; "id" is never copied from defaults.
+         */
+        private CemJson.Obj mergeBaseAndExternal(
+                CemJson.Obj raw, Map<String, CemJson.Obj> baseById, int jpmDepth) {
+            if (jpmDepth > CemLimits.MAX_JPM_DEPTH) {
+                throw new CemParseException("External model nesting exceeds max depth " + CemLimits.MAX_JPM_DEPTH);
+            }
+            Map<String, CemJson> merged = new LinkedHashMap<>(raw.entries());
+
+            String baseId = optionalString(raw, "baseId");
+            if (baseId != null) {
+                CemJson.Obj baseObj = baseById.get(baseId);
+                if (baseObj == null) {
+                    throw new CemParseException("Unknown baseId '" + baseId + "'");
+                }
+                copyMissingExcludingId(baseObj, merged);
+            }
+
+            String modelRef = optionalString(new CemJson.Obj(merged), "model");
+            if (modelRef != null) {
+                String resolvedPath = resolveJpmPath(jemPath, modelRef);
+                byte[] bytes;
+                try {
+                    bytes = loader.read(resolvedPath);
+                } catch (IOException e) {
+                    throw new CemParseException("Failed reading external model '" + resolvedPath + "'", e);
+                }
+                if (bytes == null) {
+                    throw new CemParseException("Missing external model '" + resolvedPath + "'");
+                }
+                CemJson.Obj jpmObj = CemJson.parseObject(new String(bytes, StandardCharsets.UTF_8));
+                copyMissingExcludingId(jpmObj, merged);
+            }
+
+            CemJson.Obj result = new CemJson.Obj(merged);
+            String ownId = optionalString(result, "id");
+            if (ownId != null && !ownId.isEmpty()) {
+                baseById.put(ownId, result);
+            }
+            return result;
+        }
+
+        private static void copyMissingExcludingId(CemJson.Obj source, Map<String, CemJson> target) {
+            for (Map.Entry<String, CemJson> e : source.entries().entrySet()) {
+                if ("id".equals(e.getKey())) {
+                    continue;
+                }
+                target.putIfAbsent(e.getKey(), e.getValue());
+            }
+        }
+
+        private int ensureVanillaPart(String name) {
+            Integer existing = vanillaIndices.get(name);
+            if (existing != null) {
+                return existing;
+            }
+            int idx = allocatePartSlot(name, true, -1, null,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1);
+            vanillaIndices.put(name, idx);
+            return idx;
+        }
+
+        private CemPart buildPart(CemJson.Obj obj, int parentIndex, int parentTexW, int parentTexH) {
+            if (parts.size() >= CemLimits.MAX_PART_NODES) {
+                throw new CemParseException("Part node count exceeds max " + CemLimits.MAX_PART_NODES);
+            }
+            String id = optionalString(obj, "id");
+            int[] texSize = optionalIntPair(obj, "textureSize", parentTexW, parentTexH);
+            String invertAxis = optionalString(obj, "invertAxis");
+            if (invertAxis == null) {
+                invertAxis = "";
+            }
+            boolean invX = invertAxis.indexOf('x') >= 0 || invertAxis.indexOf('X') >= 0;
+            boolean invY = invertAxis.indexOf('y') >= 0 || invertAxis.indexOf('Y') >= 0;
+            boolean invZ = invertAxis.indexOf('z') >= 0 || invertAxis.indexOf('Z') >= 0;
+
+            float[] translate = optionalFloatTriple(obj, "translate", 0f, 0f, 0f);
+            float tx = invX ? -translate[0] : translate[0];
+            float ty = invY ? -translate[1] : translate[1];
+            float tz = invZ ? -translate[2] : translate[2];
+
+            // JSON rotate is in degrees; convert to radians after invertAxis sign flip
+            float[] rotateDeg = optionalFloatTriple(obj, "rotate", 0f, 0f, 0f);
+            float rx = (float) Math.toRadians(invX ? -rotateDeg[0] : rotateDeg[0]);
+            float ry = (float) Math.toRadians(invY ? -rotateDeg[1] : rotateDeg[1]);
+            float rz = (float) Math.toRadians(invZ ? -rotateDeg[2] : rotateDeg[2]);
+
+            float scale = optionalFloat(obj, "scale", 1.0f);
+            float[] offset = optionalFloatTriple(obj, "offset", 0f, 0f, 0f);
+
+            String mirrorTex = optionalString(obj, "mirrorTexture");
+            boolean mirrorU = mirrorTex != null && (mirrorTex.indexOf('u') >= 0 || mirrorTex.indexOf('U') >= 0);
+            boolean mirrorV = mirrorTex != null && (mirrorTex.indexOf('v') >= 0 || mirrorTex.indexOf('V') >= 0);
+
+            List<CemBox> boxes = parseBoxes(obj, invX, invY, invZ, mirrorU, mirrorV);
+            List<CemSprite> sprites = parseSprites(obj, invX, invY, invZ);
+
+            // Reserve slot index in pre-order before recursing into submodels
+            int myIndex = allocatePartSlot(id, false, parentIndex, null,
+                    tx, ty, tz, rx, ry, rz, offset[0], offset[1], offset[2], scale, scale, scale);
+
+            List<CemPart> submodels = new ArrayList<>();
+            CemJson singleSub = obj.get("submodel");
+            if (singleSub != null && !(singleSub instanceof CemJson.Null)) {
+                if (!(singleSub instanceof CemJson.Obj subObj)) {
+                    throw new CemParseException("'submodel' must be a JSON object");
+                }
+                submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1]));
+            }
+            CemJson multiSubs = obj.get("submodels");
+            if (multiSubs != null && !(multiSubs instanceof CemJson.Null)) {
+                if (!(multiSubs instanceof CemJson.Arr subArr)) {
+                    throw new CemParseException("'submodels' must be a JSON array");
+                }
+                for (CemJson elem : subArr.elements()) {
+                    if (!(elem instanceof CemJson.Obj subObj)) {
+                        throw new CemParseException("Each element of 'submodels' must be a JSON object");
+                    }
+                    submodels.add(buildPart(subObj, myIndex, texSize[0], texSize[1]));
+                }
+            }
+
+            CemPart part = new CemPart(
+                    myIndex, parentIndex, id,
+                    tx, ty, tz, rx, ry, rz, scale,
+                    offset[0], offset[1], offset[2],
+                    texSize[0], texSize[1], mirrorU, mirrorV, invertAxis,
+                    boxes, sprites, submodels);
+            parts.set(myIndex, new CemProgram.PartSlot(myIndex, id, false, parentIndex, part));
+            return part;
+        }
+
+        private int allocatePartSlot(
+                String id, boolean vanilla, int parentIndex, CemPart part,
+                float tx, float ty, float tz,
+                float rx, float ry, float rz,
+                float ox, float oy, float oz,
+                float sx, float sy, float sz) {
+            if (parts.size() >= CemLimits.MAX_PART_NODES) {
+                throw new CemParseException("Part node count exceeds max " + CemLimits.MAX_PART_NODES);
+            }
+            int idx = parts.size();
+            parts.add(new CemProgram.PartSlot(idx, id, vanilla, parentIndex, part));
+            // Order MUST match CemVariableType.ordinal(): TX,TY,TZ, RX,RY,RZ, OX,OY,OZ, SX,SY,SZ
+            initialValues.add(tx); initialValues.add(ty); initialValues.add(tz);
+            initialValues.add(rx); initialValues.add(ry); initialValues.add(rz);
+            initialValues.add(ox); initialValues.add(oy); initialValues.add(oz);
+            initialValues.add(sx); initialValues.add(sy); initialValues.add(sz);
+            return idx;
+        }
+
+        private List<CemBox> parseBoxes(
+                CemJson.Obj obj, boolean invX, boolean invY, boolean invZ,
+                boolean mirrorU, boolean mirrorV) {
+            CemJson boxesJson = obj.get("boxes");
+            if (boxesJson == null || boxesJson instanceof CemJson.Null) {
+                return List.of();
+            }
+            if (!(boxesJson instanceof CemJson.Arr arr)) {
+                throw new CemParseException("'boxes' must be a JSON array");
+            }
+            if (arr.size() > CemLimits.MAX_BOXES_PER_PART) {
+                throw new CemParseException("Part boxes count exceeds max " + CemLimits.MAX_BOXES_PER_PART);
+            }
+            List<CemBox> out = new ArrayList<>(arr.size());
+            for (CemJson elem : arr.elements()) {
+                if (!(elem instanceof CemJson.Obj bObj)) {
+                    throw new CemParseException("Each box must be a JSON object");
+                }
+                totalBoxes++;
+                if (totalBoxes > CemLimits.MAX_TOTAL_BOXES) {
+                    throw new CemParseException("Total boxes count exceeds max " + CemLimits.MAX_TOTAL_BOXES);
+                }
+                float[] coords = requireFloatArray(bObj, "coordinates", 6);
+                float x = invX ? -coords[0] - coords[3] : coords[0];
+                float y = invY ? -coords[1] - coords[4] : coords[1];
+                float z = invZ ? -coords[2] - coords[5] : coords[2];
+                // G5 reads sizeAdd only (never sizesAdd)
+                float sizeAdd = optionalFloat(bObj, "sizeAdd", 0.0f);
+
+                if (bObj.containsKey("textureOffset")) {
+                    int[] uv = optionalIntPair(bObj, "textureOffset", 0, 0);
+                    // G5 casts width/height/depth to int in textureOffset mode
+                    out.add(new CemBox(
+                            x, y, z,
+                            (int) coords[3], (int) coords[4], (int) coords[5],
+                            sizeAdd, false, uv[0], uv[1], null, mirrorU, mirrorV));
+                } else {
+                    CemBox.FaceUvs faceUvs = new CemBox.FaceUvs(
+                            optionalFaceUv(bObj, "uvNorth"),
+                            optionalFaceUv(bObj, "uvSouth"),
+                            optionalFaceUv(bObj, "uvEast"),
+                            optionalFaceUv(bObj, "uvWest"),
+                            optionalFaceUv(bObj, "uvUp"),
+                            optionalFaceUv(bObj, "uvDown"));
+                    out.add(new CemBox(
+                            x, y, z,
+                            coords[3], coords[4], coords[5],
+                            sizeAdd, true, 0, 0, faceUvs, mirrorU, mirrorV));
+                }
+            }
+            return out;
+        }
+
+        private List<CemSprite> parseSprites(CemJson.Obj obj, boolean invX, boolean invY, boolean invZ) {
+            CemJson spritesJson = obj.get("sprites");
+            if (spritesJson == null || spritesJson instanceof CemJson.Null) {
+                return List.of();
+            }
+            if (!(spritesJson instanceof CemJson.Arr arr)) {
+                throw new CemParseException("'sprites' must be a JSON array");
+            }
+            List<CemSprite> out = new ArrayList<>(arr.size());
+            for (CemJson elem : arr.elements()) {
+                if (!(elem instanceof CemJson.Obj sObj)) {
+                    throw new CemParseException("Each sprite must be a JSON object");
+                }
+                int[] uv = optionalIntPair(sObj, "textureOffset", 0, 0);
+                float[] coords = requireFloatArray(sObj, "coordinates", 6);
+                float x = invX ? -coords[0] - coords[3] : coords[0];
+                float y = invY ? -coords[1] - coords[4] : coords[1];
+                float z = invZ ? -coords[2] - coords[5] : coords[2];
+                float sizeAdd = optionalFloat(sObj, "sizeAdd", 0.0f);
+                out.add(new CemSprite(uv[0], uv[1], x, y, z, coords[3], coords[4], coords[5], sizeAdd));
+            }
+            return out;
+        }
+
+        private List<CemAnimation> parseAnimations(PendingEntry pe) {
+            CemJson animsJson = pe.animationsJson;
+            if (animsJson == null || animsJson instanceof CemJson.Null) {
+                return List.of();
+            }
+            if (!(animsJson instanceof CemJson.Arr arr)) {
+                throw new CemParseException("'animations' must be a JSON array");
+            }
+            List<CemAnimation> out = new ArrayList<>();
+            CemExprParser.VariableResolver resolver = name -> resolveModelVar(name, pe);
+            for (CemJson elem : arr.elements()) {
+                if (!(elem instanceof CemJson.Obj animObj)) {
+                    throw new CemParseException("Each element of 'animations' must be a JSON object");
+                }
+                for (Map.Entry<String, CemJson> kv : animObj.entries().entrySet()) {
+                    if (out.size() >= CemLimits.MAX_ANIMATIONS_PER_PART) {
+                        throw new CemParseException(
+                                "Part animations count exceeds max " + CemLimits.MAX_ANIMATIONS_PER_PART);
+                    }
+                    totalAnimations++;
+                    if (totalAnimations > CemLimits.MAX_TOTAL_ANIMATIONS) {
+                        throw new CemParseException(
+                                "Total animations count exceeds max " + CemLimits.MAX_TOTAL_ANIMATIONS);
+                    }
+                    CemExpr.ModelVar target = resolveModelVar(kv.getKey(), pe);
+                    if (target == null) {
+                        throw new CemParseException("Cannot resolve animation target '" + kv.getKey() + "'");
+                    }
+                    String exprSrc = extractExprString(kv.getKey(), kv.getValue());
+                    CemExpr expr = CemExprParser.parseFloat(exprSrc, resolver, smoothIds);
+                    out.add(new CemAnimation(target.partIndex(), target.variable(), expr));
+                }
+            }
+            return out;
+        }
+
+        private static String extractExprString(String key, CemJson value) {
+            if (value instanceof CemJson.Str s) {
+                return s.value();
+            }
+            if (value instanceof CemJson.Num n) {
+                return Double.toString(n.value());
+            }
+            throw new CemParseException("Animation value for '" + key + "' must be a string or number");
+        }
+
+        private CemExpr.ModelVar resolveModelVar(String fullName, PendingEntry pe) {
+            if (fullName == null) {
+                return null;
+            }
+            int dot = fullName.indexOf('.');
+            if (dot <= 0 || dot != fullName.lastIndexOf('.') || dot == fullName.length() - 1) {
+                return null;
+            }
+            String partPath = fullName.substring(0, dot);
+            String varName = fullName.substring(dot + 1);
+            CemVariableType varType = CemVariableType.parse(varName);
+            if (varType == null) {
+                return null;
+            }
+            int partIndex = resolvePartPath(partPath, pe);
+            if (partIndex < 0) {
+                return null;
+            }
+            return new CemExpr.ModelVar(partIndex, varType);
+        }
+
+        /**
+         * Resolves {@code this}, {@code part}, {@code :sub}, {@code <vanillaPart>}, {@code <id>},
+         * and hierarchical {@code <root>:<sub1>:<sub2>} paths.
+         */
+        private int resolvePartPath(String partPath, PendingEntry pe) {
+            if (partPath.isEmpty()) {
+                return -1;
+            }
+            if (partPath.startsWith(":")) {
+                String rest = partPath.substring(1);
+                if (rest.isEmpty()) {
+                    return -1;
+                }
+                return descendSubmodels(pe.customPart, rest.split(":", -1), 0);
+            }
+            String[] segs = partPath.split(":", -1);
+            String first = segs[0];
+            int rootIdx = resolveRootSegment(first, pe);
+            if (rootIdx < 0) {
+                return -1;
+            }
+            if (segs.length == 1) {
+                return rootIdx;
+            }
+            CemProgram.PartSlot rootSlot = parts.get(rootIdx);
+            if (rootSlot.customPart() != null) {
+                return descendSubmodels(rootSlot.customPart(), segs, 1);
+            }
+            // Vanilla root: search custom parts attached to this vanilla part
+            return descendFromVanilla(rootIdx, segs, 1);
+        }
+
+        private int resolveRootSegment(String seg, PendingEntry pe) {
+            if ("this".equals(seg)) {
+                return pe.customPart.index();
+            }
+            if ("part".equals(seg)) {
+                return pe.vanillaPartIndex;
+            }
+            Integer vanillaIdx = vanillaIndices.get(seg);
+            if (vanillaIdx != null) {
+                return vanillaIdx;
+            }
+            // Depth-first search across custom parts by id (first match wins)
+            for (CemProgram.PartSlot slot : parts) {
+                if (!slot.vanilla() && seg.equals(slot.id())) {
+                    return slot.index();
+                }
+            }
+            return -1;
+        }
+
+        private int descendFromVanilla(int vanillaIdx, String[] segs, int segPos) {
+            String targetId = segs[segPos];
+            for (CemProgram.PartSlot slot : parts) {
+                if (!slot.vanilla() && slot.parentIndex() == vanillaIdx && slot.customPart() != null) {
+                    CemPart match = findPartOrDescendant(slot.customPart(), targetId);
+                    if (match != null) {
+                        if (segPos == segs.length - 1) {
+                            return match.index();
+                        }
+                        int deeper = descendSubmodels(match, segs, segPos + 1);
+                        if (deeper >= 0) {
+                            return deeper;
+                        }
+                    }
+                }
+            }
+            return -1;
+        }
+
+        private static int descendSubmodels(CemPart root, String[] segs, int segPos) {
+            CemPart cur = root;
+            for (int i = segPos; i < segs.length; i++) {
+                String target = segs[i];
+                if (target.isEmpty()) {
+                    return -1;
+                }
+                CemPart next = findDescendant(cur, target);
+                if (next == null) {
+                    return -1;
+                }
+                cur = next;
+            }
+            return cur.index();
+        }
+
+        private static CemPart findPartOrDescendant(CemPart root, String id) {
+            if (id.equals(root.id())) {
+                return root;
+            }
+            return findDescendant(root, id);
+        }
+
+        private static CemPart findDescendant(CemPart parent, String id) {
+            for (CemPart child : parent.submodels()) {
+                if (id.equals(child.id())) {
+                    return child;
+                }
+                CemPart nested = findDescendant(child, id);
+                if (nested != null) {
+                    return nested;
+                }
+            }
+            return null;
+        }
+
+        private static String optionalString(CemJson.Obj obj, String key) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return null;
+            }
+            if (v instanceof CemJson.Str s) {
+                return s.value();
+            }
+            throw new CemParseException("Field '" + key + "' must be a string");
+        }
+
+        private static boolean optionalBool(CemJson.Obj obj, String key, boolean def) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return def;
+            }
+            if (v instanceof CemJson.Bool b) {
+                return b.value();
+            }
+            throw new CemParseException("Field '" + key + "' must be a boolean");
+        }
+
+        private static float optionalFloat(CemJson.Obj obj, String key, float def) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return def;
+            }
+            if (v instanceof CemJson.Num n) {
+                return n.floatValue();
+            }
+            throw new CemParseException("Field '" + key + "' must be a number");
+        }
+
+        private static int[] optionalIntPair(CemJson.Obj obj, String key, int def0, int def1) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return new int[] { def0, def1 };
+            }
+            if (v instanceof CemJson.Arr arr && arr.size() == 2
+                    && arr.get(0) instanceof CemJson.Num n0
+                    && arr.get(1) instanceof CemJson.Num n1) {
+                return new int[] { n0.intValue(), n1.intValue() };
+            }
+            throw new CemParseException("Field '" + key + "' must be a 2-number array");
+        }
+
+        private static float[] optionalFloatTriple(CemJson.Obj obj, String key, float d0, float d1, float d2) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return new float[] { d0, d1, d2 };
+            }
+            return requireFloatArray(obj, key, 3);
+        }
+
+        private static float[] requireFloatArray(CemJson.Obj obj, String key, int expectedLen) {
+            CemJson v = obj.get(key);
+            if (!(v instanceof CemJson.Arr arr) || arr.size() != expectedLen) {
+                throw new CemParseException("Field '" + key + "' must be a " + expectedLen + "-number array");
+            }
+            float[] out = new float[expectedLen];
+            for (int i = 0; i < expectedLen; i++) {
+                if (!(arr.get(i) instanceof CemJson.Num n)) {
+                    throw new CemParseException("Field '" + key + "' element " + i + " must be a number");
+                }
+                out[i] = n.floatValue();
+            }
+            return out;
+        }
+
+        private static CemBox.FaceUv optionalFaceUv(CemJson.Obj obj, String key) {
+            CemJson v = obj.get(key);
+            if (v == null || v instanceof CemJson.Null) {
+                return null;
+            }
+            float[] uv = requireFloatArray(obj, key, 4);
+            return new CemBox.FaceUv(uv[0], uv[1], uv[2], uv[3]);
+        }
+
+        private static float[] toFloatArray(List<Float> list) {
+            float[] out = new float[list.size()];
+            for (int i = 0; i < list.size(); i++) {
+                out[i] = list.get(i);
+            }
+            return out;
+        }
+    }
+}
