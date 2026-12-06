@@ -384,6 +384,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtTextures = new PackTextures(context, submitter, this.framesInFlight);
             builtCustomImages = new PackCustomImages(context, plan.customImages());
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
+            builtBilateralUpsampler = new PackBilateralUpsampler(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
             builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());
             // Stage-scoped custom textures load into their stage's own table (hunt
@@ -397,9 +398,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             // must never reach the 1x1 fallback.
             builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
                     pack.noiseTextureResolution());
-            builtBilateralUpsampler = new PackBilateralUpsampler(context, this.framesInFlight);
         } catch (RuntimeException | Error failure) {
-            closePartlyBuilt(failure, builtBilateralUpsampler, builtCenterDepthSampler,
+            closePartlyBuilt(failure, builtCenterDepthSampler, builtBilateralUpsampler,
                     builtAttachmentReadback, builtCustomImages, builtTextures,
                     builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
                     builtUniforms);
@@ -2260,18 +2260,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
                                    BlendStateSpec blendSpec,
-                                   PackExecutionPlan.PassViewport viewport) {
-        return runFullscreenPass(cmd, key, program, inputs, outputs, barrier, slot, env,
-                swapchain, flipTargets, blendSpec, viewport, null);
-    }
-
-    private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
-                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
-                                   List<String> inputs, List<String> outputs,
-                                   PackExecutionPlan.BarrierSpec barrier,
-                                   int slot, PackFrameEnvironment env,
-                                   ActiveRenderTargets swapchain, List<String> flipTargets,
-                                   BlendStateSpec blendSpec,
                                    PackExecutionPlan.PassViewport viewport,
                                    PackExecutionPlan.HalfResPassPlan halfResPlan) {
         if (program == null) {
@@ -2392,6 +2380,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         flipTargets.forEach(attachments::flip);
         return true;
+    }
+
+    private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
+                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
+                                   List<String> inputs, List<String> outputs,
+                                   PackExecutionPlan.BarrierSpec barrier,
+                                   int slot, PackFrameEnvironment env,
+                                   ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
+                                   PackExecutionPlan.PassViewport viewport) {
+        return runFullscreenPass(cmd, key, program, inputs, outputs, barrier, slot, env,
+                swapchain, flipTargets, blendSpec, viewport, null);
     }
 
     private boolean shouldRunHalfRes(PackExecutionPlan.HalfResPassPlan plan, List<String> outputs) {
