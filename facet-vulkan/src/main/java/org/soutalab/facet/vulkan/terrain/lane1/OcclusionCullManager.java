@@ -119,7 +119,16 @@ public final class OcclusionCullManager {
     private long censusBoxGpuOccluded;
     private long censusSectionTests;
     private long censusSectionGpuOccluded;
-    private long censusActiveFrames;
+    // Total onFrameBegin frames since construction / the last clearWorld. This - not the
+    // occlusion-active frame count - drives the census print (q-facet-v040-0338, K-9):
+    // driving the print from the active window made exactly the runs the Hi-Z counters
+    // below exist to discriminate (Hi-Z never active / always guarded) print nothing.
+    private long censusFrames;
+    // Hi-Z discrimination counters (q-facet-v040-0321): these two count the raw
+    // onFrameBegin inputs independently of the occlusionActive verdict, so a leg can tell
+    // "Hi-Z never active" / "always guarded" apart from "active but nothing occluded".
+    private long censusHiZActiveFrames;
+    private long censusHiZGuardedFrames;
 
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
@@ -150,11 +159,15 @@ public final class OcclusionCullManager {
         this.camSectionY = Math.floorDiv((int) Math.floor(camY), 16);
         this.camSectionZ = Math.floorDiv((int) Math.floor(camZ), 16);
         this.occlusionActive = hiZActive && !hiZGuarded;
-        if (this.occlusionActive) {
-            long activeFrame = ++this.censusActiveFrames;
-            if (censusDue(activeFrame)) {
-                System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
-            }
+        if (hiZActive) {
+            censusHiZActiveFrames++;
+        }
+        if (hiZGuarded) {
+            censusHiZGuardedFrames++;
+        }
+        long frame = ++this.censusFrames;
+        if (censusDue(frame)) {
+            System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
         }
         if (!this.occlusionActive) {
             sectionOccludedStreak.clear();
@@ -200,20 +213,24 @@ public final class OcclusionCullManager {
         censusBoxGpuOccluded = 0L;
         censusSectionTests = 0L;
         censusSectionGpuOccluded = 0L;
-        censusActiveFrames = 0L;
+        censusFrames = 0L;
+        censusHiZActiveFrames = 0L;
+        censusHiZGuardedFrames = 0L;
     }
 
-    /** Active frames between FACET_OCCLUSION_CENSUS prints after the first one. */
+    /** Frames between FACET_OCCLUSION_CENSUS prints after the first one. */
     static final long CENSUS_INTERVAL_FRAMES = 600L;
 
     /**
-     * Whether the {@code activeFrameIndex}-th (1-based) occlusion-active frame prints the
-     * census line: the first active frame (the startup reading) and every
-     * {@link #CENSUS_INTERVAL_FRAMES} active frames after that (the periodic summary).
+     * Whether the {@code frameIndex}-th (1-based) frame of any kind prints the census
+     * line: the first frame (the startup reading) and every
+     * {@link #CENSUS_INTERVAL_FRAMES} frames after that (the periodic summary). The index
+     * counts every onFrameBegin frame, active or not, so a run where Hi-Z never activates
+     * still prints its hiZActiveFrames=0 reading (q-facet-v040-0338, K-9).
      * Package-private and static so the cadence is pinned by a contract test.
      */
-    static boolean censusDue(long activeFrameIndex) {
-        return activeFrameIndex == 1L || activeFrameIndex % CENSUS_INTERVAL_FRAMES == 0L;
+    static boolean censusDue(long frameIndex) {
+        return frameIndex == 1L || frameIndex % CENSUS_INTERVAL_FRAMES == 0L;
     }
 
     /**
@@ -242,6 +259,7 @@ public final class OcclusionCullManager {
                         + " sectionVerdicts=%d sectionOccluded=%d"
                         + " boxTests=%d boxGpuOccluded=%d"
                         + " sectionTests=%d sectionGpuOccluded=%d"
+                        + " hiZActiveFrames=%d hiZGuardedFrames=%d"
                         + " trackedBoxes=%d occludedBoxes=%d"
                         + " trackedSections=%d occludedSections=%d",
                 currentFrameId,
@@ -249,6 +267,7 @@ public final class OcclusionCullManager {
                 censusSectionVerdicts, censusSectionOccluded,
                 censusBoxTests, censusBoxGpuOccluded,
                 censusSectionTests, censusSectionGpuOccluded,
+                censusHiZActiveFrames, censusHiZGuardedFrames,
                 boxOccludedStreak.size(), occludedBoxes,
                 sectionOccludedStreak.size(), occludedSections);
     }
@@ -301,6 +320,31 @@ public final class OcclusionCullManager {
     }
 
     /**
+     * Counts how many of the first {@code count} bits in {@code visibleBits} are clear (0 = GPU-occluded)
+     * using one 32-bit word load and hardware popcount per 32 entries.
+     */
+    public static int countGpuOccludedBits(MemorySegment visibleBits, int count) {
+        if (visibleBits == null || count <= 0) {
+            return 0;
+        }
+        int occluded = 0;
+        int fullWords = count >>> 5;
+        for (int w = 0; w < fullWords; w++) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) w * Integer.BYTES);
+            if (word != -1) {
+                occluded += Integer.bitCount(~word);
+            }
+        }
+        int rem = count & 31;
+        if (rem > 0) {
+            int mask = (1 << rem) - 1;
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) fullWords * Integer.BYTES);
+            occluded += Integer.bitCount((~word) & mask);
+        }
+        return occluded;
+    }
+
+    /**
      * Drains section visibility bits written by a previously completed {@code CULL_COMPUTE}
      * dispatch on the now-reused frame slot.
      */
@@ -309,18 +353,38 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotSectionKeys.length);
-        for (int i = 0; i < limit; i++) {
-            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
-            boolean visible = (word & (1 << (i & 31))) != 0;
-            long key = slotSectionKeys[i];
-            censusSectionTests++;
-            if (visible) {
-                sectionOccludedStreak.remove(key);
-            } else {
-                censusSectionGpuOccluded++;
-                byte prev = sectionOccludedStreak.get(key);
-                if (prev < MAX_STREAK) {
-                    sectionOccludedStreak.put(key, (byte) (prev + 1));
+        boolean emptyStreak = sectionOccludedStreak.isEmpty();
+        for (int base = 0; base < limit; base += 32) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (base >>> 5) * Integer.BYTES);
+            int end = Math.min(base + 32, limit);
+            int bits = end - base;
+            int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
+            if ((word & fullMask) == fullMask && emptyStreak) {
+                for (int i = base; i < end; i++) {
+                    if (slotSectionKeys[i] != Long.MIN_VALUE) {
+                        censusSectionTests++;
+                    }
+                }
+                continue;
+            }
+            for (int i = base; i < end; i++) {
+                long key = slotSectionKeys[i];
+                if (key == Long.MIN_VALUE) {
+                    continue;
+                }
+                boolean visible = (word & (1 << (i - base))) != 0;
+                censusSectionTests++;
+                if (visible) {
+                    if (!emptyStreak) {
+                        sectionOccludedStreak.remove(key);
+                    }
+                } else {
+                    censusSectionGpuOccluded++;
+                    byte prev = sectionOccludedStreak.get(key);
+                    if (prev < MAX_STREAK) {
+                        sectionOccludedStreak.put(key, (byte) (prev + 1));
+                        emptyStreak = false;
+                    }
                 }
             }
         }
@@ -335,18 +399,29 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotBoxKeys.length);
-        for (int i = 0; i < limit; i++) {
-            int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
-            boolean visible = (word & (1 << (i & 31))) != 0;
-            long key = slotBoxKeys[i];
-            censusBoxTests++;
-            if (visible) {
-                boxOccludedStreak.remove(key);
-            } else {
-                censusBoxGpuOccluded++;
-                byte prev = boxOccludedStreak.get(key);
-                if (prev < MAX_STREAK) {
-                    boxOccludedStreak.put(key, (byte) (prev + 1));
+        for (int base = 0; base < limit; base += 32) {
+            int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (base >>> 5) * Integer.BYTES);
+            int end = Math.min(base + 32, limit);
+            int bits = end - base;
+            int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
+            if ((word & fullMask) == fullMask && boxOccludedStreak.isEmpty()) {
+                censusBoxTests += bits;
+                continue;
+            }
+            for (int i = base; i < end; i++) {
+                boolean visible = (word & (1 << (i - base))) != 0;
+                censusBoxTests++;
+                if (visible) {
+                    if (!boxOccludedStreak.isEmpty()) {
+                        boxOccludedStreak.remove(slotBoxKeys[i]);
+                    }
+                } else {
+                    censusBoxGpuOccluded++;
+                    long key = slotBoxKeys[i];
+                    byte prev = boxOccludedStreak.get(key);
+                    if (prev < MAX_STREAK) {
+                        boxOccludedStreak.put(key, (byte) (prev + 1));
+                    }
                 }
             }
         }

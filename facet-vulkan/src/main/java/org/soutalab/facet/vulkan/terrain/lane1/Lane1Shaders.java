@@ -103,6 +103,7 @@ public final class Lane1Shaders {
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -123,8 +124,15 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                // SOLID axis can emit three runs per section (A-9). Other regions have one slot per section.
-                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                // Both axis regions can emit three runs per section (A-9 for SOLID,
+                // q-facet-v040-0193 for CUTOUT); the general regions have one slot
+                // per section. Region bases in regionStride units: 0, 3, 4, 7 -
+                // the layout Lane1TerrainFrontend's drawPass and census capture
+                // lay out identically.
+                uint regionBase = region == 0u ? 0u
+                        : region == 1u ? 3u * pc.regionStride
+                        : region == 2u ? 4u * pc.regionStride
+                        : 7u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
@@ -145,28 +153,30 @@ public final class Lane1Shaders {
                      | (mn.z < 0.0 ? 16u : 0u)
                      | (mn.z > -16.0 ? 32u : 0u);
             }
-            void emitSolidAxisRuns(uint slot, uint axisBase, uint keepMask) {
+            void emitAxisRuns(uint region, uint slot, uint axisBase, uint keepMask, uint faceBase) {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 for (uint face = 0u; face < 6u; face++) {
-                    uint quads = faceCounts[slot * 12u + face];
+                    uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
                     if ((keepMask & (1u << face)) != 0u) {
                         if (runQuads == 0u) runStart = cursor;
                         runQuads += quads;
                     } else if (runQuads > 0u) {
-                        emitCommand(0u, runQuads, runStart, slot);
+                        emitCommand(region, runQuads, runStart, slot);
                         runQuads = 0u;
                     }
                     cursor += quads;
                 }
-                emitCommand(0u, runQuads, runStart, slot);
+                emitCommand(region, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
@@ -180,19 +190,18 @@ public final class Lane1Shaders {
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
-                    if (layer == 0u) {
-                        // A-9: SOLID axis drops the direction buckets facing away
-                        // from the camera, as the CPU path and the shadow GPU path
-                        // already did; the whole layer used to go out as one
-                        // command per section.
-                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase, faceKeepMask(mn));
-                    } else {
-                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    if (axisCount > 0u) {
+                        // A-9 (SOLID) extended by q-facet-v040-0193 (CUTOUT): both
+                        // layers' axis streams drop the direction buckets facing
+                        // away from the camera, as the CPU path does; both layers'
+                        // axis programs render with back-face culling, so a dropped
+                        // bucket is vertex work the rasterizer would discard anyway.
+                        emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
-                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                            (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
                 }
             }
             """;
@@ -252,6 +261,7 @@ public final class Lane1Shaders {
             } u;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -270,8 +280,14 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                // SOLID axis can emit three runs per section. Other regions have one slot per section.
-                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                // Both axis regions can emit three runs per section; the general
+                // regions have one slot per section. Region bases in regionStride
+                // units: 0, 3, 4, 7 - the layout the main cull and
+                // Lane1TerrainFrontend's drawPass lay out identically.
+                uint regionBase = region == 0u ? 0u
+                        : region == 1u ? 3u * pc.regionStride
+                        : region == 2u ? 4u * pc.regionStride
+                        : 7u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
@@ -279,28 +295,30 @@ public final class Lane1Shaders {
                 commands[base + 3u] = firstQuad * 4u;
                 commands[base + 4u] = slot;
             }
-            void emitSolidAxisRuns(uint slot, uint axisBase) {
+            void emitAxisRuns(uint region, uint slot, uint axisBase, uint faceBase) {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 for (uint face = 0u; face < 6u; face++) {
-                    uint quads = faceCounts[slot * 12u + face];
+                    uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
                     if ((pc.faceKeepMask & (1u << face)) != 0u) {
                         if (runQuads == 0u) runStart = cursor;
                         runQuads += quads;
                     } else if (runQuads > 0u) {
-                        emitCommand(0u, runQuads, runStart, slot);
+                        emitCommand(region, runQuads, runStart, slot);
                         runQuads = 0u;
                     }
                     cursor += quads;
                 }
-                emitCommand(0u, runQuads, runStart, slot);
+                emitCommand(region, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((shadowVisMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (u.shadowCamFrac.w >= 0.0) {
@@ -321,15 +339,13 @@ public final class Lane1Shaders {
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
-                    if (layer == 0u) {
-                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase);
-                    } else {
-                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    if (axisCount > 0u) {
+                        emitAxisRuns(layer * 2u, slot, axisBase, layer * 6u);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
-                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                            (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
                 }
             }
             """;
@@ -519,6 +535,7 @@ public final class Lane1Shaders {
                 vec4 cameraFrac;
             } pc;
             vec3 evaluateLights(ivec3 section, vec3 local, vec3 relativePos) {
+                if (pc.lightCount <= 0) return vec3(0.0);
                 ivec3 cell = (section - pc.gridOriginSection.xyz) + ivec3(floor(local * 0.0625));
                 if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
                 uint64_t mask = masks[(cell.y * 16 + cell.z) * 16 + cell.x];
@@ -568,7 +585,7 @@ public final class Lane1Shaders {
                 // UV derive from the same corner, so the rendered image is unchanged and only
                 // the triangle order flips. word0 bit 20 is PackedAxisQuad.negativeFacing.
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
-                uint localQuad = quadIndex - uint(d.axisOffset / 16u);
+                uint localQuad = quadIndex - (uint(d.axisOffset) >> 4u);
                 uint lightBase = uint(d.lightBase) + localQuad * 2u;
                 uint lw0 = auxWords[lightBase];
                 uint lw1 = auxWords[lightBase + 1u];
@@ -640,7 +657,7 @@ public final class Lane1Shaders {
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
                 fragColor = vec4(tint * shade * aoFactor, alpha);
-                fragLightMap = vec2(float((field >> 6) & 63u), float(field & 63u)) / 60.0;
+                fragLightMap = (vec2(float((field >> 6) & 63u), float(field & 63u)) * 0.25 + 0.5) / 16.0;
                 fragRelativePos = relative;
                 // V2-5: the vertex stage evaluates the cluster's dynamic lights (findLSB walk).
                 fragDynamicLight = evaluateLights(d.section, local, relative);
@@ -675,7 +692,7 @@ public final class Lane1Shaders {
                 uint quadIndex = uint(gl_VertexIndex) / 4u;
                 int corner = gl_VertexIndex & 3;
                 SectionDesc d = descs[gl_InstanceIndex];
-                uint localQuad = quadIndex - uint(d.generalOffset / 84u);
+                uint localQuad = quadIndex - (uint(d.generalOffset) / 84u);
                 uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
                 uint glw0 = auxWords[glightBase];
                 uint glw1 = auxWords[glightBase + 1u];
@@ -736,7 +753,7 @@ public final class Lane1Shaders {
                 // survives into the vertex colour (WATER-02).
                 float alpha = float((shadeWord >> 8) & 255) / 255.0;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
-                fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
+                fragLightMap = (vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) * 0.25 + 0.5) / 16.0;
                 fragRelativePos = relative;
                 fragDynamicLight = evaluateLights(d.section, local, relative);
             }
@@ -780,7 +797,7 @@ public final class Lane1Shaders {
                 // (measured at Gate G1 with a self-calibrating ramp displayed through this
                 // very sample path). fragLightMap carries (block, sky); sample texel
                 // centres - the raw light/15 coordinates land on the grid's dark edges.
-                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 light = texture(lightMap, fragLightMap).rgb;
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
@@ -835,7 +852,7 @@ public final class Lane1Shaders {
                 if (texel.a < fog.alphaCutoff) discard;
                 // Same lightmap sampling contract as the shared stage: texel centres of the
                 // 16x16 grid, (block, sky) carried by fragLightMap.
-                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 light = texture(lightMap, fragLightMap).rgb;
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
@@ -856,6 +873,23 @@ public final class Lane1Shaders {
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
             """;
+
+    /**
+     * Early-Z opaque axis fragment stage for {@code SOLID} ({@code alphaCutoff == 0.0}):
+     * removes the dead {@code discard} and declares {@code early_fragment_tests} so GPU
+     * hardware Early-Z / Hi-Z culling stays active across the entire solid terrain pass.
+     */
+    public static final String TERRAIN_FRAGMENT_OPAQUE = opaqueFragment(TERRAIN_FRAGMENT);
+
+    /**
+     * Early-Z opaque general fragment stage for {@code SOLID} ({@code alphaCutoff == 0.0}).
+     */
+    public static final String GENERAL_FRAGMENT_OPAQUE = opaqueFragment(GENERAL_FRAGMENT);
+
+    private static String opaqueFragment(String source) {
+        return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")
+                .replace("    if (texel.a < fog.alphaCutoff) discard;\n", "");
+    }
 
     /**
      * R-125 axis capture records the delivered atlas cell. The variant is generated from

@@ -475,6 +475,18 @@ final class PackAttachments implements AutoCloseable {
         return resizeGeneration;
     }
 
+    /**
+     * Monotonic version of everything descriptor resolution can read from
+     * this tracker (U-2): bumped when images are (re)created by a resize and
+     * when a ping-pong target flips its read side. Layout notes and clear
+     * arming do not move it - resolution never reads those.
+     */
+    private long attachmentVersion;
+
+    long attachmentVersion() {
+        return attachmentVersion;
+    }
+
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
     void resize(int newViewWidth, int newViewHeight) {
         if (newViewWidth == viewWidth && newViewHeight == viewHeight && viewWidth > 0) {
@@ -482,6 +494,7 @@ final class PackAttachments implements AutoCloseable {
         }
         destroyImages();
         resizeGeneration++;
+        attachmentVersion++;
         viewWidth = newViewWidth;
         viewHeight = newViewHeight;
         for (Target target : distinctTargets()) {
@@ -798,6 +811,7 @@ final class PackAttachments implements AutoCloseable {
         Target target = targets.get(name);
         if (target != null && target.spec.pingPong()) {
             target.flip();
+            attachmentVersion++;
         }
     }
 
