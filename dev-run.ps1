@@ -5,7 +5,18 @@
 #   -AcquireProfile     builds the diagnostic jar with the acquire-profile cargo feature
 param([int]$WaitSeconds = 45, [switch]$NoLaunch, [ValidateSet('stock', 'wide-ids')][string]$Instance = 'wide-ids', [switch]$AcquireProfile)
 $ErrorActionPreference = 'Stop'
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-26.0.2.101-hotspot'
+# Build JDK: the pinned one if it is still installed, else the newest installed
+# Adoptium JDK 26 or 25 (JDK updates remove the previous folder).
+$jdk = 'C:\Program Files\Eclipse Adoptium\jdk-26.0.2.101-hotspot'
+if (-not (Test-Path "$jdk\bin\java.exe")) {
+    $jdk = Get-ChildItem 'C:\Program Files\Eclipse Adoptium' -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^jdk-(25|26)\.' -and (Test-Path "$($_.FullName)\bin\java.exe") } |
+        Sort-Object { [version](($_.Name -replace '^jdk-', '') -replace '-hotspot$', '') } -Descending |
+        Select-Object -First 1 -ExpandProperty FullName
+    if (-not $jdk) { throw 'no JDK 25/26 found under C:\Program Files\Eclipse Adoptium' }
+    Write-Host "build JDK: $jdk"
+}
+$env:JAVA_HOME = $jdk
 $env:GRADLE_OPTS = '--enable-native-access=ALL-UNNAMED'
 Set-Location $PSScriptRoot
 $buildArgs = @('reobfJar', '--console=plain', '-q')
