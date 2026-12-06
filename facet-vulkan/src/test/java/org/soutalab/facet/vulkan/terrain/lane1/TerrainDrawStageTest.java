@@ -133,7 +133,7 @@ class TerrainDrawStageTest {
     }
 
     @Test
-    void cpuShadowSplitsSolidAxisByLightDirectionAndKeepsCutoutWhole() {
+    void cpuShadowSplitsSolidAndCutoutAxisByLightDirection() {
         TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
         List<PackedAxisQuad> faces = new ArrayList<>();
@@ -153,8 +153,10 @@ class TerrainDrawStageTest {
         stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program());
         assertArrayEquals(new int[]{6, 0, 0, 0, 6, 2, 0, 0, 6, 5, 0, 0}, drawn.copy);
 
+        // q-facet-v040-0193: the shadow cutout layer splits by the same light
+        // mask as solid (its runs start at the cutout range's firstQuad, 6).
         stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_CUTOUT, program());
-        assertArrayEquals(new int[]{36, 6, 0, 0}, drawn.copy);
+        assertArrayEquals(new int[]{6, 6, 0, 0, 6, 8, 0, 0, 6, 11, 0, 0}, drawn.copy);
 
         stage.prepareMainView(new CameraPose(8, 8, 8, 45, 30), allInside(), 1L);
         stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
@@ -388,27 +390,29 @@ class TerrainDrawStageTest {
         stage.prepareMainView(new CameraPose(0, 0, 0, 0, 0), allInside(), 1L);
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID, program(), targets);
+        // Persistent stable slots: (1,0,0) was uploaded first (slot 0, firstQuad 0), (0,0,0)
+        // second (slot 1, firstQuad 4). Front-to-back from (0,0,0) draws (0,0,0) before (1,0,0).
         assertArrayEquals(new int[]{
-                6, 4, 0, 0,
-                6, 0, 1, 0,
-                12, 3, 0, 1,
-                12, 0, 1, 1
+                6, 4, 1, 0,
+                6, 0, 0, 0,
+                12, 3, 1, 1,
+                12, 0, 0, 1
         }, drawn.copy);
         int[] buffer = drawn.packed;
 
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
         // Back-to-front (issue #429 section 3): from (1, 0, 0), section (1, 0, 0)'s centre
-        // is the farther one, so slot 1 emits before slot 0. Within a section the quads
-        // order by centroid (BH-02): slot 1's axis quad (centroid x=16.5) is farther than
-        // its general quad (x=16), so its axis run still precedes; slot 0's general quad
-        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 0's general run
+        // is the farther one, so slot 0 emits before slot 1. Within a section the quads
+        // order by centroid (BH-02): slot 0's axis quad (centroid x=16.5) is farther than
+        // its general quad (x=16), so its axis run still precedes; slot 1's general quad
+        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 1's general run
         // now precedes its axis run.
         assertArrayEquals(new int[]{
-                6, 3, 1, 0,
-                6, 2, 1, 1,
-                6, 5, 0, 1,
-                6, 7, 0, 0
+                6, 3, 0, 0,
+                6, 2, 0, 1,
+                6, 5, 1, 1,
+                6, 7, 1, 0
         }, drawn.copy);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }
