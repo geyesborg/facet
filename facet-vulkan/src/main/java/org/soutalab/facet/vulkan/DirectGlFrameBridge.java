@@ -82,6 +82,19 @@ public final class DirectGlFrameBridge {
         }
     }
 
+    /**
+     * K-7: the recording-begin companion to {@link #closeConverterRendering}. The
+     * frame owner calls this immediately after it begins a new recording of the
+     * unified buffer, so the converter sink's dynamic-state ledger starts the
+     * recording empty even when the buffer's address is unchanged across the reset.
+     */
+    public static void invalidateConverterDynamicState() {
+        VulkanDirectGlSink sink = converterSink;
+        if (sink != null) {
+            sink.invalidateDynamicStateLedger();
+        }
+    }
+
     public static boolean bound() {
         return commandBuffer() != null;
     }
