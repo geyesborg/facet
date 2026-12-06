@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Compiles transformed GLSL sources into Vulkan SPIR-V {@link SpirvModuleBundle}s and derives
@@ -328,6 +329,21 @@ public interface PackSpirvCompiler {
     }
 
     /**
+     * Pack programs whose fragment modules are never lowered by {@link SpirvFloat16Pass},
+     * by source name. An entry is admitted only with presented-frame evidence that the
+     * FP16 lowering breaks that program's output while the FP32 module is correct.
+     *
+     * <p>{@code gbuffers_skybasic}: on RADV, the FP16 lowering of BSL's sky-gradient
+     * program destroys the presented sky (the upper sky and the horizon band render
+     * near-black; terrain, forest and water are unaffected). The module is 3,445 words,
+     * below the Intel size gate's 5,000-word floor, so it is lowered only where no size
+     * gate applies and the defect never appears on Intel. Evidence:
+     * FP16-646-AB-2026-12-06.md (A/B presented frames) and
+     * FP16-SKY-FIX-2026-12-06.md (program identification).
+     */
+    Set<String> FP16_EXCLUDED_PROGRAMS = Set.of("gbuffers_skybasic");
+
+    /**
      * Default production compiler backed by Facet's {@link ModGlslTranslator} (Vulkan GLSL 450
      * lowering + fractional pow NaN guard + std140 UBO packing) and {@link ModShaderCompiler}
      * (LWJGL shaderc + SpirvDiskCache).
@@ -431,6 +447,7 @@ public interface PackSpirvCompiler {
                     || (fragWords.length >= 5_000 && fragWords.length <= 10_500);
             if (fp16Caps.shaderFloat16Supported()
                     && fp16SizeEligible
+                    && !FP16_EXCLUDED_PROGRAMS.contains(programName)
                     && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16")) {
                 java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
                 for (NamedDescriptorBinding binding : named) {
