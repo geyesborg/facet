@@ -223,6 +223,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     private boolean mainSolidDepthPrepass;
     private boolean mainCutoutDepthPrepass;
     private TerrainBindMode terrainBindMode = TerrainBindMode.NORMAL;
+    /**
+     * The colour formats of the rendering scope the terrain binder is currently
+     * recording into, as the scope's views carry them (VK_FORMAT_UNDEFINED at a
+     * null-view slot). Set at each terrain stage's entry from its scope targets;
+     * {@link #bindTerrainProgram} must mirror UNDEFINED into the pipeline's
+     * rendering formats at those slots, or the draw is
+     * VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912 (the
+     * dynamicRenderingUnusedAttachments feature is not enabled).
+     */
+    private List<Integer> terrainScopeColorFormats;
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
     /**
@@ -1578,6 +1588,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             load = PackAttachments.discardUnusedColorAttachments(
                     load, pass.outputTargets(), unreadShadowColorTargets);
         }
+        terrainScopeColorFormats = scopeColorFormatsOf(clear);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, clear.width(), clear.height());
         // One rendering scope per snapshot segment (P0-3): the opaque
@@ -1870,6 +1881,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // and clear here on their first actual write (LOAD_OP_CLEAR).
         ActiveRenderTargets clear = attachments.activeTargets(
                 pass.outputTargets(), true, alternateOutputs, activeColors);
+        terrainScopeColorFormats = scopeColorFormatsOf(clear);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER,
                 clear.width(), clear.height());
@@ -2085,8 +2097,13 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private long nonTerrainPipeline(String programName, ActiveRenderTargets targets) {
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
+        // The format hash rides along: two scopes of the same extent/count can
+        // differ at a slot (a real format vs UNDEFINED for a null view), and
+        // those need different pipelines (VUID-08912) - the extent/count key
+        // alone would hand back the first variant for both.
         long shapeKey = shapeKeyOf(targets.width(), targets.height(),
-                targets.colorAttachments().size(), depthFormat);
+                targets.colorAttachments().size(), depthFormat)
+                ^ fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = nonTerrainPipelines.get(programName);
         if (byShape != null) {
             long existing = byShape.get(shapeKey);
@@ -2094,14 +2111,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return existing;
             }
         }
-        String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
-                + "/" + targets.colorAttachments().size()
-                + "/" + depthFormat;
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
         List<Integer> colorFormats = new ArrayList<>();
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
             colorFormats.add(view.format());
         }
+        // The factory caches by this string, so the formats ride in it: a scope
+        // whose slot is UNDEFINED (null view) is a different pipeline from the
+        // same shape with a real format there (VUID-08912).
+        String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
+                + "/" + colorFormats
+                + "/" + depthFormat;
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
                 spec.spirv().vertexWords(), spec.spirv().fragmentWords(), spec.spirv().geometryWords(),
@@ -2148,6 +2168,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                         targetWidth, targetHeight);
         return new Lane1CommandStream(cmd, binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
+    }
+
+    /** The scope's colour formats as its views carry them (UNDEFINED at null-view slots). */
+    private static List<Integer> scopeColorFormatsOf(ActiveRenderTargets targets) {
+        List<Integer> formats = new ArrayList<>(targets.colorAttachments().size());
+        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            formats.add(view.format());
+        }
+        return formats;
     }
 
     /** Packs colour formats + depth format + raster state flags into a 64-bit cache key. */
@@ -2206,16 +2235,27 @@ public final class PackFrameExecutor implements AutoCloseable {
 
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
-        long shapeKey = pipelineFormatKeyOf(program.targetFormats().colorFormats(), depthFormat,
+        // The pipeline's rendering formats must mirror the scope it draws into:
+        // at a slot the scope carries as a null view (VK_FORMAT_UNDEFINED), the
+        // pipeline format must be UNDEFINED too, or the draw violates
+        // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The variant is
+        // keyed on the effective list, so a program gets one pipeline per
+        // active-colour mask it actually draws under.
+        List<Integer> colorFormats = new ArrayList<>();
+        for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
+            int format = program.targetFormats().colorFormats().get(i);
+            if (terrainScopeColorFormats != null && i < terrainScopeColorFormats.size()
+                    && terrainScopeColorFormats.get(i) == 0) {
+                format = 0;
+            }
+            colorFormats.add(format);
+        }
+        long shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
                 effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal())
                 ^ ((long) mode.ordinal() << 48);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
         long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
         if (pipeline == 0L) {
-            List<Integer> colorFormats = new ArrayList<>();
-            for (int format : program.targetFormats().colorFormats()) {
-                colorFormats.add(format);
-            }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
                     + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
                     + "/" + effectiveDepthOp + "/" + mode;
@@ -2347,15 +2387,21 @@ public final class PackFrameExecutor implements AutoCloseable {
 
             ActiveRenderTargets.RenderTargetView next = view;
             if (dead && view.imageViewHandle() != 0L) {
+                // A nulled view must carry VK_FORMAT_UNDEFINED: without the
+                // dynamicRenderingUnusedAttachments feature, a pipeline whose
+                // rendering format at this slot is a real format violates
+                // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The
+                // fullscreen pipeline key reads formats from these views, so
+                // the UNDEFINED here is what keys the matching variant.
                 next = new ActiveRenderTargets.RenderTargetView(
-                        0L, view.format(),
+                        0L, 0,
                         ActiveRenderTargets.LoadOp.DONT_CARE,
                         ActiveRenderTargets.StoreOp.DONT_CARE);
             } else if (view.imageViewHandle() != 0L
                     && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
                     && (state.colorWriteMask() == 0 || (!writtenByShader && !flipped))) {
                 next = new ActiveRenderTargets.RenderTargetView(
-                        0L, view.format(),
+                        0L, 0,
                         ActiveRenderTargets.LoadOp.DONT_CARE,
                         ActiveRenderTargets.StoreOp.DONT_CARE);
             } else if (fullViewport
