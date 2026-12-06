@@ -482,7 +482,7 @@
 | `FACET_LANE1_SETUP_STATS` | [FacetTerrainDriver.java:1009](<../forge122/src/main/java/org/soutalab/facet/forge/terrain/FacetTerrainDriver.java#L1009>) |
 | `FACET_LANE1_SINK` | [Lane1SinkTrace.java:290](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1SinkTrace.java#L290>) |
 | `FACET_LANE4_CENSUS` | [Lane4LodFrontend.java:610](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane4/Lane4LodFrontend.java#L610>) |
-| `FACET_LANE4_MASK_CENSUS` | [FacetLodDriver.java:501](<../forge122/src/main/java/org/soutalab/facet/forge/lod/FacetLodDriver.java#L501>) |
+| `FACET_LANE4_MASK_CENSUS` | [FacetLodDriver.java:512](<../forge122/src/main/java/org/soutalab/facet/forge/lod/FacetLodDriver.java#L512>) |
 | `FACET_LARGE_MIRROR_REMOVED` | [VulkanTextureRegistry.java:3017](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanTextureRegistry.java#L3017>) |
 | `FACET_LARGE_WINDOWS` | [BackendDiagnostics.java:1293](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/BackendDiagnostics.java#L1293>) |
 | `FACET_LAYOUT_TRACE` | [VulkanGlTexture.java:5087](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5087>), [VulkanGlTexture.java:5090](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5090>), [VulkanGlTexture.java:5092](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java#L5092>) |
