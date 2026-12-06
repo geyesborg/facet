@@ -238,7 +238,29 @@ final class PresentSwapchain {
         }
     }
 
-    private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+    private static volatile boolean displayGetWindowResolved;
+    private static volatile java.lang.reflect.Method displayGetWindowMethod;
+
+    /**
+     * Resolves and caches {@code org.lwjgl.opengl.Display.getWindow()} so swapchain creation does not
+     * pay {@code Class.forName} + {@code getMethod} repeatedly.
+     */
+    static java.lang.reflect.Method cachedDisplayGetWindowMethod() {
+        if (!displayGetWindowResolved) {
+            java.lang.reflect.Method resolved = null;
+            try {
+                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
+                resolved = display.getMethod("getWindow");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Fall through: Display is absent or lacks getWindow in this environment.
+            }
+            displayGetWindowMethod = resolved;
+            displayGetWindowResolved = true;
+        }
+        return displayGetWindowMethod;
+    }
+
+    private static long resolveCurrentWindowHandle() {
         // Under the GL-less window there is no current context to ask, so the handle comes from Display - the same
         // GLFW window either way. Reflective because facet-vulkan does not depend on the lwjglxx shim.
         //
@@ -247,13 +269,40 @@ final class PresentSwapchain {
         long window = FacetWindow.sdl() ? FacetWindow.sdlWindowPointer()
                 : org.lwjgl.glfw.GLFW.glfwGetCurrentContext();
         if (window == 0L) {
-            try {
-                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
-                window = ((Long) display.getMethod("getWindow").invoke(null)).longValue();
-            } catch (ReflectiveOperationException | LinkageError ignored) {
-                // Fall through: no window means no swapchain.
+            java.lang.reflect.Method getWindow = cachedDisplayGetWindowMethod();
+            if (getWindow != null) {
+                try {
+                    window = ((Long) getWindow.invoke(null)).longValue();
+                } catch (ReflectiveOperationException | LinkageError ignored) {
+                    // Fall through: no window means no swapchain.
+                }
             }
         }
+        return window;
+    }
+
+    private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+        // Steady-state fast path: when a live swapchain already exists, skip the per-frame window-handle
+        // lookup (and its reflective Display.getWindow() fallback under GL-less mode) unless an extent
+        // mismatch actually drops the swapchain and forces recreation below.
+        if (funnel.swapchain != null) {
+            int[] drawable = funnel.cachedWindowFramebufferSize();
+            int framebufferWidth = drawable[0];
+            int framebufferHeight = drawable[1];
+            if (framebufferWidth <= 0 || framebufferHeight <= 0) {
+                // A minimised window has no drawable: the swapchain stays as it is and the frame swaps through GL.
+                funnel.presentSkipReason = "window has no drawable size";
+                return false;
+            }
+            if (consumeExtentMismatch) {
+                dropSwapchainOnExtentMismatch(framebufferWidth, framebufferHeight);
+            }
+            if (funnel.swapchain != null) {
+                forwardPendingPresentedDumps();
+                return true;
+            }
+        }
+        long window = resolveCurrentWindowHandle();
         if (window == 0L) {
             frame.reports.record("swapchain unavailable: no current " + (FacetWindow.sdl() ? "SDL" : "GLFW") + " window");
             return false;
@@ -270,15 +319,6 @@ final class PresentSwapchain {
             // A minimised window has no drawable: the swapchain stays as it is and the frame swaps through GL.
             funnel.presentSkipReason = "window has no drawable size";
             return false;
-        }
-        if (funnel.swapchain != null) {
-            if (consumeExtentMismatch) {
-                dropSwapchainOnExtentMismatch(framebufferWidth, framebufferHeight);
-            }
-            if (funnel.swapchain != null) {
-                forwardPendingPresentedDumps();
-                return true;
-            }
         }
         java.util.List<String> reasons = new java.util.ArrayList<String>();
         long adopt = window == this.reusableSurfaceWindow ? this.reusableSurface : 0L;
@@ -1128,6 +1168,14 @@ final class PresentSwapchain {
      * stayed published over a single already-presented swapchain image.
      */
     private long publishedCacheFrameImage = Long.MIN_VALUE;
+    /**
+     * Whether any entry in the current published-texture cache actually stands for the frame target's
+     * colour image. On direct present, {@code frameTarget.colorImage()} rotates every frame with the
+     * borrowed swapchain image; when no published name points at the frame image, that rotation
+     * cannot make any cached name stale, so skipping the frame-image key component avoids a
+     * per-frame false miss, stale-name prune scan, and 6-array cache reallocation.
+     */
+    private boolean publishedCacheHasFrameImage;
 
 
     private int[] cachedNames = new int[0];
@@ -1482,7 +1530,22 @@ final class PresentSwapchain {
         return depth ? ownerLayout : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
-    private void facet$rebuildPublishedCache() {
+    /**
+     * Pure cache-invalidation predicate for {@link #facet$transitionPublishedFrameTextures}: the
+     * frame colour image only invalidates the cache when at least one cached publication actually
+     * stands for it ({@code hasFrameImage}), so direct-present swapchain rotation does not trigger
+     * a false miss on frames where only chain-pair or shared-depth names are published.
+     */
+    static boolean facet$publishedCacheNeedsRebuild(
+            long publications, long cachedVersion,
+            long pairs, long cachedPairs,
+            boolean hasFrameImage, long frameColorImage, long cachedFrameImage) {
+        return publications != cachedVersion
+                || pairs != cachedPairs
+                || (hasFrameImage && frameColorImage != cachedFrameImage);
+    }
+
+    private void facet$rebuildPublishedCache(long frameColorImage) {
         int size = funnel.publishedTextures.publishedCount();
         GllessFrameTarget pairOwner = funnel.offTargetTarget();
         this.cachedNames = new int[size];
@@ -1491,6 +1554,7 @@ final class PresentSwapchain {
         this.cachedPairIdentities = new long[size];
         this.cachedPairSlots = new int[size];
         this.cachedDepthKeys = new long[size];
+        boolean hasFrameImage = false;
         for (int i = 0; i < size; i++) {
             int name = funnel.publishedTextures.publishedKeyAt(i);
             VulkanGlTexture wrapper = funnel.publishedTextures.publishedValueAt(i);
@@ -1503,7 +1567,11 @@ final class PresentSwapchain {
             this.cachedPairSlots[i] = pairOwner == null || this.cachedPairIdentities[i] == Long.MIN_VALUE
                     ? -1 : pairOwner.chainPairColorSlotForImage(this.cachedPairIdentities[i], image);
             this.cachedDepthKeys[i] = this.publishedFrameDepthKeys.get(name);
+            if (image != 0L && frameColorImage != 0L && image == frameColorImage) {
+                hasFrameImage = true;
+            }
         }
+        this.publishedCacheHasFrameImage = hasFrameImage;
     }
 
     /**
@@ -1573,16 +1641,18 @@ final class PresentSwapchain {
         long pairs = cachePairsOwner == null ? -1L : cachePairsOwner.chainPairGenerationTotal();
         long frameColorImage = funnel.frameTarget == null ? 0L : funnel.frameTarget.colorImage();
         if (publications != this.publishedCacheVersion || pairs != this.publishedCachePairs
-                || frameColorImage != this.publishedCacheFrameImage) {
+                || (this.publishedCacheHasFrameImage && frameColorImage != this.publishedCacheFrameImage)) {
             // The prune re-publishes a name whose pair image was recreated; it is the reason a stale resolution cannot
             // simply be cached forever, and the generation is part of the key for exactly that case. The frame
             // image is part of the key for the twin case: a name published over it goes stale when the image
-            // rotates or is swapped, which neither of the other two components can see.
+            // rotates or is swapped, which neither of the other two components can see — gated on
+            // publishedCacheHasFrameImage so direct-present swapchain rotation does not falsely miss when no
+            // frame-image name is published.
             facet$pruneStalePublishedNames();
             this.publishedCacheVersion = funnel.publishedTextures.publishedVersion();
             this.publishedCachePairs = pairs;
             this.publishedCacheFrameImage = frameColorImage;
-            facet$rebuildPublishedCache();
+            facet$rebuildPublishedCache(frameColorImage);
             if (funnel.publishedTextures.isEmptyPublished()) {
                 return;
             }
