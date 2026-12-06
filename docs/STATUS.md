@@ -3510,25 +3510,25 @@ drops the player to the ground between repeat intervals.
 ### Texture animation — fixed and verified (commit feac431)
 
 Water/lava/portal/fire froze at frame 0 because the Rust design cancelled
-vanilla  once the atlas shipped its sprite layout (Rust
+vanilla `updateAnimations` once the atlas shipped its sprite layout (Rust
 re-animated from strips; the Java renderer never did). Now vanilla stays
-authoritative: with the probe active ( — new static,
-set when  succeeds) the tick runs, and  forwards
+authoritative: with the probe active (`JavaGpuProbe.active()` — new static,
+set when `wrap` succeeds) the tick runs, and `TextureUtilMixin` forwards
 each sprite rectangle into the captured wgpu texture at every mip level
-via . Verified: waterfall/lava regions change
+via `JavaTextures.writeRegion`. Verified: waterfall/lava regions change
 frame to frame while static stone is pixel-identical.
 
 ### Creative-menu items — reproduced, diagnosed, NOT yet fixed
 
-Reproduction harness that works:  opens the
+Reproduction harness that works: `build/press-key.ps1 -Key 'e'` opens the
 inventory (SendKeys keystrokes DO reach the game — only mouse clicks don't),
- types chat commands. Crop-zoom
-with . Findings:
+`build/type-command.ps1 -Command '/give ...'` types chat commands. Crop-zoom
+with `build/cropimg.ps1`. Findings:
 
 - Enchanted items in GUI (hotbar/creative) render as uniform PURPLE SLABS
-  ( or diamond_sword with ench). Non-enchanted
+  (`/give @p enchanted_book` or diamond_sword with ench). Non-enchanted
   items render correctly. Working theory: the glint pass in GUI has no
-  entity scope, so  returns false and the
+  entity scope, so `JavaModelCapture.glintModel` returns false and the
   glint quads fall through to the ordinary tessellator capture
   (GuiQuadCapture -> ItemPipeline) — drawing opaque, with no texture
   matrix, no glint blend (vanilla uses SRC_COLOR/ONE + depth EQUAL), and
