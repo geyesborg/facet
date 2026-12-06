@@ -1167,6 +1167,14 @@ final class PresentSwapchain {
      * stayed published over a single already-presented swapchain image.
      */
     private long publishedCacheFrameImage = Long.MIN_VALUE;
+    /**
+     * Whether any entry in the current published-texture cache actually stands for the frame target's
+     * colour image. On direct present, {@code frameTarget.colorImage()} rotates every frame with the
+     * borrowed swapchain image; when no published name points at the frame image, that rotation
+     * cannot make any cached name stale, so skipping the frame-image key component avoids a
+     * per-frame false miss, stale-name prune scan, and 6-array cache reallocation.
+     */
+    private boolean publishedCacheHasFrameImage;
 
 
     private int[] cachedNames = new int[0];
@@ -1521,7 +1529,22 @@ final class PresentSwapchain {
         return depth ? ownerLayout : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
-    private void facet$rebuildPublishedCache() {
+    /**
+     * Pure cache-invalidation predicate for {@link #facet$transitionPublishedFrameTextures}: the
+     * frame colour image only invalidates the cache when at least one cached publication actually
+     * stands for it ({@code hasFrameImage}), so direct-present swapchain rotation does not trigger
+     * a false miss on frames where only chain-pair or shared-depth names are published.
+     */
+    static boolean facet$publishedCacheNeedsRebuild(
+            long publications, long cachedVersion,
+            long pairs, long cachedPairs,
+            boolean hasFrameImage, long frameColorImage, long cachedFrameImage) {
+        return publications != cachedVersion
+                || pairs != cachedPairs
+                || (hasFrameImage && frameColorImage != cachedFrameImage);
+    }
+
+    private void facet$rebuildPublishedCache(long frameColorImage) {
         int size = funnel.publishedTextures.publishedCount();
         GllessFrameTarget pairOwner = funnel.offTargetTarget();
         this.cachedNames = new int[size];
@@ -1530,6 +1553,7 @@ final class PresentSwapchain {
         this.cachedPairIdentities = new long[size];
         this.cachedPairSlots = new int[size];
         this.cachedDepthKeys = new long[size];
+        boolean hasFrameImage = false;
         for (int i = 0; i < size; i++) {
             int name = funnel.publishedTextures.publishedKeyAt(i);
             VulkanGlTexture wrapper = funnel.publishedTextures.publishedValueAt(i);
@@ -1542,7 +1566,11 @@ final class PresentSwapchain {
             this.cachedPairSlots[i] = pairOwner == null || this.cachedPairIdentities[i] == Long.MIN_VALUE
                     ? -1 : pairOwner.chainPairColorSlotForImage(this.cachedPairIdentities[i], image);
             this.cachedDepthKeys[i] = this.publishedFrameDepthKeys.get(name);
+            if (image != 0L && frameColorImage != 0L && image == frameColorImage) {
+                hasFrameImage = true;
+            }
         }
+        this.publishedCacheHasFrameImage = hasFrameImage;
     }
 
     /**
@@ -1612,16 +1640,18 @@ final class PresentSwapchain {
         long pairs = cachePairsOwner == null ? -1L : cachePairsOwner.chainPairGenerationTotal();
         long frameColorImage = funnel.frameTarget == null ? 0L : funnel.frameTarget.colorImage();
         if (publications != this.publishedCacheVersion || pairs != this.publishedCachePairs
-                || frameColorImage != this.publishedCacheFrameImage) {
+                || (this.publishedCacheHasFrameImage && frameColorImage != this.publishedCacheFrameImage)) {
             // The prune re-publishes a name whose pair image was recreated; it is the reason a stale resolution cannot
             // simply be cached forever, and the generation is part of the key for exactly that case. The frame
             // image is part of the key for the twin case: a name published over it goes stale when the image
-            // rotates or is swapped, which neither of the other two components can see.
+            // rotates or is swapped, which neither of the other two components can see — gated on
+            // publishedCacheHasFrameImage so direct-present swapchain rotation does not falsely miss when no
+            // frame-image name is published.
             facet$pruneStalePublishedNames();
             this.publishedCacheVersion = funnel.publishedTextures.publishedVersion();
             this.publishedCachePairs = pairs;
             this.publishedCacheFrameImage = frameColorImage;
-            facet$rebuildPublishedCache();
+            facet$rebuildPublishedCache(frameColorImage);
             if (funnel.publishedTextures.isEmptyPublished()) {
                 return;
             }
