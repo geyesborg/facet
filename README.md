@@ -33,12 +33,19 @@ Key design choices:
 
 Facet owns the entire rendering pipeline, so the renderer and shader mods in its space cannot coexist with it — they are refused at startup (see [Compatibility](#compatibility)). What they provided is built in instead:
 
-- **OptiFine** — the renderer, shader packs, and video settings. Facet renders everything itself, interprets Iris-format shader packs natively, and ships its own video settings UI (including an OptiFine-style FOV zoom).
+- **OptiFine** — the renderer, shader packs, and video settings. Facet renders everything itself, interprets Iris-format shader packs natively, and ships its own video settings UI (including an OptiFine-style FOV zoom). The OptiFine / MCPatcher resource-pack features are built in as well — packs in either the `mcpatcher/` or the `optifine/` layout are read, and Facet interprets natively:
+  - **CTM** — connected textures: `.properties` tile rules, tile selection, and overlays, applied while terrain is meshed.
+  - **CIT** — custom item textures, including custom armor textures.
+  - **CEM** — custom entity models: `.jem` models with the OptiFine expression and animation system.
+  - **Custom skies** — layered sky definitions, including replacement sun and moon textures.
+  - **Custom colors** — `color.properties` definitions and colormap palettes.
+  - **Random entities** — per-entity texture variants chosen by pack rules.
 - **Demonica** — the OpenGL shader-pack pipeline. Shader packs are interpreted by Facet itself (see [Shader Packs](#shader-packs)).
 - **Actinium** — the Angelica-lineage GL renderer for 1.12.2. Terrain rendering, the GL/shader pipeline, and shader-pack support are all provided by Facet itself.
 - **Celeritas** — the chunk renderer. Terrain is rendered by Facet's own GPU-driven Vulkan pipeline, with zero Celeritas code. The other terrain renderers (Nothirium, Vintagium, Relictium) are refused at startup for the same reason.
 - **Celeritas addons** (Dynamic Lights, Leaf Culling, Extra) — these hook into Celeritas through external addon APIs, which Facet removes. Their features are built in instead; dynamic lights are native and on by default.
-- **LOD mods** — Facet has its own LOD system (Lane 4) that builds simplified terrain beyond the loaded chunks and draws it in the same pipeline. It is currently opt-in: enable the LOD toggle in the video settings (off by default).
+- **Custom Loading Screen (CLS)** — the mod cannot run alongside Facet, which draws the loading screen natively; CLS screen configurations are interpreted on Facet's own splash surface instead, so existing CLS setups still apply.
+- **LOD mods** — LOD is a supported, built-in feature of Facet: its own LOD system (Lane 4) builds simplified terrain from live chunks and from region files on disk, and draws it beyond the loaded area in the same pipeline. The video-settings toggle is off by default for now, while the final LOD acceptance gates complete.
 
 One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod whose lineage Actinium carried to 1.12.2. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
 
