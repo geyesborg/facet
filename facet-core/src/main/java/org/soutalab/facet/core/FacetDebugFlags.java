@@ -110,6 +110,8 @@ public final class FacetDebugFlags {
             "facet.debug.atlasPoisonCells",
             "facet.debug.atlasPoisonRepeat",
             "facet.debug.lane1SinkTrace",
+            "facet.debug.lane4DisableBayerFade",
+            "facet.debug.lane4DisableOverlapDiscard",
             "facet.debug.ltCacheProbe",
             "facet.debug.sampledTexelCapture",
             "facet.patch.census",

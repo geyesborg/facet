@@ -169,7 +169,7 @@ public final class Lane4Shaders {
             }
             """;
 
-    public static final String LOD_FRAGMENT_VANILLA = "#version 450\n"
+    private static final String LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP = "#version 450\n"
             + SHARED_FRAGMENT_HELPERS + """
             layout(set = 0, binding = 2) uniform sampler2D lightmapTex;
 
@@ -197,11 +197,17 @@ public final class Lane4Shaders {
                 bool isEmissive = ((vOverlapInfo >> 23u) & 1u) != 0u;
                 bool isWater = ((vOverlapInfo >> 24u) & 1u) != 0u;
 
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD = """
                 // Discard L1 fragments whose sub-chunk is resident in Lane 1 (§3.1)
                 if (lodLevel == 1u && ((overlapMask >> subChunkBit) & 1u) != 0u) {
                     discard;
                 }
 
+            """;
+
+    private static final String LOD_FRAGMENT_VANILLA_AFTER_OVERLAP = """
                 // Bayer 4x4 boundary fade over [R_near - 16m .. R_near]
                 float nearFade = pc.cameraPos.w;
                 if (nearFade > 0.0 && vCamDist < nearFade) {
@@ -233,6 +239,21 @@ public final class Lane4Shaders {
                 outColor = vec4(rgb, vColor.a);
             }
             """;
+
+    public static final String LOD_FRAGMENT_VANILLA = LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP
+            + LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD
+            + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP;
+
+    /**
+     * Returns the Option A (Pack OFF) fragment shader source. When {@code disableOverlapDiscard}
+     * is {@code false} (default), returns {@link #LOD_FRAGMENT_VANILLA} unchanged so default
+     * SPIR-V and presentation are bit-identical.
+     */
+    public static String vanillaFragmentSource(boolean disableOverlapDiscard) {
+        return disableOverlapDiscard
+                ? (LOD_FRAGMENT_VANILLA_BEFORE_OVERLAP + LOD_FRAGMENT_VANILLA_AFTER_OVERLAP)
+                : LOD_FRAGMENT_VANILLA;
+    }
 
     public static final String LOD_FRAGMENT_PACK = "#version 450\n"
             + SHARED_FRAGMENT_HELPERS + """
