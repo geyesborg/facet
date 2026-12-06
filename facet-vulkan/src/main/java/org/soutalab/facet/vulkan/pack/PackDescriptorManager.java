@@ -116,13 +116,21 @@ final class PackDescriptorManager implements AutoCloseable {
         }
 
         Write setCombinedImage(int binding, long imageView, long sampler) {
+            return setCombinedImage(binding, imageView, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+
+        Write setCombinedImage(int binding, long imageView, long sampler, int imageLayout) {
             return set(binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
-                    0L, 0L, 0L, imageView, sampler, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    0L, 0L, 0L, imageView, sampler, imageLayout);
         }
 
         Write setSampledImage(int binding, long imageView) {
+            return setSampledImage(binding, imageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+
+        Write setSampledImage(int binding, long imageView, int imageLayout) {
             return set(binding, DescriptorBindingPlan.Kind.SAMPLED_IMAGE,
-                    0L, 0L, 0L, imageView, 0L, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    0L, 0L, 0L, imageView, 0L, imageLayout);
         }
 
         Write setSampledImageGeneral(int binding, long imageView) {
