@@ -157,6 +157,16 @@ final class PackCustomImages implements AutoCloseable {
     private final Map<String, Owned> byImageName = new LinkedHashMap<>();
     /** Every live image, registered or not, under however many names: the destruction list. */
     private final List<Owned> liveImages = new ArrayList<>();
+
+    /**
+     * Monotonic version of the live image set descriptor resolution reads
+     * (U-2): bumped whenever a resize (re)creates or destroys the set.
+     */
+    private long imageVersion;
+
+    long imageVersion() {
+        return imageVersion;
+    }
     private int viewWidth = -1;
     private int viewHeight = -1;
 
@@ -571,6 +581,7 @@ final class PackCustomImages implements AutoCloseable {
     }
 
     private void destroyImages() {
+        imageVersion++;
         for (Owned owned : liveImages) {
             destroyOne(owned);
         }

@@ -2490,7 +2490,8 @@ public final class FacetTerrainDriver {
                 buffers.midBlockEnabled(),
                 new int[][]{buffers.generalWords(0), buffers.generalWords(1), buffers.generalWords(2)},
                 buffers.translucentMeta(),
-                buffers.preparedFaceCounts());
+                buffers.preparedFaceCounts(),
+                buffers.sectionFlags());
     }
 
     // ------------------------------------------------------------------

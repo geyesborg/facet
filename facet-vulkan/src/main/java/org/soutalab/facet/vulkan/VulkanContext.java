@@ -4696,6 +4696,7 @@ public final class VulkanContext {
     private boolean largePointsSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
+    private boolean memoryBudgetSupported;
     /**
      * Whether samplerAnisotropy was reported by the device and therefore enabled at creation (BH-32).
      * Anisotropy is the one sampler feature the engine never asked for: every sampler was built with
@@ -4972,6 +4973,11 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code pipelineStatisticsQuery} enabled}. */
     public boolean pipelineStatisticsQuerySupported() {
         return this.pipelineStatisticsQuerySupported;
+    }
+
+    /** {@return whether the device was created with {@code VK_EXT_memory_budget} enabled} (R1). */
+    public boolean memoryBudgetSupported() {
+        return this.memoryBudgetSupported;
     }
 
     /** Both Vulkan formatless storage-image capabilities were queried and enabled at logical-device creation. */
@@ -5390,6 +5396,15 @@ public final class VulkanContext {
             if (portabilitySubsetRequired(advertised)) {
                 deviceExtensions.add(
                         org.lwjgl.vulkan.KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+            }
+            // VK_EXT_memory_budget (R1, q-facet-v040-0302): enabled whenever advertised, because the
+            // heapUsage/heapBudget query is only valid on a device created with the extension, and the
+            // instrument that reads it (MemoryBudgetReport) must not discover at frame 200 that the
+            // device was created without it. Enabling it changes no rendering behaviour on its own.
+            this.memoryBudgetSupported = advertised.contains(
+                    org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            if (this.memoryBudgetSupported) {
+                deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
             PointerBuffer names = stack.mallocPointer(deviceExtensions.size());
             for (String extension : deviceExtensions) {

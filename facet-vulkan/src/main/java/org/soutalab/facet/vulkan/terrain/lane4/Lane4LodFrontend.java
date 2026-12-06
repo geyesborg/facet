@@ -289,16 +289,22 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         }
         float nearFade = Math.max(16.0f, renderDistanceChunks * 16.0f);
         float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
-        float effFogStart = fogMode > 0 ? Math.max(fogStart, farEnd * 0.55f) : farEnd;
-        float effFogEnd = fogMode > 0 ? Math.max(fogEnd, farEnd) : farEnd;
+        // q-0292: the fog terminal point and attenuation track the LOD view
+        // distance (proportional stretch for linear, density rescale for
+        // EXP/EXP2, synthesized horizon blend when fog is off).
+        LodFogCurve.Effective effFog = LodFogCurve.extend(fogMode, fogStart, fogEnd, fogDensity, farEnd);
+        float effFogStart = effFog.start();
+        float effFogEnd = effFog.end();
+        float effFogDensity = effFog.density();
+        int effFogMode = effFog.mode();
 
         int frontFace = PresentFlip.frontFace(Lane1TerrainFrontend.FRONT_FACE, presentFlip);
         int cmdCursor = 0;
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             pushConstants(cmd, stack, mvpFloats, (float) cameraX, (float) cameraY, (float) cameraZ, nearFade,
-                    fogR, fogG, fogB, (float) fogMode,
-                    effFogStart, effFogEnd, fogDensity, (float) width,
+                    fogR, fogG, fogB, (float) effFogMode,
+                    effFogStart, effFogEnd, effFogDensity, (float) width,
                     0.0f, 1.0f, 0.0f, (float) height);
 
             LongBuffer pSet = stack.longs(descriptorSets[slot]);
@@ -384,8 +390,12 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 mvpFloats, tmpProj, tmpMv);
         float nearFade = Math.max(16.0f, lastRenderDistanceChunks * 16.0f);
         float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
-        float effFogStart = Math.max(fogStart, farEnd * 0.55f);
-        float effFogEnd = Math.max(fogEnd, farEnd);
+        // q-0292: same LOD fog extension as the vanilla path — the pack fog
+        // curve is stretched proportionally so its terminal point reaches the
+        // LOD far edge instead of being clamped at a fixed 0.55 fraction.
+        LodFogCurve.Effective effFog = LodFogCurve.extend(1, fogStart, fogEnd, 0.0f, farEnd);
+        float effFogStart = effFog.start();
+        float effFogEnd = effFog.end();
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (lmView == dummyLightmapView) {
