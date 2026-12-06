@@ -271,6 +271,10 @@ public final class DevAuto {
                 RustVulkanMod.LOGGER.info("crackTest: injected damage at {} stage {} key {}", pos, stage, mc.player.getEntityId());
             }
         }
+        if (props.getProperty("autoRespawn") != null && mc.world != null && mc.player != null
+                && !mc.player.isEntityAlive()) {
+            mc.player.respawnPlayer();
+        }
         String repeatCommands = props.getProperty("repeatCommands");
         if (repeatCommands != null && mc.world != null && mc.player != null && server != null) {
             int interval = Integer.parseInt(props.getProperty("repeatInterval", "60"));

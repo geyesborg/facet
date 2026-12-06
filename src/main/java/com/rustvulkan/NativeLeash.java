@@ -54,6 +54,7 @@ public final class NativeLeash {
         int flags = GlState.state()[0] & (2 | 4 | 8192);
         EntityCapture.nativeLeash(entity.getEntityId(), hx, hy, hz, nx, ny, nz,
                 entity.getBrightnessForRender(), flags);
+        JavaLeashes.capture(hx, hy, hz, nx, ny, nz, entity.getBrightnessForRender());
         return true;
     }
 }

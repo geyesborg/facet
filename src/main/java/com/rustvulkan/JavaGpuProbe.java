@@ -195,6 +195,7 @@ public final class JavaGpuProbe {
         com.rustvulkan.javagpu.ParticlePipeline particlePipeline = new com.rustvulkan.javagpu.ParticlePipeline(
                 device, queue, arena, format);
         JavaParticles.attach(particlePipeline);
+        com.rustvulkan.JavaLeashes.attach(particlePipeline);
         if (GpuMeshCompute.validationEnabled() || GpuMeshCompute.useEnabled()) {
             GpuMeshCompute.attach(gpu.instance(), device, queue, arena);
         }

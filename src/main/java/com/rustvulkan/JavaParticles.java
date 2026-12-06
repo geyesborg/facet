@@ -75,6 +75,7 @@ public final class JavaParticles {
             return;
         }
         target.beginFrame(MV, PROJ, FOG);
+        JavaLeashes.flush();
         JavaShadows.flush(viewX, viewY, viewZ, JavaShadows.texture());
         flush();
         target.draw(pass, lightView);
