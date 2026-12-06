@@ -3,6 +3,7 @@ package org.soutalab.facet.impl.render.entity;
 import net.minecraft.world.World;
 import net.minecraft.world.chunk.Chunk;
 
+import java.lang.ref.WeakReference;
 import java.util.Map;
 import java.util.Set;
 import java.util.WeakHashMap;
@@ -38,7 +39,7 @@ public final class EntityBearingChunks {
     /** {@return the chunks of {@code world} that currently hold at least one entity}; never null. */
     public static Set<Chunk> of(World world) {
         State state = last;
-        if (state != null && state.world == world) {
+        if (state != null && state.worldRef.get() == world) {
             return state.chunks;
         }
         return ofSlow(world);
@@ -52,6 +53,24 @@ public final class EntityBearingChunks {
         }
         last = new State(world, chunks);
         return chunks;
+    }
+
+    /**
+     * Drops all tracked chunks for an unloaded world so Chunk.world back-references and
+     * {@link #last} never pin the unloaded WorldClient in memory.
+     */
+    public static synchronized void clear(World world) {
+        if (world == null) {
+            return;
+        }
+        Set<Chunk> removed = INDEX.remove(world);
+        if (removed != null) {
+            removed.clear();
+        }
+        State state = last;
+        if (state != null && (state.worldRef.get() == null || state.worldRef.get() == world)) {
+            last = null;
+        }
     }
 
     /** Records whether {@code chunk} holds entities now; called from the original {@code Chunk} methods. */
@@ -68,11 +87,11 @@ public final class EntityBearingChunks {
     }
 
     private static final class State {
-        final World world;
+        final WeakReference<World> worldRef;
         final Set<Chunk> chunks;
 
         State(World world, Set<Chunk> chunks) {
-            this.world = world;
+            this.worldRef = new WeakReference<>(world);
             this.chunks = chunks;
         }
     }
