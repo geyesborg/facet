@@ -328,10 +328,14 @@ public final class JavaModelCapture {
         RenderManager manager = Minecraft.getMinecraft().getRenderManager();
         // isChild re-poses groups with GL transforms *inside* model.render —
         // different parts draw under different contexts a single root can't
-        // express. Invisible/glowing need the translucent material and outline
+        // express. The gate only applies to entities: ModelBase.isChild
+        // defaults true, entity renderers re-set it per render, and TESR
+        // models (chest, sign, bed) never touch it — no child-posing logic
+        // exists outside entity rendering.
+        // Invisible/glowing need the translucent material and outline
         // composite paths. Swelling creepers flash white through a texture-env
         // combine the material record doesn't carry.
-        if (!scope.outermost || model == null || model.isChild
+        if (!scope.outermost || model == null || (entity != null && model.isChild)
                 || manager.isDebugBoundingBox() || ((RenderManagerAccessor) manager).rvRenderOutlines()
                 || (entity != null && (entity.isInvisible() || entity.isGlowing() || entity.ticksExisted <= 0))) {
             return false;
