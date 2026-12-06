@@ -25,6 +25,9 @@ public class AbsolutePackPath {
 		}
 
 		int lastSlash = path.lastIndexOf('/');
+		if (lastSlash <= 0) {
+			return Optional.of(new AbsolutePackPath("/"));
+		}
 
 		return Optional.of(new AbsolutePackPath(path.substring(0, lastSlash)));
 	}
@@ -36,7 +39,7 @@ public class AbsolutePackPath {
 
 		String merged;
 
-		if (!this.path.endsWith("/") & !path.startsWith("/")) {
+		if (!this.path.endsWith("/") && !path.startsWith("/")) {
 			merged = this.path + "/" + path;
 		} else {
 			merged = this.path + path;

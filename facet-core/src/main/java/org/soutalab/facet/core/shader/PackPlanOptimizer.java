@@ -193,7 +193,8 @@ public final class PackPlanOptimizer {
             OrderedPass pass = passes.get(i);
             boolean hasFollowingPass = (i + 1) < passes.size();
             boolean canPropagateBarrier = hasFollowingPass
-                    || BarrierSpec.NONE.equals(pass.barrier());
+                    || (BarrierSpec.NONE.equals(pass.barrier())
+                    && BarrierSpec.NONE.equals(carriedBarrier));
             Map<Integer, String> passBindings = bindingMap.getOrDefault(pass.name(), Map.of());
             if (canPropagateBarrier && isIdentityCopyPass(pass, specByName, writtenTargets, passBindings)) {
                 carriedBarrier = mergeBarriers(carriedBarrier, pass.barrier());
@@ -868,6 +869,11 @@ public final class PackPlanOptimizer {
                 // A later pass writes target without provably covering every pixel
                 // (e.g. GBuffer/Hand/Compute/blended/discard/partial-viewport): it may
                 // blend over or preserve pixels from passIndex, so keep passIndex live.
+                return false;
+            }
+            if (flipTargetsOf(later).contains(target)) {
+                // A later pass flips target without overwriting it; dropping passIndex's
+                // write/flip would invert ping-pong parity for subsequent readers.
                 return false;
             }
         }
