@@ -65,6 +65,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private final TerrainWorld world;
     private final DrawSink drawSink;
+    private final SectionVisibilityGraph visibilityGraph = new SectionVisibilityGraph();
     private long lastDrawnQuads;
     private int lastVisibleSections;
 
@@ -207,6 +208,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {
         this.world = world;
         this.drawSink = drawSink;
+    }
+
+    public SectionVisibilityGraph visibilityGraph() {
+        return visibilityGraph;
     }
 
     private java.util.function.IntFunction<org.soutalab.facet.core.shader.TerrainFetchBuffers>
@@ -443,13 +448,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && (kind.isShadow()
                         ? shadowIndirectArmed(activeFrameId)
                         : indirectArmed(activeFrameId));
-        boolean useIndirect = gpuIndirectActive && !isTranslucent(kind);
-        if (useIndirect) {
+        if (gpuIndirectActive && !isTranslucent(kind)) {
             indirectSink.drawPass(cmd, kind, layerOf(kind), program);
             Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
             return;
         }
-        boolean translucentOnly = gpuIndirectActive && isTranslucent(kind);
+        boolean translucent = isTranslucent(kind);
+        // When opaque passes run via GPU indirect, only translucent falls back to the CPU
+        // visible cache: scan only translucent-bearing sections instead of the whole store.
+        boolean translucentOnly = translucent && gpuIndirectActive;
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
         if (frustum == null) {
             throw new IllegalStateException("terrain pass " + kind + " recorded before its view "
@@ -517,8 +524,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[][] snapFaceCounts = view.axisFaceCounts;
             float[][] snapCentroids = view.translucentCentroids;
             boolean[] snapCoplanar = view.translucentCoplanar;
+            int[] visBits = shadowPass
+                    ? visibilityGraph.computeShadowVisibility(view)
+                    : visibilityGraph.computeMainVisibility(view, pose, frustum);
             for (int idx = 0; idx < candidateCount; idx++) {
                 int slot = candidateSlots[idx];
+                if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                    continue;
+                }
                 int cBase = slot * 3;
                 if (!shadowPass && gate < 0.0f) {
                     if (!frustum.intersectsSectionAabb(
@@ -599,7 +612,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
         // without a plan emit their two layer ranges as they always have.
-        boolean translucent = isTranslucent(kind);
         boolean groupStreams = !translucent;
         // Each pass sorts from its own camera, so each keeps its own order, plans and sort
         // origin (the main and shadow passes of one pack frame are blocks apart).

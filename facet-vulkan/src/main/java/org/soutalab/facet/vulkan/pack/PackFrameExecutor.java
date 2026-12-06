@@ -84,6 +84,24 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean[] writtenBySlotSlice;
         long[] writtenResizeGenBySlotSlice;
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
+        /**
+         * The U-2 resolution stamp of the writes the snapshot above was
+         * resolved from, per (slot, slice): while the live input stamp
+         * still equals it, the snapshot is what resolution would produce
+         * again, so {@code bindSet} skips the resolution (and the write
+         * diff) entirely and only records the bind.
+         */
+        long[] resolvedStampBySlotSlice;
+        /**
+         * The fallback-census notes the snapshot's resolution recorded, per
+         * (slot, slice) (K-13): a U-2 cache hit skips the resolution, so it
+         * replays these notes instead - the census counts one fall per bind
+         * resolution, exactly as it did before the cache existed, and its
+         * readings do not shrink just because the cache is working.
+         */
+        java.util.List<PackTextures.FallbackReason>[] fallbackNotesBySlotSlice;
+        /** Whether any storage binding of this program is a terrain fetch binding. */
+        boolean hasFetchBindings;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
         /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
@@ -181,15 +199,29 @@ public final class PackFrameExecutor implements AutoCloseable {
     private java.util.Set<String> handActiveColors;
 
     /**
-     * In-scope depth-only prepass mode for {@code MAIN_SOLID} on integrated GPUs.
-     * Eliminates intra-section and cross-section solid terrain overdraw before running
-     * heavy pack {@code gbuffers_terrain} fragment shaders, with zero render-pass split.
+     * In-scope depth-only prepass mode for opaque pack terrain ({@code MAIN_SOLID} and
+     * {@code MAIN_CUTOUT}). Eliminates solid and cutout overdraw (notably Late-Z foliage /
+     * grass / unsorted GPU-cull sections) before running heavy pack {@code gbuffers_terrain}
+     * fragment shaders, with zero render-pass split. Programs without {@code discard} use a
+     * NULL fragment shader; programs with {@code discard} use their DCE-stripped
+     * {@code depthPrepassFragmentWords} with {@code colorWriteMask = 0}.
      */
     private enum TerrainBindMode { NORMAL, DEPTH_PREPASS, EQUAL_COLOR }
     private boolean mainSolidDepthPrepass;
+    private boolean mainCutoutDepthPrepass;
     private TerrainBindMode terrainBindMode = TerrainBindMode.NORMAL;
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
+    /**
+     * The fallback notes of the frame-set resolution in flight (K-13):
+     * {@link #resolveWrites} arms the capture, {@link #noteImageFallback}
+     * appends to it, and {@code bindSet} stores a copy beside the snapshot
+     * it came from. Material resolution disarms it - its notes are live on
+     * every call and are never replayed.
+     */
+    private final java.util.List<PackTextures.FallbackReason> fallbackCaptureScratch =
+            new java.util.ArrayList<>();
+    private boolean capturingFallbacks;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
             new HashMap<>();
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> terrainPipelines =
@@ -234,6 +266,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
     private int stageQueryCursor;
     private final List<String> stageQueryNames = new ArrayList<>();
+    // Opt-in (-Dfacet.vulkan.terrainStatistics=true) pipeline statistics pool: 2 queries/slot (0=shadow, 1=gbuffers).
+    private static final int PACK_STATS_QUERIES_PER_SLOT = 2;
+    private long pipelineStatsPool;
+    private final boolean[] statsShadowRecorded;
+    private final boolean[] statsGbufRecorded;
+    private final long[] lastShadowStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
+    private final long[] lastGbufStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
 
     private int skippedComputePasses;
     private int skippedFinalPasses;
@@ -294,6 +333,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pack = pack;
         this.terrainDriver = terrainDriver;
         this.framesInFlight = Math.max(1, framesInFlight);
+        this.statsShadowRecorded = new boolean[this.framesInFlight];
+        this.statsGbufRecorded = new boolean[this.framesInFlight];
 
         PackExecutionPlan plan = pack.executionPlan();
         this.shadowReuse = new ShadowMapReuseController(plan);
@@ -380,6 +421,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.writtenResizeGenBySlotSlice = new long[count];
                 java.util.Arrays.fill(info.writtenResizeGenBySlotSlice, -1L);
                 info.lastWritesBySlotSlice = new PackDescriptorManager.Write[count][];
+                info.resolvedStampBySlotSlice = new long[count];
+                info.fallbackNotesBySlotSlice = new java.util.List[count];
+                for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                            && org.soutalab.facet.shader.transform.FacetTerrainFetch
+                                    .isFetchBinding(info.nameByBinding.get(binding.binding()))) {
+                        info.hasFetchBindings = true;
+                        break;
+                    }
+                }
             }
             createTimestampPool();
         } catch (RuntimeException | Error failure) {
@@ -533,36 +584,45 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.opaqueGbufferActiveColors = gbufferActive.opaque();
         this.translucentGbufferActiveColors = gbufferActive.translucent();
         this.handActiveColors = gbufferActive.hand();
-        this.mainSolidDepthPrepass = shouldUseMainSolidDepthPrepass(
-                context.deviceType(),
+        this.mainSolidDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
                 pack.terrainPrograms().programFor(TerrainPassKind.MAIN_SOLID).orElse(null));
+        this.mainCutoutDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
+                pack.terrainPrograms().programFor(TerrainPassKind.MAIN_CUTOUT).orElse(null));
     }
 
     /**
-     * Whether {@code MAIN_SOLID} should run an in-scope depth-only prepass (NULL fragment
-     * shader, {@code colorWriteMask = 0}, {@code depthWrite = true}, {@code LESS_OR_EQUAL})
-     * followed by the colour pass ({@code depthWrite = false}, {@code EQUAL}).
+     * Whether an opaque pack terrain pass ({@code MAIN_SOLID} or {@code MAIN_CUTOUT}) should
+     * run an in-scope depth-only prepass ({@code colorWriteMask = 0}, {@code depthWrite = true},
+     * {@code LESS_OR_EQUAL}) followed by the colour pass ({@code depthWrite = false},
+     * {@code EQUAL}).
      * <p>
-     * Enabled on integrated GPUs (where GPU Hi-Z occlusion culling defaults OFF and EU /
-     * DDR4 UMA bandwidth is tightly constrained) only when both axis and general variants
-     * are provably depth-prepass-safe: no geometry shader, no fragment discard, no
-     * {@code gl_FragDepth} replacement, no blending, and no vertex-stage writable storage.
+     * Enabled across all Vulkan devices whenever both axis and general variants are provably
+     * depth-prepass-safe: no geometry shader, no {@code gl_FragDepth} replacement, no blending,
+     * no vertex- or fragment-stage writable storage, and (when the fragment shader contains
+     * {@code discard}) a DCE-stripped {@code depthPrepassFragmentWords} module that is strictly
+     * smaller than half the full fragment module.
      */
-    static boolean shouldUseMainSolidDepthPrepass(int deviceType, TerrainStageProgram solidProgram) {
-        if (deviceType != org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+    static boolean shouldUseOpaqueTerrainDepthPrepass(TerrainStageProgram program) {
+        if (program == null
+                || (program.passKind() != TerrainPassKind.MAIN_SOLID
+                        && program.passKind() != TerrainPassKind.MAIN_CUTOUT)
+                || !program.depthWrite()
+                || program.targetFormats() == null
+                || !program.targetFormats().hasDepth()) {
             return false;
         }
-        if (solidProgram == null || solidProgram.passKind() != TerrainPassKind.MAIN_SOLID
-                || !solidProgram.depthWrite()
-                || solidProgram.targetFormats() == null
-                || !solidProgram.targetFormats().hasDepth()) {
+        if (!isTerrainVariantDepthPrepassSafe(program)) {
             return false;
         }
-        if (!isTerrainVariantDepthPrepassSafe(solidProgram)) {
-            return false;
-        }
-        TerrainStageProgram general = solidProgram.generalStreamVariant();
+        TerrainStageProgram general = program.generalStreamVariant();
         return general == null || isTerrainVariantDepthPrepassSafe(general);
+    }
+
+    /** Backwards-compatible delegate for existing callers/tests. */
+    static boolean shouldUseMainSolidDepthPrepass(int deviceType, TerrainStageProgram solidProgram) {
+        return solidProgram != null
+                && solidProgram.passKind() == TerrainPassKind.MAIN_SOLID
+                && shouldUseOpaqueTerrainDepthPrepass(solidProgram);
     }
 
     private static boolean isTerrainVariantDepthPrepassSafe(TerrainStageProgram program) {
@@ -571,12 +631,31 @@ public final class PackFrameExecutor implements AutoCloseable {
                 || spirv.geometryWords() != null) {
             return false;
         }
-        if (fragmentHasDiscard(spirv.fragmentWords())
-                || fragmentWritesDepth(spirv.fragmentWords())
+        if (fragmentWritesDepth(spirv.fragmentWords())
                 || hasAnyBlendEnabled(program.blendSpec())) {
             return false;
         }
-        return !SpirvReflection.declaresWritableStorage(spirv.vertexWords());
+        if (SpirvReflection.declaresWritableStorage(spirv.vertexWords())
+                || SpirvReflection.declaresWritableStorage(spirv.fragmentWords())) {
+            return false;
+        }
+        if (fragmentHasDiscard(spirv.fragmentWords())) {
+            int[] prepassFrag = program.depthPrepassFragmentWords();
+            return prepassFrag != null && prepassFrag.length * 2 < spirv.fragmentWords().length;
+        }
+        return true;
+    }
+
+    private static BlendStateSpec noWriteBlendSpec(int colorAttachmentCount) {
+        if (colorAttachmentCount <= 0) {
+            return null;
+        }
+        List<org.soutalab.facet.core.shader.AttachmentBlendSpec> list =
+                new ArrayList<>(colorAttachmentCount);
+        for (int i = 0; i < colorAttachmentCount; i++) {
+            list.add(org.soutalab.facet.core.shader.AttachmentBlendSpec.noWrite());
+        }
+        return new BlendStateSpec(list);
     }
 
     private static boolean hasAnyBlendEnabled(BlendStateSpec spec) {
@@ -1115,6 +1194,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             stageQueryCursor = 0;
             stageQueryNames.clear();
         }
+        if (pipelineStatsPool != 0L) {
+            vkCmdResetQueryPool(cmd, pipelineStatsPool,
+                    slot * PACK_STATS_QUERIES_PER_SLOT, PACK_STATS_QUERIES_PER_SLOT);
+            statsShadowRecorded[slot] = false;
+            statsGbufRecorded[slot] = false;
+        }
 
         // The setup stage is due on the first recorded frame and on any frame
         // whose extent differs from the extent setup last ran at; on every
@@ -1195,7 +1280,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                     setupRanThisFrame = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT, 0);
+                }
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT);
+                    statsShadowRecorded[slot] = true;
+                }
                 shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
                         pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision);
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
@@ -1212,7 +1304,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
                         prepare.viewport());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
+                }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
+                    statsGbufRecorded[slot] = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
                 if ("depthtex0".equals(copy.sourceTarget())
@@ -1630,19 +1729,41 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // not exist.
                 env.lane2().drawMainSky(cmd, stageTarget("gbuffers", clear, slot));
             }
-            for (TerrainPassKind kind : pass.terrainKinds()) {
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    if (!translucent && kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass) {
-                        terrainBindMode = TerrainBindMode.DEPTH_PREPASS;
-                        try {
-                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
-                            terrainBindMode = TerrainBindMode.EQUAL_COLOR;
-                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
-                        } finally {
-                            terrainBindMode = TerrainBindMode.NORMAL;
+            if (!translucent && (mainSolidDepthPrepass || mainCutoutDepthPrepass)) {
+                // Unified in-scope depth prepass: resolve the winning frontmost depth across
+                // both MAIN_SOLID and MAIN_CUTOUT first, then shade surviving fragments with
+                // EQUAL depth test (depthWrite = false). Eliminates SOLID-behind-CUTOUT and
+                // CUTOUT-behind-CUTOUT overdraw with zero render-pass splits.
+                try {
+                    terrainBindMode = TerrainBindMode.DEPTH_PREPASS;
+                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                        boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
+                                || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
+                        if (!prepassKind) {
+                            continue;
                         }
-                    } else {
+                        var program = pack.terrainPrograms().programFor(kind);
+                        if (program.isPresent()) {
+                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                        }
+                    }
+                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                        var program = pack.terrainPrograms().programFor(kind);
+                        if (program.isEmpty()) {
+                            continue;
+                        }
+                        boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
+                                || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
+                        terrainBindMode = prepassKind ? TerrainBindMode.EQUAL_COLOR : TerrainBindMode.NORMAL;
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    }
+                } finally {
+                    terrainBindMode = TerrainBindMode.NORMAL;
+                }
+            } else {
+                for (TerrainPassKind kind : pass.terrainKinds()) {
+                    var program = pack.terrainPrograms().programFor(kind);
+                    if (program.isPresent()) {
                         terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
                     }
                 }
@@ -1904,8 +2025,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.core.shader.DepthCompareOp effectiveDepthOp = depthPrepass
                 ? org.soutalab.facet.core.shader.DepthCompareOp.LESS_OR_EQUAL
                 : (equalColor ? org.soutalab.facet.core.shader.DepthCompareOp.EQUAL : program.depthCompareOp());
-        int[] effectiveFragmentWords = depthPrepass ? null : program.spirv().fragmentWords();
-        BlendStateSpec effectiveBlendSpec = depthPrepass ? null : program.blendSpec();
+        int[] effectiveFragmentWords;
+        BlendStateSpec effectiveBlendSpec;
+        if (depthPrepass) {
+            effectiveFragmentWords = fragmentHasDiscard(program.spirv().fragmentWords())
+                    ? program.depthPrepassFragmentWords()
+                    : null;
+            effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
+        } else {
+            effectiveFragmentWords = program.spirv().fragmentWords();
+            effectiveBlendSpec = program.blendSpec();
+        }
 
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
@@ -2576,11 +2706,45 @@ public final class PackFrameExecutor implements AutoCloseable {
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
+        boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
+        int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
+        long stamp = 0L;
+        if (cacheable) {
+            // U-2: while every input resolution reads is unchanged since the
+            // snapshot for this (slot, slice) was resolved, the set already
+            // carries exactly those writes - skip the resolution and the
+            // write diff, and record only the bind below.
+            stamp = resolutionStamp(info, slot, env);
+            if (info.writtenBySlotSlice[flag]
+                    && info.lastWritesBySlotSlice[flag] != null
+                    && info.resolvedStampBySlotSlice[flag] == stamp) {
+                // K-13: the skipped resolution would have re-noted every
+                // fallback its writes fell to; replay the stored notes so
+                // the census keeps its per-resolution counting.
+                java.util.List<PackTextures.FallbackReason> notes =
+                        info.fallbackNotesBySlotSlice[flag];
+                if (notes != null) {
+                    for (PackTextures.FallbackReason reason : notes) {
+                        PackTextures.noteFallback(reason, currentFrameId);
+                    }
+                }
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                            0, stack.longs(set), null);
+                }
+                return;
+            }
+        }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
-        if (info == null || slot < 0 || slot >= framesInFlight) {
+        capturingFallbacks = false;
+        if (cacheable) {
+            // K-13: keep the resolution's fallback notes beside its snapshot.
+            info.fallbackNotesBySlotSlice[flag] = fallbackCaptureScratch.isEmpty()
+                    ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+        }
+        if (!cacheable) {
             descriptors.writeSet(set, resolved);
         } else {
-            int flag = slot * SLICE_COUNT + slice.ordinal();
             long resizeGen = attachments.resizeGeneration();
             boolean forceFull = !info.writtenBySlotSlice[flag]
                     || info.writtenResizeGenBySlotSlice[flag] != resizeGen
@@ -2619,11 +2783,74 @@ public final class PackFrameExecutor implements AutoCloseable {
                     descriptors.writeSet(set, diff);
                 }
             }
+            // The set now carries the snapshot's writes, resolved from the
+            // inputs the stamp was taken over (U-2).
+            info.resolvedStampBySlotSlice[flag] = stamp;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
                     0, stack.longs(set), null);
         }
+    }
+
+    /**
+     * The U-2 resolution stamp: a fold of every input {@link #resolveWrites}
+     * and {@link #imageWriteInto} can read for one (program, slot), taken in
+     * O(1) field reads - the owners' mutation versions (attachments, custom
+     * textures, custom images, the SSBO arena), the uniform ring's buffer
+     * handle (its stage offset is a pure function of slot and slice), the
+     * window draw ring's and the dummy's handles, the environment's four
+     * outside-plan supplies (atlas, lightmap, normals, specular - the only
+     * names {@code env.texture} can answer), and, for a program with terrain
+     * fetch bindings, this slot's fetch buffer handles and ranges (the fetch
+     * write carries {@code range.range()} alongside the handle, so a
+     * capacity-only change must move the stamp too). Any change to a
+     * resolved write moves at least one component, so an equal stamp means
+     * resolution would reproduce the cached snapshot exactly.
+     */
+    private long resolutionStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
+        long stamp = attachments.resizeGeneration();
+        stamp = stamp * 31 + attachments.attachmentVersion();
+        stamp = stamp * 31 + textures.textureVersion();
+        stamp = stamp * 31 + customImages.imageVersion();
+        stamp = stamp * 31 + uniforms.bufferHandle();
+        stamp = stamp * 31 + ssboArena.arenaVersion();
+        stamp = stamp * 31 + (windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L);
+        stamp = stamp * 31 + (dummyStorageBuffer != null ? dummyStorageBuffer.bufferHandle() : 0L);
+        if (env != null) {
+            stamp = foldEnvTexture(stamp, env, "tex");
+            stamp = foldEnvTexture(stamp, env, "lightmap");
+            stamp = foldEnvTexture(stamp, env, "normals");
+            stamp = foldEnvTexture(stamp, env, "specular");
+        }
+        if (info.hasFetchBindings) {
+            org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers =
+                    terrainDriver.terrainFetchBuffers(slot);
+            if (fetchBuffers == null) {
+                stamp = stamp * 31 + 0x5eedL;
+            } else {
+                stamp = stamp * 31 + fetchBuffers.descs().buffer();
+                stamp = stamp * 31 + fetchBuffers.descs().range();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().range();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().range();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().buffer();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().range();
+                stamp = stamp * 31 + fetchBuffers.textureRects().buffer();
+                stamp = stamp * 31 + fetchBuffers.textureRects().range();
+            }
+        }
+        return stamp;
+    }
+
+    private static long foldEnvTexture(long stamp, PackFrameEnvironment env, String name) {
+        var resolved = env.texture(name);
+        if (resolved.isEmpty()) {
+            return stamp * 31;
+        }
+        stamp = stamp * 31 + resolved.get().imageView();
+        return stamp * 31 + resolved.get().sampler();
     }
 
     /**
@@ -2642,6 +2869,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
         resolvingProgramKey = programKey;
+        fallbackCaptureScratch.clear();
+        capturingFallbacks = true;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
@@ -2743,6 +2972,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveMaterialWrites(
             String programKey, PackFrameEnvironment env,
             PackFrameEnvironment.ResolvedTexture drawTexture) {
+        // K-12: material resolution reads resolvingProgramKey at the
+        // imageWriteInto sampler LOD seat, so it must name its own program -
+        // never whatever program resolved last. Before U-2 the bindSet call
+        // ahead of this seat always re-ran resolveWrites for this program;
+        // a U-2 cache hit skips that, so the ambient key could otherwise be
+        // a different program's. (Today's material split is atlas-only and
+        // atlas spellings name no attachment, so the LOD seat is not
+        // reached from here - but that is an invariant of the split, not of
+        // this seat, and this line is what enforces it here.)
+        resolvingProgramKey = programKey;
+        capturingFallbacks = false;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = materialWritesScratch;
         writes.clear();
@@ -2993,6 +3233,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             reason = PackTextures.FallbackReason.NAME_UNRESOLVED;
         }
         PackTextures.noteFallback(reason, currentFrameId);
+        if (capturingFallbacks) {
+            fallbackCaptureScratch.add(reason);
+        }
     }
 
     /** The executor's dummy storage buffer: the always-written SSBO fallback. */
@@ -3491,6 +3734,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.physicalDevice(), properties);
             timestampPeriodNanos = properties.limits().timestampPeriod();
+            if (org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled()
+                    && context.pipelineStatisticsQuerySupported()) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo statsInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK_QUERY_TYPE_PIPELINE_STATISTICS)
+                                .queryCount(PACK_STATS_QUERIES_PER_SLOT * framesInFlight)
+                                .pipelineStatistics(org.soutalab.facet.vulkan.TerrainStatisticsReport.STATISTICS_MASK);
+                if (vkCreateQueryPool(context.device(), statsInfo, null, handle) == VK_SUCCESS) {
+                    pipelineStatsPool = handle.get(0);
+                }
+            }
         }
     }
 
@@ -3520,6 +3775,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void readBackTimings(int slot) {
+        readBackPipelineStats(slot);
         List<String> pendingSpans = pendingSpansBySlot.getOrDefault(slot, List.of());
         if (timestampPool == 0L || pendingSpans.isEmpty()) {
             return;
@@ -3593,6 +3849,61 @@ public final class PackFrameExecutor implements AutoCloseable {
     public void reportTimings(long frameId) {
         GpuPassTimingReport.printIfDue(frameId, Map.of(), stageTimingsNanos,
                 0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "");
+        if (pipelineStatsPool != 0L
+                && org.soutalab.facet.vulkan.TerrainStatisticsReport.windowDue(frameId)) {
+            int resident = -1;
+            int mainVis = -1;
+            int shadowVis = -1;
+            if (terrainDriver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage ds) {
+                var vg = ds.visibilityGraph();
+                resident = vg.lastMainSectionCount();
+                mainVis = vg.lastMainVisibleCount();
+                shadowVis = vg.lastShadowVisibleCount();
+            }
+            System.out.printf(java.util.Locale.ROOT,
+                    "[Facet] FACET_PACK_TERRAIN_STATS frame=%d visGraph=%b resident=%d mainVis=%d shadowVis=%d"
+                            + " shadowIaVerts=%d shadowVs=%d shadowFs=%d"
+                            + " gbufIaVerts=%d gbufVs=%d gbufFs=%d%n",
+                    frameId,
+                    org.soutalab.facet.vulkan.terrain.lane1.SectionVisibilityGraph.isEnabled(),
+                    resident, mainVis, shadowVis,
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS]);
+        }
+    }
+
+    private void readBackPipelineStats(int slot) {
+        if (pipelineStatsPool == 0L || slot < 0 || slot >= framesInFlight) {
+            return;
+        }
+        int strideLongs = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_LONGS_PER_QUERY;
+        long strideBytes = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_STRIDE_BYTES;
+        int flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            java.nio.LongBuffer buf = stack.mallocLong(strideLongs);
+            if (statsShadowRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastShadowStats.length; i++) {
+                        lastShadowStats[i] = buf.get(i);
+                    }
+                }
+            }
+            if (statsGbufRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT + 1, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastGbufStats.length; i++) {
+                        lastGbufStats[i] = buf.get(i);
+                    }
+                }
+            }
+        }
     }
 
     /** Notes the active pack's name for the pipeline creation record (Q9-5). */
@@ -3627,6 +3938,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (timestampPool != 0L) {
             vkDestroyQueryPool(context.device(), timestampPool, null);
             timestampPool = 0L;
+        }
+        if (pipelineStatsPool != 0L) {
+            vkDestroyQueryPool(context.device(), pipelineStatsPool, null);
+            pipelineStatsPool = 0L;
         }
         descriptors.close();
         pipelines.close();

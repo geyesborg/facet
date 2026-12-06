@@ -86,6 +86,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         this.context = context;
         this.frame = frame;
         this.reports = reports;
+        this.fontBatch.setRunAllocator(this::facet$allocateFontSlice);
     }
 
 
@@ -832,8 +833,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         StringBuilder builder = new StringBuilder("vulkan");
         builder.append(" [").append(this.context.deviceName()).append(']');
         builder.append(" regions=").append(this.owner.lane1 == null ? 0 : this.owner.lane1.sectionCount());
-        builder.append(" draws=").append(this.terrainStatistics.lastDrawCommands());
-        builder.append(" sections=").append(this.terrainStatistics.lastSectionsDrawn());
         if (this.frameTarget != null) {
             builder.append(" target=").append(this.targetWidth).append('x').append(this.targetHeight);
         }
@@ -3999,12 +3998,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * passes with this on and off, so the property stays covered.
      */
     /**
-     * How many indices a window may hold before the accept path flushes it. 32768 since 2026-11-06: two same-jar A/Bs
-     * against 8192 (l10flush 4 pairs: p50 0.941, p95 0.937; l26flush 5 pairs: p50 0.988, p95 0.995, p99 0.995, tick
-     * frame 0.977) moved every percentile the same way and none the other - the GUI's font runs filled 8192 several
-     * times a frame and each fill opened a window.
+     * How many transient indices a window may hold before the accept path flushes it.
+     * Raised from 32768 to 131072 now that transient geometry writes into the multi-MiB per-frame linear ring
+     * (FrameRing) and retained groups (such as clouds) are exempt from this counter.
      */
-    static final int IMMEDIATE_FLUSH_INDICES = 32768;
+    static final int IMMEDIATE_FLUSH_INDICES = 131072;
 
 
     /**
@@ -9238,6 +9236,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
+    private FontBatch.Run mappedFontRun;
+
+    private FontBatch.MappedRun facet$allocateFontSlice(int capacity, int stride) {
+        if (this.frame.frameArena == null) {
+            return null;
+        }
+        try {
+            return VulkanFrameArena.FontSlice.allocate(this.context.facet$frameLinearRing(),
+                    this.frame.frameSlot, capacity, stride);
+        } catch (RuntimeException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
     /**
      * A matrix change is a boundary for the coalesced font run (task-59). The run's quads were appended while these
      * matrices were current, and the submission path captures the matrices at submit time - so a run held across a
@@ -9262,6 +9274,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The font-run provenance flag (see the field): set for the submission below, whose
         // group closes stamp themselves from it, and restored with the rest of the state.
         boolean savedFontRunSubmitting = this.fontRunSubmitting;
+        FontBatch.Run savedMappedFontRun = this.mappedFontRun;
         try {
             // The run's texture must land on unit 0 - the sampler the group's shader reads and the unit
             // boundTextureName() reports. bindTexture writes the ACTIVE unit, and a flush that happens while the
@@ -9295,6 +9308,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // nothing there; the scenes where a run can be refused are the ones with a custom program bound or a
             // target that is not ready, and there the text was drawn by nobody.
             this.fontRunSubmitting = true;
+            this.mappedFontRun = run.mappedRun == null ? null : run;
             boolean accepted = submitImmediateBatch(run.format, run.stride, run.formatId, run.address,
                     run.vertexCount, run.drawMode);
             if (!accepted) {
@@ -9314,6 +9328,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         } finally {
             this.fontRunSubmitting = savedFontRunSubmitting;
+            this.mappedFontRun = savedMappedFontRun;
             this.immediateState.activeTextureUnit(0);
             this.immediateState.texture2dEnabled(savedTexture2d);
             this.immediateState.bindTexture(savedTexture);
@@ -9975,6 +9990,35 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         modelView, alphaOffset);
     }
 
+
+    private boolean facet$appendGroupVertices(long address, int stride, int vertexCount, int drawMode,
+            float[] modelView, int alphaOffset) {
+        FontBatch.Run fontRun = this.mappedFontRun;
+        if (fontRun != null && address == fontRun.address && stride == fontRun.stride
+                && vertexCount == fontRun.vertexCount && drawMode == fontRun.drawMode && modelView == null
+                && !this.currentGroupUsed && this.targetRegistry.currentIsMain()
+                && fontRun.mappedRun instanceof VulkanFrameArena.FontSlice slice) {
+            VulkanDynamicMesh mesh = this.frame.frameArena.openFontMesh(slice, this.frame.frameSlot);
+            if (mesh != null) {
+                boolean adopted = false;
+                try {
+                    adopted = facet$appendImmediate(mesh, address, stride, vertexCount, drawMode, null, alphaOffset);
+                    if (adopted) {
+                        VulkanDynamicMesh emptyMesh = this.currentImmediateMesh;
+                        this.currentImmediateMesh = mesh;
+                        emptyMesh.delete();
+                        return true;
+                    }
+                } finally {
+                    if (!adopted) {
+                        mesh.delete();
+                    }
+                }
+            }
+        }
+        return facet$appendImmediate(this.currentImmediateMesh, address, stride, vertexCount, drawMode,
+                modelView, alphaOffset);
+    }
 
     /** The body of {@link #submitImmediateBatch}, with the per-call cost measured by the caller. */
     boolean submitImmediateBatchTimed(Object vertexFormat, int vertexStride, int formatId, long vertexAddress,
@@ -10912,10 +10956,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupPointSize = offerPointSize;
                 this.currentGroupLineWidth = drawnLineWidth;
 
-                // Flight A1: the group's accounting stamp is decided here, where the retained offer is in
-                // hand - a retained offer always opens its own group (the split predicate above), so this is
-                // the one place the accept addition below and the close-side stamp take the same fact from.
-                this.currentGroupIndexFlushExempt = false;
+                // Flight A1: a retained group binds its own persistent device mesh from RetainedGeometryCache
+                // and consumes zero bytes of the transient frame ring / arena, so its indices must not trip
+                // the transient window flush cap (clouds alone crossed 32768 every frame in vanilla fly).
+                this.currentGroupIndexFlushExempt = retained != null;
                 this.currentGroupViewportValues = currentViewport();
                 this.currentPreparedImmediate = prepared;
                 System.arraycopy(this.glProjection, 0, this.currentGroupProjection, 0, 16);
@@ -11274,16 +11318,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                                 + " polyUnits=" + this.currentGroupPolygonOffsetUnits
                                 + " preTx=" + (this.currentGroupPreTransformed ? 1 : 0));
             }
-            boolean appended = retained != null || (this.currentGroupPreTransformed
-                    ? (facet$isAffineIdentity(this.glModelView)
-                            // An identity model view bakes nothing: the plain copy is the same bytes and skips the
-                            // per-vertex matrix multiply (measured as 2.9% of client-thread CPU with the bake on).
-                            ? facet$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                                    vertexCount, drawMode, null, batchAlphaOffset)
-                            : facet$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                                    vertexCount, drawMode, this.glModelView, batchAlphaOffset))
-                    : facet$appendImmediate(this.currentImmediateMesh, vertexAddress, vertexStride,
-                            vertexCount, drawMode, null, batchAlphaOffset));
+            // An identity model view leaves the offered vertices unchanged.
+            float[] bakedModelView = this.currentGroupPreTransformed && !facet$isAffineIdentity(this.glModelView)
+                    ? this.glModelView : null;
+            boolean appended = retained != null || facet$appendGroupVertices(vertexAddress, vertexStride,
+                    vertexCount, drawMode, bakedModelView, batchAlphaOffset);
             long appendCpuEnd = BATCH_TIMINGS ? threadCpuNanos() : -1L;
             if (BATCH_TIMINGS) this.immediateStatistics.addAppendNanos(System.nanoTime() - appendStart);
             if (appendCpuStart >= 0 && appendCpuEnd >= 0) this.appendCpuNanos += appendCpuEnd - appendCpuStart;
@@ -18188,13 +18227,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The routed terrain pass' hand-back and draw census, at the end of the pass (item 332).
+     * The routed terrain pass' hand-back, at the end of the pass (item 332).
      * <p>
      * No command is recorded here - the frame pass' {@code finalLayout} is the attachment layout the store now names -
      * but the store's record is what makes the depth copy's {@code oldLayout} readable later in the frame, and a copy
-     * whose record says {@code UNDEFINED} discards the depth it is meant to serve (design review §2.4, R4). The draw
-     * counts are the pass' own: {@code setLastDrawCommands(0)} ran before its draw loop, so a routed pass that reported
-     * zero is a real "routed but empty" and not a stale count from the previous pass (acceptance A2).
+     * whose record says {@code UNDEFINED} discards the depth it is meant to serve (design review §2.4, R4).
      * <p>
      * A no-op for every pass of the default build and for every refused pass: {@code identity} is 0 there.
      */
@@ -18211,9 +18248,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.terrainDepthTargetDrawLogs++;
             System.out.println("[Facet] FACET_TERRAIN_DEPTH_TARGET_DRAW pass=" + passName
                     + " identity=0x" + Long.toHexString(identity)
-                    + " commands=" + this.terrainStatistics.lastDrawCommands()
-                    + " sections=" + this.terrainStatistics.lastSectionsDrawn()
-                    + " merged=" + this.terrainStatistics.lastDrawCommandsMerged()
                     + " area=" + areaWidth + "x" + areaHeight);
         }
     }
@@ -20920,6 +20954,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         System.out.println(line.toString());
     }
 
+    /** Offset into the buffer bound by the batch segment, or -1 for a mesh in other storage. */
+    long facet$residentBatchOffset(VulkanDynamicMesh mesh) {
+        long offset = mesh.vertexBindOffset();
+        long currentBuffer = this.context.facet$frameLinearRing().buffer(this.batchRing.currentSlot());
+        return mesh.vertexBuffer() == currentBuffer
+                && mesh.vertexAddress() == this.batchRing.mappedAddress(offset) ? offset : -1L;
+    }
+
+    boolean facet$captureBatchQuads(int pipelineKey, int stateKey, int textureSlot, boolean textureInRecord,
+            int recordIndex, boolean ordered, int distanceKey, VulkanDynamicMesh mesh, long residentOffset,
+            java.nio.ByteBuffer vertices) {
+        int stride = mesh.layout().stride;
+        int quads = mesh.vertexCount() / 4;
+        if (residentOffset >= 0L && residentOffset % stride == 0L) {
+            return this.batchBatcher.captureResidentQuads(0, pipelineKey, stateKey, 0, textureSlot,
+                    textureInRecord, recordIndex, ordered, distanceKey, residentOffset, quads, stride);
+        }
+        return this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,
+                textureInRecord, recordIndex, ordered, distanceKey, vertices, quads, stride);
+    }
+
     boolean facet$tryCaptureBatchGroup(ImmediateGroup group, VulkanDynamicMesh mesh,
             PreparedImmediate prepared, java.nio.ByteBuffer push) {
         if (this.batchBatcher == null || !facet$batchEligible(group, mesh, prepared)) {
@@ -21124,8 +21179,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         int stride = mesh.layout().stride;
-        java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
-                mesh.vertexAddress(), mesh.vertexCount() * stride);
+        long residentOffset = facet$residentBatchOffset(mesh);
         // The translucent rule, in the entry pack's own shape: a particle group is ordered
         // unless its order is free; any other group from the UI bracket or a font run is
         // ordered unconditionally (those populations observe submission order even when a
@@ -21142,8 +21196,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // open segment first; the state interning is per-segment and is redone after the
         // switch, while the record above is per-window and stays valid - the mid-flush
         // retry's own arrangement, followed again below.
+        boolean needsDistance = ordered && !group.closedInUiBracket && !group.fromFontRun;
+        java.nio.ByteBuffer vertices = needsDistance || residentOffset < 0L || residentOffset % stride != 0L
+                ? org.lwjgl.system.MemoryUtil.memByteBuffer(mesh.vertexAddress(), mesh.vertexCount() * stride)
+                : null;
         int distanceKey = org.soutalab.facet.vulkan.batch.DrawSortKey.NO_DISTANCE;
-        if (ordered && !group.closedInUiBracket && !group.fromFontRun) {
+        if (needsDistance) {
             distanceKey = facet$batchDistanceKey(group, mesh, vertices);
         }
         int orderedKind = !ordered ? BATCH_ORDERED_NONE
@@ -21155,9 +21213,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$ensureBatchSegment();
             stateKey = facet$internBatchState(group);
         }
-        boolean captured = this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,
-                textureInRecord, recordIndex, ordered, distanceKey, vertices,
-                mesh.vertexCount() / 4, stride);
+        boolean captured = facet$captureBatchQuads(pipelineKey, stateKey, textureSlot, textureInRecord,
+                recordIndex, ordered, distanceKey, mesh, residentOffset, vertices);
         if (!captured && mesh.vertexCount() / 4
                 <= org.soutalab.facet.vulkan.batch.SharedQuadIndex.MAX_QUADS) {
             // The mid-flush (Stage 5 stage 6): the open segment's ring or shared index space
@@ -21171,9 +21228,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$flushBatchSegment();
             facet$ensureBatchSegment();
             stateKey = facet$internBatchState(group);
-            captured = this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,
-                    textureInRecord, recordIndex, ordered, distanceKey, vertices,
-                    mesh.vertexCount() / 4, stride);
+            captured = facet$captureBatchQuads(pipelineKey, stateKey, textureSlot, textureInRecord,
+                    recordIndex, ordered, distanceKey, mesh, residentOffset, vertices);
         }
         if (orderedKind != BATCH_ORDERED_NONE) {
             // Stamped after the capture sequence, not before it: the retry above may have
@@ -21487,12 +21543,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /**
      * Draws one non-quad group by re-expanding its vertices through the non-quad emitter
-     * (Stage 5 stage 6): the group's raw vertices are staged into the frame ring in their
-     * offered order and drawn once, with the expansion {@link TopologyIndexEmitter} defines
+     * (Stage 5 stage 6): the group's vertices are drawn once from the frame ring in their
+     * offered order, with the expansion {@link TopologyIndexEmitter} defines
      * for the group's one draw mode - the same expansion the accept path applied per batch
-     * when it built the mesh, re-derived here from the group's vertices because the mesh's
-     * own stream concatenates the per-batch expansions and cannot be re-issued as one mode's
-     * draw. The group's drawMode stamp (one group, one mode) is what makes the re-expansion
+     * when it built the mesh. A resident single-batch group already holds the exact stream.
+     * For other groups the expansion is re-derived because concatenated per-batch indices
+     * can differ from an expansion over the whole group. The group's drawMode stamp (one group, one mode) is what makes the re-expansion
      * well-defined. The record and the binds are the direct fallback's
      * ({@link #facet$drawGroupDirect}); only the geometry source differs.
      * <p>
@@ -21519,12 +21575,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     new org.soutalab.facet.vulkan.batch.NonQuadImmediateEmitter(this.batchRing);
             this.nonQuadEmitterRing = this.batchRing;
         }
-        int stride = mesh.layout().stride;
-        java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
-                mesh.vertexAddress(), mesh.vertexCount() * stride);
-        org.soutalab.facet.vulkan.batch.NonQuadImmediateEmitter.Emission emission =
-                this.nonQuadEmitter.stage(vertices, mesh.vertexCount(), stride, group.drawMode,
-                        VulkanImmediateFormats.alphaOffset(group.formatId));
+        long ringBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
+        long residentOffset = facet$residentBatchOffset(mesh);
+        org.soutalab.facet.vulkan.batch.NonQuadImmediateEmitter.Emission emission;
+        if (residentOffset >= 0L && group.batches == 1 && !mesh.usesSharedQuadIndex()
+                && mesh.indexBuffer() == ringBuffer) {
+            // A single append already ran the very same topology expansion against these vertices.
+            emission = this.nonQuadEmitter.residentMesh(group.drawMode, residentOffset, mesh.vertexCount(),
+                    mesh.indexBindOffset(), mesh.indexCount());
+        } else {
+            int stride = mesh.layout().stride;
+            java.nio.ByteBuffer vertices = org.lwjgl.system.MemoryUtil.memByteBuffer(
+                    mesh.vertexAddress(), mesh.vertexCount() * stride);
+            int alphaOffset = VulkanImmediateFormats.alphaOffset(group.formatId);
+            emission = residentOffset >= 0L
+                    ? this.nonQuadEmitter.stageResident(vertices, mesh.vertexCount(), stride, group.drawMode,
+                            alphaOffset, residentOffset)
+                    : this.nonQuadEmitter.stage(vertices, mesh.vertexCount(), stride, group.drawMode, alphaOffset);
+        }
         if (emission == null) {
             return facet$delegateNonQuadToDirect(group, mesh, prepared, push);
         }
@@ -21537,7 +21605,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             return false;
         }
         long variantStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
-        long ringBuffer = this.context.facet$frameLinearRing().buffer(this.frame.frameSlot);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             facet$bindTwinDraw(twin, prepared, push, stack);
             vkCmdBindVertexBuffers(this.frame.commandBuffer, 0, stack.longs(ringBuffer),
