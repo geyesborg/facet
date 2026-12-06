@@ -75,6 +75,30 @@ class RenderSkySubStageAnchorTest {
     }
 
     @Test
+    void celestialBindsCarryTheCustomSkySubstitution() throws Exception {
+        String text = anchorSource();
+        // The Custom Sky sun/moon texture substitution wraps exactly the two
+        // bindTexture anchors (ordinal 0 = sun, 1 = moon phases) - the same
+        // calls the skySun/skyMoon brackets open on - and no other bind.
+        assertWrap(text, BIND_TEXTURE, 0, "facet$skySunTexture");
+        assertWrap(text, BIND_TEXTURE, 1, "facet$skyMoonTexture");
+        assertEquals(2, occurrences(text, "@WrapOperation(method = \"func_174976_a(FI)V\""));
+        assertTrue(text.contains("FacetCustomSky.sunTexture(this.world, location)"),
+                "sun wrap must resolve through FacetCustomSky.sunTexture");
+        assertTrue(text.contains("FacetCustomSky.moonTexture(this.world, location)"),
+                "moon wrap must resolve through FacetCustomSky.moonTexture");
+    }
+
+    private static void assertWrap(String text, String target, int ordinal, String handler) {
+        String point = "target = \"" + target + "\", ordinal = " + ordinal + "), require = 0)";
+        assertTrue(text.contains(point),
+                "missing wrap point " + point + " for " + handler);
+        assertTrue(text.contains("private void " + handler
+                        + "(TextureManager instance, ResourceLocation location"),
+                "missing wrap handler " + handler);
+    }
+
+    @Test
     void theBracketsOpenAndCloseTheMatchingSubSections() throws Exception {
         String text = anchorSource();
         assertEquals(1, occurrences(text, "FramePassTimings.begin(\"skySunset\")"));

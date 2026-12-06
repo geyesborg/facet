@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.mixin.core.terrain;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import com.llamalad7.mixinextras.sugar.Local;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
@@ -10,7 +11,9 @@ import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.chunk.ChunkRenderDispatcher;
 import net.minecraft.client.renderer.culling.ICamera;
 import net.minecraft.client.renderer.entity.RenderManager;
+import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.renderer.tileentity.TileEntityRendererDispatcher;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.client.settings.GameSettings;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.EntityPlayer;
@@ -415,6 +418,29 @@ public abstract class RenderGlobalAnchorMixin {
         org.soutalab.facet.vulkan.FramePassTimings.end("skySun");
     }
 
+    // -- Custom Sky celestial bind substitution (issue #429 §7 / D5) ----------
+    // The two bindTexture anchors above are the sun (ordinal 0) and moon
+    // phases (ordinal 1) binds themselves - the skySun/skyMoon brackets open
+    // on these exact calls, so substituting the bind argument here keeps the
+    // substitution inside the sub-stage bracket (timing and actual bind stay
+    // aligned). Only the bind argument changes: draw shape, rotation and
+    // blending are untouched, and dimensions without a pack override bind the
+    // vanilla texture unchanged. require = 0, like the brackets: a foreign
+    // renderSky replacement that moves the anchors loses the substitution,
+    // never the frame.
+
+    @WrapOperation(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;func_110577_a(Lnet/minecraft/util/ResourceLocation;)V", ordinal = 0), require = 0)
+    private void facet$skySunTexture(TextureManager instance, ResourceLocation location, Operation<Void> original) {
+        original.call(instance,
+                org.soutalab.facet.forge.mcpatcher.FacetCustomSky.sunTexture(this.world, location));
+    }
+
+    @WrapOperation(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;func_110577_a(Lnet/minecraft/util/ResourceLocation;)V", ordinal = 1), require = 0)
+    private void facet$skyMoonTexture(TextureManager instance, ResourceLocation location, Operation<Void> original) {
+        original.call(instance,
+                org.soutalab.facet.forge.mcpatcher.FacetCustomSky.moonTexture(this.world, location));
+    }
+
     @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/texture/TextureManager;func_110577_a(Lnet/minecraft/util/ResourceLocation;)V", ordinal = 1, shift = At.Shift.AFTER), require = 0)
     private void facet$skyMoonBegin(float partialTicks, int pass, CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.begin("skyMoon");
@@ -473,5 +499,24 @@ public abstract class RenderGlobalAnchorMixin {
     @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/Tessellator;func_78381_a()V", ordinal = 3, shift = At.Shift.AFTER), require = 0)
     private void facet$skyVoidBoxEnd(float partialTicks, int pass, CallbackInfo info) {
         org.soutalab.facet.vulkan.FramePassTimings.end("skyVoid");
+    }
+
+    // -- Custom Sky (issue #429 §7 / D5) --------------------------------------
+    // Drawn right after vanilla's sky dome, sunset fan, and the -90 deg Y rotation
+    // (GlStateManager.rotate ordinal 3), immediately before the celestial body
+    // rotation for sun/moon. Vanilla stars are suppressed in dimensions that have
+    // active custom sky layers by zeroing the star brightness read in renderSky.
+
+    @Inject(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/GlStateManager;func_179114_b(FFFF)V", ordinal = 3, shift = At.Shift.AFTER), require = 0)
+    private void facet$renderCustomSky(float partialTicks, int pass, CallbackInfo info) {
+        org.soutalab.facet.forge.mcpatcher.FacetCustomSky.renderSky(this.mc, this.world, partialTicks);
+    }
+
+    @Redirect(method = "func_174976_a(FI)V", at = @At(value = "INVOKE", target = "Lnet/minecraft/client/multiplayer/WorldClient;func_72880_h(F)F"), require = 0)
+    private float facet$suppressStarsWhenCustomSkyActive(WorldClient worldClient, float partialTicks) {
+        if (org.soutalab.facet.forge.mcpatcher.FacetCustomSky.hasSkyLayers(worldClient)) {
+            return 0.0F;
+        }
+        return worldClient.getStarBrightness(partialTicks);
     }
 }
