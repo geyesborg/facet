@@ -130,22 +130,60 @@ public final class TerrainSectionStore {
     private long translucentGeneration;
     /** Cached key-ordered descriptor snapshot, rebuilt lazily after a residency change. */
     private List<SectionDesc> cachedDescriptors;
-    /** Cached immutable resident snapshot for the draw stage, rebuilt lazily (W2). */
+    /** Cached immutable resident snapshot for legacy callers, rebuilt lazily. */
     private ResidentSnapshot cachedSnapshot;
     /**
-     * The resident keys and descriptors in key order, maintained incrementally: uploads and
-     * removals insert/delete at the binary-searched position (one memmove per change)
-     * instead of re-sorting the whole resident set on every generation change - during a
-     * load stream the generation changes every frame, so the old stream().sorted() pass
-     * over ~2,900 sections ran per frame (S2-b-perf CPU-4).
+     * Legacy key-ordered arrays, built lazily only for callers of {@link #descriptors()},
+     * {@link #writeDescriptors}, and {@link #writeLayerRanges}. Production hot paths use
+     * the persistent stable slot table below so a single upload/removal never shifts other
+     * sections' slot indices or forces O(N) re-staging.
      */
     private long[] sortedKeys = new long[64];
     private SectionDesc[] sortedDescs = new SectionDesc[64];
     private Resident[] sortedResidents = new Resident[64];
     private int sortedCount;
+    private boolean sortedDirty;
+
+    // ---- Persistent stable slot table & delta-mutation ring ------------------------------------
+    private static final int INITIAL_SLOT_CAP = 64;
+    private static final int MUTATION_RING_SIZE = 4096;
+    private static final int MUTATION_RING_MASK = MUTATION_RING_SIZE - 1;
+
+    private Resident[] slotResidents = new Resident[INITIAL_SLOT_CAP];
+    private SectionDesc[] slotDescs = new SectionDesc[INITIAL_SLOT_CAP];
+    private LayerRange[][] slotLayers = new LayerRange[INITIAL_SLOT_CAP][];
+    private int[][] slotFaceCounts = new int[INITIAL_SLOT_CAP][];
+    private float[][] slotCentroids = new float[INITIAL_SLOT_CAP][];
+    private boolean[] slotCoplanar = new boolean[INITIAL_SLOT_CAP];
+    private int[] slotCoords = new int[INITIAL_SLOT_CAP * 3];
+    private long[] slotOcclusionKeys = new long[INITIAL_SLOT_CAP];
+    private int slotHighWater;
+
+    private int[] freeSlots = new int[INITIAL_SLOT_CAP];
+    private int freeTop;
+
+    private int[] activeSlots = new int[INITIAL_SLOT_CAP];
+    private int[] slotToActiveIdx = new int[INITIAL_SLOT_CAP];
+    private int activeCount;
+
+    private int[] translucentSlots = new int[INITIAL_SLOT_CAP];
+    private int[] slotToTranslucentIdx = new int[INITIAL_SLOT_CAP];
+    private int translucentCount;
+
+    private final int[] mutationRingSlot = new int[MUTATION_RING_SIZE];
+    private long slotMutationSeq;
+    private int maxAxisLayerQuads;
+    private int maxGeneralLayerQuads;
+
+    {
+        Arrays.fill(slotOcclusionKeys, Long.MIN_VALUE);
+        Arrays.fill(slotToActiveIdx, -1);
+        Arrays.fill(slotToTranslucentIdx, -1);
+    }
 
     private static final class Resident {
         final long key;
+        int slot = -1;
         SectionDesc desc;
         final LayerRange[] layers = new LayerRange[LAYER_COUNT];
         /** Per-face axis quad counts for SOLID (0..5) and CUTOUT (6..11): +X,-X,+Y,-Y,+Z,-Z. */
@@ -707,7 +745,8 @@ public final class TerrainSectionStore {
         }
         FramePassTimings.begin("stSortedPut");
         try {
-            sortedPut(resident);
+            slotPut(resident, previous, axisCounts, generalCounts);
+            sortedDirty = true;
         } finally {
             FramePassTimings.end("stSortedPut");
         }
@@ -735,7 +774,8 @@ public final class TerrainSectionStore {
         if (removedTranslucent.axisQuadCount() + removedTranslucent.generalQuadCount() > 0) {
             translucentGeneration++;
         }
-        sortedRemove(key);
+        slotRemove(previous.slot);
+        sortedDirty = true;
         releaseRanges(previous, timelineValue);
         return true;
     }
@@ -779,7 +819,7 @@ public final class TerrainSectionStore {
                             auxSpace.flushRange(auxOffset, auxAllocBytes);
                             resident.auxBytes = auxAllocBytes;
                             resident.desc = withAux(resident.desc, (int) (auxOffset / 2L));
-                            sortedPut(resident);
+                            slotDescs[resident.slot] = resident.desc;
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -789,7 +829,7 @@ public final class TerrainSectionStore {
                             timelineValue);
                     resident.auxBytes = 0L;
                     resident.desc = withAux(resident.desc, SectionDesc.NO_AUXILIARY);
-                    sortedPut(resident);
+                    slotDescs[resident.slot] = resident.desc;
                 }
             }
             if (wasMid != wantsMid) {
@@ -806,7 +846,7 @@ public final class TerrainSectionStore {
                             auxSpace.flushRange(midOffset, midBytes);
                             resident.midBytes = midBytes;
                             resident.desc = withMid(resident.desc, (int) (midOffset / 8L));
-                            sortedPut(resident);
+                            slotDescs[resident.slot] = resident.desc;
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -816,7 +856,7 @@ public final class TerrainSectionStore {
                             resident.midBytes, timelineValue);
                     resident.midBytes = 0L;
                     resident.desc = withMid(resident.desc, SectionDesc.NO_MID_TEXCOORD);
-                    sortedPut(resident);
+                    slotDescs[resident.slot] = resident.desc;
                 }
             }
             if (wasMidBlock != wantsMidBlock) {
@@ -833,7 +873,7 @@ public final class TerrainSectionStore {
                             auxSpace.flushRange(offset, bytes);
                             resident.midBlockBytes = bytes;
                             resident.desc = withMidBlock(resident.desc, (int) (offset / 4L));
-                            sortedPut(resident);
+                            slotDescs[resident.slot] = resident.desc;
                         }
                         // slab pressure: stays unarmed rather than failing the pack switch
                     }
@@ -843,10 +883,13 @@ public final class TerrainSectionStore {
                             resident.midBlockBytes, timelineValue);
                     resident.midBlockBytes = 0L;
                     resident.desc = withMidBlock(resident.desc, SectionDesc.NO_MID_BLOCK);
-                    sortedPut(resident);
+                    slotDescs[resident.slot] = resident.desc;
                 }
             }
         }
+        slotMutationSeq += MUTATION_RING_SIZE + 1;
+        sortedDirty = true;
+        cachedDescriptors = null;
     }
 
     /** Drives the regions' deferred-free collection with the slab completion currency. */
@@ -867,6 +910,7 @@ public final class TerrainSectionStore {
      * same pass (avoiding a separate readback pass over the staging buffer).
      */
     public synchronized int writeDescriptors(MemorySegment out, long offset, long[] outSectionKeys) {
+        ensureSorted();
         long cursor = offset;
         for (int i = 0; i < sortedCount; i++) {
             SectionDesc desc = sortedDescs[i];
@@ -885,6 +929,7 @@ public final class TerrainSectionStore {
     /** Writes three layer ranges per section in descriptor slot order (48 bytes per slot)
      * and returns the largest draw in each stream. */
     public synchronized LayerRangeCapacity writeLayerRanges(MemorySegment segment) {
+        ensureSorted();
         long offset = 0L;
         int axisQuads = 0;
         int generalQuads = 0;
@@ -910,9 +955,298 @@ public final class TerrainSectionStore {
     /** Snapshot of the resident descriptors, in key order - the cull stage's CPU-side input. */
     public synchronized List<SectionDesc> descriptors() {
         if (cachedDescriptors == null) {
+            ensureSorted();
             cachedDescriptors = List.of(Arrays.copyOf(sortedDescs, sortedCount));
         }
         return cachedDescriptors;
+    }
+
+    // ---- Persistent stable slot table API (O(k) delta sync & zero-alloc CPU view) -------------
+
+    /** Zero-allocation view of the persistent stable slot table for {@link TerrainDrawStage}. */
+    public static final class SlotView {
+        public long generation;
+        public long translucentGeneration;
+        public SectionDesc[] descs;
+        public LayerRange[][] layers;
+        public int[][] axisFaceCounts;
+        public float[][] translucentCentroids;
+        public boolean[] translucentCoplanar;
+        public int[] sectionCoords;
+        public int[] activeSlots;
+        public int activeCount;
+        public int[] translucentSlots;
+        public int translucentCount;
+        public int slotHighWater;
+    }
+
+    private final SlotView reusableSlotView = new SlotView();
+
+    /** Returns a zero-allocation view of the persistent stable slot table. */
+    public synchronized SlotView slotView() {
+        SlotView v = reusableSlotView;
+        v.generation = generation;
+        v.translucentGeneration = translucentGeneration;
+        v.descs = slotDescs;
+        v.layers = slotLayers;
+        v.axisFaceCounts = slotFaceCounts;
+        v.translucentCentroids = slotCentroids;
+        v.translucentCoplanar = slotCoplanar;
+        v.sectionCoords = slotCoords;
+        v.activeSlots = activeSlots;
+        v.activeCount = activeCount;
+        v.translucentSlots = translucentSlots;
+        v.translucentCount = translucentCount;
+        v.slotHighWater = slotHighWater;
+        return v;
+    }
+
+    public synchronized long slotMutationSeq() {
+        return slotMutationSeq;
+    }
+
+    public synchronized int slotHighWater() {
+        return slotHighWater;
+    }
+
+    public synchronized int maxAxisLayerQuads() {
+        return maxAxisLayerQuads;
+    }
+
+    public synchronized int maxGeneralLayerQuads() {
+        return maxGeneralLayerQuads;
+    }
+
+    /**
+     * Collects slots mutated since {@code sinceSeq} into {@code outSlots}.
+     * Returns 0 when nothing changed, {@code >0} for the number of entries written to {@code outSlots},
+     * or {@code -1} when the caller must perform a full sync of {@code [0, slotHighWater)}.
+     */
+    public synchronized int collectDirtySlots(long sinceSeq, int[] outSlots) {
+        if (sinceSeq == slotMutationSeq) {
+            return 0;
+        }
+        long delta = slotMutationSeq - sinceSeq;
+        if (sinceSeq < 0L || delta <= 0L || delta > MUTATION_RING_SIZE || delta > outSlots.length) {
+            return -1;
+        }
+        int n = (int) delta;
+        for (int i = 0; i < n; i++) {
+            long seq = sinceSeq + 1L + i;
+            outSlots[i] = mutationRingSlot[(int) (seq & MUTATION_RING_MASK)];
+        }
+        return n;
+    }
+
+    /** Writes one slot's 64 B descriptor and 48 B layer ranges into staging at slot offset (zeros if vacant). */
+    public synchronized void writeSlotDescriptorAndRanges(int slot, MemorySegment descOut, MemorySegment rangesOut) {
+        long descOff = (long) slot * SectionDesc.BYTE_SIZE;
+        long rangeOff = (long) slot * 48L;
+        Resident r = slot < slotResidents.length ? slotResidents[slot] : null;
+        if (r == null) {
+            for (long o = 0L; o < SectionDesc.BYTE_SIZE; o += 8L) {
+                descOut.set(ValueLayout.JAVA_LONG, descOff + o, 0L);
+            }
+            if (rangesOut != null) {
+                for (long o = 0L; o < 48L; o += 8L) {
+                    rangesOut.set(ValueLayout.JAVA_LONG, rangeOff + o, 0L);
+                }
+            }
+            return;
+        }
+        r.desc.writeTo(descOut, descOff);
+        if (rangesOut != null) {
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                LayerRange range = r.layers[layer];
+                if (range == null) {
+                    range = LayerRange.EMPTY;
+                }
+                long base = rangeOff + layer * 16L;
+                rangesOut.set(ValueLayout.JAVA_INT, base, range.axisQuadOffset());
+                rangesOut.set(ValueLayout.JAVA_INT, base + 4L, range.axisQuadCount());
+                rangesOut.set(ValueLayout.JAVA_INT, base + 8L, range.generalQuadOffset());
+                rangesOut.set(ValueLayout.JAVA_INT, base + 12L, range.generalQuadCount());
+            }
+        }
+    }
+
+    /** Writes one slot's 12 int face counts into {@code faceCountsOut} at slot offset (zeros if vacant). */
+    public synchronized void writeSlotFaceCounts(int slot, MemorySegment faceCountsOut) {
+        long off = (long) slot * 12L * Integer.BYTES;
+        Resident r = slot < slotResidents.length ? slotResidents[slot] : null;
+        if (r == null) {
+            for (long o = 0L; o < 48L; o += 8L) {
+                faceCountsOut.set(ValueLayout.JAVA_LONG, off + o, 0L);
+            }
+            return;
+        }
+        MemorySegment.copy(r.axisFaceCounts, 0, faceCountsOut, ValueLayout.JAVA_INT, off, 12);
+    }
+
+    /** Returns the precomputed occlusion key for {@code slot}, or {@code Long.MIN_VALUE} if vacant. */
+    public synchronized long slotOcclusionKey(int slot) {
+        return slot < slotOcclusionKeys.length ? slotOcclusionKeys[slot] : Long.MIN_VALUE;
+    }
+
+    /** Full-table write of {@code [0, slotHighWater)} descriptors, ranges, and occlusion keys. */
+    public synchronized int writeAllSlotDescriptorsAndRanges(MemorySegment descOut, MemorySegment rangesOut,
+                                                             long[] outOcclusionKeys) {
+        int count = slotHighWater;
+        for (int s = 0; s < count; s++) {
+            writeSlotDescriptorAndRanges(s, descOut, rangesOut);
+            if (outOcclusionKeys != null && s < outOcclusionKeys.length) {
+                outOcclusionKeys[s] = slotOcclusionKeys[s];
+            }
+        }
+        return count;
+    }
+
+    /** Full-table write of {@code [0, slotHighWater)} face counts into {@code faceCountsOut}. */
+    public synchronized int writeAllSlotFaceCounts(MemorySegment faceCountsOut) {
+        int count = slotHighWater;
+        for (int s = 0; s < count; s++) {
+            writeSlotFaceCounts(s, faceCountsOut);
+        }
+        return count;
+    }
+
+    private void ensureSlotCapacity(int needed) {
+        if (needed <= slotResidents.length) {
+            return;
+        }
+        int oldCap = slotResidents.length;
+        int newCap = Math.max(needed, oldCap * 2);
+        slotResidents = Arrays.copyOf(slotResidents, newCap);
+        slotDescs = Arrays.copyOf(slotDescs, newCap);
+        slotLayers = Arrays.copyOf(slotLayers, newCap);
+        slotFaceCounts = Arrays.copyOf(slotFaceCounts, newCap);
+        slotCentroids = Arrays.copyOf(slotCentroids, newCap);
+        slotCoplanar = Arrays.copyOf(slotCoplanar, newCap);
+        slotCoords = Arrays.copyOf(slotCoords, newCap * 3);
+        slotOcclusionKeys = Arrays.copyOf(slotOcclusionKeys, newCap);
+        Arrays.fill(slotOcclusionKeys, oldCap, newCap, Long.MIN_VALUE);
+        freeSlots = Arrays.copyOf(freeSlots, newCap);
+        activeSlots = Arrays.copyOf(activeSlots, newCap);
+        slotToActiveIdx = Arrays.copyOf(slotToActiveIdx, newCap);
+        Arrays.fill(slotToActiveIdx, oldCap, newCap, -1);
+        translucentSlots = Arrays.copyOf(translucentSlots, newCap);
+        slotToTranslucentIdx = Arrays.copyOf(slotToTranslucentIdx, newCap);
+        Arrays.fill(slotToTranslucentIdx, oldCap, newCap, -1);
+    }
+
+    private void slotPut(Resident resident, Resident previous, int[] axisCounts, int[] generalCounts) {
+        int slot;
+        if (previous != null) {
+            slot = previous.slot;
+        } else if (freeTop > 0) {
+            slot = freeSlots[--freeTop];
+        } else {
+            slot = slotHighWater++;
+            ensureSlotCapacity(slotHighWater);
+        }
+        resident.slot = slot;
+        slotResidents[slot] = resident;
+        SectionDesc desc = resident.desc;
+        slotDescs[slot] = desc;
+        slotLayers[slot] = resident.layers;
+        slotFaceCounts[slot] = resident.axisFaceCounts;
+        slotCentroids[slot] = resident.translucentCentroids;
+        slotCoplanar[slot] = resident.translucentCoplanar;
+        int cBase = slot * 3;
+        slotCoords[cBase] = desc.sectionX();
+        slotCoords[cBase + 1] = desc.sectionY();
+        slotCoords[cBase + 2] = desc.sectionZ();
+        slotOcclusionKeys[slot] = OcclusionCullManager.sectionKey(
+                desc.sectionX(), desc.sectionY(), desc.sectionZ());
+        if (slotToActiveIdx[slot] < 0) {
+            slotToActiveIdx[slot] = activeCount;
+            activeSlots[activeCount++] = slot;
+        }
+        boolean hasTranslucent = axisCounts[LAYER_TRANSLUCENT] + generalCounts[LAYER_TRANSLUCENT] > 0;
+        int tIdx = slotToTranslucentIdx[slot];
+        if (hasTranslucent && tIdx < 0) {
+            slotToTranslucentIdx[slot] = translucentCount;
+            translucentSlots[translucentCount++] = slot;
+        } else if (!hasTranslucent && tIdx >= 0) {
+            int lastSlot = translucentSlots[--translucentCount];
+            translucentSlots[tIdx] = lastSlot;
+            slotToTranslucentIdx[lastSlot] = tIdx;
+            slotToTranslucentIdx[slot] = -1;
+        }
+        for (int layer = 0; layer < LAYER_COUNT; layer++) {
+            if (axisCounts[layer] > maxAxisLayerQuads) {
+                maxAxisLayerQuads = axisCounts[layer];
+            }
+            if (generalCounts[layer] > maxGeneralLayerQuads) {
+                maxGeneralLayerQuads = generalCounts[layer];
+            }
+        }
+        slotMutationSeq++;
+        mutationRingSlot[(int) (slotMutationSeq & MUTATION_RING_MASK)] = slot;
+    }
+
+    private void slotRemove(int slot) {
+        if (slot < 0 || slot >= slotResidents.length || slotResidents[slot] == null) {
+            return;
+        }
+        slotResidents[slot] = null;
+        slotDescs[slot] = null;
+        slotLayers[slot] = null;
+        slotFaceCounts[slot] = null;
+        slotCentroids[slot] = null;
+        slotCoplanar[slot] = false;
+        slotOcclusionKeys[slot] = Long.MIN_VALUE;
+        int aIdx = slotToActiveIdx[slot];
+        if (aIdx >= 0) {
+            int lastSlot = activeSlots[--activeCount];
+            activeSlots[aIdx] = lastSlot;
+            slotToActiveIdx[lastSlot] = aIdx;
+            slotToActiveIdx[slot] = -1;
+        }
+        int tIdx = slotToTranslucentIdx[slot];
+        if (tIdx >= 0) {
+            int lastSlot = translucentSlots[--translucentCount];
+            translucentSlots[tIdx] = lastSlot;
+            slotToTranslucentIdx[lastSlot] = tIdx;
+            slotToTranslucentIdx[slot] = -1;
+        }
+        if (activeCount == 0) {
+            slotHighWater = 0;
+            freeTop = 0;
+        } else {
+            freeSlots[freeTop++] = slot;
+        }
+        slotMutationSeq++;
+        mutationRingSlot[(int) (slotMutationSeq & MUTATION_RING_MASK)] = slot;
+    }
+
+    private void ensureSorted() {
+        if (!sortedDirty) {
+            return;
+        }
+        int n = activeCount;
+        if (sortedKeys.length < n) {
+            int cap = Math.max(n, sortedKeys.length * 2);
+            sortedKeys = new long[cap];
+            sortedDescs = new SectionDesc[cap];
+            sortedResidents = new Resident[cap];
+        }
+        Resident[] tmp = new Resident[n];
+        for (int i = 0; i < n; i++) {
+            tmp[i] = slotResidents[activeSlots[i]];
+        }
+        Arrays.sort(tmp, (a, b) -> Long.compare(a.key, b.key));
+        for (int i = 0; i < n; i++) {
+            sortedResidents[i] = tmp[i];
+            sortedKeys[i] = tmp[i].key;
+            sortedDescs[i] = tmp[i].desc;
+        }
+        if (n < sortedCount) {
+            Arrays.fill(sortedDescs, n, sortedCount, null);
+            Arrays.fill(sortedResidents, n, sortedCount, null);
+        }
+        sortedCount = n;
+        sortedDirty = false;
     }
 
     /**
@@ -1096,6 +1430,7 @@ public final class TerrainSectionStore {
      */
     public synchronized ResidentSnapshot snapshot() {
         if (cachedSnapshot == null || cachedSnapshot.generation() != generation) {
+            ensureSorted();
             SectionDesc[] descs = new SectionDesc[sortedCount];
             LayerRange[][] layers = new LayerRange[sortedCount][];
             float[][] centroids = new float[sortedCount][];
@@ -1475,8 +1810,8 @@ public final class TerrainSectionStore {
      * the key-ordered arrays instead of hashing a boxed key through the residency map.
      */
     public synchronized LayerRange[] layerRangesRef(long key) {
-        int index = Arrays.binarySearch(sortedKeys, 0, sortedCount, key);
-        return index >= 0 ? sortedResidents[index].layers : null;
+        Resident resident = sections.get(key);
+        return resident == null ? null : resident.layers;
     }
 
     public long axisUsedBytes() {

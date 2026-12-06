@@ -353,28 +353,37 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotSectionKeys.length);
+        boolean emptyStreak = sectionOccludedStreak.isEmpty();
         for (int base = 0; base < limit; base += 32) {
             int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (base >>> 5) * Integer.BYTES);
             int end = Math.min(base + 32, limit);
             int bits = end - base;
             int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
-            if ((word & fullMask) == fullMask && sectionOccludedStreak.isEmpty()) {
-                censusSectionTests += bits;
+            if ((word & fullMask) == fullMask && emptyStreak) {
+                for (int i = base; i < end; i++) {
+                    if (slotSectionKeys[i] != Long.MIN_VALUE) {
+                        censusSectionTests++;
+                    }
+                }
                 continue;
             }
             for (int i = base; i < end; i++) {
+                long key = slotSectionKeys[i];
+                if (key == Long.MIN_VALUE) {
+                    continue;
+                }
                 boolean visible = (word & (1 << (i - base))) != 0;
                 censusSectionTests++;
                 if (visible) {
-                    if (!sectionOccludedStreak.isEmpty()) {
-                        sectionOccludedStreak.remove(slotSectionKeys[i]);
+                    if (!emptyStreak) {
+                        sectionOccludedStreak.remove(key);
                     }
                 } else {
                     censusSectionGpuOccluded++;
-                    long key = slotSectionKeys[i];
                     byte prev = sectionOccludedStreak.get(key);
                     if (prev < MAX_STREAK) {
                         sectionOccludedStreak.put(key, (byte) (prev + 1));
+                        emptyStreak = false;
                     }
                 }
             }
