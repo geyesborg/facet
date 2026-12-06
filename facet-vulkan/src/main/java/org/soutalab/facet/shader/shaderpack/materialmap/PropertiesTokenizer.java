@@ -33,7 +33,7 @@ public final class PropertiesTokenizer {
 				}
 			}
 		} else {
-			for (String part : input.split(String.valueOf(delimiter))) {
+			for (String part : input.split(java.util.regex.Pattern.quote(String.valueOf(delimiter)))) {
 				String trimmed = part.trim();
 				if (!trimmed.isEmpty()) {
 					result.add(trimmed);

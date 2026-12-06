@@ -1,5 +1,7 @@
 package org.soutalab.facet.forge.mcpatcher;
 
+import java.lang.ref.WeakReference;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.WeakHashMap;
 
@@ -31,7 +33,10 @@ public final class CemRenderRuntime {
     private record Entry(CemProgram program, CemState state) {}
 
     private static final Map<EntityLivingBase, Entry> STATES = new WeakHashMap<>();
-    private static final Map<ModelBase, Map<String, ModelRenderer>> PART_CACHE = new WeakHashMap<>();
+    // ModelRenderer holds a strong reference back to its parent ModelBase (baseModel), so storing
+    // ModelRenderer strongly as a WeakHashMap value would pin the ModelBase key forever. Wrapping
+    // each ModelRenderer in a WeakReference breaks the reference cycle while keeping live parts cached.
+    private static final Map<ModelBase, Map<String, WeakReference<ModelRenderer>>> PART_CACHE = new WeakHashMap<>();
 
     private CemRenderRuntime() {}
 
@@ -50,7 +55,7 @@ public final class CemRenderRuntime {
     }
 
     /** True when {@link #apply} has driven this (main) model instance with a CEM program. */
-    public static boolean isCemDriven(ModelBase model) {
+    public static synchronized boolean isCemDriven(ModelBase model) {
         return model != null && PART_CACHE.containsKey(model);
     }
 
@@ -124,14 +129,21 @@ public final class CemRenderRuntime {
                 .build();
         program.updateAll(entry.state(), ctx);
 
-        Map<String, ModelRenderer> parts = PART_CACHE.computeIfAbsent(model,
-                m -> CemAdapterRegistry.resolveParts(m, adapter));
+        Map<String, WeakReference<ModelRenderer>> parts = PART_CACHE.computeIfAbsent(model, m -> {
+            Map<String, ModelRenderer> resolved = CemAdapterRegistry.resolveParts(m, adapter);
+            Map<String, WeakReference<ModelRenderer>> weak = new LinkedHashMap<>(resolved.size());
+            for (Map.Entry<String, ModelRenderer> e : resolved.entrySet()) {
+                weak.put(e.getKey(), new WeakReference<>(e.getValue()));
+            }
+            return weak;
+        });
         CemState state = entry.state();
         for (CemProgram.PartSlot slot : program.parts()) {
             if (!slot.vanilla()) {
                 continue;
             }
-            ModelRenderer renderer = parts.get(slot.id());
+            WeakReference<ModelRenderer> ref = parts.get(slot.id());
+            ModelRenderer renderer = ref == null ? null : ref.get();
             if (renderer == null) {
                 continue;
             }

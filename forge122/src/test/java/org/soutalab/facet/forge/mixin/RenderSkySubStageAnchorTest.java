@@ -99,6 +99,15 @@ class RenderSkySubStageAnchorTest {
     }
 
     @Test
+    void packSkyHorizonEnclosureAnchorsBeforeUpperSkyDome() throws Exception {
+        String text = anchorSource();
+        assertAnchor(text, CALL_LIST, 0, false, "facet$packSkyHorizonListBackdrop");
+        assertAnchor(text, DRAW_ARRAYS, 0, false, "facet$packSkyHorizonVboBackdrop");
+        assertTrue(text.contains("ShaderPackRuntime.builtInPackActive()"),
+                "pack sky horizon enclosure must be gated on builtInPackActive()");
+    }
+
+    @Test
     void theBracketsOpenAndCloseTheMatchingSubSections() throws Exception {
         String text = anchorSource();
         assertEquals(1, occurrences(text, "FramePassTimings.begin(\"skySunset\")"));
