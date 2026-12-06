@@ -420,9 +420,20 @@ public interface PackSpirvCompiler {
                         + "' to Vulkan GLSL 450: the geometry stage was not lowered");
             }
             byte[] vertBytes = ModShaderCompiler.compile(lowered.vertex(), true);
-            byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
+            String fragSource = FragmentRegisterPressurePass.apply(lowered.fragment());
+            byte[] fragBytes;
+            if (fragSource != lowered.fragment()) {
+                try {
+                    fragBytes = ModShaderCompiler.compile(fragSource, false);
+                } catch (RuntimeException ignored) {
+                    // Defensive fallback: compile the untransformed lowered fragment source.
+                    fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
+                }
+            } else {
+                fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
+            }
             int[] vertWords = bytesToWords(vertBytes);
-            int[] fragWords = bytesToWords(fragBytes);
+            int[] fragWords = SpirvPhiWebSplitPass.rewrite(bytesToWords(fragBytes));
             int[] geomWords = lowered.geometry() == null ? null
                     : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 

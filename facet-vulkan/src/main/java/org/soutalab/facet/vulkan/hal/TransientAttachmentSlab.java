@@ -122,13 +122,18 @@ public final class TransientAttachmentSlab implements AutoCloseable {
     }
 
     public synchronized void release(Allocation allocation) {
+        if (allocation == null) {
+            return;
+        }
         for (Segment segment : this.segments) {
             if (segment.memory == allocation.memory()) {
                 segment.allocator.release(allocation.offset(), allocation.sizeBytes());
-                break;
+                if (this.liveAllocations > 0) {
+                    this.liveAllocations--;
+                }
+                return;
             }
         }
-        this.liveAllocations--;
     }
 
     /** Bytes of backing memory currently owned (0 while nothing was ever acquired). */
