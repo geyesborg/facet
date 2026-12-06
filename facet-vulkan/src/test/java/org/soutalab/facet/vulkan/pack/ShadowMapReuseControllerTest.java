@@ -25,8 +25,6 @@ import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.Decision;
 import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.InvalidationReason;
 
 import java.util.List;
-import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -539,35 +537,65 @@ final class ShadowMapReuseControllerTest {
                 cTp.evaluate(sTp, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
     }
 
+    private static PackExecutionPlan planOf(PackExecutionPlan.OrderedPass... passes) {
+        return new PackExecutionPlan(
+                List.of(),
+                new PackExecutionPlan.PackUniformLayout(List.of(), 0),
+                List.of(passes));
+    }
+
+    private static PackExecutionPlan.OrderedPass.ShadowPass shadowStage() {
+        return new PackExecutionPlan.OrderedPass.ShadowPass(
+                "shadow", List.of(), List.of(),
+                List.of("shadowtex0", "shadowtex1", "shadowcolor0"),
+                PackExecutionPlan.BarrierSpec.NONE);
+    }
+
     @Test
     void isPlanCompatibleAllowsShadowcompWritingShadowcolorAndRejectsShadowtexWrites() {
         assertFalse(ShadowMapReuseController.isPlanCompatible(null));
 
-        PackExecutionPlan.BarrierSpec noBarrier = new PackExecutionPlan.BarrierSpec(0, 0, 0, 0);
-        PackExecutionPlan.OrderedPass shadowPass = new PackExecutionPlan.OrderedPass.ShadowPass(
-                "shadow", List.of(), List.of("shadowtex0", "shadowcolor0"), noBarrier,
-                List.of(TerrainPassKind.SHADOW_SOLID), true, true, false, 1.0f, 1.0f,
-                org.soutalab.facet.core.shader.ShadowCulling.DEFAULTS);
-        PackExecutionPlan.OrderedPass compShadowcomp = new PackExecutionPlan.OrderedPass.ShadowCompositePass(
-                "shadowcomp", Optional.empty(), List.of("shadowtex0"), List.of("shadowcolor0"),
-                noBarrier, Set.of(), null);
-        PackExecutionPlan.OrderedPass compFloodfill = new PackExecutionPlan.OrderedPass.ComputePass(
-                "shadowcomp_c", PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
-                List.of("shadowtex0"), List.of("shadowcolor1"), noBarrier,
-                new PackExecutionPlan.ComputeDispatch(1, 1, 1));
-
-        PackExecutionPlan complementaryLike = new PackExecutionPlan(
-                List.of(), List.of(shadowPass, compShadowcomp, compFloodfill), null, List.of());
+        PackExecutionPlan complementaryLike = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ShadowCompositePass(
+                        "shadowcomp", null,
+                        List.of("shadowtex0", "shadowcolor0"),
+                        List.of("shadowcolor0"),
+                        PackExecutionPlan.BarrierSpec.NONE),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp1.csh", null,
+                        List.of("shadowcolor0"),
+                        List.of("shadowcolor1"),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp2.csh", null,
+                        List.of("shadowtex0"),
+                        List.of(),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()));
         assertTrue(ShadowMapReuseController.isPlanCompatible(complementaryLike));
 
         // Non-shadow pass writing shadowtex0 -> incompatible
-        PackExecutionPlan.OrderedPass badCompute = new PackExecutionPlan.OrderedPass.ComputePass(
-                "shadowcomp_bad", PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
-                List.of(), List.of("shadowtex0"), noBarrier,
-                new PackExecutionPlan.ComputeDispatch(1, 1, 1));
-        PackExecutionPlan badPlan = new PackExecutionPlan(
-                List.of(), List.of(shadowPass, badCompute), null, List.of());
-        assertFalse(ShadowMapReuseController.isPlanCompatible(badPlan));
+        PackExecutionPlan badCompute = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp_bad.csh", null,
+                        List.of(), List.of("shadowtex0"),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()));
+        assertFalse(ShadowMapReuseController.isPlanCompatible(badCompute));
+
+        PackExecutionPlan badGraphics = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ShadowCompositePass(
+                        "shadowcomp_bad", null,
+                        List.of("shadowcolor0"), List.of("shadowtex1"),
+                        PackExecutionPlan.BarrierSpec.NONE));
+        assertFalse(ShadowMapReuseController.isPlanCompatible(badGraphics));
     }
 
     @Test
@@ -632,7 +660,7 @@ final class ShadowMapReuseControllerTest {
         s1.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(verts1, 1, 7, mv1, null, 0L, 0L, 42,
-                        PackVertexRepack.DrawConstants.IDENTITY));
+                        PackVertexRepack.DrawConstants.NONE));
         s1.ledger().seal();
         PackLane2Windows w1 = new PackLane2Windows(s1);
         long fp1 = w1.computeShadowCasterFingerprint(invView1, 10.0, 64.0, 20.0);
@@ -647,7 +675,7 @@ final class ShadowMapReuseControllerTest {
         s2.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(verts1, 1, 7, mv2, null, 0L, 0L, 42,
-                        PackVertexRepack.DrawConstants.IDENTITY));
+                        PackVertexRepack.DrawConstants.NONE));
         s2.ledger().seal();
         PackLane2Windows w2 = new PackLane2Windows(s2);
         long fp2 = w2.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
@@ -660,7 +688,7 @@ final class ShadowMapReuseControllerTest {
         s3.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(verts1, 1, 7, mv3, null, 0L, 0L, 42,
-                        PackVertexRepack.DrawConstants.IDENTITY));
+                        PackVertexRepack.DrawConstants.NONE));
         s3.ledger().seal();
         PackLane2Windows w3 = new PackLane2Windows(s3);
         long fp3 = w3.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
@@ -672,7 +700,7 @@ final class ShadowMapReuseControllerTest {
         s4.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 1, true,
                 Lane2CaptureLedger.SkySubStage.NONE,
                 new Lane2CaptureSession.Payload(vertsAnimated, 1, 7, mv2, null, 0L, 0L, 42,
-                        PackVertexRepack.DrawConstants.IDENTITY));
+                        PackVertexRepack.DrawConstants.NONE));
         s4.ledger().seal();
         PackLane2Windows w4 = new PackLane2Windows(s4);
         long fp4 = w4.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
