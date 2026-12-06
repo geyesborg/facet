@@ -344,6 +344,33 @@ public interface PackSpirvCompiler {
     Set<String> FP16_EXCLUDED_PROGRAMS = Set.of("gbuffers_skybasic");
 
     /**
+     * Whether {@code programName}'s fragment module is kept FP32: membership in the
+     * static {@link #FP16_EXCLUDED_PROGRAMS} set, or naming by the diagnostic probe
+     * {@code facet.pack.fp16Exclude} inside {@code -Dfacet.debug.probes} (a
+     * '+'-separated list of additional program names; the probe list itself is
+     * comma-separated, so the value cannot carry commas). The probe exists to
+     * bisect a presented-frame FP16 defect across candidate programs on one jar
+     * (LEG646-SKY-2026-12-06: the skybasic exclusion alone did not cure the sky,
+     * so the seat is another program in the sky/composite chain); a program is
+     * admitted to the static set only on the evidence that hunt produces.
+     */
+    private static boolean isFp16Excluded(String programName) {
+        if (FP16_EXCLUDED_PROGRAMS.contains(programName)) {
+            return true;
+        }
+        String extra = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.pack.fp16Exclude");
+        if (extra == null || extra.isBlank()) {
+            return false;
+        }
+        for (String name : extra.split("\\+")) {
+            if (name.trim().equals(programName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Default production compiler backed by Facet's {@link ModGlslTranslator} (Vulkan GLSL 450
      * lowering + fractional pow NaN guard + std140 UBO packing) and {@link ModShaderCompiler}
      * (LWJGL shaderc + SpirvDiskCache).
@@ -445,10 +472,14 @@ public interface PackSpirvCompiler {
             boolean fp16SizeEligible = !fp16Caps.isIntelGpu()
                     || org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16All")
                     || (fragWords.length >= 5_000 && fragWords.length <= 10_500);
+            boolean fp16Excluded = isFp16Excluded(programName);
+            boolean fp16Disabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16");
+            int fragWordsIn = fragWords.length;
+            int fp16LoweredIds = -1;
             if (fp16Caps.shaderFloat16Supported()
                     && fp16SizeEligible
-                    && !FP16_EXCLUDED_PROGRAMS.contains(programName)
-                    && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16")) {
+                    && !fp16Excluded
+                    && !fp16Disabled) {
                 java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
                 for (NamedDescriptorBinding binding : named) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
@@ -457,7 +488,21 @@ public interface PackSpirvCompiler {
                         depthBindings.add(binding.binding());
                     }
                 }
-                fragWords = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings).words();
+                SpirvFloat16Pass.Result lowered16 = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings);
+                fragWords = lowered16.words();
+                fp16LoweredIds = lowered16.loweredIds();
+            }
+            if (fp16Caps.shaderFloat16Supported()) {
+                // One line per program per pack compile: the presented-frame
+                // FP16 defect hunt (LEG646-SKY-2026-12-06) could not separate
+                // "the exclusion set is honoured" from "another program is the
+                // seat" without per-program evidence of what was lowered.
+                System.out.println("[Facet] FACET_FP16 program=" + programName
+                        + " fragWords=" + fragWordsIn
+                        + " sizeEligible=" + fp16SizeEligible
+                        + " excluded=" + fp16Excluded
+                        + " disabled=" + fp16Disabled
+                        + " loweredIds=" + fp16LoweredIds);
             }
             int[] geomWords = lowered.geometry() == null ? null
                     : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));

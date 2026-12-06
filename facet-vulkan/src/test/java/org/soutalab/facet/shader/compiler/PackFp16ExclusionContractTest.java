@@ -70,4 +70,28 @@ class PackFp16ExclusionContractTest {
             PackCompilerCapabilities.setActive(PackCompilerCapabilities.DEFAULT_VULKAN_13);
         }
     }
+
+    @Test
+    void probeExcludeKeepsNamedProgramFp32() {
+        PackCompilerCapabilities caps = PackCompilerCapabilities.DEFAULT_VULKAN_13
+                .withShaderFloat16(true, 0x1002); // RADV-like: FP16 on, no Intel size gate
+        PackCompilerCapabilities.setActive(caps);
+        System.setProperty("facet.debug.probes", "facet.pack.fp16Exclude=gbuffers_textured+composite");
+        try {
+            PackSpirvCompiler.CompiledProgram probed = PackSpirvCompiler.SHADERC.compileGraphics(
+                    "gbuffers_textured", VSH, FSH, null);
+            assertNotNull(probed);
+            assertFalse(hasFloat16Type(probed.spirv().fragmentWords()),
+                    "a program named by the facet.pack.fp16Exclude probe must stay FP32");
+
+            PackSpirvCompiler.CompiledProgram unnamed = PackSpirvCompiler.SHADERC.compileGraphics(
+                    "gbuffers_entities", VSH, FSH, null);
+            assertNotNull(unnamed);
+            assertTrue(hasFloat16Type(unnamed.spirv().fragmentWords()),
+                    "a program the probe does not name must still be FP16-lowered");
+        } finally {
+            System.clearProperty("facet.debug.probes");
+            PackCompilerCapabilities.setActive(PackCompilerCapabilities.DEFAULT_VULKAN_13);
+        }
+    }
 }
