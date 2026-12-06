@@ -163,7 +163,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -306,7 +306,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -424,7 +424,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -537,7 +537,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {

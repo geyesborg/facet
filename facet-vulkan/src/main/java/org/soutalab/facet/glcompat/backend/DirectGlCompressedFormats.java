@@ -38,8 +38,8 @@ final class DirectGlCompressedFormats {
             new Format(0x8DBC, 140, 8),   // GL_COMPRESSED_SIGNED_RED_RGTC1         -> BC4_SNORM
             new Format(0x8DBD, 141, 16),  // GL_COMPRESSED_RG_RGTC2                 -> BC5_UNORM
             new Format(0x8DBE, 142, 16),  // GL_COMPRESSED_SIGNED_RG_RGTC2          -> BC5_SNORM
-            new Format(0x8E8E, 143, 16),  // GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT    -> BC6H_SFLOAT
-            new Format(0x8E8F, 144, 16),  // GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT  -> BC6H_UFLOAT
+            new Format(0x8E8E, 144, 16),  // GL_COMPRESSED_RGB_BPTC_SIGNED_FLOAT    -> BC6H_SFLOAT
+            new Format(0x8E8F, 143, 16),  // GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT  -> BC6H_UFLOAT
             new Format(0x8E8C, 145, 16),  // GL_COMPRESSED_RGBA_BPTC_UNORM          -> BC7_UNORM
             new Format(0x8E8D, 146, 16),  // GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM    -> BC7_SRGB
     };
