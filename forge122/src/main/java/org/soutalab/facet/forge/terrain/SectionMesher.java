@@ -91,6 +91,7 @@ public final class SectionMesher {
     private final int[] greedyCell = new int[3];
     /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
     private final int[] gridCell = new int[3];
+    private final SectionVisibilityBaker visibilityBaker = new SectionVisibilityBaker();
 
     private TerrainCtm.Tile ctmTile(WorldSectionSnapshot snapshot, BlockFaceData data,
                                    int index, int dir, int original) {
@@ -116,6 +117,7 @@ public final class SectionMesher {
                 options.requirements().needsMidBlockColumn());
         beginPathCensus(snapshot);
         buildBoards(snapshot, data);
+        out.setSectionFlags(visibilityBaker.bake(snapshot, occl));
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
         emitGeneralQuads(snapshot, data, out);

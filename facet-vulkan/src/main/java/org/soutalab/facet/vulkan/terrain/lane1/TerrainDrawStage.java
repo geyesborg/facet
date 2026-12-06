@@ -65,6 +65,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
 
     private final TerrainWorld world;
     private final DrawSink drawSink;
+    private final SectionVisibilityGraph visibilityGraph = new SectionVisibilityGraph();
     private long lastDrawnQuads;
     private int lastVisibleSections;
 
@@ -75,6 +76,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private FrustumPlanes cachedFrustum;
     private CameraPose cachedPose;
     private boolean cachedShadow;
+    private boolean cachedTranslucentOnly;
     private long cachedGeneration = -1L;
     private float cachedShadowDistance;
     private float cachedShadowGate = -1.0f;
@@ -206,6 +208,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     public TerrainDrawStage(TerrainWorld world, TerrainCullStage cullStage, DrawSink drawSink) {
         this.world = world;
         this.drawSink = drawSink;
+    }
+
+    public SectionVisibilityGraph visibilityGraph() {
+        return visibilityGraph;
     }
 
     private java.util.function.IntFunction<org.soutalab.facet.core.shader.TerrainFetchBuffers>
@@ -437,17 +443,20 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // P1-1 / R-369 (§1 S5-A): dispatch GPU dual-cull indirect draw commands for BOTH
         // main non-translucent passes AND shadow passes when their respective GPU compute
         // culls are armed for this frame. Translucent stays on CPU back-to-front sort.
-        boolean useIndirect = indirectSink != null
+        boolean gpuIndirectActive = indirectSink != null
                 && indirectSink.canDrawIndirect()
-                && !isTranslucent(kind)
                 && (kind.isShadow()
                         ? shadowIndirectArmed(activeFrameId)
                         : indirectArmed(activeFrameId));
-        if (useIndirect) {
+        if (gpuIndirectActive && !isTranslucent(kind)) {
             indirectSink.drawPass(cmd, kind, layerOf(kind), program);
             Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
             return;
         }
+        boolean translucent = isTranslucent(kind);
+        // When opaque passes run via GPU indirect, only translucent falls back to the CPU
+        // visible cache: scan only translucent-bearing sections instead of the whole store.
+        boolean translucentOnly = translucent && gpuIndirectActive;
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
         if (frustum == null) {
             throw new IllegalStateException("terrain pass " + kind + " recorded before its view "
@@ -468,6 +477,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
         float shadowDistance = kind.isShadow() ? world.shadowDistance() : 0.0f;
         if (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
+                || (cachedTranslucentOnly && !translucentOnly)
                 || cachedGeneration != generation || cachedShadowGate != gate
                 || !java.util.Objects.equals(pose, cachedPose)
                 || !java.util.Objects.equals(culling, cachedCulling)
@@ -482,8 +492,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // so reading them for this pass stays valid.
             TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
             SectionDesc[] descriptors = snapshot.descs();
-            if (descriptors.length > cacheSlots.length) {
-                int capacity = Math.max(descriptors.length, Math.max(16, cacheSlots.length * 2));
+            int[] candidateSlots = translucentOnly ? store.translucentSlots() : null;
+            int candidateCount = translucentOnly ? candidateSlots.length : descriptors.length;
+            if (candidateCount > cacheSlots.length) {
+                int capacity = Math.max(candidateCount, Math.max(16, cacheSlots.length * 2));
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
                 cacheDescs = Arrays.copyOf(cacheDescs, capacity);
                 cacheRanges = Arrays.copyOf(cacheRanges, capacity);
@@ -515,7 +527,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[][] snapFaceCounts = snapshot.axisFaceCounts();
             float[][] snapCentroids = snapshot.translucentCentroids();
             boolean[] snapCoplanar = snapshot.translucentCoplanar();
-            for (int slot = 0; slot < descriptors.length; slot++) {
+            int[] visBits = shadowPass
+                    ? visibilityGraph.computeShadowVisibility(snapshot)
+                    : visibilityGraph.computeMainVisibility(snapshot, pose, frustum);
+            for (int ci = 0; ci < candidateCount; ci++) {
+                int slot = translucentOnly ? candidateSlots[ci] : ci;
+                if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
+                    continue;
+                }
                 int cBase = slot * 3;
                 if (!shadowPass && gate < 0.0f) {
                     if (!frustum.intersectsSectionAabb(
@@ -575,7 +594,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 Arrays.fill(cacheCentroids, count, cacheCount, null);
             }
             cacheCount = count;
-            if (!shadowPass && pose != null && count > 1) {
+            if (!shadowPass && !translucentOnly && pose != null && count > 1) {
                 buildOpaqueFrontToBackOrder(pose, count);
                 opaqueOrderValid = true;
             } else {
@@ -584,6 +603,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
+            cachedTranslucentOnly = translucentOnly;
             cachedGeneration = generation;
             cachedShadowGate = gate;
             cachedShadowDistance = shadowDistance;
@@ -595,7 +615,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
         // without a plan emit their two layer ranges as they always have.
-        boolean translucent = isTranslucent(kind);
         boolean groupStreams = !translucent;
         // Each pass sorts from its own camera, so each keeps its own order, plans and sort
         // origin (the main and shadow passes of one pack frame are blocks apart).
@@ -628,11 +647,17 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int generalCount = 0;
         long quads = 0L;
         int emissionCount = translucent ? sort.count : cacheCount;
-        // Only SOLID (layer 0) uses backface culling; CUTOUT (grass/vines) is double-sided.
-        boolean shadowSolid = kind == TerrainPassKind.SHADOW_SOLID;
-        boolean faceCullActive = layer == TerrainSectionStore.LAYER_SOLID
-                && pose != null && (shadowSolid || faceBucketCulling);
-        int shadowFaceKeepMask = shadowSolid && pose != null ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        // The axis streams of SOLID and CUTOUT render with back-face culling in
+        // every program that draws them (the built-in axis records declare it for
+        // all kinds, and the pack compiler applies the same terrain rule), so the
+        // per-section face buckets facing away from the view can be dropped at
+        // emission: the rasterizer would discard those triangles anyway. The
+        // general stream is never bucketed - its quads carry no face direction.
+        boolean faceCullActive = (layer == TerrainSectionStore.LAYER_SOLID
+                || layer == TerrainSectionStore.LAYER_CUTOUT)
+                && pose != null && (kind.isShadow() || faceBucketCulling);
+        int shadowFaceKeepMask = kind.isShadow() && pose != null
+                ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
@@ -671,7 +696,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (fc != null) {
                     int fcBase = layer * 6;
                     int visMask = shadowFaceKeepMask;
-                    if (!shadowSolid) {
+                    if (!kind.isShadow()) {
                         double sx0 = desc.sectionX() * 16.0;
                         double sy0 = desc.sectionY() * 16.0;
                         double sz0 = desc.sectionZ() * 16.0;
