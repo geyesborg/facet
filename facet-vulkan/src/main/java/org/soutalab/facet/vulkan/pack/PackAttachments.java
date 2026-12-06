@@ -75,7 +75,7 @@ import static org.lwjgl.vulkan.VK13.vkGetImageMemoryRequirements;
 final class PackAttachments implements AutoCloseable {
 
     /** One physical image of a target. */
-    private static final class TargetImage {
+    static final class TargetImage {
         long image;
         long view;
         long sampledView;
@@ -83,6 +83,12 @@ final class PackAttachments implements AutoCloseable {
         long[] spdMipViews;
         long[] spdPassSets;
         int layout = VK_IMAGE_LAYOUT_UNDEFINED;
+        /** Pipeline stage mask(s) to which current SHADER_READ_ONLY contents are visible. */
+        long visibleReadStages;
+        /** Pipeline stage mask(s) that have read this image while in SHADER_READ_ONLY. */
+        long readStagesUsed;
+        /** True while this image has been bound as a colour/depth attachment without an intervening barrier. */
+        boolean attachmentWritePending;
         /**
          * The next write of this image clears it: armed at (re)creation for every
          * image, and at every frame head for every image of a target whose spec
@@ -395,6 +401,110 @@ final class PackAttachments implements AutoCloseable {
             // layout - the swapchain image is not a plan target.)
             default -> org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT;
         };
+    }
+
+    /**
+     * Converts a {@code VkShaderStageFlags} bitmask (from a program's descriptor binding)
+     * into the corresponding {@code VkPipelineStageFlags2} bitmask for narrowing
+     * {@code VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL} barriers to only the shader stages
+     * that actually read the binding (e.g. fragment-only fullscreen passes wait only on
+     * {@code FRAGMENT_SHADER_BIT}, not vertex or compute). Falls back to the default
+     * sampled-read stage mask when {@code vkShaderStageFlags == 0}.
+     */
+    static long pipelineStageMaskForShaderStages(int vkShaderStageFlags) {
+        long mask = 0L;
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_VERTEX_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT;
+        }
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_GEOMETRY_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+        }
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT;
+        }
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
+        }
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_FRAGMENT_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        }
+        if ((vkShaderStageFlags & org.lwjgl.vulkan.VK13.VK_SHADER_STAGE_COMPUTE_BIT) != 0) {
+            mask |= org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        }
+        return mask != 0L ? mask : stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    /**
+     * Pure state transition for preparing {@code image} as a colour or depth attachment.
+     * Emits a layout transition barrier when changing layouts, or an equal-layout
+     * attachment-to-attachment WAW/RAW barrier when {@code image} was already written in
+     * {@code attLayout} without an intervening barrier (preserving VUID=0 when pure
+     * graphics boundaries omit global {@code VkMemoryBarrier2}).
+     */
+    static void recordAttachmentTransition(List<PendingBarrier> pending, TargetImage image,
+                                           int aspectMask, int mipLevels, int attLayout) {
+        if (image.layout != attLayout) {
+            long srcStage = (image.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    && image.readStagesUsed != 0L)
+                    ? image.readStagesUsed
+                    : stageMaskForLayout(image.layout);
+            appendFolded(pending, new PendingBarrier(image.image, aspectMask,
+                    0, mipLevels, image.layout, attLayout,
+                    srcStage, accessMaskFor(image.layout),
+                    stageMaskForLayout(attLayout), accessMaskFor(attLayout)));
+            image.layout = attLayout;
+            image.visibleReadStages = 0L;
+            image.readStagesUsed = 0L;
+            image.attachmentWritePending = true;
+        } else if (image.attachmentWritePending) {
+            int srcAccess = attLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                    ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            appendFolded(pending, new PendingBarrier(image.image, aspectMask,
+                    0, mipLevels, attLayout, attLayout,
+                    stageMaskForLayout(attLayout), srcAccess,
+                    stageMaskForLayout(attLayout), accessMaskFor(attLayout)));
+        } else {
+            image.attachmentWritePending = true;
+        }
+    }
+
+    /**
+     * Pure state transition for preparing {@code image} for sampled reading by
+     * {@code consumerStageMask}. When {@code image} is already in
+     * {@code SHADER_READ_ONLY_OPTIMAL}, only emits an availability-chained visibility
+     * barrier if {@code consumerStageMask} includes shader stages that were not covered
+     * by earlier transitions since the last write.
+     */
+    static void recordSampledTransition(List<PendingBarrier> pending, TargetImage image,
+                                        int aspectMask, int mipLevels, long consumerStageMask) {
+        long effectiveStage = consumerStageMask != 0L
+                ? consumerStageMask
+                : stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (image.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            appendFolded(pending, new PendingBarrier(image.image, aspectMask,
+                    0, mipLevels, image.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    stageMaskForLayout(image.layout), accessMaskFor(image.layout),
+                    effectiveStage, VK_ACCESS_SHADER_READ_BIT));
+            image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            image.visibleReadStages = effectiveStage;
+            image.readStagesUsed = effectiveStage;
+            image.attachmentWritePending = false;
+        } else {
+            long missingStages = effectiveStage & ~image.visibleReadStages;
+            if (missingStages != 0L) {
+                long srcStage = image.visibleReadStages != 0L
+                        ? image.visibleReadStages
+                        : stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                appendFolded(pending, new PendingBarrier(image.image, aspectMask,
+                        0, mipLevels,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        srcStage, 0, missingStages, VK_ACCESS_SHADER_READ_BIT));
+                image.visibleReadStages |= missingStages;
+            }
+            image.readStagesUsed |= effectiveStage;
+        }
     }
 
     /**
@@ -745,6 +855,9 @@ final class PackAttachments implements AutoCloseable {
                     image.clearArmed = true;
                     if (image.aliased) {
                         image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                        image.visibleReadStages = 0L;
+                        image.readStagesUsed = 0L;
+                        image.attachmentWritePending = false;
                     }
                 }
             }
@@ -935,33 +1048,28 @@ final class PackAttachments implements AutoCloseable {
         if (target == null) {
             return;
         }
-        transition(cmd, target, alternate ? target.write() : target.read(),
-                isDepth(target.spec) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
-                        : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        boolean depth = isDepth(target.spec);
+        int attLayout = depth
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        int aspectMask = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        recordAttachmentTransition(pendingBarriers, alternate ? target.write() : target.read(),
+                aspectMask, target.mipLevels, attLayout);
     }
 
     /** Transitions the read image of a target to shader-read layout, mip chain requested. */
     void transitionReadToSampled(VkCommandBuffer cmd, String name) {
-        transitionReadToSampled(cmd, name, true);
+        transitionReadToSampled(cmd, name, true,
+                stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
     }
 
-    /**
-     * Transitions the read image of a target to shader-read layout, generating the
-     * mip chain only when the reading pass asks for it (C-1a).
-     *
-     * <p>The plan's {@code mipmapEnabled} is the pack-wide union that sizes the
-     * chain's allocation; whether a <em>read</em> needs the chain is the reading
-     * program's own declaration ({@code colortexNMipmapEnabled} in its directives,
-     * carried on the pass as {@link PackExecutionPlan.OrderedPass#mipmappedInputs()}).
-     * A pass that samples no deeper level is handed a level-0-only sampler by the
-     * descriptor seat, so generating a chain for it is pure waste - on Intel ANV
-     * each {@code generateMipmaps} is ten serial {@code vkCmdBlitImage} BLORP
-     * passes plus barriers, and BSL's chain was rebuilt at every composite/final
-     * head whose program never sampled a mip (the C-1 defect). A dirty chain is
-     * left dirty for the next pass that does ask; this pass cannot read levels it
-     * is not granted by its sampler's {@code maxLod}.
-     */
     void transitionReadToSampled(VkCommandBuffer cmd, String name, boolean needsMip) {
+        transitionReadToSampled(cmd, name, needsMip,
+                stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
+    }
+
+    void transitionReadToSampled(VkCommandBuffer cmd, String name, boolean needsMip,
+                                 long consumerStageMask) {
         Target target = targets.get(name);
         if (target == null) {
             return;
@@ -974,7 +1082,8 @@ final class PackAttachments implements AutoCloseable {
             generateMipmaps(cmd, target, read);
             read.mipDirty = false;
         }
-        transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        int aspectMask = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        recordSampledTransition(pendingBarriers, read, aspectMask, target.mipLevels, consumerStageMask);
     }
 
     /**
@@ -1028,7 +1137,16 @@ final class PackAttachments implements AutoCloseable {
     void noteReadLayout(String name, int layout) {
         Target target = targets.get(name);
         if (target != null) {
-            target.read().layout = layout;
+            TargetImage read = target.read();
+            read.layout = layout;
+            read.attachmentWritePending = false;
+            if (layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+                read.visibleReadStages = org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+                read.readStagesUsed = org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            } else {
+                read.visibleReadStages = 0L;
+                read.readStagesUsed = 0L;
+            }
         }
     }
 
@@ -1041,6 +1159,9 @@ final class PackAttachments implements AutoCloseable {
         TargetImage read = target.read();
         read.mipDirty = true;
         read.clearArmed = false;
+        read.visibleReadStages = 0L;
+        read.readStagesUsed = 0L;
+        read.attachmentWritePending = false;
     }
 
     /**
@@ -1126,6 +1247,9 @@ final class PackAttachments implements AutoCloseable {
             flushBarriers(cmd);
         }
         image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image.visibleReadStages = stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image.readStagesUsed = 0L;
+        image.attachmentWritePending = false;
     }
 
     private void barrierLevel(VkCommandBuffer cmd, Target target, TargetImage image,
@@ -1164,12 +1288,19 @@ final class PackAttachments implements AutoCloseable {
         if (image.layout == newLayout) {
             return;
         }
+        long srcStage = (image.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                && image.readStagesUsed != 0L)
+                ? image.readStagesUsed
+                : stageMaskForLayout(image.layout);
         appendFolded(pendingBarriers, new PendingBarrier(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 0, target.mipLevels, image.layout, newLayout,
-                stageMaskForLayout(image.layout), accessMaskFor(image.layout),
+                srcStage, accessMaskFor(image.layout),
                 stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
         image.layout = newLayout;
+        image.visibleReadStages = 0L;
+        image.readStagesUsed = 0L;
+        image.attachmentWritePending = false;
     }
 
     private static int accessMaskFor(int layout) {
@@ -1437,6 +1568,9 @@ final class PackAttachments implements AutoCloseable {
                     image.allocation = null;
                 }
                 image.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+                image.visibleReadStages = 0L;
+                image.readStagesUsed = 0L;
+                image.attachmentWritePending = false;
             }
             target.readIndex = 0;
         }
