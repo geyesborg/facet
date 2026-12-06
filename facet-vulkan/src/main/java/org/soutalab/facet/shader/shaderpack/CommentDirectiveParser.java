@@ -50,33 +50,25 @@ public class CommentDirectiveParser {
 		String prefix = needle + ":";
 		String suffix = "*/";
 
-		// Search for the last occurrence of the directive within the text, since those take precedence.
-		int indexOfPrefix = haystack.lastIndexOf(prefix);
-
-		if (indexOfPrefix == -1) {
-			return Optional.empty();
+		// Search backward from the end so the last valid /* KEY:VALUE */ takes precedence,
+		// skipping any non-directive occurrences (e.g. prose or line comments) that follow it.
+		int searchFrom = haystack.length();
+		while (searchFrom >= 0) {
+			int indexOfPrefix = haystack.lastIndexOf(prefix, searchFrom);
+			if (indexOfPrefix == -1) {
+				return Optional.empty();
+			}
+			String before = haystack.substring(0, indexOfPrefix).trim();
+			if (before.endsWith("/*")) {
+				String rest = haystack.substring(indexOfPrefix + prefix.length());
+				int indexOfSuffix = rest.indexOf(suffix);
+				if (indexOfSuffix != -1) {
+					return Optional.of(new CommentScan(rest.substring(0, indexOfSuffix).trim(), indexOfPrefix));
+				}
+			}
+			searchFrom = indexOfPrefix - 1;
 		}
-
-		String before = haystack.substring(0, indexOfPrefix).trim();
-
-		if (!before.endsWith("/*")) {
-			// Reject a match if it doesn't actually start with a comment marker
-			// TODO: If a line has two directives, one valid, and the other invalid, then this might not work properly
-			return Optional.empty();
-		}
-
-		// Remove everything up to and including the prefix
-		String rest = haystack.substring(indexOfPrefix + prefix.length());
-
-		int indexOfSuffix = rest.indexOf(suffix);
-
-		// If there isn't a proper suffix, this directive is malformed and should be discarded.
-		if (indexOfSuffix == -1) {
-			return Optional.empty();
-		}
-
-		// Remove the suffix and everything afterwards, also trim any whitespace
-		return Optional.of(new CommentScan(rest.substring(0, indexOfSuffix).trim(), indexOfPrefix));
+		return Optional.empty();
 	}
 
 	// Test code for directive parsing. It's a bit homegrown but it works.

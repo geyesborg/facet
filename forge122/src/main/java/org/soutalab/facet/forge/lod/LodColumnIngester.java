@@ -125,20 +125,26 @@ public final class LodColumnIngester {
                             }
                         }
 
-                        int sk = ebs.getSkyLight(bx, sy, bz);
+                        boolean hasSky = world.provider.hasSkyLight();
+                        boolean ebsHasSky = hasSky && ebs.getSkyLight() != null;
+                        int sk = ebsHasSky ? ebs.getSkyLight(bx, sy, bz) : 0;
                         int bl = ebs.getBlockLight(bx, sy, bz);
                         if (sy + 1 < 16) {
-                            sk = Math.max(sk, ebs.getSkyLight(bx, sy + 1, bz));
+                            if (ebsHasSky) {
+                                sk = Math.max(sk, ebs.getSkyLight(bx, sy + 1, bz));
+                            }
                             bl = Math.max(bl, ebs.getBlockLight(bx, sy + 1, bz));
                         } else if (secIdx + 1 < sections.length) {
                             ExtendedBlockStorage above = sections[secIdx + 1];
                             if (above != null) {
-                                sk = Math.max(sk, above.getSkyLight(bx, 0, bz));
+                                if (hasSky && above.getSkyLight() != null) {
+                                    sk = Math.max(sk, above.getSkyLight(bx, 0, bz));
+                                }
                                 bl = Math.max(bl, above.getBlockLight(bx, 0, bz));
-                            } else if (world.provider.hasSkyLight()) {
+                            } else if (hasSky) {
                                 sk = 15;
                             }
-                        } else if (world.provider.hasSkyLight()) {
+                        } else if (hasSky) {
                             sk = 15;
                         }
                         int fl = entry.spanFlags();
@@ -197,7 +203,8 @@ public final class LodColumnIngester {
         int[] lengths = new int[totalCols];
         long[] out = new long[Math.max(64, totalCols * 4)];
         int outCursor = 0;
-        long[] scratch = new long[Math.min(256, height)];
+        int maxY = Math.min(256, Math.max(0, height));
+        long[] scratch = new long[maxY];
 
         for (int z = 0; z < width; z++) {
             for (int x = 0; x < width; x++) {
@@ -209,7 +216,7 @@ public final class LodColumnIngester {
                 int runBlock = 0;
                 int runFlags = 0;
 
-                for (int y = 0; y < height; y++) {
+                for (int y = 0; y < maxY; y++) {
                     int idx = (y * width + z) * width + x;
                     int matId = materialIds[idx];
                     if (matId == LodPalette.AIR_ID) {
@@ -244,7 +251,7 @@ public final class LodColumnIngester {
                 }
                 if (runStart >= 0) {
                     scratch[spanCount++] = ColumnarSpan.pack(
-                            runStart, height - 1, runMat, runTint, runSky, runBlock, runFlags);
+                            runStart, maxY - 1, runMat, runTint, runSky, runBlock, runFlags);
                 }
 
                 if (outCursor + spanCount > out.length) {

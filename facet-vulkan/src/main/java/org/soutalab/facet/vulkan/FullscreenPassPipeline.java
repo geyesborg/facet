@@ -192,15 +192,58 @@ final class FullscreenPassPipeline {
     static void transition(VkCommandBuffer cmd, MemoryStack stack, long image, int aspect, int oldLayout,
                            int newLayout, long dstStage, long dstAccess) {
         boolean undefined = oldLayout == VK_IMAGE_LAYOUT_UNDEFINED;
+        transition(cmd, stack, image, aspect, oldLayout, newLayout,
+                undefined ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                undefined ? 0L : VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                dstStage, dstAccess);
+    }
+
+    static void transition(VkCommandBuffer cmd, MemoryStack stack, long image, int aspect, int oldLayout,
+                           int newLayout, long srcStage, long srcAccess, long dstStage, long dstAccess) {
         var barriers = VkImageMemoryBarrier2.calloc(1, stack);
         barriers.get(0).sType$Default().image(image).oldLayout(oldLayout).newLayout(newLayout)
-                .srcStageMask(undefined ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
-                .srcAccessMask(undefined ? 0 : VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT)
+                .srcStageMask(srcStage)
+                .srcAccessMask(srcAccess)
                 .dstStageMask(dstStage).dstAccessMask(dstAccess)
                 .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED).dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                 .subresourceRange().aspectMask(aspect).levelCount(1).layerCount(1);
         BackendCallCounters.noteBarrier();
         vkCmdPipelineBarrier2(cmd, VkDependencyInfo.calloc(stack).sType$Default().pImageMemoryBarriers(barriers));
+    }
+
+    /**
+     * Narrowed {@code srcStageMask} for HUD cache image transitions: avoids the generic
+     * {@code ALL_COMMANDS_BIT} stall when transitioning from known HUD cache layouts
+     * ({@code UNDEFINED}, {@code SHADER_READ_ONLY_OPTIMAL}, color attachment, or depth attachment).
+     */
+    static long hudCacheSrcStage(int oldLayout) {
+        if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+            return VK_PIPELINE_STAGE_2_NONE;
+        }
+        if (oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            return VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        }
+        if (oldLayout == VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+            return VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        }
+        if (oldLayout == VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+            return VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+        }
+        return VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+    }
+
+    /** Narrowed {@code srcAccessMask} matching {@link #hudCacheSrcStage(int)}. */
+    static long hudCacheSrcAccess(int oldLayout) {
+        if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED || oldLayout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            return 0L;
+        }
+        if (oldLayout == VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT) {
+            return VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        }
+        if (oldLayout == VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT) {
+            return VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
+        return VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
     }
 
     static void viewport(VkCommandBuffer cmd, MemoryStack stack, int width, int height) {
