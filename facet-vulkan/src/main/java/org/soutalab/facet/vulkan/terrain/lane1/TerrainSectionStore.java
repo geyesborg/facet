@@ -575,6 +575,9 @@ public final class TerrainSectionStore {
             if (auxBytes > 0L && auxOffset < 0L) {
                 refusedAux++;
             }
+            if (lightBytes > 0L && lightOffset < 0L) {
+                refusedAux++;
+            }
             if (midBytes > 0L && midOffset < 0L) {
                 refusedAux++;
             }
@@ -766,15 +769,15 @@ public final class TerrainSectionStore {
         // The R-125 section readings describe the resident section only; a removal ends
         // the residency whether or not this call found the section in the map.
         SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
-        generation++;
-        recordSectionChange(sectionX, sectionY, sectionZ);
-        cachedDescriptors = null;
-        cachedSnapshot = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
         Resident previous = sections.remove(key);
         if (previous == null) {
             return false;
         }
+        generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
+        cachedDescriptors = null;
+        cachedSnapshot = null;
         LayerRange removedTranslucent = previous.layers[LAYER_TRANSLUCENT];
         if (removedTranslucent.axisQuadCount() + removedTranslucent.generalQuadCount() > 0) {
             translucentGeneration++;
@@ -807,7 +810,8 @@ public final class TerrainSectionStore {
             return;
         }
         // Descriptors are rewritten in place below without a generation bump, so the
-        // cached snapshot (which carries them) must not survive the switch.
+        // cached snapshot and descriptor list (which carry them) must not survive the switch.
+        cachedDescriptors = null;
         cachedSnapshot = null;
         for (Resident resident : sections.values()) {
             if (wasAux != wantsAux) {

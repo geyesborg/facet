@@ -103,8 +103,8 @@ final class DirectGlResourceStore {
     private static final int GL_NEAREST = 0x2600;
     private static final int GL_LINEAR = 0x2601;
     private static final int GL_REPEAT = 0x2901;
-    /** VkFormat R8G8B8A8_UNORM: the byte shape every uncompressed conversion lands in. */
-    private static final int VK_FORMAT_R8G8B8A8_UNORM = 100;
+    /** VkFormat R8G8B8A8_UNORM (37): the byte shape every uncompressed conversion lands in. */
+    private static final int VK_FORMAT_R8G8B8A8_UNORM = org.lwjgl.vulkan.VK10.VK_FORMAT_R8G8B8A8_UNORM;
 
     public int genTextures() {
         int id = this.nextTexture++;

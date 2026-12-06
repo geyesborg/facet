@@ -2722,6 +2722,16 @@ public final class VulkanContext {
      * fences are unarmed and read NOT_READY, which is the truthful answer a poll owes.
      */
     public int facet$pollDeferredSubmits() {
+        return facet$pollDeferredSubmits(-1L);
+    }
+
+    /**
+     * Polls deferred submissions using an optional caller-supplied completed timeline counter value.
+     * When {@code knownCompletedTimelineValue >= 0L}, timeline-backed batches are judged against that value
+     * without issuing a redundant {@code vkGetSemaphoreCounterValue} ioctl; when negative, the timeline
+     * counter is queried at most once on demand.
+     */
+    public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -2733,7 +2743,7 @@ public final class VulkanContext {
         // counter-only reclaim over fence-carrying batches reset fences whose completion had never been
         // observed through the fence; measured on the Stage 2 integration leg, agera: 9 occurrences, all on
         // batches the counter alone had judged) has no object left to attach to.
-        long timelineCompleted = -1L;
+        long timelineCompleted = knownCompletedTimelineValue;
         while (!this.deferredSubmits.isEmpty()) {
             DeferredSubmit head = this.deferredSubmits.peek();
             if (head.batch != null && head.batch == this.pendingBatch) {

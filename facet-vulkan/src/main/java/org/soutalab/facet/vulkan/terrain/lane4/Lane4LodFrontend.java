@@ -702,7 +702,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         if (lodDepthImage != 0L && lodDepthWidth == width && lodDepthHeight == height) {
             return;
         }
-        destroyTransientLodDepth();
+        retireTransientLodDepth();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkImageCreateInfo imgInfo = VkImageCreateInfo.calloc(stack)
                     .sType$Default()
@@ -747,6 +747,32 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             lodDepthWidth = width;
             lodDepthHeight = height;
         }
+    }
+
+    private void retireTransientLodDepth() {
+        long oldView = lodDepthView;
+        long oldImage = lodDepthImage;
+        TransientAttachmentSlab.Allocation oldAlloc = lodDepthAlloc;
+        TransientAttachmentSlab slab = lodDepthSlab;
+        lodDepthView = 0L;
+        lodDepthImage = 0L;
+        lodDepthAlloc = null;
+        lodDepthWidth = 0;
+        lodDepthHeight = 0;
+        if (oldView == 0L && oldImage == 0L && oldAlloc == null) {
+            return;
+        }
+        context.facet$retireCleanup("lane4.lodDepth", () -> {
+            if (oldView != 0L) {
+                VK10.vkDestroyImageView(context.device(), oldView, null);
+            }
+            if (oldImage != 0L) {
+                VK10.vkDestroyImage(context.device(), oldImage, null);
+            }
+            if (oldAlloc != null && slab != null) {
+                slab.release(oldAlloc);
+            }
+        });
     }
 
     private void destroyTransientLodDepth() {
