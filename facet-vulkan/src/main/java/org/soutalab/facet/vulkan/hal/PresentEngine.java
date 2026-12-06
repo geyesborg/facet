@@ -76,11 +76,19 @@ public final class PresentEngine {
     /** Set when a live handle is abandoned (see {@link #abandon}); read consume-on-read by the rebuild path. */
     private boolean borrowAbandoned;
     /** Bumped by every {@link #adoptSwapchain} / {@link #retireSwapchain}: handles from an older generation are stale. */
-    private long generation;
+    private volatile long generation;
+    /**
+     * External synchronization monitor for host access to {@code swapchain}, {@code liveHandles},
+     * and {@code presentedOnce}: Vulkan requires host access to {@code VkSwapchainKHR} to be
+     * externally synchronized across {@code vkAcquireNextImageKHR} (render thread) and
+     * {@code vkQueuePresentKHR} (async submit/present worker). {@code vkQueueSubmit} never takes
+     * this lock, so acquire and submit overlap freely.
+     */
+    private final Object swapchainLock = new Object();
     /** The handles currently lent out and not yet presented or invalidated. */
     private final List<BorrowedImage> liveHandles = new ArrayList<BorrowedImage>();
     /** The result of the most recent {@link #acquireNextImage} call, successful or not. */
-    private int lastAcquireResult = VK_SUCCESS;
+    private volatile int lastAcquireResult = VK_SUCCESS;
 
     public PresentEngine(VkQueue queue) {
         this(null, queue);
@@ -197,14 +205,16 @@ public final class PresentEngine {
      * Adopts a swapchain generation together with its image format and creation usage flags.
      */
     public void adoptSwapchain(long swapchain, long[] images, long[] views, int format, int usage) {
-        invalidateLiveHandles();
-        this.generation++;
-        this.swapchain = swapchain;
-        this.swapchainImages = images == null ? new long[0] : images.clone();
-        this.swapchainViews = views == null ? new long[0] : views.clone();
-        this.swapchainFormat = format;
-        this.swapchainUsage = usage;
-        this.presentedOnce = new boolean[this.swapchainImages.length];
+        synchronized (this.swapchainLock) {
+            invalidateLiveHandles();
+            this.generation++;
+            this.swapchain = swapchain;
+            this.swapchainImages = images == null ? new long[0] : images.clone();
+            this.swapchainViews = views == null ? new long[0] : views.clone();
+            this.swapchainFormat = format;
+            this.swapchainUsage = usage;
+            this.presentedOnce = new boolean[this.swapchainImages.length];
+        }
     }
 
     /** {@return the adopted generation's image format, or {@code VK_FORMAT_UNDEFINED} when none is adopted}. */
@@ -235,14 +245,16 @@ public final class PresentEngine {
      * contract, and the recreation path that built the generation is the one that tears it down.
      */
     public void retireSwapchain() {
-        invalidateLiveHandles();
-        this.generation++;
-        this.swapchain = VK_NULL_HANDLE;
-        this.swapchainFormat = VK_FORMAT_UNDEFINED;
-        this.swapchainUsage = 0;
-        this.swapchainImages = new long[0];
-        this.swapchainViews = new long[0];
-        this.presentedOnce = new boolean[0];
+        synchronized (this.swapchainLock) {
+            invalidateLiveHandles();
+            this.generation++;
+            this.swapchain = VK_NULL_HANDLE;
+            this.swapchainFormat = VK_FORMAT_UNDEFINED;
+            this.swapchainUsage = 0;
+            this.swapchainImages = new long[0];
+            this.swapchainViews = new long[0];
+            this.presentedOnce = new boolean[0];
+        }
     }
 
     /**
@@ -257,12 +269,14 @@ public final class PresentEngine {
      * the same validity lens the rest of this class uses (this engine's handle, still valid).
      */
     public void abandon(BorrowedImage image) {
-        if (image == null || image.owner != this || !image.isValid()) {
-            return;
+        synchronized (this.swapchainLock) {
+            if (image == null || image.owner != this || !image.isValid()) {
+                return;
+            }
+            image.invalidate();
+            this.liveHandles.remove(image);
+            this.borrowAbandoned = true;
         }
-        image.invalidate();
-        this.liveHandles.remove(image);
-        this.borrowAbandoned = true;
     }
 
     /**
@@ -270,9 +284,11 @@ public final class PresentEngine {
      * by reading it, so the rebuild it asks for is requested once, not on every frame that follows).
      */
     public boolean borrowAbandoned() {
-        boolean abandoned = this.borrowAbandoned;
-        this.borrowAbandoned = false;
-        return abandoned;
+        synchronized (this.swapchainLock) {
+            boolean abandoned = this.borrowAbandoned;
+            this.borrowAbandoned = false;
+            return abandoned;
+        }
     }
 
     private void invalidateLiveHandles() {
@@ -312,31 +328,33 @@ public final class PresentEngine {
      *         surface for a surface rebuild; neither lends an image)
      */
     public BorrowedImage acquireNextImage(long acquireSemaphore, int frameSlot) {
-        if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
-            this.lastAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
-            return null;
-        }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            IntBuffer index = stack.mallocInt(1);
-            int result = vkAcquireNextImageKHR(this.device, this.swapchain, Long.MAX_VALUE, acquireSemaphore,
-                    VK_NULL_HANDLE, index);
-            this.lastAcquireResult = result;
-            if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
-                return null;
-            }
-            int imageIndex = index.get(0);
-            if (imageIndex < 0 || imageIndex >= this.swapchainImages.length) {
+        synchronized (this.swapchainLock) {
+            if (this.device == null || this.swapchain == VK_NULL_HANDLE) {
                 this.lastAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
                 return null;
             }
-            long view = imageIndex < this.swapchainViews.length ? this.swapchainViews[imageIndex]
-                    : VK_NULL_HANDLE;
-            int initialLayout = imageIndex < this.presentedOnce.length && this.presentedOnce[imageIndex]
-                    ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
-            BorrowedImage handle = new BorrowedImage(this, this.swapchainImages[imageIndex], view, imageIndex,
-                    frameSlot, this.generation, initialLayout);
-            this.liveHandles.add(handle);
-            return handle;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                IntBuffer index = stack.mallocInt(1);
+                int result = vkAcquireNextImageKHR(this.device, this.swapchain, Long.MAX_VALUE, acquireSemaphore,
+                        VK_NULL_HANDLE, index);
+                this.lastAcquireResult = result;
+                if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
+                    return null;
+                }
+                int imageIndex = index.get(0);
+                if (imageIndex < 0 || imageIndex >= this.swapchainImages.length) {
+                    this.lastAcquireResult = VK_ERROR_OUT_OF_DATE_KHR;
+                    return null;
+                }
+                long view = imageIndex < this.swapchainViews.length ? this.swapchainViews[imageIndex]
+                        : VK_NULL_HANDLE;
+                int initialLayout = imageIndex < this.presentedOnce.length && this.presentedOnce[imageIndex]
+                        ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR : VK_IMAGE_LAYOUT_UNDEFINED;
+                BorrowedImage handle = new BorrowedImage(this, this.swapchainImages[imageIndex], view, imageIndex,
+                        frameSlot, this.generation, initialLayout);
+                this.liveHandles.add(handle);
+                return handle;
+            }
         }
     }
 
@@ -351,19 +369,21 @@ public final class PresentEngine {
      *         violation the caller must not paper over
      */
     public int present(BorrowedImage image, long waitSemaphore) {
-        checkLiveHandle(image);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
-                    .swapchainCount(1)
-                    .pSwapchains(stack.longs(this.swapchain))
-                    .pImageIndices(stack.ints(image.index()));
-            if (waitSemaphore != VK_NULL_HANDLE) {
-                present.pWaitSemaphores(stack.longs(waitSemaphore));
+        synchronized (this.swapchainLock) {
+            checkLiveHandle(image);
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                VkPresentInfoKHR present = VkPresentInfoKHR.calloc(stack).sType$Default()
+                        .swapchainCount(1)
+                        .pSwapchains(stack.longs(this.swapchain))
+                        .pImageIndices(stack.ints(image.index()));
+                if (waitSemaphore != VK_NULL_HANDLE) {
+                    present.pWaitSemaphores(stack.longs(waitSemaphore));
+                }
+                this.presents++;
+                int result = vkQueuePresentKHR(this.queue, present);
+                releaseHandle(image);
+                return result;
             }
-            this.presents++;
-            int result = vkQueuePresentKHR(this.queue, present);
-            releaseHandle(image);
-            return result;
         }
     }
 

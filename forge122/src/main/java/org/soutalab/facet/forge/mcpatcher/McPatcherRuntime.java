@@ -13,8 +13,10 @@ import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.entity.Entity;
+import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.inventory.EntityEquipmentSlot;
 import net.minecraft.item.ItemStack;
+import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.world.IBlockAccess;
 import net.minecraft.world.biome.Biome;
@@ -26,6 +28,7 @@ import org.soutalab.facet.core.mcpatcher.CitRule;
 import org.soutalab.facet.core.mcpatcher.Colormap;
 import org.soutalab.facet.core.mcpatcher.CustomColors;
 import org.soutalab.facet.core.mcpatcher.McPatcherPackIndex;
+import org.soutalab.facet.core.mcpatcher.MobPackScanner;
 import org.soutalab.facet.core.mcpatcher.PackResourceSource;
 
 /**
@@ -47,6 +50,7 @@ public final class McPatcherRuntime {
     public static void clear() {
         citRules = List.of();
         customColors = null;
+        RandomEntitiesRuntime.clear();
     }
 
     /** Installs one pack scan, decoding any declared colormap palettes through {@code source}. */
@@ -54,6 +58,17 @@ public final class McPatcherRuntime {
         citRules = index.citRules() == null ? List.of() : List.copyOf(index.citRules());
         CustomColors colors = index.customColors();
         customColors = colors;
+        if (source != null) {
+            try {
+                MobPackScanner.Result mobScanned = MobPackScanner.scan(source);
+                RandomEntitiesRuntime.install(mobScanned.index());
+            } catch (IOException | RuntimeException e) {
+                LOGGER.debug("Cannot scan Random Entities mob pack", e);
+                RandomEntitiesRuntime.clear();
+            }
+        } else {
+            RandomEntitiesRuntime.clear();
+        }
         if (colors == null || source == null) {
             return;
         }
@@ -98,6 +113,15 @@ public final class McPatcherRuntime {
     public static boolean hasCustomColors() {
         CustomColors colors = customColors;
         return colors != null && !colors.isEmpty();
+    }
+
+    public static boolean hasRandomEntities() {
+        return RandomEntitiesRuntime.hasEntries();
+    }
+
+    /** Resolves the Random Entities texture variant for {@code entity}, or returns {@code base} untouched. */
+    public static ResourceLocation randomEntityTexture(EntityLivingBase entity, ResourceLocation base) {
+        return RandomEntitiesRuntime.resolve(entity, base);
     }
 
     /**

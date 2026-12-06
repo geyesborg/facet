@@ -41,8 +41,11 @@ public final class Lane1Shaders {
      * Shared conservative Hi-Z occlusion test against the previous frame's MAX-reduced depth
      * pyramid (R-19 / R-173). Projects all 8 corners of an AABB in previous-camera-relative space
      * through {@code prevViewProj}, keeps conservatively whenever the camera is inside the padded
-     * box or any corner approaches/crosses the near plane, otherwise samples the 4 corners of the
-     * projected screen rect at the covering mip level with {@code textureLod}.
+     * box or any corner approaches/crosses the near plane, otherwise samples the projected
+     * screen rect against the pyramid with {@code textureLod}: at the finest mip where the rect
+     * still spans under 2 texels per axis it overlaps at most a 3x3 texel footprint, and the
+     * 3x3 sample grid (corners, edge midpoints, centre) hits every overlapped texel, so the MAX
+     * over exactly those texels is the tightest conservative occluder depth at that level.
      */
     private static final String HIZ_VISIBILITY_GLSL = """
             bool hiZVisible(vec3 mn, vec3 mx) {
@@ -75,13 +78,41 @@ public final class Lane1Shaders {
                 }
                 vec2 rectPx = (maxUv - minUv) * hiz.hiZDimensions.xy;
                 float maxDim = max(max(rectPx.x, rectPx.y), 1.0);
-                float mip = clamp(ceil(log2(maxDim)), 0.0, hiz.prevCamFracAndHiZ.w);
-                float d0 = textureLod(hiZ, minUv, mip).r;
-                float d1 = textureLod(hiZ, vec2(maxUv.x, minUv.y), mip).r;
-                float d2 = textureLod(hiZ, vec2(minUv.x, maxUv.y), mip).r;
-                float d3 = textureLod(hiZ, maxUv, mip).r;
-                float occluderDepth = max(max(d0, d1), max(d2, d3));
-                return minZ <= occluderDepth + 0.0005;
+                float maxMip = hiz.prevCamFracAndHiZ.w;
+                // Mip precision (ISA lever #4): the old form sampled only the rect's 4 corners
+                // at mip = ceil(log2(maxDim)). A texel there can be nearly twice the rect in
+                // each axis, so its MAX footprint absorbs empty depth (1.0) from well outside
+                // the rect and the verdict degenerates to always-visible. One level finer the
+                // rect spans < 2 texels per axis, hence overlaps at most 3x3 texels; the 3x3
+                // grid below hits every overlapped texel, and the MAX over exactly those
+                // texels stays conservative (each texel is a MAX over its own footprint,
+                // which covers the rect) while halving the absorbed margin per axis. If the
+                // finer level would exceed the pyramid's last level, keep the coarse
+                // 4-corner form at that level: its footprint covers the whole pyramid and
+                // is trivially conservative.
+                float fineMip = floor(log2(maxDim));
+                float occluderDepth = 0.0;
+                if (fineMip <= maxMip) {
+                    for (int j = 0; j < 3; j++) {
+                        for (int i = 0; i < 3; i++) {
+                            vec2 uv = minUv + (maxUv - minUv) * (vec2(float(i), float(j)) * 0.5);
+                            occluderDepth = max(occluderDepth, textureLod(hiZ, uv, fineMip).r);
+                        }
+                    }
+                } else {
+                    float d0 = textureLod(hiZ, minUv, maxMip).r;
+                    float d1 = textureLod(hiZ, vec2(maxUv.x, minUv.y), maxMip).r;
+                    float d2 = textureLod(hiZ, vec2(minUv.x, maxUv.y), maxMip).r;
+                    float d3 = textureLod(hiZ, maxUv, maxMip).r;
+                    occluderDepth = max(max(d0, d1), max(d2, d3));
+                }
+                // Epsilon (ISA lever #4): with near = 0.05 the NDC depth slope is ~near/d^2,
+                // so the old +0.0005 slack equals ~100 m of depth at 100 m distance - past an
+                // occluder 100 m away nothing could ever be culled (measured on hardware:
+                // sectionGpuOccluded = 0 against 2,300,797 section tests). 0.00001 is ~2 m
+                // at 100 m and ~0.08 m at 20 m, still ~84x the FP32 depth resolution near
+                // z = 1 (D32 depth, R32F pyramid).
+                return minZ <= occluderDepth + 0.00001;
             }
             """;
 
@@ -103,6 +134,7 @@ public final class Lane1Shaders {
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -123,8 +155,15 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                // SOLID axis can emit three runs per section (A-9). Other regions have one slot per section.
-                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                // Both axis regions can emit three runs per section (A-9 for SOLID,
+                // q-facet-v040-0193 for CUTOUT); the general regions have one slot
+                // per section. Region bases in regionStride units: 0, 3, 4, 7 -
+                // the layout Lane1TerrainFrontend's drawPass and census capture
+                // lay out identically.
+                uint regionBase = region == 0u ? 0u
+                        : region == 1u ? 3u * pc.regionStride
+                        : region == 2u ? 4u * pc.regionStride
+                        : 7u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
@@ -145,28 +184,30 @@ public final class Lane1Shaders {
                      | (mn.z < 0.0 ? 16u : 0u)
                      | (mn.z > -16.0 ? 32u : 0u);
             }
-            void emitSolidAxisRuns(uint slot, uint axisBase, uint keepMask) {
+            void emitAxisRuns(uint region, uint slot, uint axisBase, uint keepMask, uint faceBase) {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 for (uint face = 0u; face < 6u; face++) {
-                    uint quads = faceCounts[slot * 12u + face];
+                    uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
                     if ((keepMask & (1u << face)) != 0u) {
                         if (runQuads == 0u) runStart = cursor;
                         runQuads += quads;
                     } else if (runQuads > 0u) {
-                        emitCommand(0u, runQuads, runStart, slot);
+                        emitCommand(region, runQuads, runStart, slot);
                         runQuads = 0u;
                     }
                     cursor += quads;
                 }
-                emitCommand(0u, runQuads, runStart, slot);
+                emitCommand(region, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (!frustumVisible(mn, mx)) return;
@@ -182,14 +223,13 @@ public final class Lane1Shaders {
                     uint range = slot * 12u + layer * 4u;
                     uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
-                    if (layer == 0u) {
-                        // A-9: SOLID axis drops the direction buckets facing away
-                        // from the camera, as the CPU path and the shadow GPU path
-                        // already did; the whole layer used to go out as one
-                        // command per section.
-                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase, faceKeepMask(mn));
-                    } else {
-                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    if (axisCount > 0u) {
+                        // A-9 (SOLID) extended by q-facet-v040-0193 (CUTOUT): both
+                        // layers' axis streams drop the direction buckets facing
+                        // away from the camera, as the CPU path does; both layers'
+                        // axis programs render with back-face culling, so a dropped
+                        // bucket is vertex work the rasterizer would discard anyway.
+                        emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
@@ -252,6 +292,7 @@ public final class Lane1Shaders {
             } u;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -270,8 +311,14 @@ public final class Lane1Shaders {
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
                 uint index = atomicAdd(counts[region], 1u);
-                // SOLID axis can emit three runs per section. Other regions have one slot per section.
-                uint regionBase = region == 0u ? 0u : (region + 2u) * pc.regionStride;
+                // Both axis regions can emit three runs per section; the general
+                // regions have one slot per section. Region bases in regionStride
+                // units: 0, 3, 4, 7 - the layout the main cull and
+                // Lane1TerrainFrontend's drawPass lay out identically.
+                uint regionBase = region == 0u ? 0u
+                        : region == 1u ? 3u * pc.regionStride
+                        : region == 2u ? 4u * pc.regionStride
+                        : 7u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
@@ -279,28 +326,30 @@ public final class Lane1Shaders {
                 commands[base + 3u] = firstQuad * 4u;
                 commands[base + 4u] = slot;
             }
-            void emitSolidAxisRuns(uint slot, uint axisBase) {
+            void emitAxisRuns(uint region, uint slot, uint axisBase, uint faceBase) {
                 uint cursor = axisBase;
                 uint runStart = axisBase;
                 uint runQuads = 0u;
                 for (uint face = 0u; face < 6u; face++) {
-                    uint quads = faceCounts[slot * 12u + face];
+                    uint quads = faceCounts[slot * 12u + faceBase + face];
                     if (quads == 0u) continue;
                     if ((pc.faceKeepMask & (1u << face)) != 0u) {
                         if (runQuads == 0u) runStart = cursor;
                         runQuads += quads;
                     } else if (runQuads > 0u) {
-                        emitCommand(0u, runQuads, runStart, slot);
+                        emitCommand(region, runQuads, runStart, slot);
                         runQuads = 0u;
                     }
                     cursor += quads;
                 }
-                emitCommand(0u, runQuads, runStart, slot);
+                emitCommand(region, runQuads, runStart, slot);
             }
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((shadowVisMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
+                if ((d.axisCount | d.generalCount) == 0u) return;
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;
                 if (u.shadowCamFrac.w >= 0.0) {
@@ -323,10 +372,8 @@ public final class Lane1Shaders {
                     uint range = slot * 12u + layer * 4u;
                     uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
-                    if (layer == 0u) {
-                        if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase);
-                    } else {
-                        emitCommand(layer * 2u, axisCount, axisBase, slot);
+                    if (axisCount > 0u) {
+                        emitAxisRuns(layer * 2u, slot, axisBase, layer * 6u);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
                             (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
@@ -528,6 +575,7 @@ public final class Lane1Shaders {
                     int bit = int(findLSB(mask));
                     mask &= mask - 1ul;
                     LightRecord light = lights[bit];
+                    if (light.radius <= 0.0) continue;
                     float distance = length(light.position - relativePos);
                     float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
                     sum += light.color * (light.intensity * attenuation * attenuation);
