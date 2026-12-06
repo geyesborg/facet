@@ -62,7 +62,8 @@ public final class ItemPipeline implements AutoCloseable {
             rz: vec4<f32>,
             color: u32,
             basev: u32,
-            pad: vec2<u32>,
+            flags: u32,
+            pad: u32,
         };
         struct Quads { items: array<Quad> };
         @group(0) @binding(1) var<storage, read> quads: Quads;
@@ -100,10 +101,24 @@ public final class ItemPipeline implements AutoCloseable {
                 1.0 - sy / viewport.size.y * 2.0,
                 depth, 1.0);
             out.uv = vec2<f32>(verts.items[base + 3u], verts.items[base + 4u]);
+            var shade = 1.0;
+            if ((q.flags & 1u) != 0u) {
+                // Vanilla's GUI two-light diffuse: ambient 0.4 plus
+                // 0.6·max(0, n·l) per light, directions in eye space (what
+                // enableGUIStandardItemLighting's -30°Y/165°X compose to).
+                // The rotation rows of the item transform carry the normal
+                // into eye space; sign/uniform-scale factors wash out in the
+                // normalize, matching enableRescaleNormal.
+                let nm = vec3<f32>(verts.items[base + 5u], verts.items[base + 6u], verts.items[base + 7u]);
+                let ne = normalize(vec3<f32>(dot(q.rx.xyz, nm), dot(q.ry.xyz, nm), dot(q.rz.xyz, nm)));
+                shade = 0.4
+                    + 0.6 * max(0.0, dot(ne, vec3<f32>(-0.23791, -0.63443, 0.73545)))
+                    + 0.6 * max(0.0, dot(ne, vec3<f32>(0.02867, -0.92737, -0.37303)));
+            }
             out.color = vec4<f32>(
-                f32(q.color & 0xffu) / 255.0,
-                f32((q.color >> 8u) & 0xffu) / 255.0,
-                f32((q.color >> 16u) & 0xffu) / 255.0,
+                f32(q.color & 0xffu) / 255.0 * shade,
+                f32((q.color >> 8u) & 0xffu) / 255.0 * shade,
+                f32((q.color >> 16u) & 0xffu) / 255.0 * shade,
                 f32((q.color >> 24u) & 0xffu) / 255.0);
             return out;
         }
@@ -237,7 +252,7 @@ public final class ItemPipeline implements AutoCloseable {
         MemorySegment primitive = arena.allocate(WGPUPrimitiveState.layout()).fill((byte) 0);
         WGPUPrimitiveState.topology(primitive, WebGPU.WGPUPrimitiveTopology_TriangleList());
         WGPUPrimitiveState.frontFace(primitive, WebGPU.WGPUFrontFace_CCW());
-        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_None());
+        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_Back());
 
         MemorySegment multisample = arena.allocate(WGPUMultisampleState.layout()).fill((byte) 0);
         WGPUMultisampleState.count(multisample, 1);
@@ -357,8 +372,10 @@ public final class ItemPipeline implements AutoCloseable {
     /** Queues one baked quad: {@code converted32} is the stride-32
      * {@code ItemModels.convert} output (pos3 uv2 normal3 per vertex); the
      * transform rows map model space to screen x/y — x' = rx·(x,y,z,1),
-     * y' = ry·(x,y,z,1). {@code rgba} packs r in bits 0..7. */
-    public void quad(float[] converted32, float[] rx, float[] ry, float[] rz, int rgba) {
+     * y' = ry·(x,y,z,1). {@code rgba} packs r in bits 0..7. {@code lit} is
+     * the GL_LIGHTING state at emission: gui3d items shade directionally,
+     * flat items stay unlit exactly like vanilla. */
+    public void quad(float[] converted32, float[] rx, float[] ry, float[] rz, int rgba, boolean lit) {
         if (quadCount >= capacity && !grow()) {
             return;
         }
@@ -371,7 +388,7 @@ public final class ItemPipeline implements AutoCloseable {
         }
         instances.set(ValueLayout.JAVA_INT, instanceAt + 48, rgba);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 52, quadCount * 4);
-        instances.set(ValueLayout.JAVA_INT, instanceAt + 56, 0);
+        instances.set(ValueLayout.JAVA_INT, instanceAt + 56, lit ? 1 : 0);
         instances.set(ValueLayout.JAVA_INT, instanceAt + 60, 0);
         long vertexAt = (long) quadCount * QUAD_VERTEX_FLOATS * 4;
         MemorySegment vertices = vertexRing.staging();

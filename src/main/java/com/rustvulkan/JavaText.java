@@ -478,11 +478,12 @@ public final class JavaText {
 
     /** Queues one item quad: {@code converted32} is the stride-32
      * {@code ItemModels.convert} output; {@code argb} is the quad's color in
-     * vanilla ARGB (the renderQuadColor argument). */
-    public static void itemQuad(int glTexture, float[] converted32, int argb) {
+     * vanilla ARGB (the renderQuadColor argument). {@code lit} is the
+     * GL_LIGHTING state at emission — gui3d items shade directionally. */
+    public static void itemQuad(int glTexture, float[] converted32, int argb, boolean lit) {
         if (logging()) {
             float[] quad = converted32.clone();
-            recording.add(() -> itemQuad(glTexture, quad, argb));
+            recording.add(() -> itemQuad(glTexture, quad, argb, lit));
             usesTexture(glTexture);
         }
         com.rustvulkan.javagpu.ItemPipeline target = items;
@@ -490,7 +491,7 @@ public final class JavaText {
             return;
         }
         op(3, target.quadCount(), glTexture);
-        target.quad(converted32, rx, ry, rz, packArgb(argb));
+        target.quad(converted32, rx, ry, rz, packArgb(argb), lit);
     }
 
     /** Residual tessellator floor: canonicalizes the draw's vertices into

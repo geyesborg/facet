@@ -188,6 +188,10 @@ public final class GuiQuadCapture {
                 boolean identity = affine && tu0 == 1F && tu1 == 0F && tu2 == 0F
                         && tv0 == 0F && tv1 == 1F && tv2 == 0F;
                 boolean transformUv = affine && !identity;
+                // GL_LIGHTING at emission: vanilla enables it for gui3d (cube)
+                // items and disables it for flat sprites — the pipeline shades
+                // directionally exactly when vanilla did.
+                boolean lit = (com.rustvulkan.gl.GlState.state()[0] & 16) != 0;
                 for (int i = 0; i < n; i++) {
                     float[] converted = ItemModels.convert(claimed[i]);
                     if (converted != null) {
@@ -199,7 +203,7 @@ public final class GuiQuadCapture {
                                 converted[v * 8 + 4] = tv0 * u + tv1 * t + tv2;
                             }
                         }
-                        JavaText.itemQuad(texture, converted, claimedColors[i]);
+                        JavaText.itemQuad(texture, converted, claimedColors[i], lit);
                     }
                 }
             }
