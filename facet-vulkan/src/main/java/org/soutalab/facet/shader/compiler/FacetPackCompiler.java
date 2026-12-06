@@ -2696,13 +2696,25 @@ public final class FacetPackCompiler {
         Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
                 ? Optional.ofNullable(activeFullscreenPatches.get(src))
                 : patchFullscreenSource(src, directives, caps, stage, enablement);
-        return patchedOpt.map(patched -> trimToLimits(src.getName(),
-                finalPass
-                        ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
-                                patched.fragment(), patched.geometry(), uniformLayout)
-                        : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
-                                patched.geometry(), uniformLayout),
-                caps));
+        return patchedOpt.map(patched -> {
+            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
+                    finalPass
+                            ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
+                                    patched.fragment(), patched.geometry(), uniformLayout)
+                            : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                                    patched.geometry(), uniformLayout),
+                    caps);
+            if (stage == TextureStage.DEFERRED || stage == TextureStage.COMPOSITE_AND_FINAL) {
+                SpirvModuleBundle optimized = SpirvRadvFp16Pass.applyToFullscreenPass(
+                        compiled.spirv(), compiled.namedBindings(), caps);
+                if (optimized != compiled.spirv()) {
+                    return new PackSpirvCompiler.CompiledProgram(
+                            optimized, compiled.bindings(), compiled.namedBindings(),
+                            compiled.depthPrepassFragmentWords());
+                }
+            }
+            return compiled;
+        });
     }
 
     /** The plan name of the synthesized present final: the pack final's own name. */
