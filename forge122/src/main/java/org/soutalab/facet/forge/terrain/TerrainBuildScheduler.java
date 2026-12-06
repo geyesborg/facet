@@ -41,6 +41,8 @@ public final class TerrainBuildScheduler implements AutoCloseable {
     private final AtomicInteger pooledSnapshots = new AtomicInteger();
     private final int maxPooledBuffers;
     private final int maxPooledSnapshots;
+    private final java.util.concurrent.ConcurrentLinkedQueue<RawSectionNeighborhood> rawPool =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
     private final ThreadLocal<byte[][]> lightRuleScratch = ThreadLocal.withInitial(() ->
             new byte[][]{new byte[WorldSectionSnapshot.VOLUME], new byte[WorldSectionSnapshot.VOLUME]});
     private final int meshThreads;
@@ -103,6 +105,17 @@ public final class TerrainBuildScheduler implements AutoCloseable {
         }
     }
 
+    RawSectionNeighborhood acquireRawNeighborhood() {
+        RawSectionNeighborhood raw = rawPool.poll();
+        return raw != null ? raw : new RawSectionNeighborhood();
+    }
+
+    void releaseRawNeighborhood(RawSectionNeighborhood raw) {
+        if (raw != null) {
+            rawPool.offer(raw);
+        }
+    }
+
     /**
      * Meshes one filled snapshot on the platform pool. The future's {@link MeshBuffers} are
      * checked out of the pool: the consumer copies the geometry out (the store does, on the
@@ -118,6 +131,11 @@ public final class TerrainBuildScheduler implements AutoCloseable {
      */
     public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
                                                 MesherOptions options) {
+        return build(snapshot, data, options, null);
+    }
+
+    public CompletableFuture<MeshBuffers> build(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                                MesherOptions options, Runnable preMesh) {
         CompletableFuture<MeshBuffers> future = new CompletableFuture<>();
         meshPool.execute(() -> {
             if (future.isCancelled()) {
@@ -131,6 +149,9 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 out = new MeshBuffers();
             }
             try {
+                if (preMesh != null) {
+                    preMesh.run();
+                }
                 byte[][] scratch = lightRuleScratch.get();
                 snapshot.applyRenderLightRule(scratch[0], scratch[1]);
                 meshers.get().mesh(snapshot, data, options, out);
