@@ -67,14 +67,15 @@ public final class SpirvRelaxedPrecision {
     private static final int OP_LOAD = 61;
     private static final int OP_STORE = 62;
     private static final int OP_DECORATE = 71;
-    private static final int OP_F_CONVERT = 109;
+    private static final int OP_VECTOR_SHUFFLE = 79;
+    private static final int OP_F_CONVERT = 115;
     private static final int OP_F_NEGATE = 127;
-    private static final int OP_F_ADD = 128;
-    private static final int OP_F_SUB = 129;
-    private static final int OP_F_MUL = 130;
-    private static final int OP_F_DIV = 131;
-    private static final int OP_F_REM = 132;
-    private static final int OP_F_MOD = 133;
+    private static final int OP_F_ADD = 129;
+    private static final int OP_F_SUB = 131;
+    private static final int OP_F_MUL = 133;
+    private static final int OP_F_DIV = 136;
+    private static final int OP_F_REM = 139;
+    private static final int OP_F_MOD = 141;
     private static final int OP_VECTOR_TIMES_SCALAR = 142;
     private static final int OP_MATRIX_TIMES_SCALAR = 143;
     private static final int OP_VECTOR_TIMES_MATRIX = 144;
@@ -87,10 +88,10 @@ public final class SpirvRelaxedPrecision {
     private static final int OP_PHI = 245;
     private static final int OP_RETURN_VALUE = 254;
 
-    private static final int DECORATION_RELAXED_PRECISION = 31;
+    private static final int DECORATION_RELAXED_PRECISION = 0;
     private static final int DECORATION_BUILT_IN = 11;
     private static final int DECORATION_BINDING = 33;
-    private static final int BUILT_IN_FRAG_COORD = 16;
+    private static final int BUILT_IN_FRAG_COORD = 15;
     private static final int BUILT_IN_FRAG_DEPTH = 22;
 
     /** Floating-point arithmetic whose FP32 result may be relaxed. */
@@ -103,8 +104,7 @@ public final class SpirvRelaxedPrecision {
     /** Opcodes that open the types/constants/globals section (annotations end before them). */
     private static boolean opensTypesSection(int opcode) {
         return (opcode >= 19 && opcode <= 39)          // OpType*
-                || opcode == 41                          // OpConstantTrue/False area start
-                || (opcode >= 43 && opcode <= 52)        // constants / spec constants
+                || (opcode >= 41 && opcode <= 52)        // constants / spec constants
                 || opcode == OP_VARIABLE                 // first global variable
                 || opcode == 54;                         // OpFunction (defensive)
     }
@@ -390,7 +390,7 @@ public final class SpirvRelaxedPrecision {
                 || opcode == 80 || opcode == 81 || opcode == 82 || opcode == 83  // composite ops / copy
                 || opcode == 86                          // OpSampledImage
                 || (opcode >= 87 && opcode <= 108)       // image sample / fetch / query family
-                || opcode == 170;                        // OpVectorShuffle
+                || opcode == OP_VECTOR_SHUFFLE;          // OpVectorShuffle
     }
 
     private static boolean isFloat32ScalarOrVector(int typeId,
