@@ -280,11 +280,16 @@ public final class Lane4Shaders {
                 float noise = isWater ? 1.0 : microNoise3(vWorldPos);
                 vec3 rgb = vColor.rgb * light * sunFactor * noise;
 
-                // Tier 1 sky-blending fog: blend alpha falls toward 0 at fogEnd so colortex0's
-                // existing deferred pack sky shows through seamlessly (§3.2)
+                // Tier 1 horizon-blending fog (q-0292): fogParams carry the pack fog
+                // curve already stretched by LodFogCurve so its terminal point sits at
+                // the LOD far edge. Tint toward the pack fog color with the same
+                // visibility the pack's own gbuffers fog would produce, and let the
+                // blend alpha fall toward 0 at fogEnd so colortex0's existing deferred
+                // pack sky shows through seamlessly at the horizon (§3.2)
                 float fogStart = pc.fogParams.x;
                 float fogEnd = max(fogStart + 16.0, pc.fogParams.y);
                 float fogVisibility = clamp((fogEnd - vCamDist) / (fogEnd - fogStart), 0.0, 1.0);
+                rgb = mix(pc.fogColor.rgb, rgb, fogVisibility);
                 float finalAlpha = vColor.a * fogVisibility;
                 if (finalAlpha < 0.004) {
                     discard;

@@ -91,47 +91,80 @@ class SectionMesherCpuProfileTest {
     @Test
     void fourThreadsBuildTheSameSectionsFasterThanOneWhenTheWorkIsThere() throws Exception {
         SectionMesher mesher = new SectionMesher();
-        int sections = 64;
+        // More sections than the original 64: the fixed cost of submitting tasks and collecting futures
+        // must be small next to the work, or the measurement is mostly overhead.
+        int sections = 128;
         List<WorldSectionSnapshot> work = new ArrayList<>();
         for (int i = 0; i < sections; i++) {
             work.add(snapshot(i % 16, 0, i / 16));
         }
-        // Warm up.
-        for (WorldSectionSnapshot snap : work) {
-            mesher.mesh(snap, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF, new MeshBuffers());
-        }
-
-        long serialStart = System.nanoTime();
-        for (WorldSectionSnapshot snap : work) {
-            mesher.mesh(snap, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF, new MeshBuffers());
-        }
-        long serialNanos = System.nanoTime() - serialStart;
-
         ExecutorService pool = Executors.newFixedThreadPool(4);
-        long parallelStart = System.nanoTime();
         try {
-            List<Future<?>> futures = new ArrayList<>();
-            for (WorldSectionSnapshot snap : work) {
-                futures.add(pool.submit(() -> new SectionMesher().mesh(snap, new SectionMesherTest.Stub(),
-                        MesherOptions.PACK_OFF, new MeshBuffers())));
+            // Warm up both shapes, including one parallel round: the production scheduler's pool is
+            // long-lived, so thread creation is not part of what this measures, and the JIT compiled
+            // shape is the shipping shape.
+            buildSerial(mesher, work);
+            buildParallel(work, pool);
+
+            // A single paired sample flakes on a shared CI runner: one GC pause or a neighbour's CPU
+            // burst inside either window flips the sign. Take several paired rounds, alternate which
+            // side runs first so warm-up drift cannot favour one side, and judge on the median of each
+            // side - the assertion itself (speedup above 1) is unchanged.
+            int rounds = 5;
+            long[] serialSamples = new long[rounds];
+            long[] parallelSamples = new long[rounds];
+            for (int round = 0; round < rounds; round++) {
+                if (round % 2 == 0) {
+                    serialSamples[round] = buildSerial(mesher, work);
+                    parallelSamples[round] = buildParallel(work, pool);
+                } else {
+                    parallelSamples[round] = buildParallel(work, pool);
+                    serialSamples[round] = buildSerial(mesher, work);
+                }
             }
-            for (Future<?> future : futures) {
-                future.get();
-            }
+            long serialNanos = median(serialSamples);
+            long parallelNanos = median(parallelSamples);
+
+            double speedup = (double) serialNanos / Math.max(1L, parallelNanos);
+            System.out.println("FACET_MESHER_PROFILE serialMs=" + String.format("%.3f", serialNanos / 1.0e6)
+                    + " parallel4Ms=" + String.format("%.3f", parallelNanos / 1.0e6)
+                    + " speedup=" + String.format("%.2f", speedup) + " sections=" + sections
+                    + " rounds=" + rounds + " (medians)");
+
+            // The scheduler's thread count only pays if the builds are independent; this pins that the mesher holds no
+            // shared mutable state that would serialise them (a speedup above 1 means it does not).
+            assertEquals(sections, work.size());
+            assertTrue(speedup > 1.0,
+                    "four threads must not be slower than one on independent sections (median speedup " + speedup + ")");
         } finally {
             pool.shutdownNow();
         }
-        long parallelNanos = System.nanoTime() - parallelStart;
+    }
 
-        double speedup = (double) serialNanos / Math.max(1L, parallelNanos);
-        System.out.println("FACET_MESHER_PROFILE serialMs=" + String.format("%.3f", serialNanos / 1.0e6)
-                + " parallel4Ms=" + String.format("%.3f", parallelNanos / 1.0e6)
-                + " speedup=" + String.format("%.2f", speedup) + " sections=" + sections);
+    private static long buildSerial(SectionMesher mesher, List<WorldSectionSnapshot> work) {
+        long start = System.nanoTime();
+        for (WorldSectionSnapshot snap : work) {
+            mesher.mesh(snap, new SectionMesherTest.Stub(), MesherOptions.PACK_OFF, new MeshBuffers());
+        }
+        return System.nanoTime() - start;
+    }
 
-        // The scheduler's thread count only pays if the builds are independent; this pins that the mesher holds no
-        // shared mutable state that would serialise them (a speedup above 1 means it does not).
-        assertEquals(sections, work.size());
-        assertTrue(speedup > 1.0,
-                "four threads must not be slower than one on independent sections (speedup " + speedup + ")");
+    private static long buildParallel(List<WorldSectionSnapshot> work, ExecutorService pool) throws Exception {
+        long start = System.nanoTime();
+        List<Future<?>> futures = new ArrayList<>();
+        for (WorldSectionSnapshot snap : work) {
+            futures.add(pool.submit(() -> new SectionMesher().mesh(snap, new SectionMesherTest.Stub(),
+                    MesherOptions.PACK_OFF, new MeshBuffers())));
+        }
+        for (Future<?> future : futures) {
+            future.get();
+        }
+        return System.nanoTime() - start;
+    }
+
+    private static long median(long[] samples) {
+        long[] sorted = samples.clone();
+        java.util.Arrays.sort(sorted);
+        return sorted[sorted.length / 2];
     }
 }

@@ -57,13 +57,15 @@ class PresentFlipViewportOriginContractTest {
     @Test
     void directGlViewportOriginIsTheFarEdge() throws IOException {
         String viewportBlock = slice(sinkSource(),
-                "private static void applyDynamicState(",
-                ".height(flip ? -vpHeight : vpHeight)");
+                "private void applyDynamicState(",
+                ".height(vpH)");
         assertTrue(viewportBlock.contains("PresentFlip.flipViewportY(frameHeight, state.viewportY())"),
                 "the flipped Lane 3 viewport origin must be flipViewportY(frameHeight, viewportY)");
         assertFalse(viewportBlock.contains("PresentFlip.flipY(frameHeight, state.viewportY(), vpHeight)"),
                 "flipY as a negative-height viewport origin clips the draw off the image");
-        // The end marker is the fourth seat fact: the height still negates exactly when flipped.
+        assertTrue(viewportBlock.contains("float vpH = flip ? -vpHeight : vpHeight;"),
+                "the height local still negates exactly when flipped");
+        // The end marker is the fourth seat fact: the recorded height is that local.
     }
 
     /** Seat 4: the pack final pass' present flip in PackFrameExecutor.applyFinalPresentFlip. */
