@@ -944,10 +944,10 @@ final class PackTextures implements AutoCloseable {
             return null;
         }
         byte[] content = raw.getContent();
-        long texels = (long) shape.width() * shape.height() * shape.depth();
-        if (texels <= 0) {
+        if (shape.width() <= 0 || shape.height() <= 0 || shape.depth() <= 0) {
             return null;
         }
+        long texels = (long) shape.width() * shape.height() * shape.depth();
         if (layout.componentBytes() == 0) {
             return content.length == texels * layout.texelBytes() ? content : null;
         }
