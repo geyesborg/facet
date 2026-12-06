@@ -394,27 +394,59 @@ public final class PackVertexRepack {
             work.tangentFrames = new java.util.HashMap<>();
         }
         float[] scratch = new float[4];
-        for (int v = 0; v < expanded; v++) {
-            int sourceVertex = expandedIndex(drawMode, vertexCount, v);
-            int sourceBase = sourceVertex * layout.strideBytes();
-            for (int i = 0; i < attributes.size(); i++) {
-                Attribute attribute = attributes.get(i);
-                int components = Math.max(1, Math.min(attribute.components(), 4));
-                readSemantic(semantics[i], in, layout, sourceBase, sourceVertex, v,
-                        drawMode, vertexCount, entityId, constants, scratch, work);
-                for (int c = 0; c < components; c++) {
-                    float value = scratch[c];
-                    switch (attribute.scalar()) {
-                        case FLOAT -> out.putFloat(value);
-                        case UINT, SINT -> out.putInt(Math.round(value));
+        // Attribute-major fill (RX BSL CPU-other decomposition, 2026-12-06):
+        // the window replay's per-vertex repack measured as the pack frame's
+        // largest CPU seat (l2Repack p50 4.5 ms of a 6.8 ms packFinish on the
+        // RX BSL leg), and the vertex-major form paid the semantic dispatch,
+        // the scalar switch and the sequential-write bookkeeping once per
+        // vertex per attribute. The fill now walks one attribute over all
+        // expanded vertices before moving to the next: every byte lands at
+        // the same offset the vertex-major form wrote (the field's offset
+        // inside the vertex stride), the reads are the same reads in the
+        // same per-attribute vertex order, and the two cross-vertex caches
+        // (MID_TEXCOORD centroids, TANGENT frames) are pure functions of the
+        // source quad / triangle, so the reordering changes no output byte.
+        int stride = expandedStrideBytes(attributes);
+        int outBase = out.position();
+        int[] fieldOffsets = new int[attributes.size()];
+        int fieldOffset = 0;
+        for (int i = 0; i < attributes.size(); i++) {
+            fieldOffsets[i] = fieldOffset;
+            fieldOffset += Math.max(1, Math.min(attributes.get(i).components(), 4)) * 4;
+        }
+        for (int i = 0; i < attributes.size(); i++) {
+            Attribute attribute = attributes.get(i);
+            int components = Math.max(1, Math.min(attribute.components(), 4));
+            Semantic semantic = semantics[i];
+            int fieldBase = outBase + fieldOffsets[i];
+            // ENTITY_ID as an unsigned int must carry the id bit-exact, not rounded
+            // through a float (ids above 2^24 would lose bits); write it directly.
+            if (semantic == Semantic.ENTITY_ID && attribute.scalar() != Scalar.FLOAT) {
+                for (int v = 0; v < expanded; v++) {
+                    int p = fieldBase + v * stride;
+                    out.putInt(p, entityId);
+                    for (int c = 1; c < components; c++) {
+                        out.putInt(p + c * 4, 0);
                     }
                 }
-                // ENTITY_ID as an unsigned int must carry the id bit-exact, not rounded
-                // through a float (ids above 2^24 would lose bits); rewrite it directly.
-                if (semantics[i] == Semantic.ENTITY_ID && attribute.scalar() != Scalar.FLOAT) {
-                    out.position(out.position() - components * 4);
-                    for (int c = 0; c < components; c++) {
-                        out.putInt(c == 0 ? entityId : 0);
+                continue;
+            }
+            for (int v = 0; v < expanded; v++) {
+                int sourceVertex = expandedIndex(drawMode, vertexCount, v);
+                int sourceBase = sourceVertex * layout.strideBytes();
+                readSemantic(semantic, in, layout, sourceBase, sourceVertex, v,
+                        drawMode, vertexCount, entityId, constants, scratch, work);
+                int p = fieldBase + v * stride;
+                switch (attribute.scalar()) {
+                    case FLOAT -> {
+                        for (int c = 0; c < components; c++) {
+                            out.putFloat(p + c * 4, scratch[c]);
+                        }
+                    }
+                    case UINT, SINT -> {
+                        for (int c = 0; c < components; c++) {
+                            out.putInt(p + c * 4, Math.round(scratch[c]));
+                        }
                     }
                 }
             }
