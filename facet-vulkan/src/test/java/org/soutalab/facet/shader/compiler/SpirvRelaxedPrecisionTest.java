@@ -50,6 +50,8 @@ class SpirvRelaxedPrecisionTest {
     private static final int OP_IMAGE_SAMPLE_IMPLICIT_LOD = 87;
     private static final int OP_F_ADD = 129;
     private static final int OP_F_MUL = 133;
+    private static final int OP_S_MOD = 139;
+    private static final int OP_F_REM = 140;
     private static final int OP_MATRIX_TIMES_VECTOR = 145;
     private static final int OP_RETURN_VALUE = 254;
     private static final int OP_SELECT = 169;
@@ -317,6 +319,33 @@ class SpirvRelaxedPrecisionTest {
                 SpirvRelaxedPrecision.relaxFragment(first.words(), Set.of(0));
         assertEquals(0, second.decorated());
         assertEquals(first.words().length, second.words().length);
+    }
+
+    @Test
+    void relaxesFRemOpcode140AndIgnoresSMod139() {
+        List<Integer> w = new ArrayList<>();
+        w.add(0x07230203); w.add(0x00010000); w.add(0); w.add(200); w.add(0);
+        insn(w, OP_CAPABILITY, 1);
+        insn(w, OP_MEMORY_MODEL, 0, 1);
+        insn(w, OP_ENTRY_POINT, 4, 100, 0);
+        insn(w, OP_TYPE_VOID, 1);
+        insn(w, OP_TYPE_FLOAT, 3, 32);
+        insn(w, OP_TYPE_FUNCTION, 11, 1);
+        insn(w, OP_CONSTANT, 3, 20, Float.floatToRawIntBits(3.5f));
+        insn(w, OP_CONSTANT, 3, 21, Float.floatToRawIntBits(2.0f));
+        insn(w, OP_FUNCTION, 1, 100, 0, 11);
+        insn(w, OP_LABEL, 101);
+        insn(w, OP_F_REM, 3, 40, 20, 21);
+        insn(w, OP_S_MOD, 3, 41, 20, 21);
+        insn(w, OP_RETURN);
+        insn(w, OP_FUNCTION_END);
+        int[] words = w.stream().mapToInt(Integer::intValue).toArray();
+
+        SpirvRelaxedPrecision.Result result = SpirvRelaxedPrecision.relaxFragment(words, Set.of());
+        Set<Integer> relaxed = relaxedTargets(result.words());
+        assertTrue(relaxed.contains(40), "OpFRem (140) must be relaxed: " + relaxed);
+        assertTrue(!relaxed.contains(41), "OpSMod (139) must not be relaxed as OpFRem: " + relaxed);
+        assertEquals(1, result.decorated());
     }
 
     @Test

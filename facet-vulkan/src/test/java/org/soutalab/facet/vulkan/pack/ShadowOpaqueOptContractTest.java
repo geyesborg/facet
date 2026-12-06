@@ -50,8 +50,8 @@ class ShadowOpaqueOptContractTest {
 
     /** SPIR-V opcodes that disable hardware Early-Z in fragment shaders. */
     private static final int SPV_OP_KILL = 252;
-    private static final int SPV_OP_DEMOTE_TO_HELPER_INVOCATION_EXT = 5380;
-    private static final int SPV_OP_DEMOTE_TO_HELPER_INVOCATION_CORE = 241;
+    private static final int SPV_OP_TERMINATE_INVOCATION = 4416;
+    private static final int SPV_OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
 
     private static final String TERRAIN_VSH = """
             #version 120
@@ -140,8 +140,8 @@ class ShadowOpaqueOptContractTest {
             int wordCount = (word >>> 16) & 0xFFFF;
             assertTrue(wordCount > 0, "valid SPIR-V instruction word count at " + i);
             if (opcode == SPV_OP_KILL
-                    || opcode == SPV_OP_DEMOTE_TO_HELPER_INVOCATION_EXT
-                    || opcode == SPV_OP_DEMOTE_TO_HELPER_INVOCATION_CORE) {
+                    || opcode == SPV_OP_TERMINATE_INVOCATION
+                    || opcode == SPV_OP_DEMOTE_TO_HELPER_INVOCATION) {
                 return true;
             }
             i += wordCount;

@@ -32,8 +32,11 @@ class SpirvFp16ConvertTest {
     private static final int OP_STORE = 62;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
-    private static final int OP_F_ADD = 128;
-    private static final int OP_F_MUL = 130;
+    private static final int OP_F_CONVERT = 115;
+    private static final int OP_F_ADD = 129;
+    private static final int OP_F_MUL = 133;
+    private static final int OP_F_REM = 140;
+    private static final int DECORATION_RELAXED_PRECISION = 0;
     private static final int OP_LABEL = 248;
     private static final int OP_RETURN_VALUE = 254;
     private static final int OP_RETURN = 253;
@@ -146,6 +149,42 @@ class SpirvFp16ConvertTest {
         SpirvFp16Convert.Result result = SpirvFp16Convert.convertFragment(module(true), Set.of());
         assertEquals(0, result.converted(),
                 "the FragDepth-stored value and its forward slice must stay FP32");
+    }
+
+    @Test
+    void fRemConvertsWithValidFConvertAndStripsRelaxedPrecision() {
+        List<Integer> w = new ArrayList<>();
+        w.add(0x07230203); w.add(0x00010000); w.add(0); w.add(200); w.add(0);
+        insn(w, OP_CAPABILITY, 1);
+        insn(w, OP_MEMORY_MODEL, 0, 1);
+        insn(w, OP_ENTRY_POINT, 4, 30, 0);
+        insn(w, OP_DECORATE, 40, DECORATION_RELAXED_PRECISION);
+        insn(w, OP_TYPE_VOID, 1);
+        insn(w, OP_TYPE_FLOAT, 3, 32);
+        insn(w, OP_TYPE_FUNCTION, 11, 3);
+        insn(w, OP_CONSTANT, 3, 20, Float.floatToRawIntBits(3.5f));
+        insn(w, OP_CONSTANT, 3, 21, Float.floatToRawIntBits(2.0f));
+        insn(w, OP_FUNCTION, 3, 30, 0, 11);
+        insn(w, OP_LABEL, 31);
+        insn(w, OP_F_REM, 3, 40, 20, 21);
+        insn(w, OP_RETURN_VALUE, 40);
+        insn(w, OP_FUNCTION_END);
+        int[] words = w.stream().mapToInt(Integer::intValue).toArray();
+
+        SpirvFp16Convert.Result result = SpirvFp16Convert.convertFragment(words, Set.of());
+        assertEquals(1, result.converted(), "OpFRem (140) must be converted to FP16");
+        boolean sawFConvert = false;
+        for (int[] insn : instructions(result.words())) {
+            int opcode = insn[0] & 0xFFFF;
+            if (opcode == OP_F_CONVERT) {
+                sawFConvert = true;
+            }
+            if (opcode == OP_DECORATE && insn.length >= 3 && insn[1] == 40) {
+                assertTrue(insn[2] != DECORATION_RELAXED_PRECISION,
+                        "RelaxedPrecision (0) decoration must be stripped from converted FP16 result");
+            }
+        }
+        assertTrue(sawFConvert, "Boundary return must emit OpFConvert (115), not OpConvertFToU (109)");
     }
 
     @Test

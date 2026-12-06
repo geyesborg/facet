@@ -98,7 +98,7 @@ public final class SpirvRadvFp16Pass {
     private static final int OP_IMAGE_DREF_GATHER = 97;
     private static final int OP_IMAGE_READ = 98;
     private static final int OP_IMAGE_WRITE = 99;
-    private static final int OP_IMAGE_QUERY_LOD = 109;
+    private static final int OP_IMAGE_QUERY_LOD = 105;
     private static final int OP_FCONVERT = 115;
     private static final int OP_FNEGATE = 127;
     private static final int OP_FADD = 129;
@@ -113,7 +113,7 @@ public final class SpirvRadvFp16Pass {
     private static final int OP_OUTER_PRODUCT = 147;
     private static final int OP_DOT = 148;
     private static final int OP_SELECT = 169;
-    private static final int OP_DEMOTE_TO_HELPER_INVOCATION = 238;
+    private static final int OP_DEMOTE_TO_HELPER_INVOCATION = 5380;
     private static final int OP_PHI = 245;
     private static final int OP_LOOP_MERGE = 246;
     private static final int OP_SELECTION_MERGE = 247;

@@ -86,8 +86,8 @@ public final class SpirvFloat16Pass {
     private static final int OP_IMAGE_READ = 98;
     private static final int OP_IMAGE_WRITE = 99;
     private static final int OP_IMAGE = 100;
-    private static final int OP_IMAGE_QUERY_LOD = 109;
-    private static final int OP_CONVERT_F_TO_U = 109; // Note: QueryLod=109? Wait: ConvertFToU=109, QueryLod=105!
+    private static final int OP_IMAGE_QUERY_LOD = 105;
+    private static final int OP_CONVERT_F_TO_U = 109;
     private static final int OP_CONVERT_F_TO_S = 110;
     private static final int OP_CONVERT_S_TO_F = 111;
     private static final int OP_CONVERT_U_TO_F = 112;
@@ -99,7 +99,7 @@ public final class SpirvFloat16Pass {
     private static final int OP_F_SUB = 131;
     private static final int OP_F_MUL = 133;
     private static final int OP_F_DIV = 136;
-    private static final int OP_F_REM = 139;
+    private static final int OP_F_REM = 140;
     private static final int OP_F_MOD = 141;
     private static final int OP_VECTOR_TIMES_SCALAR = 142;
     private static final int OP_MATRIX_TIMES_SCALAR = 143;
