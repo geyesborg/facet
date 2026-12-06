@@ -57,13 +57,14 @@ public final class HudGroupClass {
     // The captured state stores Vulkan codes; named here so the reads below are readable.
     static final int VK_BLEND_FACTOR_ZERO = 0;
     static final int VK_BLEND_FACTOR_ONE = 1;
-    static final int VK_BLEND_FACTOR_SRC_COLOR = 4;
-    static final int VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR = 5;
+    static final int VK_BLEND_FACTOR_SRC_COLOR = 2;
+    static final int VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR = 3;
+    static final int VK_BLEND_FACTOR_DST_COLOR = 4;
+    static final int VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR = 5;
     static final int VK_BLEND_FACTOR_SRC_ALPHA = 6;
     static final int VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7;
-    static final int VK_BLEND_FACTOR_DST_COLOR = 8;
-    static final int VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR = 9;
     static final int VK_BLEND_OP_ADD = 0;
+    static final int VK_BLEND_OP_REVERSE_SUBTRACT = 2;
 
     /** The blend factors the premultiplied composite uses: {@code src = ONE, dst = ONE_MINUS_SRC_ALPHA}. */
     public static final int COMPOSITE_SRC_FACTOR = VK_BLEND_FACTOR_ONE;
@@ -142,7 +143,7 @@ public final class HudGroupClass {
         if (state == null || state.length < 15 || state[0] == 0) {
             return false;
         }
-        if (state[12] == 3 || state[13] == 3) {
+        if (state[12] != VK_BLEND_OP_ADD || state[13] != VK_BLEND_OP_ADD) {
             return true;
         }
         int srcColor = state[1];

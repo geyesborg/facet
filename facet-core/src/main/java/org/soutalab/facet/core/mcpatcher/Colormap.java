@@ -16,7 +16,7 @@ public final class Colormap {
     private final int height;
 
     public Colormap(int[] argb, int width, int height) {
-        if (argb == null || width <= 0 || height <= 0 || argb.length < width * height) {
+        if (argb == null || width <= 0 || height <= 0 || (long) width * (long) height > argb.length) {
             throw new IllegalArgumentException("colormap pixels do not cover " + width + "x" + height);
         }
         this.argb = argb;
@@ -42,6 +42,6 @@ public final class Colormap {
     }
 
     private static double clamp01(double v) {
-        return v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+        return !(v > 0.0) ? 0.0 : v > 1.0 ? 1.0 : v;
     }
 }

@@ -49,7 +49,7 @@ class StateCompletenessContractTest {
     private static final int GL_MAX_ELEMENTS_VERTICES = 0x80E8;
     private static final int GL_MAX_ELEMENTS_INDICES = 0x80E9;
     private static final int GL_LINE_WIDTH = 0x0B21;
-    private static final int GL_POINT_SIZE = 0x0B1D;
+    private static final int GL_POINT_SIZE = 0x0B11;
     private static final int GL_POINT_SIZE_RANGE = 0x0B12;
     private static final int GL_POINT_SIZE_GRANULARITY = 0x0B13;
     private static final int GL_ALIASED_POINT_SIZE_RANGE = 0x846D;

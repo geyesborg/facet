@@ -1307,7 +1307,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 if (backend != null) backend.setDepthTest(enabled);
                 break;
             }
-            case 0x0B86: { // GL_ALPHA_TEST
+            case 0x0BC0: { // GL_ALPHA_TEST
                 org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
                 if (backend != null) backend.setAlphaTestEnabled(enabled);
                 break;
@@ -1382,9 +1382,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$depthTestEnabled() : GlsmEnableState.current().enabled(0x0B71);
             }
-            case 0x0B86: { // GL_ALPHA_TEST
+            case 0x0BC0: { // GL_ALPHA_TEST
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
-                return vulkan != null ? vulkan.facet$alphaTestEnabled() : GlsmEnableState.current().enabled(0x0B86);
+                return vulkan != null ? vulkan.facet$alphaTestEnabled() : GlsmEnableState.current().enabled(0x0BC0);
             }
             case 0x0B50: { // GL_LIGHTING
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
@@ -3913,7 +3913,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0B50: return sharedEnabled(0x0B50) ? 1 : 0; // GL_LIGHTING
             case 0x0B60: return sharedEnabled(0x0B60) ? 1 : 0; // GL_FOG
             case 0x0B71: return sharedEnabled(0x0B71) ? 1 : 0; // GL_DEPTH_TEST
-            case 0x0BC0: return sharedEnabled(0x0B86) ? 1 : 0; // GL_ALPHA_TEST
+            case 0x0BC0: return sharedEnabled(0x0BC0) ? 1 : 0; // GL_ALPHA_TEST
             case 0x0C11: return sharedEnabled(0x0C11) ? 1 : 0; // GL_SCISSOR_TEST
             // The delivered frame is RGBA8 colour with D24 depth and no stencil. Mods probe these to pick a format or
             // a shadow path; the old answer was zero for every one of them, which reads as "no colour bits at all".
@@ -4337,7 +4337,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, 1.0f, asDouble);
                 putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
-            case 0x0B05: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
+            case 0x0B06: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
             case 0x845F: // GL_CURRENT_RASTER_SECONDARY_COLOR - the spec's initial value, in all four components
                 // OpenGL Compatibility Profile spec Table 23.13 initial value; glRasterPos is refused, so the
                 // raster secondary colour can never move off (0, 0, 0, 1).
@@ -4347,7 +4347,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
                 putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
-            case 0x0B06: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
+            case 0x0B07: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
                 putFloatOrDouble(out, 0, 0.0f, asDouble);
                 putFloatOrDouble(out, 1, 0.0f, asDouble);
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
@@ -4534,7 +4534,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0B60) ? 1 : 0));
                 return;
             case 0x0BC0: // GL_ALPHA_TEST
-                MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0B86) ? 1 : 0));
+                MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0BC0) ? 1 : 0));
                 return;
             case 0x0DE1: // GL_TEXTURE_2D
                 MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0DE1) ? 1 : 0));

@@ -265,6 +265,52 @@ public final class FramePassTimings {
             // FrameBudgetTimings' OTHER_BUCKETS or its WORLD_PASS_MEMBERS, so nothing here is
             // subtracted anywhere.
             "packRegionIter", "packRegionBind", "packRegionDraw", "packSamplerClaim",
+            // RX BSL CPU-other decomposition (2026-12-06): the seated pack frame's recording
+            // (ShaderPackAccess.onWorldPassEnd -> ShaderPackRuntime.finishSeatedCapture ->
+            // PackFrameExecutor.executeFrame) runs at renderWorld's RETURN, after the `world`
+            // bracket has closed, so its whole CPU price sat in this split's residual and in
+            // FrameBudgetTimings' `other` (RX BSL: residual p50 6.7 ms of an 8.8 ms frame,
+            // fence 0.0 - the frame is CPU-bound on this span, PR593-AB4-RESULT-2026-12-06).
+            // These names price that span's interior at its real seams: packFinish is the
+            // runtime's finish (seat settle included), packEnvBuild the forge side's
+            // environment build ahead of it, packExec the executor's whole frame, and inside
+            // it packExecHead (extent/arena/window/shadow-reuse head), packUniforms (the P0
+            // stage-slice uniform write), packPrepView (main-view prepare, descriptor supply
+            // and the cull dispatch), the pass loop's per-kind spans (packExecShadow,
+            // packExecGbuffers, packExecFullscreen, packExecCompute, packExecCopy,
+            // packExecHand, packExecLod, packExecHiz) and packExecTail (barrier flush,
+            // window unbind, correspondence). All are inclusive and report-only like every
+            // INSIDE name: none joins TOP_LEVEL, OTHER_BUCKETS or WORLD_PASS_MEMBERS, so the
+            // residual keeps its meaning and the interior is read by containment.
+            "packFinish", "packEnvBuild", "packExec", "packExecHead", "packUniforms",
+            "packPrepView", "packExecShadow", "packExecGbuffers", "packExecFullscreen",
+            "packExecCompute", "packExecCopy", "packExecHand", "packExecLod", "packExecHiz",
+            "packExecTail",
+            // The gbuffers stage's interior (same decomposition, one level down):
+            // TerrainDrawStage.recordTerrainDrawsInScope is called once per terrain
+            // kind per gbuffers half and its CPU price splits into the visible-set
+            // cache rebuild (tdsCacheBuild, only on a cache-key miss - in flight the
+            // pose moves every frame, so it rebuilds every frame), the emission walk
+            // that packs the per-section draw commands (tdsEmit, including the
+            // translucent order), and the sink's Vulkan draw issue (tdsSinkDraw).
+            // Inclusive, report-only, members of no split.
+            "tdsCacheBuild", "tdsEmit", "tdsSinkDraw",
+            // The gbuffers stage's own seams (same decomposition): the terrain
+            // record above measured ~0 while the stage itself held the pack
+            // frame's largest span, so the stage's remaining blocks are priced
+            // directly - gbPrep (barriers, binding-driven transitions, feedback
+            // copies, target resolution, stream open), gbSky (the Lane 2 sky
+            // window), gbTerrain (the terrain-kind recording loops, prepass
+            // included), gbLane2 (the Lane 2 entity / translucent-tail window)
+            // and gbEnd (scope close and the alternate-image flips).
+            "gbPrep", "gbSky", "gbTerrain", "gbLane2", "gbEnd",
+            // The Lane 2 window's interior (same decomposition): gbLane2 held
+            // nearly the whole gbuffers stage, so its two window calls are
+            // priced separately (l2Entities, l2Tail) and, inside one input's
+            // draw, the per-vertex repack into the pack ABI (l2Repack), the
+            // per-draw uniform patch (l2Uniforms) and the descriptor/pipeline
+            // bind plus draw issue (l2BindDraw).
+            "l2Entities", "l2Tail", "l2Repack", "l2Uniforms", "l2BindDraw",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification
@@ -284,7 +330,11 @@ public final class FramePassTimings {
             // like their sibling sections - reported, never subtracted, and not
             // members of any budget split. They nest inside sky and never inside
             // each other on the vanilla path.
-            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid"};
+            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid",
+            // Track 3 pack-path attribution: report-only INSIDE brackets for the
+            // pack frame's environment build (ShaderPackAccess.onWorldPassEnd) and
+            // seated capture finish (ShaderPackRuntime.finishSeatedCapture).
+            "packFinish", "packEnvBuild"};
 
     private static final int CAPACITY = 512;
 
@@ -878,70 +928,52 @@ public final class FramePassTimings {
     }
 
     private static void noteWorldSectionBegin(String pass) {
-        if (pass == "sky") {
-            WORLD_SECTION_DEPTH[SECTION_SKY]++;
-        } else if (pass == "entities") {
-            WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
-        } else if (pass == "particles" || pass == "particlesLit") {
-            WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
-        } else if (pass == "clouds") {
-            WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
-        } else if (pass == "hand") {
-            WORLD_SECTION_DEPTH[SECTION_HAND]++;
-        } else if (pass == "weather") {
-            WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
-        } else if (pass == "blockEntities") {
-            WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
-        } else if (pass == "wpDestroyProgress") {
-            WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
-        } else if (pass == "wpWorldBorder") {
-            WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
-        } else if (pass == "wpRenderLast") {
-            WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
-        } else if (pass == "skySunset") {
-            SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
-        } else if (pass == "skySun") {
-            SKY_SUB_DEPTH[SKY_SUB_SUN]++;
-        } else if (pass == "skyMoon") {
-            SKY_SUB_DEPTH[SKY_SUB_MOON]++;
-        } else if (pass == "skyStars") {
-            SKY_SUB_DEPTH[SKY_SUB_STARS]++;
-        } else if (pass == "skyVoid") {
-            SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+        if (pass == null) {
+            return;
+        }
+        switch (pass) {
+            case "sky" -> WORLD_SECTION_DEPTH[SECTION_SKY]++;
+            case "entities" -> WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
+            case "particles", "particlesLit" -> WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
+            case "clouds" -> WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
+            case "hand" -> WORLD_SECTION_DEPTH[SECTION_HAND]++;
+            case "weather" -> WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
+            case "blockEntities" -> WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+            case "wpDestroyProgress" -> WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
+            case "wpWorldBorder" -> WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+            case "wpRenderLast" -> WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
+            case "skySunset" -> SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+            case "skySun" -> SKY_SUB_DEPTH[SKY_SUB_SUN]++;
+            case "skyMoon" -> SKY_SUB_DEPTH[SKY_SUB_MOON]++;
+            case "skyStars" -> SKY_SUB_DEPTH[SKY_SUB_STARS]++;
+            case "skyVoid" -> SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+            default -> {
+            }
         }
     }
 
     private static void noteWorldSectionEnd(String pass) {
-        if (pass == "sky") {
-            if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--;
-        } else if (pass == "entities") {
-            if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--;
-        } else if (pass == "particles" || pass == "particlesLit") {
-            if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--;
-        } else if (pass == "clouds") {
-            if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--;
-        } else if (pass == "hand") {
-            if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--;
-        } else if (pass == "weather") {
-            if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
-        } else if (pass == "blockEntities") {
-            if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
-        } else if (pass == "wpDestroyProgress") {
-            if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--;
-        } else if (pass == "wpWorldBorder") {
-            if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--;
-        } else if (pass == "wpRenderLast") {
-            if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--;
-        } else if (pass == "skySunset") {
-            if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--;
-        } else if (pass == "skySun") {
-            if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--;
-        } else if (pass == "skyMoon") {
-            if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--;
-        } else if (pass == "skyStars") {
-            if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--;
-        } else if (pass == "skyVoid") {
-            if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--;
+        if (pass == null) {
+            return;
+        }
+        switch (pass) {
+            case "sky" -> { if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--; }
+            case "entities" -> { if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--; }
+            case "particles", "particlesLit" -> { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
+            case "clouds" -> { if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--; }
+            case "hand" -> { if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--; }
+            case "weather" -> { if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--; }
+            case "blockEntities" -> { if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--; }
+            case "wpDestroyProgress" -> { if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--; }
+            case "wpWorldBorder" -> { if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--; }
+            case "wpRenderLast" -> { if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--; }
+            case "skySunset" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
+            case "skySun" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--; }
+            case "skyMoon" -> { if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--; }
+            case "skyStars" -> { if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--; }
+            case "skyVoid" -> { if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--; }
+            default -> {
+            }
         }
     }
 

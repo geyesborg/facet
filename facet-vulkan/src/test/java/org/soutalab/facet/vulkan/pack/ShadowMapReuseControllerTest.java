@@ -749,5 +749,51 @@ final class ShadowMapReuseControllerTest {
         PackLane2Windows w4 = new PackLane2Windows(s4);
         long fp4 = w4.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
         assertNotEquals(fp1, fp4, "animated entity vertices must immediately change fingerprint");
+    void peekWouldReuseIsReadOnlyIdempotentAndMatchesEvaluate() {
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController c = primedController(state, driver);
+        long initialHits = c.reuseHits();
+        long initialMisses = c.reuseMisses();
+        InvalidationReason initialReason = c.lastInvalidationReason();
+
+        // Calling peekWouldReuse multiple times (e.g. entity sweep + block-entity sweep)
+        // must remain true and must NOT mutate counters or framesSinceRender.
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertEquals(initialHits, c.reuseHits(), "peek must not increment reuseHits");
+        assertEquals(initialMisses, c.reuseMisses(), "peek must not increment reuseMisses");
+        assertEquals(initialReason, c.lastInvalidationReason(), "peek must not alter lastInvalidationReason");
+
+        // Actual evaluate commits the exact same HIT decision
+        Decision d1 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertTrue(d1.reuse());
+        assertEquals(initialHits + 1L, c.reuseHits());
+
+        // Now reuse cap is reached: peek must predict false without mutating misses
+        assertFalse(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertEquals(initialMisses, c.reuseMisses(), "peek miss must not increment reuseMisses");
+        Decision d2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertFalse(d2.reuse());
+        assertEquals(InvalidationReason.REUSE_CAP_REACHED, d2.reason());
+
+        // Re-arm and verify terrain change invalidation agrees between peek and evaluate
+        c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        driver.generation++;
+        assertFalse(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        Decision dTerrain = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertFalse(dTerrain.reuse());
+        assertEquals(InvalidationReason.BLOCK_CHANGE, dTerrain.reason());
+
+        // Cadence mode: peek must also avoid mutating toleratedChanges
+        c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        long tolBefore = c.toleratedChanges();
+        state.cameraPosition.add(1.0, 0.0, 0.0);
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3));
+        assertEquals(tolBefore, c.toleratedChanges(), "peek must not increment toleratedChanges");
+        assertTrue(c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3).reuse());
+        assertEquals(tolBefore + 1L, c.toleratedChanges());
     }
 }

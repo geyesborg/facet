@@ -444,6 +444,52 @@ final class ShadowMapReuseController {
                 0L, false, isCacheEnabled(), updateInterval());
     }
 
+    /**
+     * Pure read-only prediction of whether {@link #evaluate} would reuse the cached shadow map
+     * for the given frame state, without advancing {@code framesSinceRender} or the telemetry
+     * counters: the mutable counters {@link #evaluate} touches are snapshotted and restored, so
+     * the prediction is idempotent across multiple calls in the same frame and agrees with
+     * {@link #evaluate} when the inputs are unchanged.
+     *
+     * <p>Used by the shadow supply sweeps during {@code RenderGlobal.renderEntities} to skip
+     * redundant shadow-only entity/block-entity draws that the frame would otherwise discard.
+     */
+    boolean peekWouldReuse(ShaderFrameState state,
+                           String packIdentity,
+                           String dimensionName,
+                           long resizeGeneration,
+                           PackTerrainDriver terrainDriver) {
+        return peekWouldReuse(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                isCacheEnabled(), updateInterval());
+    }
+
+    /** Package-private overload allowing deterministic unit testing of {@link #peekWouldReuse}. */
+    boolean peekWouldReuse(ShaderFrameState state,
+                           String packIdentity,
+                           String dimensionName,
+                           long resizeGeneration,
+                           PackTerrainDriver terrainDriver,
+                           boolean cacheEnabled,
+                           int updateInterval) {
+        int savedFramesSinceRender = this.framesSinceRender;
+        long savedReuseHits = this.reuseHits;
+        long savedPartialEntityUpdates = this.partialEntityUpdates;
+        long savedReuseMisses = this.reuseMisses;
+        long savedToleratedChanges = this.toleratedChanges;
+        InvalidationReason savedLastReason = this.lastInvalidationReason;
+        try {
+            return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                    cacheEnabled, updateInterval).reuse();
+        } finally {
+            this.framesSinceRender = savedFramesSinceRender;
+            this.reuseHits = savedReuseHits;
+            this.partialEntityUpdates = savedPartialEntityUpdates;
+            this.reuseMisses = savedReuseMisses;
+            this.toleratedChanges = savedToleratedChanges;
+            this.lastInvalidationReason = savedLastReason;
+        }
+    }
+
     /** Full runtime evaluation including dynamic shadow caster fingerprint and terrain snapshot state. */
     Decision evaluate(ShaderFrameState state,
                       String packIdentity,

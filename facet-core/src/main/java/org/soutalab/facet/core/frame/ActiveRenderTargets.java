@@ -39,6 +39,6 @@ public record ActiveRenderTargets(
 
     /** What happens to an attachment's contents when a pass ends (VkAttachmentStoreOp). */
     public enum StoreOp {
-        STORE, DONT_CARE
+        STORE, DONT_CARE, NONE
     }
 }
