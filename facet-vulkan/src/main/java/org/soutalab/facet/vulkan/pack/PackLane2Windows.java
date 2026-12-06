@@ -594,17 +594,28 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private static final long[] censusVertices = new long[4];
     private static long censusShadowInputs;
     private static long censusShadowVertices;
+    private static final java.util.Map<String, long[]> censusTailPrograms =
+            new java.util.HashMap<>();
 
     private static void censusPrint() {
+        StringBuilder programs = new StringBuilder();
+        censusTailPrograms.entrySet().stream()
+                .sorted((a, b) -> Long.compare(b.getValue()[1], a.getValue()[1]))
+                .limit(6)
+                .forEach(e -> programs.append(' ').append(e.getKey())
+                        .append("[in=").append(e.getValue()[0])
+                        .append(" v=").append(e.getValue()[1]).append(']'));
         System.out.println("[Facet] FACET_L2_CENSUS tailCalls=" + censusTailCalls
                 + " sky[inputs=" + censusInputs[1] + " vertices=" + censusVertices[1] + "]"
                 + " entities[inputs=" + censusInputs[2] + " vertices=" + censusVertices[2] + "]"
                 + " tail[inputs=" + censusInputs[3] + " vertices=" + censusVertices[3] + "]"
-                + " shadow[inputs=" + censusShadowInputs + " vertices=" + censusShadowVertices + "]");
+                + " shadow[inputs=" + censusShadowInputs + " vertices=" + censusShadowVertices + "]"
+                + " tailPrograms:" + programs);
         java.util.Arrays.fill(censusInputs, 0L);
         java.util.Arrays.fill(censusVertices, 0L);
         censusShadowInputs = 0L;
         censusShadowVertices = 0L;
+        censusTailPrograms.clear();
     }
 
     // The bind diff of the window call in flight (P0-4): consecutive draws
@@ -681,6 +692,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         } else if (censusWindow >= 1 && censusWindow <= 3) {
             censusInputs[censusWindow]++;
             censusVertices[censusWindow] += vertexCount;
+            if (censusWindow == 3) {
+                long[] tally = censusTailPrograms.computeIfAbsent(
+                        programName, k -> new long[2]);
+                tally[0]++;
+                tally[1] += vertexCount;
+            }
         }
         org.soutalab.facet.vulkan.FramePassTimings.begin("l2Uniforms");
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
