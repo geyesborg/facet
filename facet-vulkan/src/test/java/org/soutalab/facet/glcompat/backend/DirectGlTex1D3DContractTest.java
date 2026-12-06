@@ -37,7 +37,7 @@ final class DirectGlTex1D3DContractTest {
     private static final int GL_TEXTURE_WRAP_R = 0x8072;
     private static final int GL_NEAREST = 0x2600;
     private static final int GL_CLAMP_TO_EDGE = 0x812F;
-    private static final int VK_FORMAT_R8G8B8A8_UNORM = 100;
+    private static final int VK_FORMAT_R8G8B8A8_UNORM = 37;
 
     private static ByteBuffer bytes(int... values) {
         ByteBuffer buffer = ByteBuffer.allocateDirect(values.length).order(ByteOrder.nativeOrder());
