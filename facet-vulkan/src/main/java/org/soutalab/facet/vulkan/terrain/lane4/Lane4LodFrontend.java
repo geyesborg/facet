@@ -684,11 +684,13 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 writes.get(0).sType$Default()
                         .dstSet(descriptorSets[slot])
                         .dstBinding(2)
+                        .descriptorCount(1)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                         .pImageInfo(lmInfo);
                 writes.get(1).sType$Default()
                         .dstSet(descriptorSets[slot])
                         .dstBinding(3)
+                        .descriptorCount(1)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                         .pImageInfo(dInfo);
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
@@ -973,9 +975,11 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(2, stack);
                 writes.get(0).sType$Default()
                         .dstSet(descriptorSets[s]).dstBinding(0)
+                        .descriptorCount(1)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(slabInfo);
                 writes.get(1).sType$Default()
                         .dstSet(descriptorSets[s]).dstBinding(1)
+                        .descriptorCount(1)
                         .descriptorType(VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER).pBufferInfo(descInfo);
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
             }
