@@ -1164,6 +1164,23 @@ public final class VulkanContext {
     private long generation;
 
     /**
+     * Monotonic generation bumped whenever a {@code VkImageView} or {@code VkSampler}
+     * that may be referenced by a cached descriptor set is retired or destroyed (audit X8).
+     */
+    private final java.util.concurrent.atomic.AtomicLong imageViewRetireGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Returns the monotonic image-view / sampler retirement generation for this context. */
+    public long imageViewRetireGeneration() {
+        return this.imageViewRetireGeneration.get();
+    }
+
+    /** Records that a {@code VkImageView} or {@code VkSampler} on this context has been retired or destroyed. */
+    public void noteImageViewRetired() {
+        this.imageViewRetireGeneration.incrementAndGet();
+    }
+
+    /**
      * The most recent device-loss report in this process, in the form {@link #facet$deviceCreationFailure}
      * quotes (item 529, candidate (a)). Static because the reader is a <em>successor</em> context: after a
      * loss, a renderer reload creates a new context whose {@code vkCreateDevice} refusal is the downstream
@@ -2705,6 +2722,16 @@ public final class VulkanContext {
      * fences are unarmed and read NOT_READY, which is the truthful answer a poll owes.
      */
     public int facet$pollDeferredSubmits() {
+        return facet$pollDeferredSubmits(-1L);
+    }
+
+    /**
+     * Polls deferred submissions using an optional caller-supplied completed timeline counter value.
+     * When {@code knownCompletedTimelineValue >= 0L}, timeline-backed batches are judged against that value
+     * without issuing a redundant {@code vkGetSemaphoreCounterValue} ioctl; when negative, the timeline
+     * counter is queried at most once on demand.
+     */
+    public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -2716,7 +2743,7 @@ public final class VulkanContext {
         // counter-only reclaim over fence-carrying batches reset fences whose completion had never been
         // observed through the fence; measured on the Stage 2 integration leg, agera: 9 occurrences, all on
         // batches the counter alone had judged) has no object left to attach to.
-        long timelineCompleted = -1L;
+        long timelineCompleted = knownCompletedTimelineValue;
         while (!this.deferredSubmits.isEmpty()) {
             DeferredSubmit head = this.deferredSubmits.peek();
             if (head.batch != null && head.batch == this.pendingBatch) {

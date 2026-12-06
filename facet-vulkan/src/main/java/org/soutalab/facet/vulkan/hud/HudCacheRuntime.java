@@ -303,6 +303,54 @@ public final class HudCacheRuntime {
         return true;
     }
 
+    /**
+     * Reusable single-lock handoff for {@code Lane2ImmediateRecorder.recordImmediateOnlyPass}:
+     * acquires the allocated back-face target, active back-face index, and one-shot clear flag
+     * under a single monitor entry with zero per-window heap allocation.
+     */
+    public static final class BackFacePass {
+        public HudCacheTarget target;
+        public int backFace;
+        public boolean needsClear;
+    }
+
+    /**
+     * Ensures the target matches {@code width x height} and, when allocated with matching shape
+     * and formats and non-zero handles, populates {@code out} with the target, active back-face
+     * index, and consumes the one-shot clear flag in one synchronized call.
+     *
+     * @return {@code true} when {@code out} holds a usable back-face target for this pass
+     */
+    public static synchronized boolean acquireBackFacePass(int width, int height,
+                                                           int colorFormat, int depthFormat,
+                                                           BackFacePass out) {
+        out.target = null;
+        out.backFace = HudCacheTarget.BACK;
+        out.needsClear = false;
+        if (!enabled || width <= 0 || height <= 0) {
+            return false;
+        }
+        ensureTarget(width, height);
+        HudCacheTarget current = target;
+        if (current == null || !current.allocated()
+                || current.width() != width || current.height() != height
+                || current.colorFormat() != colorFormat || current.depthFormat() != depthFormat) {
+            return false;
+        }
+        int face = scheduler == null ? HudCacheTarget.BACK : scheduler.backFace();
+        if (current.faceImage(face) == 0L || current.faceView(face) == 0L
+                || current.depthImage() == 0L || current.depthView() == 0L) {
+            return false;
+        }
+        out.target = current;
+        out.backFace = face;
+        if (backFaceNeedsClear) {
+            backFaceNeedsClear = false;
+            out.needsClear = true;
+        }
+        return true;
+    }
+
     /** Ensures the target matches the recorder's pixel extent (no-op when already equal or OFF). */
     public static synchronized boolean ensureTargetSize(int width, int height) {
         if (!enabled || width <= 0 || height <= 0) {

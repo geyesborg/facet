@@ -200,8 +200,51 @@ final class PackDescriptorManager implements AutoCloseable {
         }
     }
 
-    /** The cache key of one material set: the program and the texture it names. */
-    private record MaterialKey(String programKey, long imageView, long sampler) {
+    /**
+     * The cache key of one material set: the program and the texture it names.
+     * Mutable probe instance avoids per-lookup allocation; stored map keys are
+     * dedicated immutable-after-insert instances.
+     */
+    private static final class MaterialKey {
+        String programKey;
+        long imageView;
+        long sampler;
+
+        MaterialKey() {
+        }
+
+        MaterialKey(String programKey, long imageView, long sampler) {
+            this.programKey = programKey;
+            this.imageView = imageView;
+            this.sampler = sampler;
+        }
+
+        void set(String programKey, long imageView, long sampler) {
+            this.programKey = programKey;
+            this.imageView = imageView;
+            this.sampler = sampler;
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+            if (this == obj) {
+                return true;
+            }
+            if (!(obj instanceof MaterialKey other)) {
+                return false;
+            }
+            return this.imageView == other.imageView
+                    && this.sampler == other.sampler
+                    && java.util.Objects.equals(this.programKey, other.programKey);
+        }
+
+        @Override
+        public int hashCode() {
+            int h = java.util.Objects.hashCode(programKey);
+            h = 31 * h + Long.hashCode(imageView);
+            h = 31 * h + Long.hashCode(sampler);
+            return h;
+        }
     }
 
     private final VulkanContext context;
@@ -213,11 +256,11 @@ final class PackDescriptorManager implements AutoCloseable {
     // A window draw's per-draw values ride the draw record (P0-4), not a set;
     // the one descriptor whose value is still per draw is its texture, and it
     // rides the material set: one set per (program, texture) per frame slot,
-    // allocated from the slot's window pool and cached for the slot's frame.
-    // The pool of a slot is reset when that slot's next frame begins recording -
-    // the frames-in-flight discipline the frame sets already follow - so a set is
-    // never reset while a submitted frame still references it, and no per-set free
-    // is needed. This is the managed lifetime the ruling's prerequisite asks for.
+    // allocated from the slot's window pool and cached across steady-state frames
+    // for that slot. The slot's pool and cache reset at frame head (the waited
+    // seat) whenever any imageView/sampler has been retired (audit X8), when the
+    // pool must grow to meet demand, or when accumulated cached sets plus the
+    // upcoming frame's demand could exceed the pool capacity.
 
     /** Window-pool set capacity of a quiet frame; the pool grows to the frame's demand. */
     static final int WINDOW_POOL_MIN_SETS = 8192;
@@ -229,15 +272,20 @@ final class PackDescriptorManager implements AutoCloseable {
     private final long[] windowPools;
     private final int[] windowPoolCapacities;
     /**
-     * The material sets of each window slot, keyed by program and texture:
-     * a slot's cache is cleared when the slot's pool resets at its next
-     * frame, the same lifetime discipline as the pool itself - a cached set
-     * never outlives the frame slot whose pool allocated it, so it can
-     * never name a view the frame has released (the freed-image guard's
-     * concern, audit row X8, is exactly the cross-frame cache this refuses
-     * to be).
+     * {@link VulkanContext#imageViewRetireGeneration()} observed when each slot's
+     * window pool was last created or reset (audit X8): any retirement bumps the
+     * generation and forces a full pool reset + cache clear on the slot's next
+     * waited frame head so no cached descriptor set can ever reference a destroyed
+     * {@code VkImageView} or {@code VkSampler}.
      */
-    private final Map<MaterialKey, Long>[] materialSetCaches;
+    private final long[] windowPoolRetireGenerations;
+    /**
+     * The material sets of each window slot, keyed by program and texture:
+     * primitive-valued fastutil map probed with {@link #materialLookupKey} for
+     * zero-allocation steady-state lookups.
+     */
+    private final it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<MaterialKey>[] materialSetCaches;
+    private final MaterialKey materialLookupKey = new MaterialKey();
     private int windowSlot = -1;
     private int windowDemand;
     private long windowSetsAllocated;
@@ -251,35 +299,77 @@ final class PackDescriptorManager implements AutoCloseable {
         this.slots = slots;
         this.windowPools = new long[slots];
         this.windowPoolCapacities = new int[slots];
-        this.materialSetCaches = new Map[slots];
+        this.windowPoolRetireGenerations = new long[slots];
+        java.util.Arrays.fill(this.windowPoolRetireGenerations, -1L);
+        this.materialSetCaches = new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap[slots];
         for (int i = 0; i < slots; i++) {
-            this.materialSetCaches[i] = new LinkedHashMap<>();
+            var cache = new it.unimi.dsi.fastutil.objects.Object2LongOpenHashMap<MaterialKey>();
+            cache.defaultReturnValue(0L);
+            this.materialSetCaches[i] = cache;
         }
     }
 
     /**
-     * Begins one frame slot's window recording: its pool resets for reuse.
-     * {@code windowDrawDemand} is the frame's counted window-draw demand (the
-     * executor's BH10-4 count of the sealed capture). A pool created below the
-     * demand's size is destroyed here - at the same waited seat that makes the
-     * reset legal - and recreated at the demand's size by the first allocation,
-     * so the pool's set cap is a quiet frame's floor, not a budget the windows
-     * can exhaust (R-213: the descriptor-pool remainder of the window-cap
-     * family, in the demand-driven form BH10-4 prescribed for it).
+     * Decides whether a waited frame slot's window descriptor pool and material-set
+     * cache must reset before recording begins.
+     *
+     * <ul>
+     *   <li>Any change in {@code imageViewRetireGeneration} forces a reset so no
+     *       cached descriptor set can outlive a retired {@code VkImageView} or
+     *       {@code VkSampler} (audit X8).</li>
+     *   <li>Demand exceeding current pool capacity forces destroy + recreate (R-213).</li>
+     *   <li>If accumulated cached sets plus the upcoming frame's worst-case demand
+     *       could exceed pool capacity, resetting at the waited frame head prevents
+     *       mid-frame pool exhaustion.</li>
+     * </ul>
+     */
+    static boolean shouldResetWindowPool(long cachedGeneration, long currentGeneration,
+                                         int currentCapacity, int requiredCapacity,
+                                         int cachedEntryCount, int windowDrawDemand) {
+        if (cachedGeneration != currentGeneration) {
+            return true;
+        }
+        if (currentCapacity < requiredCapacity) {
+            return true;
+        }
+        return (long) cachedEntryCount + Math.max(0, windowDrawDemand) > currentCapacity;
+    }
+
+    /**
+     * Begins one frame slot's window recording: on steady-state frames (no
+     * imageView/sampler retirement, pool capacity sufficient for cached entries
+     * plus demand) the slot's pool and material-set cache are kept intact so
+     * repeated {@code (program, imageView, sampler)} bindings reuse their
+     * existing descriptor sets with zero {@code vkAllocateDescriptorSets} /
+     * {@code vkUpdateDescriptorSets} calls. When an imageView/sampler has been
+     * retired (audit X8), demand outgrows the pool (R-213), or cached entries
+     * approach pool capacity, the waited slot resets or recreates its pool here.
      */
     void beginWindowFrame(int slot, int windowDrawDemand) {
         int index = Math.floorMod(slot, slots);
         this.windowSlot = index;
         this.windowDemand = windowDrawDemand;
-        materialSetCaches[index].clear();
-        if (windowPools[index] != 0L) {
-            if (windowPoolCapacities[index] < windowPoolMaxSets(windowDrawDemand)) {
-                vkDestroyDescriptorPool(context.device(), windowPools[index], null);
-                windowPools[index] = 0L;
-                windowPoolCapacities[index] = 0;
-            } else {
-                vkResetDescriptorPool(context.device(), windowPools[index], 0);
-            }
+        long retireGeneration = context.imageViewRetireGeneration();
+        int requiredCapacity = windowPoolMaxSets(windowDrawDemand);
+        if (windowPools[index] == 0L) {
+            materialSetCaches[index].clear();
+            windowPoolRetireGenerations[index] = retireGeneration;
+            return;
+        }
+        if (windowPoolCapacities[index] < windowPoolMaxSets(windowDrawDemand)) {
+            materialSetCaches[index].clear();
+            vkDestroyDescriptorPool(context.device(), windowPools[index], null);
+            windowPools[index] = 0L;
+            windowPoolCapacities[index] = 0;
+            windowPoolRetireGenerations[index] = retireGeneration;
+            return;
+        }
+        if (shouldResetWindowPool(windowPoolRetireGenerations[index], retireGeneration,
+                windowPoolCapacities[index], requiredCapacity,
+                materialSetCaches[index].size(), windowDrawDemand)) {
+            materialSetCaches[index].clear();
+            vkResetDescriptorPool(context.device(), windowPools[index], 0);
+            windowPoolRetireGenerations[index] = retireGeneration;
         }
     }
 
@@ -320,6 +410,19 @@ final class PackDescriptorManager implements AutoCloseable {
      * itself fails; the caller counts the draw as a staging skip rather than
      * binding another texture's set.
      */
+    /**
+     * Zero-allocation fast-path lookup for an already-cached material descriptor set
+     * in the active window slot. Returns {@code 0L} on a cache miss so the caller can
+     * resolve writes and fall back to {@link #materialSet(String, long, long, List)}.
+     */
+    long cachedMaterialSet(String programKey, long imageView, long sampler) {
+        if (windowSlot < 0 || imageView == 0L) {
+            return 0L;
+        }
+        materialLookupKey.set(programKey, imageView, sampler);
+        return materialSetCaches[windowSlot].getLong(materialLookupKey);
+    }
+
     long materialSet(String programKey, long imageView, long sampler, List<Write> writes) {
         if (windowSlot < 0) {
             return 0L;
@@ -328,9 +431,9 @@ final class PackDescriptorManager implements AutoCloseable {
         if (program == null || program.materialLayout == 0L) {
             return 0L;
         }
-        MaterialKey key = new MaterialKey(programKey, imageView, sampler);
-        Long cached = materialSetCaches[windowSlot].get(key);
-        if (cached != null) {
+        materialLookupKey.set(programKey, imageView, sampler);
+        long cached = materialSetCaches[windowSlot].getLong(materialLookupKey);
+        if (cached != 0L) {
             return cached;
         }
         ensureWindowPool(windowSlot);
@@ -349,7 +452,7 @@ final class PackDescriptorManager implements AutoCloseable {
             set = handle.get(0);
         }
         writeSet(set, writes);
-        materialSetCaches[windowSlot].put(key, set);
+        materialSetCaches[windowSlot].put(new MaterialKey(programKey, imageView, sampler), set);
         return set;
     }
 

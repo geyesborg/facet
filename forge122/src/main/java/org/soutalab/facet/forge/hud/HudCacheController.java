@@ -44,8 +44,54 @@ import java.util.Set;
  */
 public final class HudCacheController {
 
+    /** Package-private seam so unit tests can drive the event gates without a live Vulkan device. */
+    interface RuntimeBridge {
+        boolean canSkipCachedElements();
+        boolean rebuilding();
+        void setRedirectToBackFace(boolean active);
+        void onFrameEnd(long guiNanos);
+        void compositeFrontIfReady();
+    }
+
+    private static final RuntimeBridge PRODUCTION_BRIDGE = new RuntimeBridge() {
+        @Override
+        public boolean canSkipCachedElements() {
+            return HudCacheRuntime.canSkipCachedElements();
+        }
+
+        @Override
+        public boolean rebuilding() {
+            return HudCacheRuntime.rebuilding();
+        }
+
+        @Override
+        public void setRedirectToBackFace(boolean active) {
+            HudCacheRuntime.setRedirectToBackFace(active);
+        }
+
+        @Override
+        public void onFrameEnd(long guiNanos) {
+            HudCacheRuntime.onFrameEnd(guiNanos);
+        }
+
+        @Override
+        public void compositeFrontIfReady() {
+            HudCacheRuntime.compositeFrontIfReady();
+        }
+    };
+
     /** The one instance: registered on the event bus by FacetMod, driven by GuiIngameMixin. */
-    public static final HudCacheController INSTANCE = new HudCacheController();
+    public static final HudCacheController INSTANCE = new HudCacheController(PRODUCTION_BRIDGE);
+
+    private final RuntimeBridge bridge;
+
+    HudCacheController(RuntimeBridge bridge) {
+        this.bridge = bridge;
+    }
+
+    void setActiveForTest(boolean active) {
+        this.active = active;
+    }
 
     private static volatile Boolean enabledOverride;
     private static volatile Integer refreshHzOverride;
@@ -116,7 +162,9 @@ public final class HudCacheController {
     /**
      * The element gate: on a HIT frame behind a presentable, wired front face, cached elements are
      * skipped outright; on a MISS frame, cached elements are redirected into the cache's back face
-     * while Live elements always draw to main.
+     * while Live elements always draw to main. Consecutive cached elements stay redirected across
+     * element boundaries without toggling back to main on every {@code Post} event, avoiding
+     * redundant immediate-pass window splits during HUD cache rebuilds.
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
@@ -124,24 +172,29 @@ public final class HudCacheController {
             return;
         }
         if (isLiveElement(event.getType(), LIVE_BY_NAME)) {
-            HudCacheRuntime.setRedirectToBackFace(false);
+            this.bridge.setRedirectToBackFace(false);
             return;
         }
-        if (HudCacheRuntime.canSkipCachedElements()) {
+        if (this.bridge.canSkipCachedElements()) {
             event.setCanceled(true);
-        } else if (HudCacheRuntime.rebuilding()) {
-            HudCacheRuntime.setRedirectToBackFace(true);
+        } else if (this.bridge.rebuilding()) {
+            this.bridge.setRedirectToBackFace(true);
         }
     }
 
-    /** Restores main-target recording after each cached element completes on a MISS frame. */
-    @SubscribeEvent(priority = EventPriority.LOWEST)
+    /**
+     * Restores main-target recording at the {@code ALL} post boundary (before any mod's
+     * {@code Post(ALL)} listener runs) rather than after every individual cached element, so
+     * consecutive cached elements batch into a single back-face window while non-cached
+     * {@code Post(ALL)} listeners and subsequent Live elements never draw into the back face.
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPost(RenderGameOverlayEvent.Post event) {
         if (!this.active) {
             return;
         }
-        if (HudCacheRuntime.rebuilding()) {
-            HudCacheRuntime.setRedirectToBackFace(false);
+        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL) {
+            this.bridge.setRedirectToBackFace(false);
         }
     }
 
@@ -214,9 +267,9 @@ public final class HudCacheController {
     /** Frame tail, called from GuiIngameMixin at the return of func_175180_a. */
     public void frameEnd(long guiNanos) {
         if (this.active) {
-            HudCacheRuntime.setRedirectToBackFace(false);
-            HudCacheRuntime.onFrameEnd(guiNanos);
-            HudCacheRuntime.compositeFrontIfReady();
+            this.bridge.setRedirectToBackFace(false);
+            this.bridge.onFrameEnd(guiNanos);
+            this.bridge.compositeFrontIfReady();
         }
         this.active = false;
     }
