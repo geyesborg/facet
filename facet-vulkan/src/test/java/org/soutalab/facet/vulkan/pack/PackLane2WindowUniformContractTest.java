@@ -74,13 +74,13 @@ class PackLane2WindowUniformContractTest {
                             + ": a draw's transform reaches every program reading the"
                             + " frame value (hunt L-E O-4)");
         }
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ModelViewMatrix\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_MODEL_VIEW,"),
                 "the per-draw model view no longer lands in its alias seat");
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ModelViewMatrixInverse\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_MODEL_VIEW_INVERSE,"),
                 "the per-draw model view inverse no longer lands in its alias seat");
-        assertTrue(patch.contains("writeNormalMatrix(record, \"iris_NormalMatrix\""),
+        assertTrue(patch.contains("writeNormalMatrix(record, OFF_NORMAL_MATRIX,"),
                 "the per-draw normal matrix no longer lands in its alias seat");
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ProjectionMatrix\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_PROJECTION,"),
                 "the per-draw projection no longer lands in its alias seat");
         assertTrue(patch.contains("readMatrix(frame, \"shadowModelView\",")
                         && patch.contains("readMatrix(frame, \"gbufferModelViewInverse\"")
@@ -151,7 +151,7 @@ class PackLane2WindowUniformContractTest {
         String patch = bodyBetween(windows,
                 "private void patchUniforms(", "private void writeNormalMatrix(");
         assertTrue(patch.contains(
-                        "writeInt(record, \"currentRenderedItemId\", payload.renderedItemId())"),
+                        "writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, payload.renderedItemId())"),
                 "the window patch does not write the draw's captured rendered item id:"
                         + " the hand draws keep the frame block's -1");
     }

@@ -3172,6 +3172,7 @@ public final class VulkanGlTexture {
         if (this.sampler != 0L) {
             final long retiredSampler = this.sampler;
             final VkDevice device = this.context.device();
+            this.context.noteImageViewRetired();
             VulkanRetireQueue.retire(device.address(), () -> org.lwjgl.vulkan.VK10.vkDestroySampler(device, retiredSampler, null));
             this.sampler = 0L;
         }
@@ -3363,6 +3364,7 @@ public final class VulkanGlTexture {
         releaseForeignImage();
         if (sampler != 0L) {
             final long retiredSampler = sampler;
+            context.noteImageViewRetired();
             VulkanRetireQueue.retire(context.device().address(), () -> vkDestroySampler(context.device(), retiredSampler, null));
             sampler = 0L;
         }
@@ -3681,6 +3683,7 @@ public final class VulkanGlTexture {
         if (view != 0L) {
             // Retired rather than destroyed: a command buffer recorded earlier may still name this view (audit S12).
             final long retiredView = view;
+            context.noteImageViewRetired();
             VulkanRetireQueue.retire(device.address(), () -> vkDestroyImageView(device, retiredView, null));
             view = 0L;
         }
@@ -3768,12 +3771,12 @@ public final class VulkanGlTexture {
     public String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null, false);
+                xoffset, yoffset, null, false, VK_IMAGE_LAYOUT_GENERAL);
     }
 
     String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy,
-            boolean sourceFlipped) {
+            boolean sourceFlipped, int sourceLayout) {
         if (commandBuffer == null || sourceImage == VK_NULL_HANDLE) {
             return "no command buffer or no source image";
         }
@@ -3810,14 +3813,19 @@ public final class VulkanGlTexture {
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, barrier);
 
-            // The source's availability: its layout stays GENERAL (VUID-vkCmdBlitImage-srcImageLayout-01398 allows
-            // it), but the colour attachment writes that filled it have to be visible to the transfer read.
+            // The source's availability: on the blit route its layout stays GENERAL
+            // (VUID-vkCmdBlitImage-srcImageLayout-01398 allows it), but the colour attachment writes that
+            // filled it have to be visible to the transfer read. On the opaque-copy route the descriptor
+            // declares GENERAL while the frame image actually rests in its render layout
+            // (COLOR_ATTACHMENT_OPTIMAL) - declaring GENERAL without transitioning is exactly
+            // VUID-vkCmdDraw-None-09600 - so this barrier performs the real transition from the caller's
+            // named resting layout, and the matching barrier below returns the image to it.
             VkImageMemoryBarrier.Buffer sourceBarrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
                     .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(sourceImage);
             sourceBarrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-            sourceBarrier.get(0).oldLayout(VK_IMAGE_LAYOUT_GENERAL)
+            sourceBarrier.get(0).oldLayout(opaqueCopy == null ? VK_IMAGE_LAYOUT_GENERAL : sourceLayout)
                     .newLayout(VK_IMAGE_LAYOUT_GENERAL)
                     .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT);
@@ -3859,8 +3867,11 @@ public final class VulkanGlTexture {
             }
 
             // The source can be rendered into again as soon as the game continues. Its next write must not race
-            // the transfer read (or the compute sampler read) just recorded above.
-            sourceBarrier.get(0).srcAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT)
+            // the transfer read (or the compute sampler read) just recorded above. On the opaque-copy route
+            // this barrier also returns the image from GENERAL to the resting layout it arrived in.
+            sourceBarrier.get(0).oldLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .newLayout(opaqueCopy == null ? VK_IMAGE_LAYOUT_GENERAL : sourceLayout)
+                    .srcAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT)
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commandBuffer,
