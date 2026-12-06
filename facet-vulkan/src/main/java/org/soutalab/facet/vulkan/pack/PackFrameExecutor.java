@@ -1259,6 +1259,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else {
             terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         }
+        // GPU compute vertex repack for large Lane 2 draws (outside any render pass):
+        // stages unique raw captured buffers and dispatches pack_vertex_repack.comp
+        // once per frame with a single COMPUTE -> VERTEX_INPUT barrier.
+        if (env.lane2() instanceof PackLane2Windows windows) {
+            ensureGpuVertexRepack().prepareAndDispatch(cmd, slot, windows.session(),
+                    this::windowAttributes, hasShadow && !reuseShadowThisFrame);
+        }
 
         // The executor census' started half (diagnosis section 7.3): past the
         // extent gate, at the head of the recording whose first command is the
@@ -3938,6 +3945,18 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
     private WindowStaging[] windowStaging;
+    private PackGpuVertexRepack gpuVertexRepack;
+
+    private PackGpuVertexRepack ensureGpuVertexRepack() {
+        if (gpuVertexRepack == null) {
+            gpuVertexRepack = new PackGpuVertexRepack(context, framesInFlight);
+        }
+        return gpuVertexRepack;
+    }
+
+    PackGpuVertexRepack.PreparedDraw lookupGpuRepacked(long inputId, boolean shadow) {
+        return gpuVertexRepack != null ? gpuVertexRepack.lookup(inputId, shadow) : null;
+    }
     private PackRepackCache repackCache;
 
     PackRepackCache repackCache() {
@@ -4638,6 +4657,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (dummyStorageBuffer != null) {
             dummyStorageBuffer.close();
             dummyStorageBuffer = null;
+        }
+        if (gpuVertexRepack != null) {
+            gpuVertexRepack.close();
+            gpuVertexRepack = null;
         }
         if (repackCache != null) {
             repackCache.close();

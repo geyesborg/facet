@@ -854,28 +854,45 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
-        // Repack avoidance, in order: the content-keyed repack cache (its
-        // intra-frame tier, then the persistent cross-frame tier), the
-        // cross-pass staged reuse keyed by input id, and only then a fresh
-        // CPU repack. The cache key verifies full byte equality, so a cache
-        // hit can never alias a different vertex stream.
+        // Repack avoidance, in order: the GPU compute repack prepared at
+        // the head of the frame (device-local output), the content-keyed
+        // repack cache (its intra-frame tier, then the persistent
+        // cross-frame tier), the cross-pass staged reuse keyed by input id,
+        // and only then a fresh CPU repack. The GPU preparation is keyed by
+        // input id for this frame only and the cache key verifies full byte
+        // equality, so neither kind of hit can alias a different vertex
+        // stream. GPU-prepared draws skip the cache entirely - the cache's
+        // fill path is the CPU repack below, so the two never compete for
+        // the same draw.
+        PackGpuVertexRepack.PreparedDraw gpuPrepared =
+                executor.lookupGpuRepacked(input.id(), shadow);
         PackRepackCache cache = executor.repackCache();
-        PackRepackCache.CacheKey cacheKey = cache.buildKey(
-                payload.vertices(), payload.formatId(), payload.drawMode(),
-                payload.entityId(), payload.constants(), attributes);
-        PackRepackCache.Hit cacheHit = cache.lookup(cacheKey);
-        int stagedIdx = cacheHit == null
-                ? findCachedStagedVertexIndex(input.id(), attributes) : -1;
+        PackRepackCache.CacheKey cacheKey = null;
+        PackRepackCache.Hit cacheHit = null;
+        int stagedIdx = -1;
+        if (gpuPrepared == null) {
+            cacheKey = cache.buildKey(
+                    payload.vertices(), payload.formatId(), payload.drawMode(),
+                    payload.entityId(), payload.constants(), attributes);
+            cacheHit = cache.lookup(cacheKey);
+            if (cacheHit == null) {
+                stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
+            }
+        }
         long vb;
         long off;
         int vertexCount;
         PackFrameExecutor.WindowDraw draw;
-        if (cacheHit != null || stagedIdx >= 0) {
+        if (gpuPrepared != null || cacheHit != null || stagedIdx >= 0) {
             draw = executor.nextWindowDraw(slot, slice);
             if (draw == null) {
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
-            if (cacheHit != null) {
+            if (gpuPrepared != null) {
+                vb = gpuPrepared.buffer();
+                off = gpuPrepared.offset();
+                vertexCount = gpuPrepared.expandedVertexCount();
+            } else if (cacheHit != null) {
                 vb = cacheHit.buffer();
                 off = cacheHit.offset();
                 vertexCount = cacheHit.vertexCount();
