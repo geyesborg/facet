@@ -10,10 +10,20 @@ import net.minecraft.client.model.ModelRenderer;
 import net.minecraft.entity.EntityLivingBase;
 import net.minecraft.entity.monster.EntityCreeper;
 import net.minecraft.entity.monster.EntityEnderman;
+import net.minecraft.entity.monster.EntityHusk;
+import net.minecraft.entity.monster.EntityPigZombie;
 import net.minecraft.entity.monster.EntitySkeleton;
+import net.minecraft.entity.monster.EntitySpider;
+import net.minecraft.entity.monster.EntityStray;
+import net.minecraft.entity.monster.EntityWitherSkeleton;
 import net.minecraft.entity.monster.EntityZombie;
+import net.minecraft.entity.monster.EntityZombieVillager;
+import net.minecraft.entity.passive.EntityChicken;
 import net.minecraft.entity.passive.EntityCow;
 import net.minecraft.entity.passive.EntityPig;
+import net.minecraft.entity.passive.EntitySheep;
+import net.minecraft.entity.passive.EntityWolf;
+import net.minecraft.entity.player.EntityPlayer;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -58,6 +68,15 @@ public final class CemAdapterRegistry {
         register("zombie", EntityZombie.class, biped);
         register("skeleton", EntitySkeleton.class, biped);
         register("enderman", EntityEnderman.class, biped);
+        // Biped-table kinds added by q-facet-shadow-0037 coverage expansion: the OptiFine
+        // ModelAdapter for each of these is a ModelAdapterBiped subclass (or, for the
+        // player, ModelPlayer extends ModelBiped with the same biped* fields).
+        register("husk", EntityHusk.class, biped);
+        register("stray", EntityStray.class, biped);
+        register("wither_skeleton", EntityWitherSkeleton.class, biped);
+        register("zombie_villager", EntityZombieVillager.class, biped);
+        register("zombie_pigman", EntityPigZombie.class, biped);
+        register("player", EntityPlayer.class, biped);
 
         Map<String, String> quadruped = new LinkedHashMap<>();
         quadruped.put("head", "head");
@@ -69,6 +88,40 @@ public final class CemAdapterRegistry {
         register("creeper", EntityCreeper.class, quadruped);
         register("pig", EntityPig.class, quadruped);
         register("cow", EntityCow.class, quadruped);
+        register("sheep", EntitySheep.class, quadruped);
+
+        // Dedicated tables (field names verified against the OptiFine ModelAdapter
+        // extractions, which read the vanilla fields directly).
+        Map<String, String> spider = new LinkedHashMap<>();
+        spider.put("head", "spiderHead");
+        spider.put("neck", "spiderNeck");
+        spider.put("body", "spiderBody");
+        for (int i = 1; i <= 8; i++) {
+            spider.put("leg" + i, "spiderLeg" + i);
+        }
+        register("spider", EntitySpider.class, spider);
+
+        Map<String, String> chicken = new LinkedHashMap<>();
+        chicken.put("head", "head");
+        chicken.put("body", "body");
+        chicken.put("right_leg", "rightLeg");
+        chicken.put("left_leg", "leftLeg");
+        chicken.put("right_wing", "rightWing");
+        chicken.put("left_wing", "leftWing");
+        chicken.put("bill", "bill");
+        chicken.put("chin", "chin");
+        register("chicken", EntityChicken.class, chicken);
+
+        Map<String, String> wolf = new LinkedHashMap<>();
+        wolf.put("head", "wolfHeadMain");
+        wolf.put("body", "wolfBody");
+        wolf.put("leg1", "wolfLeg1");
+        wolf.put("leg2", "wolfLeg2");
+        wolf.put("leg3", "wolfLeg3");
+        wolf.put("leg4", "wolfLeg4");
+        // tail/mane are intentionally omitted: OptiFine reaches them only through
+        // Reflector, so their deobfuscated field names are not primary-source verified.
+        register("wolf", EntityWolf.class, wolf);
     }
 
     private CemAdapterRegistry() {}
@@ -131,6 +184,35 @@ public final class CemAdapterRegistry {
             }
         }
         return out;
+    }
+
+    /**
+     * Picks the adapter under which two model instances (typically a main model and one of
+     * its layer models) share the most resolvable part ids, or {@code null} when they share
+     * none. Used by layer propagation, where the layer model's kind is not known from the
+     * entity — only from the model class pair.
+     */
+    public static Adapter sharedAdapter(ModelBase first, ModelBase second) {
+        if (first == null || second == null) {
+            return null;
+        }
+        Adapter best = null;
+        int bestShared = 0;
+        for (Adapter adapter : BY_MODEL_NAME.values()) {
+            Map<String, ModelRenderer> a = resolveParts(first, adapter);
+            Map<String, ModelRenderer> b = resolveParts(second, adapter);
+            int shared = 0;
+            for (String id : a.keySet()) {
+                if (b.containsKey(id)) {
+                    shared++;
+                }
+            }
+            if (shared > bestShared) {
+                bestShared = shared;
+                best = adapter;
+            }
+        }
+        return best;
     }
 
     private static Field findField(Class<?> cls, String name) {

@@ -295,7 +295,8 @@ public final class PatchGroups {
               "mcpatcher.BlockColorsCustomColorsMixin",
               "mcpatcher.ItemCitArmorMixin",
               "mcpatcher.RenderRandomEntitiesMixin",
-              "mcpatcher.RenderLivingBaseCemMixin"
+              "mcpatcher.RenderLivingBaseCemMixin",
+              "mcpatcher.ModelBaseCemMixin"
         );
     }
 }

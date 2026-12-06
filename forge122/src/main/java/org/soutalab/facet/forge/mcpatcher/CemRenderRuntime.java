@@ -49,6 +49,28 @@ public final class CemRenderRuntime {
                 && FacetCem.program(modelName) != null;
     }
 
+    /** True when {@link #apply} has driven this (main) model instance with a CEM program. */
+    public static boolean isCemDriven(ModelBase model) {
+        return model != null && PART_CACHE.containsKey(model);
+    }
+
+    /**
+     * Layer propagation seat (SHADOW-Q0036 contract rows 5/6, q-facet-shadow-0037 residual):
+     * called from the {@code ModelBase.setModelAttributes} mixin, which is exactly the
+     * vanilla point where a layer model receives the main model's attributes. When the
+     * main model was CEM-driven this frame, the driven per-part pose (six quantities per
+     * shared part) is propagated onto the layer model as well; otherwise this is a no-op
+     * and vanilla behaviour is untouched. Returns the number of parts propagated.
+     */
+    public static synchronized int propagateToLayer(ModelBase mainModel, ModelBase layerModel) {
+        if (!isCemDriven(mainModel) || layerModel == null || layerModel == mainModel) {
+            return 0;
+        }
+        CemAdapterRegistry.Adapter adapter =
+                CemAdapterRegistry.sharedAdapter(mainModel, layerModel);
+        return CemLayerPropagation.propagate(mainModel, layerModel, adapter);
+    }
+
     public static synchronized void apply(ModelBase model, EntityLivingBase entity,
             float limbSwing, float limbSwingAmount, float ageInTicks,
             float netHeadYaw, float headPitch, float scaleFactor) {
