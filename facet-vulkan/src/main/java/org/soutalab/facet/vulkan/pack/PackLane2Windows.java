@@ -327,6 +327,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return;
         }
+        censusWindow = 1;
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.SKY) {
@@ -371,6 +372,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         org.soutalab.facet.vulkan.FramePassTimings.begin("l2Entities");
+        censusWindow = 2;
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.ENTITIES && !input.translucent()) {
@@ -398,6 +400,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return;
         }
         org.soutalab.facet.vulkan.FramePassTimings.begin("l2Tail");
+        censusWindow = 3;
+        if (++censusTailCalls % 512 == 0) {
+            censusPrint();
+        }
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isTailInput(input, particleOrdering)) {
@@ -442,6 +448,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return;
         }
+        censusWindow = 0;
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isHandInput(input)) {
@@ -576,6 +583,30 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
     }
 
+    // The window census (RX BSL CPU-other decomposition, 2026-12-06): the
+    // tail window's repack is the pack frame's largest CPU seat, and the
+    // fix that seat wants depends on the vertex volume each window carries,
+    // so the drawn inputs and their expanded vertex counts are tallied per
+    // window and printed every 512 tail calls (one per frame in practice).
+    private int censusWindow;
+    private long censusTailCalls;
+    private final long[] censusInputs = new long[4];
+    private final long[] censusVertices = new long[4];
+    private long censusShadowInputs;
+    private long censusShadowVertices;
+
+    private void censusPrint() {
+        System.out.println("[Facet] FACET_L2_CENSUS tailCalls=" + censusTailCalls
+                + " sky[inputs=" + censusInputs[1] + " vertices=" + censusVertices[1] + "]"
+                + " entities[inputs=" + censusInputs[2] + " vertices=" + censusVertices[2] + "]"
+                + " tail[inputs=" + censusInputs[3] + " vertices=" + censusVertices[3] + "]"
+                + " shadow[inputs=" + censusShadowInputs + " vertices=" + censusShadowVertices + "]");
+        java.util.Arrays.fill(censusInputs, 0L);
+        java.util.Arrays.fill(censusVertices, 0L);
+        censusShadowInputs = 0L;
+        censusShadowVertices = 0L;
+    }
+
     // The bind diff of the window call in flight (P0-4): consecutive draws
     // of one window call share their pipeline and extent more often than not
     // (a run of entities under one program), and the state the factory's
@@ -643,6 +674,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         org.soutalab.facet.vulkan.FramePassTimings.end("l2Repack");
         if (vertexCount <= 0) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+        }
+        if (shadow) {
+            censusShadowInputs++;
+            censusShadowVertices += vertexCount;
+        } else if (censusWindow >= 1 && censusWindow <= 3) {
+            censusInputs[censusWindow]++;
+            censusVertices[censusWindow] += vertexCount;
         }
         org.soutalab.facet.vulkan.FramePassTimings.begin("l2Uniforms");
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
