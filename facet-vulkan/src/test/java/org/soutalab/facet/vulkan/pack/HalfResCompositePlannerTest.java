@@ -36,7 +36,7 @@ class HalfResCompositePlannerTest {
             new int[]{0x07230203},
             new int[]{0x07230203},
             null,
-            new DescriptorBindingPlan(List.of()));
+            null);
 
     private static RenderTargetSpec colorTarget(String name, boolean clear, float scale) {
         return new RenderTargetSpec(name, RenderTargetSpec.Kind.COLOR_TEXTURE,
@@ -51,8 +51,8 @@ class HalfResCompositePlannerTest {
     }
 
     private static NamedDescriptorBinding sampler(int binding, String name) {
-        return new NamedDescriptorBinding(binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
-                name, 1, 0);
+        return new NamedDescriptorBinding(name, binding, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
+                false, "sampler2D");
     }
 
     @Test
