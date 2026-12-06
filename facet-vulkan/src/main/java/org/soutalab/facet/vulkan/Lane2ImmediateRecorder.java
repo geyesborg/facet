@@ -5329,27 +5329,31 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * is the only name an upload has.
      */
     int animationBatchGlId;
+    /** True while an upload batch bracket is open, even if the mirror has not been created yet (initial atlas stitch). */
+    private boolean animationBatchPending;
 
     public void beginAnimationUploads(int glTextureId) {
         PortalRingTrace.noteAnimBatch();
-        if (this.animationBatchTexture != null || glTextureId <= 0) {
+        if (this.animationBatchTexture != null || this.animationBatchPending || glTextureId <= 0) {
             return;
         }
         if (this.textureRegistry == null) {
             this.textureRegistry = this.owner.facet$registry();
         }
+        this.animationBatchGlId = glTextureId;
+        this.animationBatchPending = true;
         VulkanGlTexture texture = this.textureRegistry.existing(glTextureId);
         if (texture != null && texture.beginPatchBatch()) {
             this.animationBatchTexture = texture;
-            this.animationBatchGlId = glTextureId;
         }
     }
 
     public void endAnimationUploads() {
         VulkanGlTexture texture = this.animationBatchTexture;
+        this.animationBatchTexture = null;
+        this.animationBatchGlId = 0;
+        this.animationBatchPending = false;
         if (texture != null) {
-            this.animationBatchTexture = null;
-            this.animationBatchGlId = 0;
             // The patch batch's submission: one submit per tick, and the only Vulkan call the animation pass makes
             // that can block. `anim` holds the whole pass, so this name says whether the submit is the pass's cost.
             FramePassTimings.begin("animBatchEnd");
@@ -5431,16 +5435,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         try {
             announced = this.textureRegistry.announceFullPixels(target, data, width, height, x, y);
             if (announced) {
+                if (this.animationBatchPending && this.animationBatchTexture == null
+                        && target == this.animationBatchGlId) {
+                    VulkanGlTexture created = this.textureRegistry.existing(target);
+                    if (created != null && created.beginPatchBatch()) {
+                        this.animationBatchTexture = created;
+                    }
+                }
                 this.textureStats.noteAnimatedImageFill();
-                // The original body of func_147955_a issues the glTexSubImage2D for this same region next, and the
-                // stub would convert those pixels a second time to write a capture the mirror no longer needs. The
-                // token is one shot and matched on the region, so a body that uploads something else drops it. A
-                // published image is excluded: announceFullPixels answers true for one without applying anything,
-                // and skipping the capture there would lose the only copy of the pixels. The exclusion
-                // asks about the id the patch was filed under - the target - not the binding's
-                // possibly-stale reading.
+                // The original body of func_147955_a issues the glTexSubImage2D for every mip level of this region next,
+                // and the stub would convert those pixels a second time to write captures the mirror no longer needs.
+                // Arm every applied mip level (0..appliedLevels-1) so levels 1..4 skip as well as level 0.
                 if (!this.textureRegistry.isExternalImage(target)) {
-                    VulkanTextureRegistry.captureStore().facet$noteAnnouncedPatch(0, x, y, width, height);
+                    int appliedLevels = Math.max(1, this.textureRegistry.lastAnnouncedAppliedLevels());
+                    VulkanTextureRegistry.captureStore().facet$noteAnnouncedPatchLevels(
+                            appliedLevels, x, y, width, height);
                 }
             }
         } finally {
