@@ -54,6 +54,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
+            "facet.pack.noFp16",
             "facet.terrain.greedy",
             "facet.pack.noFp16",
             "facet.pack.fp16TypeLevel",
