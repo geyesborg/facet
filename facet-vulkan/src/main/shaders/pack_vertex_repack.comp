@@ -1,0 +1,402 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct RepackJob {
+    uint srcWordOffset;
+    uint dstWordOffset;
+    uint vertexCount;
+    uint expandedCount;
+    uint formatId;
+    uint drawMode;
+    int  entityId;
+    uint outStrideWords;
+    uint attrCount;
+    uint flags;
+    uint pad0;
+    uint pad1;
+    vec4 constColor;
+    vec4 constTexCoord;
+    vec4 constLightmap;
+    uint attrMeta[12];
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer RawVertices {
+    uint rawWords[];
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer Jobs {
+    RepackJob jobs[];
+};
+
+layout(std430, set = 0, binding = 2) writeonly buffer OutVertices {
+    uint outWords[];
+};
+
+layout(push_constant) uniform Push {
+    uint jobIndex;
+} pc;
+
+const uint MODE_TRIANGLES      = 4u;
+const uint MODE_TRIANGLE_STRIP = 5u;
+const uint MODE_TRIANGLE_FAN   = 6u;
+const uint MODE_QUADS          = 7u;
+const uint MODE_QUAD_STRIP     = 8u;
+const uint MODE_POLYGON        = 9u;
+
+const uint SEM_POSITION     = 0u;
+const uint SEM_COLOR        = 1u;
+const uint SEM_TEXCOORD     = 2u;
+const uint SEM_LIGHTMAP     = 3u;
+const uint SEM_NORMAL       = 4u;
+const uint SEM_MID_TEXCOORD = 5u;
+const uint SEM_ENTITY_ID    = 6u;
+const uint SEM_ENTITY_INFO  = 7u;
+const uint SEM_TANGENT      = 8u;
+const uint SEM_UNKNOWN      = 9u;
+
+const uint SCALAR_FLOAT = 0u;
+const uint SCALAR_UINT  = 1u;
+const uint SCALAR_SINT  = 2u;
+
+uint layoutStrideWords(uint formatId) {
+    if (formatId == 1u || formatId == 10u) return 4u;
+    if (formatId == 2u || formatId == 9u)  return 6u;
+    if (formatId == 3u || formatId == 4u || formatId == 5u || formatId == 8u) return 7u;
+    if (formatId == 6u) return 5u;
+    if (formatId == 7u) return 3u;
+    if (formatId == 11u) return 8u;
+    if (formatId == 13u) return 11u;
+    return 0u;
+}
+
+int layoutColorWord(uint formatId) {
+    if (formatId == 1u || formatId == 3u || formatId == 4u) return 3;
+    if (formatId == 2u || formatId == 5u || formatId == 8u) return 5;
+    return -1;
+}
+
+int layoutTexWord(uint formatId) {
+    if (formatId == 2u || formatId == 5u || formatId == 6u || formatId == 8u
+        || formatId == 9u || formatId == 11u || formatId == 13u) return 3;
+    if (formatId == 3u || formatId == 4u) return 4;
+    return -1;
+}
+
+int layoutLightmapWord(uint formatId) {
+    if (formatId == 3u || formatId == 5u) return 6;
+    return -1;
+}
+
+int layoutNormalWord(uint formatId) {
+    if (formatId == 4u || formatId == 8u) return 6;
+    if (formatId == 9u || formatId == 11u) return 5;
+    if (formatId == 10u) return 3;
+    return -1;
+}
+
+bool layoutNormalIsFloat(uint formatId) {
+    return formatId == 11u;
+}
+
+uint expandedIndex(uint drawMode, uint outIdx) {
+    if (drawMode == MODE_TRIANGLES) {
+        return outIdx;
+    } else if (drawMode == MODE_QUADS) {
+        uint quad = outIdx / 6u;
+        uint within = outIdx - quad * 6u;
+        uint pick = within == 0u ? 0u : (within == 1u ? 1u : (within == 2u ? 2u : (within == 3u ? 0u : (within == 4u ? 2u : 3u))));
+        return quad * 4u + pick;
+    } else if (drawMode == MODE_TRIANGLE_FAN || drawMode == MODE_POLYGON) {
+        uint tri = outIdx / 3u;
+        uint within = outIdx - tri * 3u;
+        return within == 0u ? 0u : tri + within;
+    } else if (drawMode == MODE_TRIANGLE_STRIP) {
+        uint tri = outIdx / 3u;
+        uint within = outIdx - tri * 3u;
+        if ((tri & 1u) == 0u) {
+            return tri + within;
+        }
+        return tri + (within == 0u ? 1u : (within == 1u ? 0u : 2u));
+    } else if (drawMode == MODE_QUAD_STRIP) {
+        uint quad = outIdx / 6u;
+        uint within = outIdx - quad * 6u;
+        uint a = quad * 2u;
+        uint pick = within == 0u ? a : (within == 1u ? a + 1u : (within == 2u ? a + 3u : (within == 3u ? a : (within == 4u ? a + 3u : a + 2u))));
+        return pick;
+    }
+    return 0u;
+}
+
+vec3 readPos(uint srcBase, uint strideWords, uint vertIdx) {
+    uint base = srcBase + vertIdx * strideWords;
+    return vec3(
+        uintBitsToFloat(rawWords[base]),
+        uintBitsToFloat(rawWords[base + 1u]),
+        uintBitsToFloat(rawWords[base + 2u])
+    );
+}
+
+vec4 readTexCoord(uint srcBase, uint strideWords, uint vertIdx, int texWord, vec4 constTex) {
+    if (texWord >= 0) {
+        uint base = srcBase + vertIdx * strideWords + uint(texWord);
+        return vec4(uintBitsToFloat(rawWords[base]), uintBitsToFloat(rawWords[base + 1u]), 0.0, 1.0);
+    }
+    return constTex;
+}
+
+bool readVertexNormal(uint srcBase, uint strideWords, uint vertIdx, int nrmWord, bool nrmFloat, out vec3 outN) {
+    if (nrmWord < 0) {
+        outN = vec3(0.0);
+        return false;
+    }
+    uint base = srcBase + vertIdx * strideWords + uint(nrmWord);
+    vec3 n;
+    if (nrmFloat) {
+        n = vec3(
+            uintBitsToFloat(rawWords[base]),
+            uintBitsToFloat(rawWords[base + 1u]),
+            uintBitsToFloat(rawWords[base + 2u])
+        );
+    } else {
+        uint w = rawWords[base];
+        int b0 = bitfieldExtract(int(w), 0, 8);
+        int b1 = bitfieldExtract(int(w), 8, 8);
+        int b2 = bitfieldExtract(int(w), 16, 8);
+        n = clamp(vec3(float(b0), float(b1), float(b2)) / 127.0, vec3(-1.0), vec3(1.0));
+    }
+    float lenSq = dot(n, n);
+    if (lenSq < 1.0e-12) {
+        outN = vec3(0.0);
+        return false;
+    }
+    precise float inv = 1.0 / sqrt(lenSq);
+    outN = n * inv;
+    return true;
+}
+
+bool geometricNormal(vec3 e1, vec3 e2, out vec3 outG) {
+    precise vec3 g = cross(e1, e2);
+    precise float lenSq = dot(g, g);
+    if (lenSq < 1.0e-12) {
+        outG = vec3(0.0);
+        return false;
+    }
+    precise float inv = 1.0 / sqrt(lenSq);
+    outG = g * inv;
+    return true;
+}
+
+bool tangentFromTriangle(uint srcBase, uint strideWords, int texWord,
+                         uint i0, uint i1, uint i2,
+                         bool hasVN, vec3 vn, out vec4 outTan) {
+    vec3 p0 = readPos(srcBase, strideWords, i0);
+    vec3 p1 = readPos(srcBase, strideWords, i1);
+    vec3 p2 = readPos(srcBase, strideWords, i2);
+    vec3 e1 = p1 - p0;
+    vec3 e2 = p2 - p0;
+    uint uv0 = srcBase + i0 * strideWords + uint(texWord);
+    uint uv1 = srcBase + i1 * strideWords + uint(texWord);
+    uint uv2 = srcBase + i2 * strideWords + uint(texWord);
+    float d1x = uintBitsToFloat(rawWords[uv1])      - uintBitsToFloat(rawWords[uv0]);
+    float d1y = uintBitsToFloat(rawWords[uv1 + 1u]) - uintBitsToFloat(rawWords[uv0 + 1u]);
+    float d2x = uintBitsToFloat(rawWords[uv2])      - uintBitsToFloat(rawWords[uv0]);
+    float d2y = uintBitsToFloat(rawWords[uv2 + 1u]) - uintBitsToFloat(rawWords[uv0 + 1u]);
+    float det = d1x * d2y - d2x * d1y;
+    if (abs(det) < 1.0e-12) {
+        outTan = vec4(0.0);
+        return false;
+    }
+    float r = 1.0 / det;
+    vec3 rawT = (e1 * d2y - e2 * d1y) * r;
+    vec3 rawB = (-e1 * d2x + e2 * d1x) * r;
+    vec3 n;
+    if (hasVN) {
+        n = vn;
+    } else {
+        if (!geometricNormal(e1, e2, n)) {
+            outTan = vec4(0.0);
+            return false;
+        }
+    }
+    float dotNT = dot(n, rawT);
+    vec3 o = rawT - n * dotNT;
+    float orthoLenSq = dot(o, o);
+    if (orthoLenSq < 1.0e-12) {
+        outTan = vec4(0.0);
+        return false;
+    }
+    precise float inv = 1.0 / sqrt(orthoLenSq);
+    precise vec3 t = o * inv;
+    precise vec3 c = cross(t, n);
+    float w = dot(c, rawB) < 0.0 ? -1.0 : 1.0;
+    outTan = vec4(t, w);
+    return true;
+}
+
+vec4 computeTangent(uint srcBase, uint strideWords, int texWord, int nrmWord, bool nrmFloat,
+                    uint expandedVert, uint sourceVert, uint drawMode) {
+    vec3 vn;
+    bool hasVN = readVertexNormal(srcBase, strideWords, sourceVert, nrmWord, nrmFloat, vn);
+    vec4 tan;
+    if (texWord >= 0) {
+        uint tri = expandedVert / 3u;
+        uint i0 = expandedIndex(drawMode, tri * 3u);
+        uint i1 = expandedIndex(drawMode, tri * 3u + 1u);
+        uint i2 = expandedIndex(drawMode, tri * 3u + 2u);
+        if (tangentFromTriangle(srcBase, strideWords, texWord, i0, i1, i2, hasVN, vn, tan)) {
+            return tan;
+        }
+        if (drawMode == MODE_QUADS) {
+            uint quadBase = (tri / 2u) * 4u;
+            bool ok;
+            if ((tri & 1u) == 0u) {
+                ok = tangentFromTriangle(srcBase, strideWords, texWord,
+                        quadBase, quadBase + 2u, quadBase + 3u, hasVN, vn, tan);
+            } else {
+                ok = tangentFromTriangle(srcBase, strideWords, texWord,
+                        quadBase, quadBase + 1u, quadBase + 2u, hasVN, vn, tan);
+            }
+            if (ok) {
+                return tan;
+            }
+        }
+    }
+    vec3 n;
+    bool hasN = hasVN;
+    if (hasN) {
+        n = vn;
+    } else {
+        uint tri = expandedVert / 3u;
+        vec3 p0 = readPos(srcBase, strideWords, expandedIndex(drawMode, tri * 3u));
+        vec3 p1 = readPos(srcBase, strideWords, expandedIndex(drawMode, tri * 3u + 1u));
+        vec3 p2 = readPos(srcBase, strideWords, expandedIndex(drawMode, tri * 3u + 2u));
+        hasN = geometricNormal(p1 - p0, p2 - p0, n);
+    }
+    if (!hasN) {
+        return vec4(1.0, 0.0, 0.0, 1.0);
+    }
+    float refX = abs(n.x) < 0.9 ? 1.0 : 0.0;
+    float refZ = abs(n.x) < 0.9 ? 0.0 : 1.0;
+    precise vec3 c = vec3(-refZ * n.y, refZ * n.x - refX * n.z, refX * n.y);
+    precise float lenSq = dot(c, c);
+    precise float inv = 1.0 / sqrt(lenSq);
+    return vec4(c * inv, 1.0);
+}
+
+void main() {
+    RepackJob job = jobs[pc.jobIndex];
+    uint v = gl_GlobalInvocationID.x;
+    if (v >= job.expandedCount) {
+        return;
+    }
+
+    uint strideWords = layoutStrideWords(job.formatId);
+    if (strideWords == 0u) {
+        return;
+    }
+    int colWord = layoutColorWord(job.formatId);
+    int texWord = layoutTexWord(job.formatId);
+    int lmWord  = layoutLightmapWord(job.formatId);
+    int nrmWord = layoutNormalWord(job.formatId);
+    bool nrmFloat = layoutNormalIsFloat(job.formatId);
+
+    uint sourceVert = expandedIndex(job.drawMode, v);
+    uint srcVertBase = job.srcWordOffset + sourceVert * strideWords;
+    uint dstPos = job.dstWordOffset + v * job.outStrideWords;
+
+    for (uint i = 0u; i < job.attrCount; i++) {
+        uint meta = job.attrMeta[i];
+        uint semantic = (meta >> 8u) & 0xFFu;
+        uint scalar = (meta >> 4u) & 0xFu;
+        uint comps = meta & 0xFu;
+
+        if (semantic == SEM_ENTITY_ID && scalar != SCALAR_FLOAT) {
+            for (uint c = 0u; c < comps; c++) {
+                outWords[dstPos++] = (c == 0u) ? uint(job.entityId) : 0u;
+            }
+            continue;
+        }
+
+        vec4 val = vec4(0.0);
+        if (semantic == SEM_POSITION) {
+            val = vec4(
+                uintBitsToFloat(rawWords[srcVertBase]),
+                uintBitsToFloat(rawWords[srcVertBase + 1u]),
+                uintBitsToFloat(rawWords[srcVertBase + 2u]),
+                1.0
+            );
+        } else if (semantic == SEM_COLOR) {
+            if (colWord >= 0) {
+                uint w = rawWords[srcVertBase + uint(colWord)];
+                val = vec4(
+                    float(w & 0xFFu) / 255.0,
+                    float((w >> 8u) & 0xFFu) / 255.0,
+                    float((w >> 16u) & 0xFFu) / 255.0,
+                    float((w >> 24u) & 0xFFu) / 255.0
+                );
+            } else {
+                val = job.constColor;
+            }
+        } else if (semantic == SEM_TEXCOORD) {
+            val = readTexCoord(job.srcWordOffset, strideWords, sourceVert, texWord, job.constTexCoord);
+        } else if (semantic == SEM_LIGHTMAP) {
+            if (lmWord >= 0) {
+                uint w = rawWords[srcVertBase + uint(lmWord)];
+                val = vec4(float(w & 0xFFFFu), float((w >> 16u) & 0xFFFFu), 0.0, 1.0);
+            } else {
+                val = job.constLightmap;
+            }
+        } else if (semantic == SEM_NORMAL) {
+            if (nrmWord >= 0) {
+                uint nb = srcVertBase + uint(nrmWord);
+                if (nrmFloat) {
+                    val = vec4(
+                        uintBitsToFloat(rawWords[nb]),
+                        uintBitsToFloat(rawWords[nb + 1u]),
+                        uintBitsToFloat(rawWords[nb + 2u]),
+                        0.0
+                    );
+                } else {
+                    uint w = rawWords[nb];
+                    int b0 = bitfieldExtract(int(w), 0, 8);
+                    int b1 = bitfieldExtract(int(w), 8, 8);
+                    int b2 = bitfieldExtract(int(w), 16, 8);
+                    val = vec4(
+                        clamp(float(b0) / 127.0, -1.0, 1.0),
+                        clamp(float(b1) / 127.0, -1.0, 1.0),
+                        clamp(float(b2) / 127.0, -1.0, 1.0),
+                        0.0
+                    );
+                }
+            }
+        } else if (semantic == SEM_MID_TEXCOORD) {
+            if (job.drawMode == MODE_QUADS && job.vertexCount >= 4u) {
+                uint quadBase = (sourceVert / 4u) * 4u;
+                vec2 acc = vec2(0.0);
+                for (uint k = 0u; k < 4u; k++) {
+                    acc += readTexCoord(job.srcWordOffset, strideWords, quadBase + k, texWord, job.constTexCoord).xy;
+                }
+                val = vec4(acc * 0.25, 0.0, 0.0);
+            } else {
+                val = readTexCoord(job.srcWordOffset, strideWords, sourceVert, texWord, job.constTexCoord);
+            }
+        } else if (semantic == SEM_ENTITY_ID) {
+            val = vec4(float(job.entityId), 0.0, 0.0, 0.0);
+        } else if (semantic == SEM_ENTITY_INFO) {
+            val = vec4(job.entityId < 0 ? 1.0 : float(job.entityId) / 65535.0, 1.0, 1.0, 1.0);
+        } else if (semantic == SEM_TANGENT) {
+            val = computeTangent(job.srcWordOffset, strideWords, texWord, nrmWord, nrmFloat,
+                    v, sourceVert, job.drawMode);
+        }
+
+        for (uint c = 0u; c < comps; c++) {
+            float fv = val[c];
+            if (scalar == SCALAR_FLOAT) {
+                outWords[dstPos++] = floatBitsToUint(fv);
+            } else {
+                outWords[dstPos++] = uint(int(floor(fv + 0.5)));
+            }
+        }
+    }
+}

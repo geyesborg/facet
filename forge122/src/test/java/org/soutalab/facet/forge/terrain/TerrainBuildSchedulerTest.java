@@ -124,10 +124,12 @@ class TerrainBuildSchedulerTest {
         ruled.applyRenderLightRule();
         MeshBuffers expected = new MeshBuffers();
         new SectionMesher().mesh(ruled, stub, MesherOptions.PACK_OFF, expected);
+        expected.prepareFaceBuckets();
 
         WorldSectionSnapshot unruled = ruleSensitiveSnapshot();
         MeshBuffers noRule = new MeshBuffers();
         new SectionMesher().mesh(unruled, stub, MesherOptions.PACK_OFF, noRule);
+        noRule.prepareFaceBuckets();
 
         WorldSectionSnapshot viaBuild = ruleSensitiveSnapshot();
         MeshBuffers actual;
