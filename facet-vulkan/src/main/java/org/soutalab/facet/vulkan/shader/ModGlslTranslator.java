@@ -4266,15 +4266,23 @@ public final class ModGlslTranslator {
      */
     private static final String POW_GUARD_HELPERS = """
             float facet_pow_guard(float facet_base, float facet_exp) {
+                if (facet_exp == 0.5) return sqrt(facet_base > 0.0 ? facet_base : 0.0);
+                if (facet_exp == 0.25) return sqrt(sqrt(facet_base > 0.0 ? facet_base : 0.0));
                 return facet_base > 0.0 ? pow(facet_base, facet_exp) : 0.0;
             }
             vec2 facet_pow_guard(vec2 facet_base, vec2 facet_exp) {
+                if (facet_exp == vec2(0.5)) return sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0))));
+                if (facet_exp == vec2(0.25)) return sqrt(sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0)))));
                 return mix(vec2(0.0), pow(facet_base, facet_exp), greaterThan(facet_base, vec2(0.0)));
             }
             vec3 facet_pow_guard(vec3 facet_base, vec3 facet_exp) {
+                if (facet_exp == vec3(0.5)) return sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0))));
+                if (facet_exp == vec3(0.25)) return sqrt(sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0)))));
                 return mix(vec3(0.0), pow(facet_base, facet_exp), greaterThan(facet_base, vec3(0.0)));
             }
             vec4 facet_pow_guard(vec4 facet_base, vec4 facet_exp) {
+                if (facet_exp == vec4(0.5)) return sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0))));
+                if (facet_exp == vec4(0.25)) return sqrt(sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0)))));
                 return mix(vec4(0.0), pow(facet_base, facet_exp), greaterThan(facet_base, vec4(0.0)));
             }
             vec2 facet_pow_guard(vec2 facet_base, float facet_exp) {

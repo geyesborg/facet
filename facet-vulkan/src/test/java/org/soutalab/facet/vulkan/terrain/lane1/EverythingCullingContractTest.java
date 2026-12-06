@@ -464,7 +464,7 @@ class EverythingCullingContractTest {
         assertTrue(frontend.contains("if (this.hiZ) {\n"
                 + "                // A Hi-Z-enabled slot keeps frustum-culled sections visible,"));
         assertTrue(frontend.contains("if (this.hiZ) {\n"
-                + "                bufferBarrier(reset.get(1), visibleBits,"));
+                + "                bufferBarrier2(reset.get(resetIdx++), visibleBits,"));
         assertTrue(frontend.contains("1 + (this.hiZ ? 1 : 0) + (boxCount > 0 ? 1 : 0)"));
     }
 

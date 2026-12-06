@@ -2474,7 +2474,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * harvest already settled - positions are block-local, UVs are sprite-local
      * (the harvested texture fractions of the model's own texture, whose whole
      * image is the sprite), the normal is the model's face normal, and the quad
-     * carries no tint index, full shade and alpha, and no culling or layer facing
+     * carries no tint index, the GL standard-lighting shade of its normal
+     * ({@link #beGlShadeByte}) and full alpha, and no culling or layer facing
      * (its light is its own cell's flat form, like an internal model quad).
      */
     static void appendBeQuadRecord(FloatList positions, IntList meta, IntList uvs,
@@ -2489,7 +2490,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         meta.add(sprites.indexFor(sprite));
         meta.add(quad.normalPacked());
         meta.add(-1);
-        meta.add(255 | (255 << 8));
+        meta.add(beGlShadeByte(quad.normalPacked()) | (255 << 8));
         float[] uv = quad.uvs();
         for (int c = 0; c < 4; c++) {
             uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.packUv(
@@ -2497,6 +2498,59 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         cullFaces.add((byte) -1);
         layerFaces.add((byte) -1);
+    }
+
+    /**
+     * The directional shade byte of one harvested block-entity quad: the diffuse
+     * factor the GL fixed-function pipeline multiplies into the quad when the
+     * game's own tile-entity renderer draws the same model. That draw does NOT
+     * pass through the terrain lighter ({@link #diffuseShadeByte}'s model): the
+     * harvested quads come from {@code ModelBase} part trees, and
+     * {@code TileEntityRendererDispatcher.render} draws them under
+     * {@code RenderHelper.enableStandardItemLighting()} with the vertex colour
+     * set to white and the brightness supplied separately by the lightmap - the
+     * split this record mirrors (the cell light is the record's light form; this
+     * byte is only the directional factor). The standard-lighting setup is, from
+     * the game's own {@code RenderHelper} source:
+     * <ul>
+     *   <li>light-model ambient 0.4, taken by the material through
+     *   {@code GL_AMBIENT_AND_DIFFUSE} colour material with the white vertex
+     *   colour;</li>
+     *   <li>two directional lights, diffuse 0.6 each, ambient and specular 0,
+     *   in the directions {@code normalize(0.2, 1, -0.7)} (light 0) and
+     *   {@code normalize(-0.2, 1, 0.7)} (light 1);</li>
+     *   <li>the resulting colour is clamped to [0, 1] by GL.</li>
+     * </ul>
+     * So the factor of a unit normal n is
+     * {@code min(0.4 + 0.6 * max(n . L0, 0) + 0.6 * max(n . L1, 0), 1)}: up faces
+     * saturate to 255, down faces sit at the ambient floor 102, north/south at
+     * 189 and west/east at 127. GL stores the light directions in eye space at
+     * enable time; the dispatcher enables lighting before applying the entity's
+     * own transform, and this bake holds one static byte per quad, so the
+     * directions are taken in the model's frame - the same frame the harvested
+     * normals live in. Writing 255 unconditionally (the previous behaviour) lit
+     * every harvested face as if it faced the sky: chest and shulker-box sides
+     * and undersides rendered at full brightness where the game's draw shades
+     * them to roughly one half and 0.4 respectively.
+     */
+    static int beGlShadeByte(int normalPacked) {
+        float nx = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 0);
+        float ny = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 10);
+        float nz = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 20);
+        // The unpacked normal is the packed form of a unit vector; renormalise so
+        // the quantisation steps cannot push a dot product past its true value.
+        double invLength = 1.0 / Math.sqrt((double) nx * nx + (double) ny * ny + (double) nz * nz);
+        nx = (float) (nx * invLength);
+        ny = (float) (ny * invLength);
+        nz = (float) (nz * invLength);
+        double invLightLength = 1.0 / Math.sqrt(0.2 * 0.2 + 1.0 + 0.7 * 0.7);
+        double l0x = 0.2 * invLightLength;
+        double l0y = invLightLength;
+        double l0z = -0.7 * invLightLength;
+        double diffuse = 0.4
+                + 0.6 * Math.max(nx * l0x + ny * l0y + nz * l0z, 0.0)
+                + 0.6 * Math.max(-nx * l0x + ny * l0y - nz * l0z, 0.0);
+        return Math.round((float) Math.min(diffuse, 1.0) * 255.0f);
     }
 
     /**

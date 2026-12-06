@@ -127,6 +127,9 @@ public final class Lane4Shaders {
                 uint skyLight = w2 & 15u;
                 uint blockLight = (w2 >> 4u) & 15u;
                 uint cIdx = uint(CORNER_IDX[corner]);
+                if (negFace == (axis == 2u)) {
+                    cIdx ^= 1u;
+                }
                 uint ao2 = (w2 >> (8u + cIdx * 2u)) & 3u;
                 float aoMul = 0.65 + 0.35 * (float(ao2) / 3.0);
 
@@ -269,18 +272,24 @@ public final class Lane4Shaders {
 
                 vec3 light = isEmissive ? vec3(1.0) : texture(lightmapTex, vLightUv).rgb;
                 // Directional sun shading using PackUniformBuffer sunDir (P2 shadow tax = 0.00 ms)
-                vec3 sunDir = normalize(pc.sunAndViewport.xyz);
+                float sunLen2 = dot(pc.sunAndViewport.xyz, pc.sunAndViewport.xyz);
+                vec3 sunDir = sunLen2 > 1e-12 ? pc.sunAndViewport.xyz * inversesqrt(sunLen2) : vec3(0.0, 1.0, 0.0);
                 float ndotl = max(0.0, dot(normalize(vNormal), sunDir));
                 float sunFactor = isEmissive ? 1.0 : (0.72 + 0.28 * ndotl);
 
                 float noise = isWater ? 1.0 : microNoise3(vWorldPos);
                 vec3 rgb = vColor.rgb * light * sunFactor * noise;
 
-                // Tier 1 sky-blending fog: blend alpha falls toward 0 at fogEnd so colortex0's
-                // existing deferred pack sky shows through seamlessly (§3.2)
+                // Tier 1 horizon-blending fog (q-0292): fogParams carry the pack fog
+                // curve already stretched by LodFogCurve so its terminal point sits at
+                // the LOD far edge. Tint toward the pack fog color with the same
+                // visibility the pack's own gbuffers fog would produce, and let the
+                // blend alpha fall toward 0 at fogEnd so colortex0's existing deferred
+                // pack sky shows through seamlessly at the horizon (§3.2)
                 float fogStart = pc.fogParams.x;
                 float fogEnd = max(fogStart + 16.0, pc.fogParams.y);
                 float fogVisibility = clamp((fogEnd - vCamDist) / (fogEnd - fogStart), 0.0, 1.0);
+                rgb = mix(pc.fogColor.rgb, rgb, fogVisibility);
                 float finalAlpha = vColor.a * fogVisibility;
                 if (finalAlpha < 0.004) {
                     discard;

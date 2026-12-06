@@ -4,8 +4,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.soutalab.facet.core.DebugProps;
 
 /**
- * The null-renderer measurement mode (Stage 0 of the A-to-B overhaul): with
- * {@code -Dfacet.vulkan.nullRenderer=true}, every draw submission into the backend is
+ * The null-renderer measurement mode (Stage 0 of the A-to-B overhaul): armed by the
+ * {@code facet.vulkan.nullRenderer} token of {@code -Dfacet.debug.probes} (a bare
+ * {@code -Dfacet.vulkan.nullRenderer=true} arms nothing), every draw submission is
  * accepted and dropped - the terrain passes refuse at the same point as the
  * {@code facet.vulkan.refuseTerrainPass} isolation switch, and immediate / retained
  * batches return "accepted" without recording or submitting any GPU work.

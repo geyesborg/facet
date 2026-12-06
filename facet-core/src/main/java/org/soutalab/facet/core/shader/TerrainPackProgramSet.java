@@ -60,6 +60,17 @@ public interface TerrainPackProgramSet extends AutoCloseable {
         updateFrameUniforms(packUniformUbo, ctx);
     }
 
+    /**
+     * Populates a non-gbuffer stage slice ({@link PackStageSlice#SHADOW} or
+     * {@link PackStageSlice#FULLSCREEN}) from an already-packed {@link PackStageSlice#GBUFFER}
+     * slice (V040-FINAL-PLAN §2.2 P0: pack frame uniforms once per frame, then patch only the
+     * stage-relative matrix/vector aliases for secondary slices). Defaults to a full slice write.
+     */
+    default void patchStageUniforms(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
+                                    FrameContext ctx, PackStageSlice slice) {
+        updateFrameUniforms(targetSliceUbo, ctx, slice);
+    }
+
     @Override
     void close();
 }

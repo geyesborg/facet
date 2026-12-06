@@ -103,6 +103,33 @@ public final class OcclusionCullManager {
     private int camSectionZ;
     private boolean occlusionActive;
 
+    // FACET_OCCLUSION_CENSUS counters (q-facet-v041-0059): cumulative since construction or
+    // the last clearWorld. Until this census existed, no reading anywhere said how many
+    // subjects the manager actually culled, so the entity-culling acceptance leg had to
+    // judge "culling is happening" from presentation evidence plus code seats instead of a
+    // number (LEG-ENTITY-CULLING-ACCEPT-2026-12-04 handover). The counters are deliberately
+    // NOT reset when occlusion toggles inactive (a teleport guard clearing the streaks must
+    // not erase the run's evidence); only a world change starts a new census.
+    private long censusBoxVerdicts;
+    private long censusBoxOccluded;
+    private long censusBoxExempt;
+    private long censusSectionVerdicts;
+    private long censusSectionOccluded;
+    private long censusBoxTests;
+    private long censusBoxGpuOccluded;
+    private long censusSectionTests;
+    private long censusSectionGpuOccluded;
+    // Total onFrameBegin frames since construction / the last clearWorld. This - not the
+    // occlusion-active frame count - drives the census print (q-facet-v040-0338, K-9):
+    // driving the print from the active window made exactly the runs the Hi-Z counters
+    // below exist to discriminate (Hi-Z never active / always guarded) print nothing.
+    private long censusFrames;
+    // Hi-Z discrimination counters (q-facet-v040-0321): these two count the raw
+    // onFrameBegin inputs independently of the occlusionActive verdict, so a leg can tell
+    // "Hi-Z never active" / "always guarded" apart from "active but nothing occluded".
+    private long censusHiZActiveFrames;
+    private long censusHiZGuardedFrames;
+
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
         boxOccludedStreak.defaultReturnValue((byte) 0);
@@ -132,6 +159,16 @@ public final class OcclusionCullManager {
         this.camSectionY = Math.floorDiv((int) Math.floor(camY), 16);
         this.camSectionZ = Math.floorDiv((int) Math.floor(camZ), 16);
         this.occlusionActive = hiZActive && !hiZGuarded;
+        if (hiZActive) {
+            censusHiZActiveFrames++;
+        }
+        if (hiZGuarded) {
+            censusHiZGuardedFrames++;
+        }
+        long frame = ++this.censusFrames;
+        if (censusDue(frame)) {
+            System.out.println("[Facet] FACET_OCCLUSION_CENSUS " + censusSummary());
+        }
         if (!this.occlusionActive) {
             sectionOccludedStreak.clear();
             boxOccludedStreak.clear();
@@ -167,6 +204,81 @@ public final class OcclusionCullManager {
         boxLastTestFrame.clear();
         pendingCount = 0;
         occlusionActive = false;
+        censusBoxVerdicts = 0L;
+        censusBoxOccluded = 0L;
+        censusBoxExempt = 0L;
+        censusSectionVerdicts = 0L;
+        censusSectionOccluded = 0L;
+        censusBoxTests = 0L;
+        censusBoxGpuOccluded = 0L;
+        censusSectionTests = 0L;
+        censusSectionGpuOccluded = 0L;
+        censusFrames = 0L;
+        censusHiZActiveFrames = 0L;
+        censusHiZGuardedFrames = 0L;
+    }
+
+    /** Frames between FACET_OCCLUSION_CENSUS prints after the first one. */
+    static final long CENSUS_INTERVAL_FRAMES = 600L;
+
+    /**
+     * Whether the {@code frameIndex}-th (1-based) frame of any kind prints the census
+     * line: the first frame (the startup reading) and every
+     * {@link #CENSUS_INTERVAL_FRAMES} frames after that (the periodic summary). The index
+     * counts every onFrameBegin frame, active or not, so a run where Hi-Z never activates
+     * still prints its hiZActiveFrames=0 reading (q-facet-v040-0338, K-9).
+     * Package-private and static so the cadence is pinned by a contract test.
+     */
+    static boolean censusDue(long frameIndex) {
+        return frameIndex == 1L || frameIndex % CENSUS_INTERVAL_FRAMES == 0L;
+    }
+
+    /**
+     * The FACET_OCCLUSION_CENSUS body: cumulative verdict and GPU-test counts plus the
+     * instantaneous tracked/occluded subject counts, in the key=value shape a leg reads
+     * from the log. {@code boxOccluded} / {@code sectionOccluded} are the readings that
+     * answer the acceptance question "is anything actually being culled" directly;
+     * {@code occludedBoxes} / {@code occludedSections} are the same fact as a snapshot of
+     * the subjects currently over the hysteresis threshold.
+     */
+    public String censusSummary() {
+        int occludedBoxes = 0;
+        for (byte streak : boxOccludedStreak.values()) {
+            if (streak >= OCCLUDE_HYSTERESIS) {
+                occludedBoxes++;
+            }
+        }
+        int occludedSections = 0;
+        for (byte streak : sectionOccludedStreak.values()) {
+            if (streak >= OCCLUDE_HYSTERESIS) {
+                occludedSections++;
+            }
+        }
+        return String.format(java.util.Locale.ROOT,
+                "frame=%d boxVerdicts=%d boxOccluded=%d boxExempt=%d"
+                        + " sectionVerdicts=%d sectionOccluded=%d"
+                        + " boxTests=%d boxGpuOccluded=%d"
+                        + " sectionTests=%d sectionGpuOccluded=%d"
+                        + " hiZActiveFrames=%d hiZGuardedFrames=%d"
+                        + " trackedBoxes=%d occludedBoxes=%d"
+                        + " trackedSections=%d occludedSections=%d",
+                currentFrameId,
+                censusBoxVerdicts, censusBoxOccluded, censusBoxExempt,
+                censusSectionVerdicts, censusSectionOccluded,
+                censusBoxTests, censusBoxGpuOccluded,
+                censusSectionTests, censusSectionGpuOccluded,
+                censusHiZActiveFrames, censusHiZGuardedFrames,
+                boxOccludedStreak.size(), occludedBoxes,
+                sectionOccludedStreak.size(), occludedSections);
+    }
+
+    /** Counts one streak-based box verdict and returns the visibility answer for it. */
+    private boolean boxVerdict(boolean occluded) {
+        censusBoxVerdicts++;
+        if (occluded) {
+            censusBoxOccluded++;
+        }
+        return !occluded;
     }
 
     /**
@@ -220,9 +332,11 @@ public final class OcclusionCullManager {
             int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
             boolean visible = (word & (1 << (i & 31))) != 0;
             long key = slotSectionKeys[i];
+            censusSectionTests++;
             if (visible) {
                 sectionOccludedStreak.remove(key);
             } else {
+                censusSectionGpuOccluded++;
                 byte prev = sectionOccludedStreak.get(key);
                 if (prev < MAX_STREAK) {
                     sectionOccludedStreak.put(key, (byte) (prev + 1));
@@ -244,9 +358,11 @@ public final class OcclusionCullManager {
             int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
             boolean visible = (word & (1 << (i & 31))) != 0;
             long key = slotBoxKeys[i];
+            censusBoxTests++;
             if (visible) {
                 boxOccludedStreak.remove(key);
             } else {
+                censusBoxGpuOccluded++;
                 byte prev = boxOccludedStreak.get(key);
                 if (prev < MAX_STREAK) {
                     boxOccludedStreak.put(key, (byte) (prev + 1));
@@ -263,12 +379,17 @@ public final class OcclusionCullManager {
         if (!occlusionActive) {
             return true;
         }
+        censusSectionVerdicts++;
         if (Math.abs(sx - camSectionX) <= 1
                 && Math.abs(sy - camSectionY) <= 1
                 && Math.abs(sz - camSectionZ) <= 1) {
             return true;
         }
-        return sectionOccludedStreak.get(sectionKey(sx, sy, sz)) < OCCLUDE_HYSTERESIS;
+        boolean visible = sectionOccludedStreak.get(sectionKey(sx, sy, sz)) < OCCLUDE_HYSTERESIS;
+        if (!visible) {
+            censusSectionOccluded++;
+        }
+        return visible;
     }
 
     /**
@@ -285,6 +406,7 @@ public final class OcclusionCullManager {
         }
         if (!Double.isFinite(minX) || !Double.isFinite(minY) || !Double.isFinite(minZ)
                 || !Double.isFinite(maxX) || !Double.isFinite(maxY) || !Double.isFinite(maxZ)) {
+            censusBoxExempt++;
             return true;
         }
         double sizeX = maxX - minX;
@@ -292,6 +414,7 @@ public final class OcclusionCullManager {
         double sizeZ = maxZ - minZ;
         if (sizeX <= 0.0 || sizeY <= 0.0 || sizeZ <= 0.0
                 || sizeX > MAX_BOX_EXTENT || sizeY > MAX_BOX_EXTENT || sizeZ > MAX_BOX_EXTENT) {
+            censusBoxExempt++;
             return true;
         }
         // Camera proximity exemption (distance from camera to AABB).
@@ -303,6 +426,7 @@ public final class OcclusionCullManager {
             boxLastSeenFrame.remove(objectKey);
             boxNextTestFrame.remove(objectKey);
             boxLastTestFrame.remove(objectKey);
+            censusBoxExempt++;
             return true;
         }
         boxLastSeenFrame.put(objectKey, currentFrameId);
@@ -315,7 +439,7 @@ public final class OcclusionCullManager {
             // break hysteresis. A subject that was merely queried while not due is NOT a
             // duplicate: a neighborhood change later in the same frame can still pull it
             // due and have it tested (see noteNeighborhoodChanged).
-            return !occluded;
+            return boxVerdict(occluded);
         }
         double speed = Math.max(Math.abs(vx), Math.max(Math.abs(vy), Math.abs(vz)));
         if (!Double.isFinite(speed)) {
@@ -324,13 +448,13 @@ public final class OcclusionCullManager {
         // Time-dispersed retest cadence (issue #429 section 1): between due frames the
         // previous verdict stands and no GPU test is spent on the subject.
         if (currentFrameId < boxNextTestFrame.get(objectKey)) {
-            return !occluded;
+            return boxVerdict(occluded);
         }
         if (pendingCount >= MAX_OCCLUSION_BOXES) {
             // The frame's test budget is exhausted: keep the previous verdict (the safe
             // side) and retry on the next frame instead of dropping the subject's schedule.
             boxNextTestFrame.put(objectKey, currentFrameId + 1L);
-            return !occluded;
+            return boxVerdict(occluded);
         }
         double pad = BASE_AABB_MARGIN + Math.min(speed * VELOCITY_LEAD_FRAMES, 8.0);
         int idx = pendingCount++;
@@ -352,7 +476,7 @@ public final class OcclusionCullManager {
             boxNextTestFrame.put(objectKey, currentFrameId + interval);
         }
         boxLastTestFrame.put(objectKey, currentFrameId);
-        return !occluded;
+        return boxVerdict(occluded);
     }
 
     /** The retest interval for a subject: fast band every frame, else the class interval, doubled while occluded. */
