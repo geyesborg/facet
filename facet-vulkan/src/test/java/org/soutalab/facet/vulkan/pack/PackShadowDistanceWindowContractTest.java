@@ -120,7 +120,7 @@ class PackShadowDistanceWindowContractTest {
         String windows = source("org/soutalab/facet/vulkan/pack/PackLane2Windows.java");
         assertTrue(windows.contains(
                         "consumeSkippedShadow(input.id(),\n"
-                                + "                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED)"),
+                                + "                        Lane2CaptureLedger.SkipReason.DISTANCE_CULLED)"),
                 "a distance-culled caster is consumed as skipped, never drawn and never lost");
         assertTrue(windows.contains("float shadowEntityCullDistance"),
                 "the bind carries the frame's resolved entity cull distance");
