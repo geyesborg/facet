@@ -1340,6 +1340,23 @@ public final class PackVertexRepack {
         float gny;
         float gnz;
         boolean hasGeometricNormal;
+
+        // The byte[]-src tangent family (main) caches frames in array form;
+        // the two representations serve disjoint code paths and never mix.
+        final float[] rawTangent;
+        final float[] rawBitangent;
+        /** The normalised geometric normal, or null when the triangle has no area. */
+        final float[] geometricNormal;
+
+        TriangleFrame() {
+            this(null, null, null);
+        }
+
+        TriangleFrame(float[] rawTangent, float[] rawBitangent, float[] geometricNormal) {
+            this.rawTangent = rawTangent;
+            this.rawBitangent = rawBitangent;
+            this.geometricNormal = geometricNormal;
+        }
     }
 
     /** The per-call caches and scratch of {@link #repackExpanded} (see the provisioning there). */
