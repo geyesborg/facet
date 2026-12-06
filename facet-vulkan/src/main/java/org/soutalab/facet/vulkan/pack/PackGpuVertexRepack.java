@@ -465,6 +465,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     .sType$Default()
                     .pBufferMemoryBarriers(barrier);
             vkCmdPipelineBarrier2(cmd, dep);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
     }
 
@@ -581,6 +582,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     .sType$Default()
                     .pBufferMemoryBarriers(barrier);
             vkCmdPipelineBarrier2(cmd, dep);
+            org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
         return new byte[(int) outByteSize];
     }
