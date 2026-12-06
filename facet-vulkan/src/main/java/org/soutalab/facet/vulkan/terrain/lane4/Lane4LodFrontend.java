@@ -43,6 +43,8 @@ import org.lwjgl.vulkan.VkSamplerCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkViewport;
 import org.lwjgl.vulkan.VkWriteDescriptorSet;
+import org.soutalab.facet.core.DebugProps;
+import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
@@ -78,6 +80,10 @@ import java.util.Map;
 public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
 
     public static final int PUSH_BYTES = 128;
+    /** Disables Option A (Pack OFF) Bayer 4x4 boundary fade discard for flicker discrimination (q-0479). */
+    public static final String DISABLE_BAYER_FADE_PROPERTY = "facet.debug.lane4DisableBayerFade";
+    /** Disables Option A (Pack OFF) nearOverlapMask16 CPU cull and fragment discard for flicker discrimination (q-0479). */
+    public static final String DISABLE_OVERLAP_DISCARD_PROPERTY = "facet.debug.lane4DisableOverlapDiscard";
     private static final int FRAME_SLOTS = FrameSubmissionScheduler.FRAME_SLOTS;
     private static final int MAX_INDIRECT_COMMANDS = 2048;
     private static final long INDIRECT_BYTES = (long) MAX_INDIRECT_COMMANDS * LodDrawStage.COMMAND_STRIDE;
@@ -122,6 +128,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private final long vertModule;
     private final long fragVanillaModule;
     private final long fragPackModule;
+    private final boolean disableBayerFade;
+    private final boolean disableOverlapDiscard;
 
     private record VanillaPipelineKey(int colorFormat, int depthFormat, boolean translucent) {}
     private record PackPipelineKey(int colorFormat, boolean translucent) {}
@@ -190,9 +198,35 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         allocateDescriptorSets();
         writeStaticBufferDescriptors();
 
+        this.disableBayerFade = isBayerFadeDisabled();
+        this.disableOverlapDiscard = isOverlapDiscardDisabled();
+        if (this.disableBayerFade || this.disableOverlapDiscard) {
+            System.out.println(debugKnobsLine(this.disableBayerFade, this.disableOverlapDiscard));
+        }
+
         this.vertModule = createShaderModule(ModShaderCompiler.compile(Lane4Shaders.LOD_VERTEX, true));
-        this.fragVanillaModule = createShaderModule(ModShaderCompiler.compile(Lane4Shaders.LOD_FRAGMENT_VANILLA, false));
+        this.fragVanillaModule = createShaderModule(ModShaderCompiler.compile(
+                Lane4Shaders.vanillaFragmentSource(this.disableOverlapDiscard), false));
         this.fragPackModule = createShaderModule(ModShaderCompiler.compile(Lane4Shaders.LOD_FRAGMENT_PACK, false));
+    }
+
+    static boolean isBayerFadeDisabled() {
+        return DebugProps.bool(DISABLE_BAYER_FADE_PROPERTY)
+                || FacetDebugFlags.probeBool(DISABLE_BAYER_FADE_PROPERTY);
+    }
+
+    static boolean isOverlapDiscardDisabled() {
+        return DebugProps.bool(DISABLE_OVERLAP_DISCARD_PROPERTY)
+                || FacetDebugFlags.probeBool(DISABLE_OVERLAP_DISCARD_PROPERTY);
+    }
+
+    static float effectiveNearFade(float nearFadeRadius, boolean disableBayerFade) {
+        return disableBayerFade ? 0.0f : nearFadeRadius;
+    }
+
+    static String debugKnobsLine(boolean disableBayerFade, boolean disableOverlapDiscard) {
+        return "[Facet] FACET_LANE4_DEBUG_KNOBS disableBayerFade=" + disableBayerFade
+                + " disableOverlapDiscard=" + disableOverlapDiscard;
     }
 
     public void setEnabled(boolean enabled) {
@@ -296,13 +330,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         // Derive frustum planes from the current Option A far MVP (never stale pack frustum);
         // LodCullStage tests planes 0..4 (LEFT..NEAR) and intentionally ignores FAR.
         FrustumPlanes optionAFrustum = extractFarFrustum(mvpFloats);
-        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, optionAFrustum, visibleSet);
+        LodCullStage.cull(cpuDescs, snapshotTileCount, lastCamera, optionAFrustum, visibleSet,
+                !disableOverlapDiscard);
         noteVisibleSet();
         if (visibleSet.opaqueCount == 0 && visibleSet.translucentCount == 0) {
             return false;
         }
-        float nearFade = Math.max(16.0f, renderDistanceChunks * 16.0f);
-        float farEnd = Math.max(nearFade + 64.0f, lodDistanceChunks * 16.0f);
+        float nearFadeRadius = Math.max(16.0f, renderDistanceChunks * 16.0f);
+        float nearFade = effectiveNearFade(nearFadeRadius, disableBayerFade);
+        float farEnd = Math.max(nearFadeRadius + 64.0f, lodDistanceChunks * 16.0f);
         // q-0292: the fog terminal point and attenuation track the LOD view
         // distance (proportional stretch for linear, density rescale for
         // EXP/EXP2, synthesized horizon blend when fog is off).
