@@ -749,6 +749,9 @@ final class ShadowMapReuseControllerTest {
         PackLane2Windows w4 = new PackLane2Windows(s4);
         long fp4 = w4.computeShadowCasterFingerprint(invView2, 10.2, 64.0, 20.0);
         assertNotEquals(fp1, fp4, "animated entity vertices must immediately change fingerprint");
+    }
+
+    @Test
     void peekWouldReuseIsReadOnlyIdempotentAndMatchesEvaluate() {
         ShaderFrameState state = baseState();
         StubTerrainDriver driver = new StubTerrainDriver();
