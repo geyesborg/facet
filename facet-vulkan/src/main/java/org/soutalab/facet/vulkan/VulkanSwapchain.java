@@ -1817,9 +1817,11 @@ public final class VulkanSwapchain {
                 + " preRecordedBlitRecords=" + this.preRecordedBlitRecords
                 + " transitionBatchedJoins=" + this.transitionBatchedJoins
                 + " transitionSoloFlushes=" + this.transitionSoloFlushes
+                + " foldedPresentTransitions=" + this.foldedPresentTransitions
                 + " preRecordedTransitionPresents=" + this.preRecordedTransitionPresents
                 + " abandonedAcquisitions=" + this.abandonedAcquisitions
-                + " renderFinishedReplacements=" + this.renderFinishedReplacements;
+                + " renderFinishedReplacements=" + this.renderFinishedReplacements
+                + " " + this.context.facet$asyncPresentTimingSummary();
     }
 
     private void facet$notePresentTime(long nanos) {
@@ -2332,6 +2334,9 @@ public final class VulkanSwapchain {
         this.lastPresentSubmitDone = false;
         this.lastPresentSucceeded = false;
         this.outOfDate = false;
+        // Consume any non-success verdicts reported asynchronously by the submit/present worker for THIS
+        // swapchain generation; verdicts from an already-retired generation are discarded cleanly.
+        facet$consumeAsyncPresentVerdicts();
         if (this.swapchain == VK_NULL_HANDLE || target == null) {
             return "present image: no swapchain or no frame target for the direct present";
         }
@@ -2360,37 +2365,59 @@ public final class VulkanSwapchain {
                 return "present image: could not create the render-finished semaphore";
             }
             int restingLayout = target.colorImageLayout();
-            VkCommandBuffer transition = preRecordedPresentTransitionBuffer(imageIndex, restingLayout);
-            if (transition == null) {
-                abandonAcquiredImage("the direct present transition could not be recorded from layout "
-                        + restingLayout);
-                target.releasePresentBorrow();
-                return "present image: could not record the direct present transition from layout "
-                        + restingLayout;
-            }
             // Consume-on-read: the semaphore comes back only when the frame's submissions did not already
-            // wait the borrow's acquire, in which case this submission is the first to touch the image and
-            // takes the wait itself (the external entry compacts the null handle away otherwise).
+            // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
+            boolean foldedIntoFrame = restingLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                    && unconsumedAcquire == VK_NULL_HANDLE
+                    && this.context.facet$attachPresentSignalToLastPending(renderFinished);
+            VkCommandBuffer transition = null;
+            if (!foldedIntoFrame) {
+                transition = preRecordedPresentTransitionBuffer(imageIndex, restingLayout);
+                if (transition == null) {
+                    abandonAcquiredImage("the direct present transition could not be recorded from layout "
+                            + restingLayout);
+                    target.releasePresentBorrow();
+                    return "present image: could not record the direct present transition from layout "
+                            + restingLayout;
+                }
+            }
+            boolean syncDiagnosticsDue = FLICKER_SAMPLE || PRESENT_READBACK
+                    || !this.pendingDumpPaths.isEmpty() || this.presentTraces < 3;
             long submitStartedNanos = System.nanoTime();
             String submitError;
             try {
-                // S5-D1: the transition no longer submits alone. It joins the frame's batched deferred
-                // ledger as an external entry - this swapchain's own buffer, borrowed for this one
-                // submission - and this flush is the frame's one vkQueueSubmit: the frame entries the
-                // boundary held for this present, any swap-point drain entries, and the transition
-                // (wait: the unconsumed acquire; signal: renderFinished) in queue order. The enqueue
-                // happens only here, after every gate and borrow check above has passed, so the acquire
-                // signal's production stays adjacent to its consumption.
-                boolean joined = this.context.facet$submitDeferredExternal(transition,
-                        unconsumedAcquire == VK_NULL_HANDLE ? null : new long[] {unconsumedAcquire},
-                        unconsumedAcquire == VK_NULL_HANDLE
-                                ? null : new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
-                        new long[] {renderFinished});
-                if (joined) {
+                if (foldedIntoFrame) {
                     this.transitionBatchedJoins++;
+                    this.foldedPresentTransitions++;
                 } else {
-                    this.transitionSoloFlushes++;
+                    // Fallback when the frame did not fold the transition (e.g. solo flush or
+                    // unconsumed acquire): enqueue the pre-recorded transition as an external entry.
+                    // VulkanContext.planSubmitGroupsInto still coalesces [wait-only, signal-only]
+                    // into ONE VkSubmitInfo when it joins a batch.
+                    boolean joined = this.context.facet$submitDeferredExternal(transition,
+                            unconsumedAcquire == VK_NULL_HANDLE ? null : new long[] {unconsumedAcquire},
+                            unconsumedAcquire == VK_NULL_HANDLE
+                                    ? null : new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
+                            new long[] {renderFinished});
+                    if (joined) {
+                        this.transitionBatchedJoins++;
+                    } else {
+                        this.transitionSoloFlushes++;
+                    }
+                }
+                if (!syncDiagnosticsDue && this.context.facet$canAsyncPresent()) {
+                    // Async direct-present path: pre-allocate timeline value on render thread and hand
+                    // vkQueueSubmit + vkQueuePresentKHR to the single-threaded FIFO worker.
+                    this.presentCount++;
+                    this.lastPresentedImageIndex = imageIndex;
+                    this.context.facet$enqueueAsyncBatchAndPresent(this.swapchain, borrowed, renderFinished);
+                    presentSubmitNanos += System.nanoTime() - submitStartedNanos;
+                    presentStageCalls++;
+                    target.releasePresentBorrow();
+                    this.lastPresentSubmitDone = true;
+                    this.lastPresentSucceeded = true;
+                    return "present image: direct image " + imageIndex + " (async)";
                 }
                 this.context.facet$flushBatchedSubmits();
                 submitError = null;
@@ -3269,8 +3296,51 @@ public final class VulkanSwapchain {
         return "preserve";
     }
 
+    /** Direct presents whose layout transition was folded directly into the frame command buffer. */
+    private long foldedPresentTransitions;
+
+    /**
+     * Applies any non-success verdicts produced asynchronously by the submit/present worker that
+     * match this swapchain generation. Verdicts from an earlier, already-retired generation are
+     * discarded cleanly so a stale out-of-date never triggers a spurious rebuild.
+     */
+    private void facet$consumeAsyncPresentVerdicts() {
+        java.util.List<AsyncPresentSubmitter.Verdict> verdicts = this.context.facet$drainAsyncPresentVerdicts();
+        if (verdicts.isEmpty()) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            for (AsyncPresentSubmitter.Verdict v : verdicts) {
+                if (v.submitFailure != null) {
+                    facet$notePresentDeviceLost("async direct present submit");
+                    continue;
+                }
+                if (v.swapchainHandle != this.swapchain) {
+                    continue;
+                }
+                int asyncPresented = v.presentResult;
+                if (asyncPresented == VK_SUBOPTIMAL_KHR || asyncPresented == VK_ERROR_OUT_OF_DATE_KHR) {
+                    this.outOfDate = true;
+                    if (asyncPresented == VK_ERROR_OUT_OF_DATE_KHR) {
+                        facet$noteRebuildNeeded("the async direct present reported the swapchain out of date");
+                    }
+                }
+                if (asyncPresented == VK_ERROR_SURFACE_LOST_KHR) {
+                    this.surfaceLost = true;
+                }
+                if (asyncPresented == VK_ERROR_DEVICE_LOST) {
+                    facet$notePresentDeviceLost("the async direct present");
+                }
+                if (presentWaitSemaphoreStranded(asyncPresented) && v.renderFinishedSemaphore != VK_NULL_HANDLE) {
+                    replaceRenderFinishedSemaphore(stack, v.renderFinishedSemaphore);
+                }
+            }
+        }
+    }
+
     /** Drains the queue before cleanup; a drain that is not confirmed idle is reported and the caller keeps its handles. */
     private boolean drainForCleanup(String what) {
+        this.context.facet$awaitAsyncPresentIdle();
         int result = vkQueueWaitIdle(this.context.queue());
         String decision = cleanupDecision(result);
         if ("preserve".equals(decision)) {

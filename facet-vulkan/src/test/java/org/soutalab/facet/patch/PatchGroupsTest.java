@@ -17,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class PatchGroupsTest {
 
     @Test
-    void theTableHasThirteenGroupsAndNinetyTwoMembersWithNoDuplicates() {
+    void theTableHasThirteenGroupsAndNinetyFiveMembersWithNoDuplicates() {
         assertEquals(13, PatchGroups.groups().size());
         int members = 0;
         Set<String> seen = new HashSet<>();
@@ -29,8 +29,8 @@ class PatchGroupsTest {
                 assertTrue(seen.add(member), member + " is listed twice");
             }
         }
-        assertEquals(92, members);
-        assertEquals(92, seen.size());
+        assertEquals(95, members);
+        assertEquals(95, seen.size());
     }
 
     @Test
