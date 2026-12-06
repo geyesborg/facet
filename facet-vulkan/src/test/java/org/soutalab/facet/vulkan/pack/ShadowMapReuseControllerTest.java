@@ -788,7 +788,7 @@ final class ShadowMapReuseControllerTest {
                 d2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
             }
         }
-        assertNotNull(d2, "the reuse cap must be reached within the drive loop");
+        assertTrue(d2 != null, "the reuse cap must be reached within the drive loop");
         assertFalse(d2.reuse());
         assertEquals(InvalidationReason.REUSE_CAP_REACHED, d2.reason());
 
