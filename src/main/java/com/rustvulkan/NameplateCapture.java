@@ -36,7 +36,6 @@ public final class NameplateCapture {
     private static int light;
     private static boolean previousSuppression;
     private static float[] root;
-    private static int diagBegins;
 
     private NameplateCapture() {
     }
@@ -49,10 +48,6 @@ public final class NameplateCapture {
         }
         active = true;
         entity = owner;
-        if (diagBegins < 3) {
-            diagBegins++;
-            RustVulkanMod.LOGGER.info("npdiag: begin {} text '{}'", owner.getEntityId(), text);
-        }
         GLYPHS.clear();
         root = null;
         light = owner.getBrightnessForRender();
@@ -87,11 +82,6 @@ public final class NameplateCapture {
                 run.add(g);
             }
             emit(wx, wy, wz, run, material, first);
-        }
-        if (diagBegins < 6) {
-            diagBegins++;
-            RustVulkanMod.LOGGER.info("npdiag: end {} glyphs {} rootNull {}", owner.getEntityId(),
-                    GLYPHS.size(), root == null);
         }
         GLYPHS.clear();
         entity = null;

@@ -40,7 +40,6 @@ public final class JavaNameplates {
     private static final int[] glyphRgba = new int[MAX_GLYPHS];
     private static int plates;
     private static int glyphs;
-    private static int diag;
     private static ParticlePipeline pipeline;
     private static double viewX, viewY, viewZ;
 
@@ -68,6 +67,12 @@ public final class JavaNameplates {
             return;
         }
         int gl = EntityTextures.glForHandle(texture);
+        // The pipeline drops runs whose texture has no captured view; the font
+        // sheet is captured once here (emission time), rebinding because the
+        // label scope ends after the font renderer has moved on.
+        if (gl > 0) {
+            com.rustvulkan.javagpu.JavaTextures.captureRebinding(gl, 0);
+        }
         origin[plates][0] = wx;
         origin[plates][1] = wy;
         origin[plates][2] = wz;
@@ -123,12 +128,6 @@ public final class JavaNameplates {
         }
         if (plateTexture[p] == 0 || charWidth == null) {
             return;
-        }
-        if (diag < 4) {
-            diag++;
-            RustVulkanMod.LOGGER.info("npdiag: plate tex {} w {} origin {} glyphs {} lu {} lv {}",
-                    plateTexture[p], plateWidth[p], java.util.Arrays.toString(origin[p]),
-                    plateGlyphCount[p], lu, lv);
         }
         int base = plateGlyphBase[p];
         int count = plateGlyphCount[p];
