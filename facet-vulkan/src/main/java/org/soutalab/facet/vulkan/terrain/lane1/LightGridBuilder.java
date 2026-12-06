@@ -99,6 +99,10 @@ public final class LightGridBuilder {
                 break;
             }
             PointLight light = ranked[i];
+            if (!(light.radius() > 0.0f) || !Float.isFinite(light.radius())
+                    || !(light.intensity() > 0.0f) || !Float.isFinite(light.intensity())) {
+                continue;
+            }
             // A light occupies exactly one bit; cluster membership is recorded per cluster below by
             // setting this light's bit in every cluster it reaches. The bit index is the slot.
             int slot = placed;

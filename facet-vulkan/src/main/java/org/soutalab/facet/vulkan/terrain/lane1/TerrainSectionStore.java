@@ -373,7 +373,7 @@ public final class TerrainSectionStore {
         int[] cornerLight = geometry.cornerLight();
         return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
                 geometry.mcEntityIds(), geometry.midTexCoords(),
-                geometry.midBlock(), new LightWriter() {
+                geometry.midBlock(), null, new LightWriter() {
                     @Override
                     public void writeLight(MemorySegment segment) {
                         if (cornerLight.length > 0) {
@@ -453,7 +453,7 @@ public final class TerrainSectionStore {
         }
         return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
-                raw.midBlockColumn(), lightWriter, new LayerWriter() {
+                raw.midBlockColumn(), raw.preparedFaceCounts(), lightWriter, new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -519,7 +519,7 @@ public final class TerrainSectionStore {
 
     private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
-                                 float[] midTexCoords, int[] midBlock,
+                                 float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
                                  LightWriter lightWriter, LayerWriter writer, long timelineValue) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
         int axisCount = axisCounts[0] + axisCounts[1] + axisCounts[2];
@@ -573,6 +573,9 @@ public final class TerrainSectionStore {
                 refusedGeneral++;
             }
             if (auxBytes > 0L && auxOffset < 0L) {
+                refusedAux++;
+            }
+            if (lightBytes > 0L && lightOffset < 0L) {
                 refusedAux++;
             }
             if (midBytes > 0L && midOffset < 0L) {
@@ -677,14 +680,19 @@ public final class TerrainSectionStore {
             lightDataBase = (int) (lightOffset / 4L);
         }
         // 6-direction face bucketing for SOLID & CUTOUT axis quads (coarse backface culling):
-        // reorder axis quads (and parallel light / aux arrays) by face (+X,-X,+Y,-Y,+Z,-Z).
+        // when the mesh worker already bucketed the arrays (preparedFaceCounts != null), skip
+        // render-thread bucketing and WC slab readbacks completely.
         if (axisSegment != null) {
-            for (int layer = 0; layer < LAYER_TRANSLUCENT; layer++) {
-                LayerRange lr = resident.layers[layer];
-                if (lr != null && lr.axisQuadCount() > 0) {
-                    bucketAxisQuadsByFace(axisSegment, lightSegment, lr.axisQuadOffset(),
-                            lr.axisQuadCount(), layer, resident.axisFaceCounts,
-                            resident.mcEntityIds, resident.midTexCoords, resident.midBlock);
+            if (preparedFaceCounts != null && preparedFaceCounts.length >= 12) {
+                System.arraycopy(preparedFaceCounts, 0, resident.axisFaceCounts, 0, 12);
+            } else {
+                for (int layer = 0; layer < LAYER_TRANSLUCENT; layer++) {
+                    LayerRange lr = resident.layers[layer];
+                    if (lr != null && lr.axisQuadCount() > 0) {
+                        bucketAxisQuadsByFace(axisSegment, lightSegment, lr.axisQuadOffset(),
+                                lr.axisQuadCount(), layer, resident.axisFaceCounts,
+                                resident.mcEntityIds, resident.midTexCoords, resident.midBlock);
+                    }
                 }
             }
             if (axisBytes > 0L) {
@@ -761,15 +769,15 @@ public final class TerrainSectionStore {
         // The R-125 section readings describe the resident section only; a removal ends
         // the residency whether or not this call found the section in the map.
         SectionQuadCensus.clearSection(sectionX, sectionY, sectionZ);
-        generation++;
-        recordSectionChange(sectionX, sectionY, sectionZ);
-        cachedDescriptors = null;
-        cachedSnapshot = null;
         long key = sectionKey(sectionX, sectionY, sectionZ);
         Resident previous = sections.remove(key);
         if (previous == null) {
             return false;
         }
+        generation++;
+        recordSectionChange(sectionX, sectionY, sectionZ);
+        cachedDescriptors = null;
+        cachedSnapshot = null;
         LayerRange removedTranslucent = previous.layers[LAYER_TRANSLUCENT];
         if (removedTranslucent.axisQuadCount() + removedTranslucent.generalQuadCount() > 0) {
             translucentGeneration++;
@@ -802,7 +810,8 @@ public final class TerrainSectionStore {
             return;
         }
         // Descriptors are rewritten in place below without a generation bump, so the
-        // cached snapshot (which carries them) must not survive the switch.
+        // cached snapshot and descriptor list (which carry them) must not survive the switch.
+        cachedDescriptors = null;
         cachedSnapshot = null;
         for (Resident resident : sections.values()) {
             if (wasAux != wantsAux) {

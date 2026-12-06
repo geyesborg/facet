@@ -98,8 +98,9 @@ class ShadowPerfResidualsContractTest {
         int end = executor.indexOf("private void snapshotShadowDepth(", start);
         assertTrue(start >= 0 && end > start);
         String body = executor.substring(start, end);
-        assertTrue(body.contains("boolean needsShadowDepthSnapshot = attachments.has(\"shadowtex1\");"),
-                "shadow stage must gate the 2nd rendering scope on shadowtex1 presence");
+        assertTrue(body.contains("boolean needsShadowDepthSnapshot = hasShadowTex1 && hasTranslucentShadowWork;")
+                        && body.contains("boolean hasShadowTex1 = attachments.has(\"shadowtex1\");"),
+                "shadow stage must gate the 2nd rendering scope on shadowtex1 presence and translucent work");
         assertTrue(body.contains("if (needsShadowDepthSnapshot)"),
                 "without shadowtex1, opaque and translucent shadow draws share one rendering scope");
     }

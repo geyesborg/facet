@@ -1,0 +1,292 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract tests for MCPatcher Random Entities (issue #429 §7 / D3(d)):
+ * seed mixing, rule parsing, pure resolution, variant enumeration,
+ * auxiliary properties fallback, and {@link MobPackScanner}.
+ */
+class RandomEntitiesContractTest {
+
+    @Test
+    void seedMatchesKnownLcgValuesAndIsDeterministic() {
+        assertEquals(-1808931078, RandomEntitySeed.fromEntityId(0L));
+        assertEquals(1391889161, RandomEntitySeed.fromEntityId(1L));
+        assertEquals(-365546681, RandomEntitySeed.fromEntityId(-1L));
+        assertEquals(-517366931, RandomEntitySeed.fromEntityId(42L));
+        assertEquals(-1058795254, RandomEntitySeed.fromEntityId(12345L));
+        assertEquals(-1095480356, RandomEntitySeed.fromEntityId(-99999L));
+
+        assertEquals(RandomEntitySeed.fromEntityId(42L), RandomEntitySeed.fromEntityId(42L),
+                "seed must be a pure deterministic function of entityId");
+    }
+
+    @Test
+    void plainSelectionUsesFloorModIncludingNegativeSeeds() {
+        List<String> variants = List.of("mob/z.png", "mob/z_2.png", "mob/z_3.png", "mob/z_4.png");
+        assertEquals("mob/z.png",
+                RandomEntityResolver.resolveWithSeed(0, "mob/z.png", variants, MobRuleList.EMPTY, 0, 64, 0, "plains"));
+        assertEquals("mob/z_2.png",
+                RandomEntityResolver.resolveWithSeed(1, "mob/z.png", variants, MobRuleList.EMPTY, 0, 64, 0, "plains"));
+        assertEquals("mob/z_4.png",
+                RandomEntityResolver.resolveWithSeed(-1, "mob/z.png", variants, MobRuleList.EMPTY, 0, 64, 0, "plains"),
+                "floorMod(-1, 4) == 3");
+        assertEquals("mob/z_3.png",
+                RandomEntityResolver.resolveWithSeed(-6, "mob/z.png", variants, MobRuleList.EMPTY, 0, 64, 0, "plains"),
+                "floorMod(-6, 4) == 2");
+        assertEquals("mob/z.png",
+                RandomEntityResolver.resolveWithSeed(Integer.MIN_VALUE, "mob/z.png", variants, MobRuleList.EMPTY, 0, 64, 0, "plains"),
+                "Integer.MIN_VALUE must not produce a negative index");
+    }
+
+    @Test
+    void firstMatchingRuleEntryWinsInNumericOrder() {
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.10=4\nbiomes.10=plains\n"
+                        + "skins.2=3\nbiomes.2=plains\n"
+                        + "skins.1=2\nbiomes.1=desert\n"));
+        List<String> variants = List.of("z.png", "z_2.png", "z_3.png", "z_4.png");
+
+        assertEquals(List.of(1, 2, 10), rules.entries().stream().map(MobRuleList.Entry::index).toList(),
+                "entries must be sorted numerically, not lexicographically");
+        assertEquals("z_3.png",
+                RandomEntityResolver.resolveWithSeed(0, "z.png", variants, rules, 0, 64, 0, "minecraft:plains"),
+                "entry 2 comes before entry 10 and wins for plains");
+        assertEquals("z_2.png",
+                RandomEntityResolver.resolveWithSeed(0, "z.png", variants, rules, 0, 64, 0, "desert"),
+                "entry 1 matches desert");
+    }
+
+    @Test
+    void weightedSelectionRespectsCumulativeBoundariesAndDefaults() {
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=1 2 3\nweights.1=1 3 2\n"));
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png");
+
+        // Total weight = 6: [0] -> v1, [1,2,3] -> v2, [4,5] -> v3.
+        assertEquals("v1.png", RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, rules, 0, 64, 0, null));
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(1, "v1.png", variants, rules, 0, 64, 0, null));
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(3, "v1.png", variants, rules, 0, 64, 0, null));
+        assertEquals("v3.png", RandomEntityResolver.resolveWithSeed(4, "v1.png", variants, rules, 0, 64, 0, null));
+        assertEquals("v3.png", RandomEntityResolver.resolveWithSeed(5, "v1.png", variants, rules, 0, 64, 0, null));
+        assertEquals("v3.png", RandomEntityResolver.resolveWithSeed(-1, "v1.png", variants, rules, 0, 64, 0, null),
+                "floorMod(-1, 6) == 5 -> v3");
+
+        // Missing trailing weights default to 1; zero-weight slots are never picked.
+        MobRuleList paddedAndZero = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=1 2 3\nweights.1=0 2\n"));
+        // Effective weights = [0, 2, 1], total = 3: [0,1] -> v2, [2] -> v3.
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(0, "v1.png", variants, paddedAndZero, 0, 64, 0, null));
+        assertEquals("v2.png", RandomEntityResolver.resolveWithSeed(1, "v1.png", variants, paddedAndZero, 0, 64, 0, null));
+        assertEquals("v3.png", RandomEntityResolver.resolveWithSeed(2, "v1.png", variants, paddedAndZero, 0, 64, 0, null));
+    }
+
+    @Test
+    void biomeAndHeightMismatchFallsBackToBaseTexture() {
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\nbiomes.1=ExtremeHills Desert\nheights.1=10 60-70\n"));
+        List<String> variants = List.of("base.png", "alt.png");
+
+        // Exact single height and normalized biome (case + spaces removed).
+        assertEquals("alt.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 10, 0, "Extreme Hills"));
+        // Range bounds inclusive.
+        assertEquals("alt.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 60, 0, "minecraft:desert"));
+        assertEquals("alt.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 70, 0, "DESERT"));
+        // Height outside range -> base.
+        assertEquals("base.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 59, 0, "desert"));
+        assertEquals("base.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 71, 0, "desert"));
+        // Biome mismatch -> base.
+        assertEquals("base.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 64, 0, "minecraft:plains"));
+        assertEquals("base.png",
+                RandomEntityResolver.resolveWithSeed(0, "base.png", variants, rules, 0, 64, 0, null));
+    }
+
+    @Test
+    void variantEnumerationStopsAtFirstGap() {
+        Set<String> present = Set.of(
+                "mob/cow_2.png",
+                "mob/cow_3.png",
+                // cow_4.png intentionally absent
+                "mob/cow_5.png"
+        );
+        List<String> variants = RandomEntityVariants.enumerate("mob/cow.png", present::contains);
+        assertEquals(List.of("mob/cow.png", "mob/cow_2.png", "mob/cow_3.png"), variants,
+                "enumeration must stop at the first missing number and ignore _5.png");
+    }
+
+    @Test
+    void fallbackPropertiesStripsAllEightAuxiliarySuffixes() {
+        List<String> suffixes = List.of(
+                "_eyes", "_overlay", "_tame", "_angry",
+                "_collar", "_fur", "_invulnerable", "_shooting");
+        for (String suffix : suffixes) {
+            assertEquals("assets/minecraft/mcpatcher/mob/wolf.properties",
+                    RandomEntityVariants.fallbackPropertiesPath(
+                            "assets/minecraft/mcpatcher/mob/wolf" + suffix + ".properties"),
+                    "should strip " + suffix);
+        }
+        assertNull(RandomEntityVariants.fallbackPropertiesPath("assets/minecraft/mcpatcher/mob/wolf.properties"));
+        assertNull(RandomEntityVariants.fallbackPropertiesPath("assets/minecraft/mcpatcher/mob/_eyes.properties"),
+                "must not strip the entire stem");
+
+        Set<String> onlyParent = Set.of("mob/spider.properties");
+        assertEquals("mob/spider.properties",
+                RandomEntityVariants.resolvePropertiesPath("mob/spider_eyes.properties", onlyParent::contains));
+
+        Set<String> both = Set.of("mob/spider.properties", "mob/spider_eyes.properties");
+        assertEquals("mob/spider_eyes.properties",
+                RandomEntityVariants.resolvePropertiesPath("mob/spider_eyes.properties", both::contains),
+                "direct properties wins over fallback");
+    }
+
+    @Test
+    void parsesBothSkinsAndTexturesWithSkinsPrecedenceAndWildcards() {
+        MobRuleList rules = MobRuleList.parse(McPatcherProperties.parse(
+                "skins.1=2\ntextures.1=3\n"
+                        + "textures.2=3 4\n"
+                        + "skins.3=*\n"
+                        + "textures.4=all\n"
+                        + "skins.5=any\n"));
+        assertEquals(5, rules.entries().size());
+        assertEquals(List.of(2), rules.entries().get(0).skins(), "skins.1 wins over textures.1");
+        assertFalse(rules.entries().get(0).allSkins());
+        assertEquals(List.of(3, 4), rules.entries().get(1).skins(), "textures.2 read when skins.2 absent");
+        assertTrue(rules.entries().get(2).allSkins());
+        assertTrue(rules.entries().get(3).allSkins());
+        assertTrue(rules.entries().get(4).allSkins());
+
+        List<String> variants = List.of("v1.png", "v2.png", "v3.png");
+        MobRuleList wildcardOnly = MobRuleList.parse(McPatcherProperties.parse("textures.1=*\n"));
+        assertEquals("v3.png",
+                RandomEntityResolver.resolveWithSeed(2, "v1.png", variants, wildcardOnly, 0, 64, 0, null));
+    }
+
+    @Test
+    void mobPackScannerRewritesEntityPathsAndPrefersMcpatcherOverOptifine() throws IOException {
+        byte[] dummyPng = new byte[]{1, 2, 3};
+        PackResourceSource source = PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                "skins.1=2\nbiomes.1=plains\n".getBytes(StandardCharsets.UTF_8),
+                "assets/minecraft/optifine/mob/zombie/zombie_2.png", dummyPng,
+                "assets/minecraft/optifine/mob/creeper/creeper_2.png", dummyPng,
+                "assets/minecraft/optifine/mob/creeper/creeper_3.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/spider_eyes_2.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/spider.properties",
+                "skins.1=2\n".getBytes(StandardCharsets.UTF_8)
+        ));
+
+        MobPackScanner.Result scanned = MobPackScanner.scan(source);
+        assertTrue(scanned.skipped().isEmpty());
+        assertFalse(scanned.index().isEmpty());
+
+        MobPackScanner.MobAsset zombie = scanned.index().lookup("assets/minecraft/textures/entity/zombie/zombie.png");
+        assertNotNull(zombie);
+        assertEquals(List.of(
+                "assets/minecraft/textures/entity/zombie/zombie.png",
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png"), zombie.variants(),
+                "mcpatcher/mob takes precedence over optifine/mob");
+        assertEquals("assets/minecraft/mcpatcher/mob/zombie/zombie.properties", zombie.propertiesPath());
+
+        MobPackScanner.MobAsset creeper = scanned.index().lookup("assets/minecraft/textures/entity/creeper/creeper.png");
+        assertNotNull(creeper);
+        assertEquals(List.of(
+                "assets/minecraft/textures/entity/creeper/creeper.png",
+                "assets/minecraft/optifine/mob/creeper/creeper_2.png",
+                "assets/minecraft/optifine/mob/creeper/creeper_3.png"), creeper.variants());
+        assertTrue(creeper.rules().isEmpty());
+
+        MobPackScanner.MobAsset spiderEyes = scanned.index().lookup("assets/minecraft/textures/entity/spider_eyes.png");
+        assertNotNull(spiderEyes);
+        assertEquals("assets/minecraft/mcpatcher/mob/spider.properties", spiderEyes.propertiesPath(),
+                "spider_eyes falls back to parent spider.properties");
+
+        assertNull(scanned.index().lookup("assets/minecraft/textures/entity/pig/pig.png"));
+        assertNull(scanned.index().lookup("assets/minecraft/textures/blocks/stone.png"));
+        assertNull(MobPackScanner.toMobPath("assets/minecraft/textures/blocks/stone.png", "mcpatcher"));
+    }
+
+    @Test
+    void cacheTrimsFromOver250DownTo200OldestFirstAndSupportsEvictAndClear() {
+        RandomEntityCache<String> cache = new RandomEntityCache<>();
+        for (int i = 0; i < 250; i++) {
+            cache.put(RandomEntityCache.key("mob/z.png", i), "v" + i);
+        }
+        assertEquals(250, cache.size());
+        // Accessing entry 0 must NOT refresh its insertion order (FIFO, not LRU).
+        assertEquals("v0", cache.get(RandomEntityCache.key("mob/z.png", 0)));
+
+        // Adding the 251st entry trims oldest 51 entries [0..50], keeping [51..250] (200 entries).
+        cache.put(RandomEntityCache.key("mob/z.png", 250), "v250");
+        assertEquals(200, cache.size());
+        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 0)));
+        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 50)));
+        assertEquals("v51", cache.get(RandomEntityCache.key("mob/z.png", 51)));
+        assertEquals("v250", cache.get(RandomEntityCache.key("mob/z.png", 250)));
+
+        // Entity-ID recycling eviction removes all textures for that entity only.
+        cache.put(RandomEntityCache.key("mob/z_eyes.png", 51), "eyes51");
+        cache.evictEntity(51);
+        assertNull(cache.get(RandomEntityCache.key("mob/z.png", 51)));
+        assertNull(cache.get(RandomEntityCache.key("mob/z_eyes.png", 51)));
+        assertEquals("v52", cache.get(RandomEntityCache.key("mob/z.png", 52)));
+
+        cache.clear();
+        assertEquals(0, cache.size());
+    }
+
+    @Test
+    void resolvesEndToEndFromEntityIdWithRangesNegativeHeightsAndSkin1Override() throws IOException {
+        byte[] dummyPng = new byte[]{1, 2, 3};
+        PackResourceSource source = PackResourceSource.ofMap(Map.of(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_3.png", dummyPng,
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.properties",
+                "skins.1=1-3\nheights.1=-10-20\n".getBytes(StandardCharsets.UTF_8)
+        ));
+
+        MobPackScanner.MobAsset asset = MobPackScanner.scan(source).index()
+                .lookup("assets/minecraft/textures/entity/zombie/zombie.png");
+        assertNotNull(asset);
+        assertEquals(List.of(
+                "assets/minecraft/mcpatcher/mob/zombie/zombie.png",
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_2.png",
+                "assets/minecraft/mcpatcher/mob/zombie/zombie_3.png"), asset.variants(),
+                "skin 1 uses mcpatcher/mob override when present");
+
+        // Entity 42 -> seed -517366931 -> floorMod(-517366931, 3) == 1 -> slot 1 -> zombie_2.png.
+        String chosen = RandomEntityResolver.resolve(
+                42L, asset.baseTexturePath(), asset.variants(), asset.rules(), 0, -5, 0, "plains");
+        assertEquals("assets/minecraft/mcpatcher/mob/zombie/zombie_2.png", chosen);
+
+        // Outside height range -> falls back to base texture.
+        String outside = RandomEntityResolver.resolve(
+                42L, asset.baseTexturePath(), asset.variants(), asset.rules(), 0, 21, 0, "plains");
+        assertEquals("assets/minecraft/textures/entity/zombie/zombie.png", outside);
+
+        // Out-of-range skin index in rule falls back to base texture.
+        MobRuleList outOfRange = MobRuleList.parse(McPatcherProperties.parse("skins.1=99\n"));
+        assertEquals(asset.baseTexturePath(),
+                RandomEntityResolver.resolveWithSeed(0, asset.baseTexturePath(), asset.variants(), outOfRange, 0, 0, 0, null));
+    }
+}
