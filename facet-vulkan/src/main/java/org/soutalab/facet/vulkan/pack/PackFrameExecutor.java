@@ -197,6 +197,19 @@ public final class PackFrameExecutor implements AutoCloseable {
     private java.util.Set<String> opaqueGbufferActiveColors;
     private java.util.Set<String> translucentGbufferActiveColors;
     private java.util.Set<String> handActiveColors;
+    /**
+     * PR-A: {@code clear=true} custom images bound as {@code STORAGE_IMAGE} exclusively
+     * by {@code ShadowPass} programs (e.g. Complementary's {@code voxel_img}). On shadow
+     * reuse frames their per-frame clear is suppressed so downstream {@code shadowcomp}
+     * keeps reading the cached voxel volume from {@code T_0}.
+     */
+    private final java.util.Set<String> shadowOnlyClearCustomImages;
+    /**
+     * PR-A: {@code shadowcolor*} targets in {@code ShadowPass.outputTargets()} that are
+     * never bound (sampled or storage) by any shader or flipped by {@code shadowcomp}.
+     * Rewritten to {@code LoadOp.DONT_CARE} / {@code StoreOp.DONT_CARE} in the shadow stage.
+     */
+    private final java.util.Set<String> unreadShadowColorTargets;
 
     /**
      * In-scope depth-only prepass mode for opaque pack terrain ({@code MAIN_SOLID} and
@@ -411,6 +424,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.ssboArena = builtSsboArena;
         this.textures = builtTextures;
         this.customImages = builtCustomImages;
+        this.shadowOnlyClearCustomImages = findShadowOnlyClearCustomImages(
+                plan.customImages(), pack.namedBindings());
+        this.unreadShadowColorTargets = findUnreadShadowColorTargets(
+                plan, pack.namedBindings());
         this.centerDepthSampler = builtCenterDepthSampler;
         this.attachmentReadback = builtAttachmentReadback;
         try {
@@ -1006,15 +1023,39 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
+        long currentResizeGen = attachments.resizeGeneration();
+        // S-4 + PR-A: evaluate shadow reuse BEFORE clearFrameImages so shadow-reuse frames
+        // can suppress clearing ShadowPass-only clear=true custom images (e.g. voxel_img)
+        // that shadowcomp.csh still reads from T_0.
+        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
+        boolean reuseShadowThisFrame = false;
+        long terrainGenAtShadowDecision = hasShadow ? terrainDriver.terrainResidencyGeneration() : -1L;
+        if (hasShadow) {
+            ShadowMapReuseController.Decision shadowDecision = shadowReuse.evaluate(
+                    pack.frameState(), activePackIdentity, pack.dimensionName(),
+                    currentResizeGen, terrainDriver);
+            reuseShadowThisFrame = shadowDecision.reuse();
+            // q-0185 instrument gap: the executor diagnostics summary had no caller,
+            // so legs could not read shadow reuse hits. Print it on a fixed cadence
+            // (first shadow frame, then every 300th); FacetLogLimiter bounds the tag
+            // in normal play and legs raise the per-tag bound.
+            if (++shadowDecisionFrames % 300L == 1L) {
+                System.out.println("[Facet] FACET_SHADOW_CACHE shadowCache=["
+                        + shadowReuse.diagnosticsSummary() + "]");
+            }
+        }
         // Custom images flagged clear=true start every frame at zero, not
         // just the resize frame: their storage writes would otherwise
-        // accumulate across frames (shadow hunt H2-03).
-        customImages.clearFrameImages(cmd);
+        // accumulate across frames (shadow hunt H2-03). On shadow reuse frames,
+        // skip ShadowPass-only clear=true images so cached voxel data survives.
+        java.util.Set<String> skipCustomImageClears =
+                reuseShadowThisFrame && isShadowReusePreserveCustomImagesEnabled()
+                        ? shadowOnlyClearCustomImages : java.util.Set.of();
+        customImages.clearFrameImages(cmd, skipCustomImageClears);
         attachments.beginFrame();
         // Reuse only the resources whose command-buffer slot the frame owner has waited.
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
                 : Math.floorMod(ctx.frameId(), framesInFlight);
-        long currentResizeGen = attachments.resizeGeneration();
         if (currentResizeGen != lastObservedResizeGeneration) {
             for (ProgramInfo info : programs.values()) {
                 java.util.Arrays.fill(info.writtenBySlotSlice, false);
@@ -1093,27 +1134,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
-
-        // S-4: evaluate whether the previous shadow map can be reused this frame.
-        // When reusing, downstream passes must sample with the cached shadow matrices
-        // rebased to the current camera origin so world-space shadow alignment stays exact.
-        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
-        boolean reuseShadowThisFrame = false;
-        long terrainGenAtShadowDecision = hasShadow ? terrainDriver.terrainResidencyGeneration() : -1L;
-        if (hasShadow) {
-            ShadowMapReuseController.Decision shadowDecision = shadowReuse.evaluate(
-                    pack.frameState(), activePackIdentity, pack.dimensionName(),
-                    currentResizeGen, terrainDriver);
-            reuseShadowThisFrame = shadowDecision.reuse();
-            // q-0185 instrument gap: the executor diagnostics summary had no caller,
-            // so legs could not read shadow reuse hits. Print it on a fixed cadence
-            // (first shadow frame, then every 300th); FacetLogLimiter bounds the tag
-            // in normal play and legs raise the per-tag bound.
-            if (++shadowDecisionFrames % 300L == 1L) {
-                System.out.println("[Facet] FACET_SHADOW_CACHE shadowCache=["
-                        + shadowReuse.diagnosticsSummary() + "]");
-            }
-        }
 
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
         // One write per stage slice: the matrix aliases are stage-relative (diagnosis
@@ -1545,6 +1565,12 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
+        if (isShadowDeadMrtElisionEnabled() && !unreadShadowColorTargets.isEmpty()) {
+            clear = PackAttachments.discardUnusedColorAttachments(
+                    clear, pass.outputTargets(), unreadShadowColorTargets);
+            load = PackAttachments.discardUnusedColorAttachments(
+                    load, pass.outputTargets(), unreadShadowColorTargets);
+        }
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, clear.width(), clear.height());
         // One rendering scope per snapshot segment (P0-3): the opaque
@@ -1553,10 +1579,19 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the shadowtex1 snapshot copies between the scopes (a copy cannot
         // sit inside a scope); the translucent casters - the window's
         // translucent phase and the translucent kind - draw in the second.
-        // The draw order is exactly the order the per-kind and per-window
-        // scopes used to produce; only the brackets merged, from up to five
-        // scopes to two.
-        boolean needsShadowDepthSnapshot = attachments.has("shadowtex1");
+        // PR-A: when zero translucent shadow casters exist this frame (neither
+        // SHADOW_TRANSLUCENT terrain sections nor Lane 2 translucent shadow
+        // draws), skip snapshotShadowDepth (16 MB copy + HTILE decompress) and
+        // the 2nd rendering scope, and alias shadowtex1 reads to shadowtex0.
+        boolean hasTranslucentTerrainKind =
+                pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
+                        && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
+        boolean hasTranslucentShadowWork = !isShadowZeroTranslucentSkipEnabled()
+                || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
+                || env.lane2().hasTranslucentShadowDraws();
+        boolean hasShadowTex1 = attachments.has("shadowtex1");
+        boolean needsShadowDepthSnapshot = hasShadowTex1 && hasTranslucentShadowWork;
+        attachments.setShadowTex1AliasedToShadowTex0(hasShadowTex1 && !hasTranslucentShadowWork);
         attachments.flushBarriers(cmd);
         stream.beginRendering(clear);
         boolean inScope = true;
@@ -1571,29 +1606,172 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             drawShadowWindow(cmd, load, slot, env, pass, false);
-            if (needsShadowDepthSnapshot) {
-                stream.endRendering();
-                inScope = false;
-                snapshotShadowDepth(cmd);
-                attachments.flushBarriers(cmd);
-                stream.beginRendering(load);
-                inScope = true;
-            }
-            drawShadowWindow(cmd, load, slot, env, pass, true);
-            for (TerrainPassKind kind : pass.terrainKinds()) {
-                if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
-                    continue;
+            if (hasTranslucentShadowWork) {
+                if (needsShadowDepthSnapshot) {
+                    stream.endRendering();
+                    inScope = false;
+                    snapshotShadowDepth(cmd);
+                    attachments.flushBarriers(cmd);
+                    stream.beginRendering(load);
+                    inScope = true;
                 }
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                drawShadowWindow(cmd, load, slot, env, pass, true);
+                for (TerrainPassKind kind : pass.terrainKinds()) {
+                    if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
+                        continue;
+                    }
+                    var program = pack.terrainPrograms().programFor(kind);
+                    if (program.isPresent()) {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    }
                 }
+            } else {
+                // Keep Lane2CaptureLedger balanced for any translucent shadow
+                // inputs that were skipped by directive or distance culling.
+                env.lane2().consumeSkippedTranslucentShadowDraws();
             }
         } finally {
             if (inScope) {
                 stream.endRendering();
             }
         }
+    }
+
+    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowZeroTranslucentSkip=0}). */
+    static boolean isShadowZeroTranslucentSkipEnabled() {
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowZeroTranslucentSkip", true);
+    }
+
+    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowDeadMrtElision=0}). */
+    static boolean isShadowDeadMrtElisionEnabled() {
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowDeadMrtElision", true);
+    }
+
+    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowReusePreserveCustomImages=0}). */
+    static boolean isShadowReusePreserveCustomImagesEnabled() {
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowReusePreserveCustomImages", true);
+    }
+
+    /** Whether {@code programKey} belongs to {@code ShadowPass} (terrain or Lane 2 shadow catalog). */
+    static boolean isShadowPassProgramKey(String programKey) {
+        if (programKey == null) {
+            return false;
+        }
+        return programKey.startsWith("terrain:SHADOW_")
+                || "shadow".equals(programKey)
+                || "shadow_water".equals(programKey);
+    }
+
+    /**
+     * PR-A: identifies {@code clear=true} custom images that are bound as
+     * {@code STORAGE_IMAGE} exclusively by {@code ShadowPass} programs (never by
+     * any non-shadow pass). On shadow reuse frames, skipping their per-frame clear
+     * preserves the cached shadow-stage writes (e.g. Complementary's {@code voxel_img})
+     * for downstream {@code shadowcomp.csh} floodfill.
+     */
+    static java.util.Set<String> findShadowOnlyClearCustomImages(
+            List<PackExecutionPlan.CustomImageSpec> customImageSpecs,
+            Map<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> namedBindings) {
+        if (customImageSpecs == null || customImageSpecs.isEmpty()
+                || namedBindings == null || namedBindings.isEmpty()) {
+            return java.util.Set.of();
+        }
+        Map<String, String> aliasToClearImageName = new LinkedHashMap<>();
+        for (PackExecutionPlan.CustomImageSpec spec : customImageSpecs) {
+            if (spec == null || !spec.clear()) {
+                continue;
+            }
+            aliasToClearImageName.put(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(spec.name()),
+                    spec.name());
+            if (spec.samplerName() != null) {
+                aliasToClearImageName.put(
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(spec.samplerName()),
+                        spec.name());
+            }
+        }
+        if (aliasToClearImageName.isEmpty()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> writtenByShadow = new java.util.LinkedHashSet<>();
+        java.util.Set<String> writtenByNonShadow = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> entry
+                : namedBindings.entrySet()) {
+            List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding> bindings = entry.getValue();
+            if (bindings == null) {
+                continue;
+            }
+            boolean isShadow = isShadowPassProgramKey(entry.getKey());
+            for (org.soutalab.facet.shader.compiler.NamedDescriptorBinding binding : bindings) {
+                if (binding == null
+                        || binding.kind() != DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                    continue;
+                }
+                String canonical = org.soutalab.facet.core.shader.PackImageNames.canonical(binding.name());
+                String imageName = aliasToClearImageName.get(canonical);
+                if (imageName != null) {
+                    if (isShadow) {
+                        writtenByShadow.add(imageName);
+                    } else {
+                        writtenByNonShadow.add(imageName);
+                    }
+                }
+            }
+        }
+        writtenByShadow.removeAll(writtenByNonShadow);
+        return writtenByShadow.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(writtenByShadow);
+    }
+
+    /**
+     * PR-A: identifies {@code shadowcolor*} targets in {@code ShadowPass.outputTargets()}
+     * that are never referenced (sampled or storage-bound) by any shader in the pack and
+     * never flipped by {@code shadowcomp}. Only provably pack-wide unread targets enter
+     * this set; any {@code shadowcolor*} read anywhere downstream stays untouched.
+     */
+    static java.util.Set<String> findUnreadShadowColorTargets(
+            PackExecutionPlan plan,
+            Map<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> namedBindings) {
+        if (plan == null) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> shadowColors = new java.util.LinkedHashSet<>();
+        java.util.Set<String> referenced = new java.util.LinkedHashSet<>();
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass sp) {
+                for (String out : sp.outputTargets()) {
+                    if (out != null && out.startsWith("shadowcolor")) {
+                        shadowColors.add(out);
+                    }
+                }
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass scp) {
+                referenced.addAll(scp.flipTargets());
+            }
+        }
+        if (shadowColors.isEmpty()) {
+            return java.util.Set.of();
+        }
+        if (namedBindings != null) {
+            for (List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding> bindings
+                    : namedBindings.values()) {
+                if (bindings == null) {
+                    continue;
+                }
+                for (org.soutalab.facet.shader.compiler.NamedDescriptorBinding binding : bindings) {
+                    if (binding == null) {
+                        continue;
+                    }
+                    String target = org.soutalab.facet.core.shader.PackImageNames.canonical(binding.name());
+                    if (target != null && target.startsWith("shadowcolor")) {
+                        referenced.add(target);
+                    }
+                }
+            }
+        }
+        shadowColors.removeAll(referenced);
+        return shadowColors.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(shadowColors);
     }
 
     private void snapshotShadowDepth(VkCommandBuffer cmd) {
