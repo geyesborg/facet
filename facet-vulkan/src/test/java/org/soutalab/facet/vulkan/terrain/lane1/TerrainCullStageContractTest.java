@@ -64,7 +64,7 @@ class TerrainCullStageContractTest {
                 "emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
         assertFalse(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
         assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
-        assertTrue(shader.contains("uint(d.generalOffset / 84u) + ranges[range + 2u], slot);"));
+        assertTrue(shader.contains("(uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);"));
     }
 
     @Test

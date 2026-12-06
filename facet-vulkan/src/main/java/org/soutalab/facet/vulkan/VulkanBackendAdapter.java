@@ -588,6 +588,30 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // record seat, per layer. A no-op unless -Dfacet.debug.lane1SinkTrace=1.
         org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteEntry(
                 this.frameCoordinator.frameId, layerOrdinal);
+        // The NullRenderer terrain gate (q-facet-v040-0243, NR-FLOOR-AUDIT-2026-12-05):
+        // this entry is the native terrain pass seat - the per-layer pass loop the
+        // GpuPassTimingReport timestamp bracket (facet$beginNamedPassTimestamp /
+        // facet$lane1PassTimingName) wraps below. The stage-0 gate refused at the
+        // terrain pass entry, the same seat as the facet.vulkan.refuseTerrainPass
+        // isolation switch, but the
+        // S2-b terrain retirement deleted the old Lane 2 seat and no caller of
+        // NullRenderer.noteTerrainPassDropped survived, so on current main the terrain
+        // passes drew straight through an armed NullRenderer and the true NR floor
+        // (all draw submission dropped) was unmeasurable: terrainPassesDropped stayed 0
+        // while the terrain GPU time remained in the frame. Refusing at the entry -
+        // ahead of the pack suppression, the capture hold and every guard - restores
+        // the stage-0 shape: the layer is counted once per offered pass and nothing
+        // records, while tick, chunk building/meshing, uploads, the frame bracket and
+        // present still run (that residue is the floor being measured). The isolation
+        // switch keeps its own refusal at the same seat without touching the NR
+        // counters. Arming is by probe token only (see NullRenderer): a bare
+        // -Dfacet.vulkan.nullRenderer=true does not arm anything.
+        if (NullRenderer.ENABLED || Lane2ImmediateRecorder.REFUSE_TERRAIN_PASS) {
+            if (NullRenderer.ENABLED) {
+                NullRenderer.noteTerrainPassDropped();
+            }
+            return;
+        }
         // The pack window's Lane 1 suppression (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
         // while the window is open the pack owns the frame target - its own terrain was
         // recorded by the pack's terrain driver, and this own-flow layer would draw the
@@ -769,6 +793,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     org.soutalab.facet.core.shader.TerrainPassKind.values()[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
+            // Item 359's pipeline-statistics bracket, wired at last (q-facet-v040-0318): the
+            // instrument's begin/end existed in FrameCoordinator with no caller anywhere in the
+            // jar, so terrainStats filed samples=0 on every leg and FACET_TERRAIN_STATS never
+            // printed (S6-BANDWIDTH-2026-12-06). The bracket sits with the pass's timestamp
+            // bracket - begin ahead of beginRendering, end after endRendering in the finally
+            // below - under the same lane1_* name the timestamp report files, so one pass's
+            // GPU time and pipeline statistics describe the same recording. When the probe is
+            // off begin returns -1 and both calls are no-ops.
+            String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(kind);
+            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
             org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
                     this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
                     VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
@@ -837,6 +871,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             } finally {
                 org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
                 this.frameCoordinator.commandState.endPass();
+                this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
                 this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
             }
         }
@@ -1373,6 +1408,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * is the one exception: that instance stays alive as the window backend, so its registration must stay.
      */
     void facet$detachRegistration() {
+        this.funnel.fontBatch.close();
         org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
         if (org.soutalab.facet.vulkan.FacetBackends.current() == this) {
             org.soutalab.facet.vulkan.FacetBackends.install(null);

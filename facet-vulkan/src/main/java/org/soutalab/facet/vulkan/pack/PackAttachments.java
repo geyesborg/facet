@@ -475,6 +475,18 @@ final class PackAttachments implements AutoCloseable {
         return resizeGeneration;
     }
 
+    /**
+     * Monotonic version of everything descriptor resolution can read from
+     * this tracker (U-2): bumped when images are (re)created by a resize and
+     * when a ping-pong target flips its read side. Layout notes and clear
+     * arming do not move it - resolution never reads those.
+     */
+    private long attachmentVersion;
+
+    long attachmentVersion() {
+        return attachmentVersion;
+    }
+
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
     void resize(int newViewWidth, int newViewHeight) {
         if (newViewWidth == viewWidth && newViewHeight == viewHeight && viewWidth > 0) {
@@ -482,6 +494,7 @@ final class PackAttachments implements AutoCloseable {
         }
         destroyImages();
         resizeGeneration++;
+        attachmentVersion++;
         viewWidth = newViewWidth;
         viewHeight = newViewHeight;
         for (Target target : distinctTargets()) {
@@ -568,7 +581,8 @@ final class PackAttachments implements AutoCloseable {
                 | VK_IMAGE_USAGE_TRANSFER_DST_BIT
                 | (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                          : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-        target.spdMipEligible = !depth && target.mipLevels > 1
+        target.spdMipEligible = shouldUseComputeSpdMip(context.deviceType())
+                && !depth && target.mipLevels > 1
                 && mipSpd.supportsFormat(target.spec.format());
         if (!depth && (storageTargets.contains(target.spec.name()) || target.spdMipEligible)) {
             usage |= VK_IMAGE_USAGE_STORAGE_BIT;
@@ -658,6 +672,21 @@ final class PackAttachments implements AutoCloseable {
             }
             out.layout = VK_IMAGE_LAYOUT_UNDEFINED;
         }
+    }
+
+    /**
+     * Whether Compute SPD mipmap generation should be enabled for the active GPU.
+     * <p>
+     * Compute SPD requires {@code VK_IMAGE_USAGE_STORAGE_BIT} on mipmapped colour
+     * render targets. On Intel Gen9.5 integrated GPUs (e.g. UHD 630 under Mesa ANV),
+     * adding {@code VK_IMAGE_USAGE_STORAGE_BIT} forces the driver to disable CCS_E
+     * lossless colour compression ({@code ISL_AUX_USAGE_NONE}) on those primary
+     * render targets across every stage (gbuffers, deferred, composite, final),
+     * severely amplifying shared-DDR bandwidth pressure. Integrated GPUs therefore
+     * keep CCS_E enabled and fall back to {@code vkCmdBlitImage} for mip chains.
+     */
+    static boolean shouldUseComputeSpdMip(int deviceType) {
+        return deviceType != org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     }
 
     /** The full mip chain length of an extent: floor(log2(max(w, h))) + 1. */
@@ -775,6 +804,7 @@ final class PackAttachments implements AutoCloseable {
         Target target = targets.get(name);
         if (target != null && target.spec.pingPong()) {
             target.flip();
+            attachmentVersion++;
         }
     }
 
@@ -797,10 +827,26 @@ final class PackAttachments implements AutoCloseable {
      *              windows load, so what earlier kinds drew survives
      */
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear) {
-        return activeTargets(outputNames, clear, outputNames);
+        return activeTargets(outputNames, clear, outputNames, null);
     }
 
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear, Collection<String> alternateOutputs) {
+        return activeTargets(outputNames, clear, alternateOutputs, null);
+    }
+
+    /**
+     * Builds the dynamic-rendering attachment list for a pass. When {@code activeColorNames}
+     * is non-null, any colour target not in {@code activeColorNames} is emitted with
+     * {@code VK_NULL_HANDLE} ({@code imageView = 0L}) and {@code DONT_CARE} load/store ops:
+     * Vulkan 1.3 dynamic rendering skips all load, clear, and store memory traffic for
+     * null-view attachments while keeping {@code colorAttachmentCount} and pipeline format
+     * compatibility unchanged. Skipped targets keep their {@code clearArmed} and
+     * {@code mipDirty} state untouched so the first stage that actually writes them clears
+     * them normally.
+     */
+    ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,
+                                      Collection<String> alternateOutputs,
+                                      Collection<String> activeColorNames) {
         List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>();
         ActiveRenderTargets.RenderTargetView depth = null;
         String depthName = null;
@@ -809,6 +855,17 @@ final class PackAttachments implements AutoCloseable {
         for (String name : outputNames) {
             Target target = targets.get(name);
             if (target == null) {
+                continue;
+            }
+            boolean depthTarget = isDepth(target.spec);
+            if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
+                colors.add(new ActiveRenderTargets.RenderTargetView(
+                        0L,
+                        target.spec.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE));
+                width = Math.max(width, target.width);
+                height = Math.max(height, target.height);
                 continue;
             }
             TargetImage writeImage = alternateOutputs.contains(name) ? target.write() : target.read();
@@ -828,7 +885,7 @@ final class PackAttachments implements AutoCloseable {
                     target.spec.format(),
                     clearThis ? ActiveRenderTargets.LoadOp.CLEAR : ActiveRenderTargets.LoadOp.LOAD,
                     ActiveRenderTargets.StoreOp.STORE);
-            if (isDepth(target.spec)) {
+            if (depthTarget) {
                 if (depth != null) {
                     throw new IllegalStateException("pack pass outputs " + outputNames
                             + " name two depth targets (" + depthName + ", " + name
@@ -1014,6 +1071,10 @@ final class PackAttachments implements AutoCloseable {
             width = nextWidth;
             height = nextHeight;
         }
+        // Flush the final mip's TRANSFER_DST -> TRANSFER_SRC barrier before the caller
+        // appends a whole-chain TRANSFER_SRC -> SHADER_READ_ONLY barrier; otherwise both
+        // transitions for the last mip land in the same vkCmdPipelineBarrier2 call.
+        flushBarriers(cmd);
         image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
     }
 
@@ -1120,26 +1181,50 @@ final class PackAttachments implements AutoCloseable {
 
     /** Copies one target's read image into another target's write image (the depthtex copies). */
     void copyReadToWrite(VkCommandBuffer cmd, String sourceName, String destName) {
+        copyReadToWrites(cmd, sourceName, List.of(destName));
+    }
+
+    /**
+     * Copies one target's read image into multiple destination targets' write images under a
+     * single {@code vkCmdPipelineBarrier2} (V040-FINAL-PLAN §2.2 P3/P4: minimal synchronization2
+     * barriers when snapshotting {@code depthtex0} into both {@code depthtex1} and
+     * {@code depthtex2}).
+     */
+    void copyReadToWrites(VkCommandBuffer cmd, String sourceName, List<String> destNames) {
         Target source = targets.get(sourceName);
-        Target dest = targets.get(destName);
-        if (source == null || dest == null) {
+        if (source == null || destNames.isEmpty()) {
+            return;
+        }
+        List<Target> dests = new ArrayList<>(destNames.size());
+        for (String destName : destNames) {
+            Target dest = targets.get(destName);
+            if (dest != null) {
+                dests.add(dest);
+            }
+        }
+        if (dests.isEmpty()) {
             return;
         }
         transition(cmd, source, source.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, dest, dest.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        for (Target dest : dests) {
+            transition(cmd, dest, dest.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            regions.get(0).srcSubresource()
-                    .aspectMask(isDepth(source.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).dstSubresource()
-                    .aspectMask(isDepth(dest.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).extent().width(Math.min(source.width, dest.width))
-                    .height(Math.min(source.height, dest.height)).depth(1);
-            vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            int srcAspect = isDepth(source.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+            for (Target dest : dests) {
+                regions.get(0).srcSubresource()
+                        .aspectMask(srcAspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).dstSubresource()
+                        .aspectMask(isDepth(dest.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).extent().width(Math.min(source.width, dest.width))
+                        .height(Math.min(source.height, dest.height)).depth(1);
+                vkCmdCopyImage(cmd, source.read().image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        dest.write().image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            }
         }
     }
 
@@ -1156,29 +1241,53 @@ final class PackAttachments implements AutoCloseable {
      * carries it on. No-op for single-image targets.
      */
     void copyReadToOwnWrite(VkCommandBuffer cmd, String name) {
-        Target target = targets.get(name);
-        if (target == null || target.images.length < 2) {
+        copyReadsToOwnWrites(cmd, List.of(name));
+    }
+
+    /**
+     * Batched form of {@link #copyReadToOwnWrite}: snapshots every ping-pong target in
+     * {@code names} under a single pre-copy {@code vkCmdPipelineBarrier2} instead of one
+     * barrier per target (V040-FINAL-PLAN §2.2 P3/P4).
+     */
+    void copyReadsToOwnWrites(VkCommandBuffer cmd, List<String> names) {
+        if (names.isEmpty()) {
             return;
         }
-        TargetImage read = target.read();
-        TargetImage write = target.write();
-        transition(cmd, target, read, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-        transition(cmd, target, write, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        List<Target> eligible = new ArrayList<>(names.size());
+        for (String name : names) {
+            Target target = targets.get(name);
+            if (target != null && target.images.length >= 2) {
+                eligible.add(target);
+            }
+        }
+        if (eligible.isEmpty()) {
+            return;
+        }
+        for (Target target : eligible) {
+            transition(cmd, target, target.read(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+            transition(cmd, target, target.write(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        }
         flushBarriers(cmd);
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkImageCopy.Buffer regions = org.lwjgl.vulkan.VkImageCopy.calloc(1, stack);
-            regions.get(0).srcSubresource()
-                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).dstSubresource()
-                    .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT)
-                    .mipLevel(0).baseArrayLayer(0).layerCount(1);
-            regions.get(0).extent().width(target.width).height(target.height).depth(1);
-            vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+            for (Target target : eligible) {
+                TargetImage read = target.read();
+                TargetImage write = target.write();
+                int aspect = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+                regions.get(0).srcSubresource()
+                        .aspectMask(aspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).dstSubresource()
+                        .aspectMask(aspect)
+                        .mipLevel(0).baseArrayLayer(0).layerCount(1);
+                regions.get(0).extent().width(target.width).height(target.height).depth(1);
+                vkCmdCopyImage(cmd, read.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        write.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, regions);
+                write.clearArmed = false;
+                write.mipDirty = true;
+                transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
         }
-        write.mipDirty = true;
-        transition(cmd, target, read, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     }
 
     /**

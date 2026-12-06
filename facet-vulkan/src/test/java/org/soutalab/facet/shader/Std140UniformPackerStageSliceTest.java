@@ -168,4 +168,30 @@ class Std140UniformPackerStageSliceTest {
                     "the two-argument writeFrame no longer matches the GBUFFER slice");
         }
     }
+
+    @Test
+    void patchStageSliceMatchesFullWriteBitForBit() {
+        ShaderFrameState state = distinctState();
+        // Add a non-trivial rotation so normalMatrix transpose and cameraUp column extraction
+        // are exercised across non-diagonal entries as well.
+        state.gbufferModelView.rotateY((float) Math.toRadians(37.0)).rotateX((float) Math.toRadians(19.0));
+        state.gbufferModelViewInverse.set(new Matrix4f(state.gbufferModelView).invert());
+        state.shadowModelView.rotateZ((float) Math.toRadians(23.0)).scale(1.5f, 0.75f, 2.0f);
+        state.shadowModelViewInverse.set(new Matrix4f(state.shadowModelView).invert());
+
+        Std140UniformPacker packer = Std140UniformPacker.buildStandard(null, state);
+        int blockSize = packer.layout().blockSizeBytes();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment gbuffer = writeSlice(arena, packer, state, PackStageSlice.GBUFFER);
+            for (PackStageSlice slice : PackStageSlice.values()) {
+                MemorySegment expected = writeSlice(arena, packer, state, slice);
+                MemorySegment patched = arena.allocate(blockSize);
+                packer.patchStageSlice(patched, gbuffer, CTX, state, slice);
+                org.junit.jupiter.api.Assertions.assertArrayEquals(
+                        expected.toArray(ValueLayout.JAVA_BYTE),
+                        patched.toArray(ValueLayout.JAVA_BYTE),
+                        "patchStageSlice diverged from full writeFrame for slice " + slice);
+            }
+        }
+    }
 }

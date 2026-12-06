@@ -60,4 +60,12 @@ class PackMipSpdTest {
         assertNull(PackMipSpd.glslFormatQualifier(VK13.VK_FORMAT_D24_UNORM_S8_UINT));
         assertNull(PackMipSpd.glslFormatQualifier(VK13.VK_FORMAT_UNDEFINED));
     }
+
+    @Test
+    void integratedGpuDisablesComputeSpdToPreserveCcsCompression() {
+        assertFalse(PackAttachments.shouldUseComputeSpdMip(VK13.VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU),
+                "iGPU must not attach VK_IMAGE_USAGE_STORAGE_BIT for Compute SPD (disables Intel Gen9.5 CCS_E)");
+        assertTrue(PackAttachments.shouldUseComputeSpdMip(VK13.VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU),
+                "dGPU keeps Compute SPD mipmap generation enabled");
+    }
 }

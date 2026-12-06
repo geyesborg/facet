@@ -227,6 +227,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final HeldMainDrawEntry[] heldEntryPool = new HeldMainDrawEntry[MAX_POOLED_HELD_ENTRIES];
     private int heldEntryPoolSize;
     private ExtendedFixedState extendedState = ExtendedFixedState.DEFAULT;
+    /** V-1 ledger of the dynamic state last recorded into the current command buffer. */
+    private final DynamicStateLedger dynamicStateLedger = new DynamicStateLedger();
 
     public VulkanDirectGlSink(VulkanContext context, VulkanTextureRegistry textures,
                               TransientAttachmentSlab attachmentSlab) {
@@ -242,7 +244,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     @Override
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
@@ -375,6 +377,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 }
                 closeOpenMainRendering(cmd);
                 beginSideRendering(cmd, stack, fbo, targets);
+                this.dynamicStateLedger.invalidate();
             } else {
                 // The pack window's Lane 3 overlay (Q-B ruling): a direct-GL mod's draw
                 // on the main target passes during the window - ordinary mods keep
@@ -813,7 +816,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     @Override
     public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DISPATCH);
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
@@ -918,7 +921,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     @Override
     public void memoryBarrier(int barrierBits) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BARRIER);
         if (barrierBits == 0) {
             return;
         }
@@ -1011,6 +1014,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
         closeOpenMainRendering(cmd);
         beginMainRendering(cmd, stack, main);
+        this.dynamicStateLedger.invalidate();
         this.openMainCmd = cmd;
         this.openMainTarget = main;
     }
@@ -1027,6 +1031,20 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (cmd != null) {
             closeOpenMainRendering(cmd);
         }
+    }
+
+    /**
+     * K-7: drops every value the dynamic-state ledger believes is recorded, ahead of a
+     * new recording of the frame's unified buffer. The frame owner calls this at its
+     * recording-begin seat (through {@link DirectGlFrameBridge}), beside the push-cache
+     * invalidation that guards the same hazard: a reset buffer keeps its address, so
+     * the ledger's address key alone cannot see the re-recording, and a stale ledger
+     * would elide dynamic state the new recording never received. Bracket reopens
+     * already invalidate per draw; this seat makes the recording boundary explicit
+     * instead of depending on the published targets being a fresh object each frame.
+     */
+    void invalidateDynamicStateLedger() {
+        this.dynamicStateLedger.invalidate();
     }
 
     /**
@@ -1201,7 +1219,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         return range;
     }
 
-    private static void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
+    private void applyDynamicState(VkCommandBuffer cmd, MemoryStack stack, ActiveRenderTargets targets,
                                           ExtendedFixedState state, long pipelineLayout, boolean mainTarget) {
         // P21: a main-target draw over the borrowed present image takes the flipped form -
         // the guest's GL-order viewport and scissor convert to the image's display order.
@@ -1211,43 +1229,186 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         int frameHeight = targets.height();
         int vpWidth = state.viewportWidth() > 0 ? state.viewportWidth() : targets.width();
         int vpHeight = state.viewportHeight() > 0 ? state.viewportHeight() : targets.height();
-        VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
-        viewport.get(0)
-                .x(state.viewportX())
-                .y(flip ? PresentFlip.flipViewportY(frameHeight, state.viewportY())
-                        : state.viewportY())
-                .width(vpWidth)
-                .height(flip ? -vpHeight : vpHeight)
-                // The guest's glDepthRange, carried in the extended state: this seat
-                // used to hardcode the full range, so a narrowed range never reached
-                // the viewport (state census A-1).
-                .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
-        VK10.vkCmdSetViewport(cmd, 0, viewport);
+        // V-1: the six recordings below are dynamic state the pipeline declares, and the
+        // steady-state draw repeats the same values draw after draw. The ledger remembers
+        // what this command buffer was last told, so an unchanged group is not recorded
+        // again; the ledger is invalidated at every command-buffer boundary and every
+        // rendering-bracket reopen (see DynamicStateLedger), so a skipped recording is
+        // always one whose value is still in effect for this recording.
+        DynamicStateLedger ledger = this.dynamicStateLedger;
+        ledger.bindCommandBuffer(cmd.address());
+        float vpY = flip ? PresentFlip.flipViewportY(frameHeight, state.viewportY()) : state.viewportY();
+        float vpH = flip ? -vpHeight : vpHeight;
+        if (ledger.markViewport(state.viewportX(), vpY, vpWidth, vpH,
+                state.depthRangeNear(), state.depthRangeFar())) {
+            VkViewport.Buffer viewport = VkViewport.calloc(1, stack);
+            viewport.get(0)
+                    .x(state.viewportX())
+                    .y(vpY)
+                    .width(vpWidth)
+                    .height(vpH)
+                    // The guest's glDepthRange, carried in the extended state: this seat
+                    // used to hardcode the full range, so a narrowed range never reached
+                    // the viewport (state census A-1).
+                    .minDepth(state.depthRangeNear()).maxDepth(state.depthRangeFar());
+            VK10.vkCmdSetViewport(cmd, 0, viewport);
+        }
         VkRect2D.Buffer scissor = VkRect2D.calloc(1, stack);
         writeDrawScissor(scissor.get(0), state, targets.width(), targets.height(), flip);
-        VK10.vkCmdSetScissor(cmd, 0, scissor);
+        if (ledger.markScissor(scissor.get(0).offset().x(), scissor.get(0).offset().y(),
+                scissor.get(0).extent().width(), scissor.get(0).extent().height())) {
+            VK10.vkCmdSetScissor(cmd, 0, scissor);
+        }
         // The tracked blend constants ride the dynamic state (VK_DYNAMIC_STATE_BLEND_CONSTANTS
         // is in the pipeline's dynamic list): without this call a guest's glBlendColor
         // was recorded in the extended state and never reached a draw (state census A-2).
-        VK10.vkCmdSetBlendConstants(cmd, stack.floats(
-                state.blendConstantR(), state.blendConstantG(),
-                state.blendConstantB(), state.blendConstantA()));
+        if (ledger.markBlendConstants(state.blendConstantR(), state.blendConstantG(),
+                state.blendConstantB(), state.blendConstantA())) {
+            VK10.vkCmdSetBlendConstants(cmd, stack.floats(
+                    state.blendConstantR(), state.blendConstantG(),
+                    state.blendConstantB(), state.blendConstantA()));
+        }
         // The tracked line width rides the dynamic state too (VK_DYNAMIC_STATE_LINE_WIDTH
         // is in the pipeline's dynamic list): the snapshot carries GL's unclamped width,
         // and the clamp into the device's effective range happens only here, at the issue
         // seat, so the stored width glGetFloatv answers is never rewritten by the range
         // (and a device without wideLines always receives exactly 1.0, VUID-00788).
-        VK10.vkCmdSetLineWidth(cmd, GlDeviceLimits.clampLineWidth(state.lineWidth()));
+        float lineWidth = GlDeviceLimits.clampLineWidth(state.lineWidth());
+        if (ledger.markLineWidth(lineWidth)) {
+            VK10.vkCmdSetLineWidth(cmd, lineWidth);
+        }
         // The pipelines declare VK_DYNAMIC_STATE_FRONT_FACE, so the face is issued at every
         // draw: the state's baked base, inverted on the borrowed target (whose negative
         // viewport mirrors the winding). The facet_fragCoordY push is likewise always
         // written, so a fragment that took the translator's flip injection never reads an
         // unwritten push constant.
-        VK13.vkCmdSetFrontFace(cmd, PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip));
-        VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                stack.floats(PresentFlip.fragCoordScale(flip),
-                        PresentFlip.fragCoordBias(flip, frameHeight)));
+        int frontFace = PresentFlip.frontFace(frontFaceOf(state.frontFaceCcw()), flip);
+        if (ledger.markFrontFace(frontFace)) {
+            VK13.vkCmdSetFrontFace(cmd, frontFace);
+        }
+        float fragScale = PresentFlip.fragCoordScale(flip);
+        float fragBias = PresentFlip.fragCoordBias(flip, frameHeight);
+        if (ledger.markFragCoordPush(pipelineLayout, fragScale, fragBias)) {
+            VK10.vkCmdPushConstants(cmd, pipelineLayout, VK10.VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                    stack.floats(fragScale, fragBias));
+        }
 
+    }
+
+    /**
+     * V-1: the ledger of dynamic-state values last recorded into the command buffer
+     * currently being recorded by {@link #applyDynamicState}. Each {@code mark*} call
+     * answers whether its group must be recorded now (first use, or a value different
+     * from the one last recorded) and remembers the value when it answers true.
+     * Floats compare by {@link Float#floatToIntBits}, so a NaN or a signed zero can
+     * never alias a different bit pattern the guest actually set.
+     *
+     * <p>Invalidation is deliberately conservative - wider than the Vulkan letter
+     * requires, never narrower: a new command buffer address invalidates everything
+     * (a reset recording starts with undefined dynamic state), the sink invalidates
+     * explicitly at every rendering-bracket reopen (main resume and side begin), and
+     * the frame owner invalidates explicitly at its recording-begin seat through
+     * {@link #invalidateDynamicStateLedger()} (K-7), so a same-address re-recording
+     * starts empty even before its first bracket reopen. The
+     * fragCoord push is keyed by pipeline layout as well as value, because a push only
+     * lands in the layout it was issued against. Anything the ledger has not seen in
+     * this recording is recorded unconditionally.
+     */
+    static final class DynamicStateLedger {
+        private long commandBuffer;
+        private boolean viewportSet;
+        private float viewportX, viewportY, viewportWidth, viewportHeight, viewportMinDepth, viewportMaxDepth;
+        private boolean scissorSet;
+        private int scissorX, scissorY, scissorWidth, scissorHeight;
+        private boolean blendSet;
+        private float blendR, blendG, blendB, blendA;
+        private boolean lineWidthSet;
+        private float lineWidth;
+        private boolean frontFaceSet;
+        private int frontFace;
+        private boolean fragPushSet;
+        private long fragPushLayout;
+        private float fragPushScale, fragPushBias;
+
+        void bindCommandBuffer(long address) {
+            if (address != this.commandBuffer) {
+                this.commandBuffer = address;
+                invalidate();
+            }
+        }
+
+        void invalidate() {
+            this.viewportSet = false;
+            this.scissorSet = false;
+            this.blendSet = false;
+            this.lineWidthSet = false;
+            this.frontFaceSet = false;
+            this.fragPushSet = false;
+        }
+
+        boolean markViewport(float x, float y, float width, float height, float minDepth, float maxDepth) {
+            if (this.viewportSet && same(x, this.viewportX) && same(y, this.viewportY)
+                    && same(width, this.viewportWidth) && same(height, this.viewportHeight)
+                    && same(minDepth, this.viewportMinDepth) && same(maxDepth, this.viewportMaxDepth)) {
+                return false;
+            }
+            this.viewportSet = true;
+            this.viewportX = x; this.viewportY = y; this.viewportWidth = width;
+            this.viewportHeight = height; this.viewportMinDepth = minDepth; this.viewportMaxDepth = maxDepth;
+            return true;
+        }
+
+        boolean markScissor(int x, int y, int width, int height) {
+            if (this.scissorSet && x == this.scissorX && y == this.scissorY
+                    && width == this.scissorWidth && height == this.scissorHeight) {
+                return false;
+            }
+            this.scissorSet = true;
+            this.scissorX = x; this.scissorY = y; this.scissorWidth = width; this.scissorHeight = height;
+            return true;
+        }
+
+        boolean markBlendConstants(float r, float g, float b, float a) {
+            if (this.blendSet && same(r, this.blendR) && same(g, this.blendG)
+                    && same(b, this.blendB) && same(a, this.blendA)) {
+                return false;
+            }
+            this.blendSet = true;
+            this.blendR = r; this.blendG = g; this.blendB = b; this.blendA = a;
+            return true;
+        }
+
+        boolean markLineWidth(float width) {
+            if (this.lineWidthSet && same(width, this.lineWidth)) {
+                return false;
+            }
+            this.lineWidthSet = true;
+            this.lineWidth = width;
+            return true;
+        }
+
+        boolean markFrontFace(int face) {
+            if (this.frontFaceSet && face == this.frontFace) {
+                return false;
+            }
+            this.frontFaceSet = true;
+            this.frontFace = face;
+            return true;
+        }
+
+        boolean markFragCoordPush(long layout, float scale, float bias) {
+            if (this.fragPushSet && layout == this.fragPushLayout
+                    && same(scale, this.fragPushScale) && same(bias, this.fragPushBias)) {
+                return false;
+            }
+            this.fragPushSet = true;
+            this.fragPushLayout = layout; this.fragPushScale = scale; this.fragPushBias = bias;
+            return true;
+        }
+
+        private static boolean same(float a, float b) {
+            return Float.floatToIntBits(a) == Float.floatToIntBits(b);
+        }
     }
 
     static void writeDrawScissor(VkRect2D rect, ExtendedFixedState state, int width, int height) {
@@ -2220,7 +2381,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final TextureOps textureOps = new TextureOps() {
         @Override
         public long createTexture2D(int width, int height, int format, int mipLevels) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = new TextureRec();
             rec.width = width;
             rec.height = height;
@@ -2262,7 +2423,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public long createTexture(TextureSpec spec) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             DirectGlSampledImage image = DirectGlSampledImage.create(
                     VulkanDirectGlSink.this.context, spec);
             if (image == null) {
@@ -2280,7 +2441,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void uploadTextureRegion(long textureId, TextureRegion region, MemorySegment data) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null && data != null) {
                 rec.sampled.uploadRegion(region, data);
@@ -2289,7 +2450,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setTextureSamplerParams(long textureId, SamplerParams params) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null && params != null) {
                 rec.samplerParams = params;
@@ -2299,7 +2460,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public void writeTexture(long textureId, int level, int x, int y, int width, int height,
                                  MemorySegment pixels) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             VulkanGlTexture texture = textures.existing((int) textureId);
             if (rec == null || rec.depth != null || texture == null || pixels == null) {
@@ -2318,7 +2479,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void generateMipmap(long textureId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null) {
                 rec.sampled.generateMipmaps();
@@ -2332,7 +2493,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setTextureMaxLevel(long textureId, int maxLevel) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.get(textureId);
             if (rec != null && rec.sampled != null) {
                 rec.guestMaxLevel = maxLevel;
@@ -2346,7 +2507,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyTexture(long textureId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.TEXTURE);
             TextureRec rec = textureRecs.remove(textureId);
             if (rec != null) {
                 if (rec.sampled != null) {
@@ -2383,7 +2544,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void writeBuffer(long bufferId, long offsetBytes, MemorySegment data) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
             BufferRec rec = VulkanDirectGlSink.this.buffers.get(bufferId);
             if (rec == null || data == null || rec.buffer.mappedAddress() == 0L) {
                 return;
@@ -2399,7 +2560,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyBuffer(long bufferId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
             if (rec != null) {
                 if (rec.referencedByProgramSets) {
@@ -2421,7 +2582,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
     /** Creates one sink buffer record, guest or stream provenance (see BufferOps). */
     private long createSinkBuffer(long sizeBytes, int usageFlags, boolean stream) {
-        BackendCallCounters.noteLane3SinkCall();
+        BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
         BufferRec rec = new BufferRec();
         rec.size = Math.max(16L, sizeBytes);
         rec.stream = stream;
@@ -2472,7 +2633,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     private final FramebufferOps framebufferOps = new FramebufferOps() {
         @Override
         public long createFramebuffer(long[] colorTextureIds, long depthTextureId, int width, int height) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             long[] colorIds = colorTextureIds == null ? new long[0] : colorTextureIds;
             if (colorIds.length > MAX_COLOR_POINTS) {
                 return 0;
@@ -2543,7 +2704,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void setDrawBuffers(long framebufferId, int[] attachmentPoints) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             FboRec rec = framebuffers.get(framebufferId);
             if (rec == null || attachmentPoints == null || attachmentPoints.length == 0) {
                 return;
@@ -2553,7 +2714,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyFramebuffer(long framebufferId) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             FboRec rec = framebuffers.remove(framebufferId);
             if (rec != null) {
                 for (long view : rec.colorViews) {
@@ -2568,7 +2729,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void clearFramebuffer(long framebufferId, ClearSpec spec) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             // The pack window's clear gate (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
             // framebuffer 0 is the frame's main target, so a Lane 3 clear of it while the
             // window is open would erase the final the pack recorded - suppressed and
@@ -2585,7 +2746,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void blitFramebuffer(long srcFramebufferId, long dstFramebufferId, BlitRegion region) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.FRAMEBUFFER);
             recordFramebufferBlit(srcFramebufferId, dstFramebufferId, region);
         }
     };
@@ -3132,7 +3293,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public long createProgram(SpirvModuleBundle bundle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             if (bundle.hasGeometry()
                     && !VulkanDirectGlSink.this.context.geometryShaderSupported()) {
                 // The ground-truth gate, on this device's own reported fact:
@@ -3165,7 +3326,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public ComputeProgramHandle createComputeProgram(SpirvModuleBundle bundle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             if (!bundle.hasCompute()) {
                 throw new IllegalStateException("a compute program needs a bundle with a compute module");
             }
@@ -3183,7 +3344,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public void destroyProgram(long programHandle) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.SHADER);
             ProgramRec rec = VulkanDirectGlSink.this.programs.remove(programHandle);
             if (rec == null) {
                 return;
