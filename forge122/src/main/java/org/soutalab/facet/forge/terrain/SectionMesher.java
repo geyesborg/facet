@@ -61,7 +61,11 @@ public final class SectionMesher {
 
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
-    private final long[] singles = new long[WORDS];
+
+    private final boolean[] hasLayerFull = new boolean[TerrainLayer.COUNT];
+    private boolean hasLeaves;
+    private boolean hasMergeable;
+    private boolean hasGeneral;
 
     private final long[] gridKeyA = new long[256];
     private final long[] gridKeyB = new long[256];
@@ -87,6 +91,7 @@ public final class SectionMesher {
     private final int[] greedyCell = new int[3];
     /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
     private final int[] gridCell = new int[3];
+    private final SectionVisibilityBaker visibilityBaker = new SectionVisibilityBaker();
 
     private TerrainCtm.Tile ctmTile(WorldSectionSnapshot snapshot, BlockFaceData data,
                                    int index, int dir, int original) {
@@ -112,6 +117,7 @@ public final class SectionMesher {
                 options.requirements().needsMidBlockColumn());
         beginPathCensus(snapshot);
         buildBoards(snapshot, data);
+        out.setSectionFlags(visibilityBaker.bake(snapshot, occl));
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
         emitGeneralQuads(snapshot, data, out);
@@ -205,6 +211,10 @@ public final class SectionMesher {
         java.util.Arrays.fill(mergeable, 0L);
         java.util.Arrays.fill(noGreedy, 0L);
         java.util.Arrays.fill(generalCells, 0L);
+        java.util.Arrays.fill(hasLayerFull, false);
+        hasLeaves = false;
+        hasMergeable = false;
+        hasGeneral = false;
 
         int[] states = snapshot.states();
         for (int i = 0; i < WorldSectionSnapshot.VOLUME; i++) {
@@ -220,13 +230,17 @@ public final class SectionMesher {
                 }
             }
             if (data.isFullCube(state)) {
-                layerFull[data.layer(state)][word] |= bit;
+                int layer = data.layer(state);
+                layerFull[layer][word] |= bit;
+                hasLayerFull[layer] = true;
             }
             if (data.isLeaves(state)) {
                 leaves[word] |= bit;
+                hasLeaves = true;
             }
             if (data.cullsSameState(state)) {
                 mergeable[word] |= bit;
+                hasMergeable = true;
             }
             if (data.noGreedyWhenPack(state)) {
                 noGreedy[word] |= bit;
@@ -234,6 +248,7 @@ public final class SectionMesher {
             if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f
                     || data.isDynamicModel(state)) {
                 generalCells[word] |= bit;
+                hasGeneral = true;
             }
         }
     }
@@ -243,6 +258,9 @@ public final class SectionMesher {
      * leaves its natural layer board and joins the SOLID board, so its faces emit as solid.
      */
     private void applySolidify(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options) {
+        if (!hasLeaves) {
+            return;
+        }
         if (options.leafMode() != NativeLeafCulling.Mode.SOLID
                 && options.leafMode() != NativeLeafCulling.Mode.SOLID_AGGRESSIVE) {
             return;
@@ -268,6 +286,7 @@ public final class SectionMesher {
                     long bit = 1L << (i & 63);
                     layerFull[data.layer(state)][word] &= ~bit;
                     layerFull[TerrainLayer.SOLID.ordinal()][word] |= bit;
+                    hasLayerFull[TerrainLayer.SOLID.ordinal()] = true;
                     // The swap is a material change, not a layer relabel: the cell stops being
                     // leaves for suppression (its faces must emit - that is the swap's point) and
                     // starts occluding like the solid cube it now is.
@@ -310,17 +329,40 @@ public final class SectionMesher {
 
     private void emitAxisFaces(WorldSectionSnapshot snapshot, BlockFaceData data,
                                MesherOptions options, MeshBuffers out) {
+        boolean anyLayer = false;
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            if (hasLayerFull[layer]) {
+                anyLayer = true;
+                break;
+            }
+        }
+        if (!anyLayer) {
+            return;
+        }
         int[] states = snapshot.states();
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
             int opp = TerrainDirs.opposite(dir);
             shiftBoard(occl[opp], WorldSectionSnapshot.offset(dir), shifted);
             for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+                if (!hasLayerFull[layer]) {
+                    continue;
+                }
+                long anyMask = 0L;
                 for (int w = 0; w < WORDS; w++) {
-                    mask[w] = layerFull[layer][w] & ~shifted[w];
+                    long m = layerFull[layer][w] & ~shifted[w];
+                    mask[w] = m;
+                    anyMask |= m;
+                }
+                if (anyMask == 0L) {
+                    continue;
                 }
                 correctEscapedFaces(data, states, dir);
-                correctSameState(snapshot, data, states, dir);
-                correctLeafSuppression(snapshot, data, options, dir);
+                if (hasMergeable) {
+                    correctSameState(snapshot, data, states, dir);
+                }
+                if (hasLeaves) {
+                    correctLeafSuppression(snapshot, data, options, dir);
+                }
                 if (options.packInUse() || !options.greedyEnabled()) {
                     // Shader packs (packInUse) sample gl_MultiTexCoord0 directly in
                     // gbuffers_terrain without Lane 1's per-cell fract() tiling and
@@ -329,9 +371,6 @@ public final class SectionMesher {
                     // sprites in the block atlas. Emit every surviving face as a 1x1
                     // unit quad under a pack, matching the pack-OFF greedyEnabled=false
                     // arm (K2 diagnostic arm, Gate G2-31).
-                    for (int w = 0; w < WORDS; w++) {
-                        singles[w] = mask[w];
-                    }
                     emitSingles(snapshot, data, options, out, dir, layer);
                 } else if (hasExposedFaces(mask)) {
                     greedyLayer(snapshot, data, options, out, dir, layer);
@@ -448,7 +487,7 @@ public final class SectionMesher {
     private void emitSingles(WorldSectionSnapshot snapshot, BlockFaceData data,
                              MesherOptions options, MeshBuffers out, int dir, int layer) {
         for (int w = 0; w < WORDS; w++) {
-            long bits = singles[w];
+            long bits = mask[w];
             while (bits != 0L) {
                 int bit = Long.numberOfTrailingZeros(bits);
                 bits &= bits - 1;
@@ -475,7 +514,9 @@ public final class SectionMesher {
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
         for (int a = 0; a < WorldSectionSnapshot.INNER; a++) {
-            buildGrid(snapshot, data, options, dir, axis, uAxis, vAxis, a);
+            if (!buildGrid(snapshot, data, options, dir, axis, uAxis, vAxis, a)) {
+                continue;
+            }
             for (int v = 0; v < WorldSectionSnapshot.INNER; v++) {
                 for (int u = 0; u < WorldSectionSnapshot.INNER; u++) {
                     int g = v * 16 + u;
@@ -525,10 +566,11 @@ public final class SectionMesher {
     }
 
     /** Fills the 16&times;16 merge-key grid of one (dir, slice) from the current face mask. */
-    private void buildGrid(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
-                           int dir, int axis, int uAxis, int vAxis, int slice) {
+    private boolean buildGrid(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
+                              int dir, int axis, int uAxis, int vAxis, int slice) {
         java.util.Arrays.fill(gridFilled, false);
         java.util.Arrays.fill(gridUsed, false);
+        boolean anyFilled = false;
         int[] cell = gridCell;
         cell[axis] = slice + 1;
         for (int v = 0; v < WorldSectionSnapshot.INNER; v++) {
@@ -541,6 +583,7 @@ public final class SectionMesher {
                 }
                 int g = v * 16 + u;
                 gridFilled[g] = true;
+                anyFilled = true;
                 int state = snapshot.stateAt(i);
                 int texture = data.faceTexture(state, dir);
                 TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, i, dir, texture);
@@ -594,6 +637,7 @@ public final class SectionMesher {
                         cell[0] - 1, cell[1] - 1, cell[2] - 1);
             }
         }
+        return anyFilled;
     }
 
     /**
@@ -951,6 +995,9 @@ public final class SectionMesher {
     }
 
     private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
+        if (!hasGeneral) {
+            return;
+        }
         // Gated on the generalCells board buildBoards raises (earlyS7 rank 6): the
         // ungated form walked all 4,096 inner cells of every section to find the
         // handful whose state carries baked-model quads. The bits are walked in
@@ -1508,6 +1555,7 @@ public final class SectionMesher {
                                 lightWord, GeneralQuad.packNormal(
                                         TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]), flags,
                                 GeneralQuad.FULL_SPRITE_UV_PACKED, TerrainDirs.SHADE[dir],
+                                data.fluidAlpha(fluid),
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                                 aux, midBlockFields);

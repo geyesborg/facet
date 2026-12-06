@@ -81,6 +81,15 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
     }
 
     @Override
+    public void patchStageUniforms(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
+                                   FrameContext ctx, PackStageSlice slice) {
+        if (closed) {
+            throw new IllegalStateException("TerrainPackProgramSet has been closed");
+        }
+        uniformPacker.patchStageSlice(targetSliceUbo, baseGbufferUbo, ctx, frameState, slice);
+    }
+
+    @Override
     public void close() {
         closed = true;
     }

@@ -122,6 +122,18 @@ public interface PackTerrainDriver {
     }
 
     /**
+     * Dispatches main-view and shadow-view GPU frustum culling together in a single compute
+     * batch (V040-FINAL-PLAN §2.2 P1 DualCull): shares one TRANSFER -> COMPUTE barrier across
+     * all counter/bit resets and one COMPUTE -> DRAW_INDIRECT barrier across both indirect
+     * outputs so main and shadow compute dispatches overlap on the GPU without an intervening
+     * barrier. Defaults to sequential single-view dispatches for drivers without a fused path.
+     */
+    default void recordDualCullDispatch(long nativeCommandBuffer, int frameSlot) {
+        recordMainCullDispatch(nativeCommandBuffer, frameSlot);
+        recordShadowCullDispatch(nativeCommandBuffer, frameSlot);
+    }
+
+    /**
      * Hands every block entity inside the shadow frustum to the sink, for the non-terrain lane to
      * draw into the shadow pass (gap G-7: this collection is explicit because the predecessor
      * design dropped these entities silently). Uses the origin installed by {@link #prepareShadowView}.

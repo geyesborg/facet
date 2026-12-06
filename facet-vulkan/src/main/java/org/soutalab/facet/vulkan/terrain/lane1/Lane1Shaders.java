@@ -103,6 +103,7 @@ public final class Lane1Shaders {
             } hiz;
             layout(std430, set = 0, binding = 6) buffer VisibleBits { uint visibleBits[]; };
             layout(std430, set = 0, binding = 7) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 8) readonly buffer VisMask { uint visMask[]; };
             layout(push_constant) uniform CullPush {
                 vec4 planes[6];
                 ivec3 cameraSection; // byte 96
@@ -166,6 +167,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((visMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 vec3 mn = relativeSectionOrigin(d.section, pc.cameraSection, pc.cameraFrac.xyz);
                 vec3 mx = mn + 16.0;
@@ -180,7 +182,7 @@ public final class Lane1Shaders {
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
                     if (layer == 0u) {
                         // A-9: SOLID axis drops the direction buckets facing away
@@ -192,7 +194,7 @@ public final class Lane1Shaders {
                         emitCommand(layer * 2u, axisCount, axisBase, slot);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
-                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                            (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
                 }
             }
             """;
@@ -252,6 +254,7 @@ public final class Lane1Shaders {
             } u;
             layout(std430, set = 0, binding = 4) readonly buffer Ranges { uint ranges[]; };
             layout(std430, set = 0, binding = 5) readonly buffer FaceCounts { uint faceCounts[]; };
+            layout(std430, set = 0, binding = 6) readonly buffer ShadowVisMask { uint shadowVisMask[]; };
             layout(push_constant) uniform ShadowCullPush {
                 uint sectionCount;
                 uint regionStride;
@@ -300,6 +303,7 @@ public final class Lane1Shaders {
             void main() {
                 uint slot = gl_GlobalInvocationID.x;
                 if (slot >= pc.sectionCount) return;
+                if ((shadowVisMask[slot >> 5u] & (1u << (slot & 31u))) == 0u) return;
                 SectionDesc d = descs[slot];
                 vec3 mn = relativeSectionOrigin(d.section, u.shadowCamSection.xyz, u.shadowCamFrac.xyz);
                 vec3 mx = mn + 16.0;
@@ -321,7 +325,7 @@ public final class Lane1Shaders {
                 // Translucent draws use the CPU back-to-front order.
                 for (uint layer = 0u; layer < 2u; layer++) {
                     uint range = slot * 12u + layer * 4u;
-                    uint axisBase = uint(d.axisOffset / 16u) + ranges[range];
+                    uint axisBase = (uint(d.axisOffset) >> 4u) + ranges[range];
                     uint axisCount = ranges[range + 1u];
                     if (layer == 0u) {
                         if (axisCount > 0u) emitSolidAxisRuns(slot, axisBase);
@@ -329,7 +333,7 @@ public final class Lane1Shaders {
                         emitCommand(layer * 2u, axisCount, axisBase, slot);
                     }
                     emitCommand(layer * 2u + 1u, ranges[range + 3u],
-                            uint(d.generalOffset / 84u) + ranges[range + 2u], slot);
+                            (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
                 }
             }
             """;
@@ -435,46 +439,63 @@ public final class Lane1Shaders {
             layout(r32f, set = 0, binding = 3) writeonly uniform image2D outMip2;
             layout(r32f, set = 0, binding = 4) writeonly uniform image2D outMip3;
             layout(push_constant) uniform HiZSpdContinuePush {
-                int baseWidth;
-                int baseHeight;
+                int srcWidth;
+                int srcHeight;
                 int mipCount;
             } pc;
             shared float s_d[16][16];
             void main() {
                 uvec2 lid = gl_LocalInvocationID.xy;
                 ivec2 p0 = ivec2(gl_GlobalInvocationID.xy);
+                int w0 = max(1, pc.srcWidth >> 1);
+                int h0 = max(1, pc.srcHeight >> 1);
                 float d0 = 0.0;
-                if (p0.x < pc.baseWidth && p0.y < pc.baseHeight) {
-                    d0 = texelFetch(sourceLevel, p0, 0).r;
+                if (p0.x < w0 && p0.y < h0) {
+                    ivec2 lo = p0 * 2;
+                    ivec2 hi = ivec2(
+                        (p0.x + 1 == w0) ? pc.srcWidth : (lo.x + 2),
+                        (p0.y + 1 == h0) ? pc.srcHeight : (lo.y + 2)
+                    );
+                    for (int y = lo.y; y < hi.y; y++) {
+                        for (int x = lo.x; x < hi.x; x++) {
+                            d0 = max(d0, texelFetch(sourceLevel, ivec2(x, y), 0).r);
+                        }
+                    }
                     imageStore(outMip0, p0, vec4(d0));
                 }
                 s_d[lid.y][lid.x] = d0;
                 barrier();
+                int w1 = max(1, w0 >> 1);
+                int h1 = max(1, h0 >> 1);
                 if (pc.mipCount > 1 && (lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
                     float d1 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 1u]),
                                    max(s_d[lid.y + 1u][lid.x], s_d[lid.y + 1u][lid.x + 1u]));
                     ivec2 p1 = p0 >> 1;
-                    if (p1.x < max(1, pc.baseWidth >> 1) && p1.y < max(1, pc.baseHeight >> 1)) {
+                    if (p1.x < w1 && p1.y < h1) {
                         imageStore(outMip1, p1, vec4(d1));
                     }
                     s_d[lid.y][lid.x] = d1;
                 }
                 barrier();
+                int w2 = max(1, w1 >> 1);
+                int h2 = max(1, h1 >> 1);
                 if (pc.mipCount > 2 && (lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
                     float d2 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 2u]),
                                    max(s_d[lid.y + 2u][lid.x], s_d[lid.y + 2u][lid.x + 2u]));
                     ivec2 p2 = p0 >> 2;
-                    if (p2.x < max(1, pc.baseWidth >> 2) && p2.y < max(1, pc.baseHeight >> 2)) {
+                    if (p2.x < w2 && p2.y < h2) {
                         imageStore(outMip2, p2, vec4(d2));
                     }
                     s_d[lid.y][lid.x] = d2;
                 }
                 barrier();
+                int w3 = max(1, w2 >> 1);
+                int h3 = max(1, h2 >> 1);
                 if (pc.mipCount > 3 && (lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
                     float d3 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 4u]),
                                    max(s_d[lid.y + 4u][lid.x], s_d[lid.y + 4u][lid.x + 4u]));
                     ivec2 p3 = p0 >> 3;
-                    if (p3.x < max(1, pc.baseWidth >> 3) && p3.y < max(1, pc.baseHeight >> 3)) {
+                    if (p3.x < w3 && p3.y < h3) {
                         imageStore(outMip3, p3, vec4(d3));
                     }
                 }
@@ -502,6 +523,7 @@ public final class Lane1Shaders {
                 vec4 cameraFrac;
             } pc;
             vec3 evaluateLights(ivec3 section, vec3 local, vec3 relativePos) {
+                if (pc.lightCount <= 0) return vec3(0.0);
                 ivec3 cell = (section - pc.gridOriginSection.xyz) + ivec3(floor(local * 0.0625));
                 if (any(lessThan(cell, ivec3(0))) || cell.x >= 16 || cell.y >= 8 || cell.z >= 16) return vec3(0.0);
                 uint64_t mask = masks[(cell.y * 16 + cell.z) * 16 + cell.x];
@@ -551,7 +573,7 @@ public final class Lane1Shaders {
                 // UV derive from the same corner, so the rendered image is unchanged and only
                 // the triangle order flips. word0 bit 20 is PackedAxisQuad.negativeFacing.
                 bool negativeFacing = ((q.x >> 20) & 1u) != 0u;
-                uint localQuad = quadIndex - uint(d.axisOffset / 16u);
+                uint localQuad = quadIndex - (uint(d.axisOffset) >> 4u);
                 uint lightBase = uint(d.lightBase) + localQuad * 2u;
                 uint lw0 = auxWords[lightBase];
                 uint lw1 = auxWords[lightBase + 1u];
@@ -623,7 +645,7 @@ public final class Lane1Shaders {
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
                 float aoFactor = float((field >> 12) & 15u) / 15.0;
                 fragColor = vec4(tint * shade * aoFactor, alpha);
-                fragLightMap = vec2(float((field >> 6) & 63u), float(field & 63u)) / 60.0;
+                fragLightMap = (vec2(float((field >> 6) & 63u), float(field & 63u)) * 0.25 + 0.5) / 16.0;
                 fragRelativePos = relative;
                 // V2-5: the vertex stage evaluates the cluster's dynamic lights (findLSB walk).
                 fragDynamicLight = evaluateLights(d.section, local, relative);
@@ -658,7 +680,7 @@ public final class Lane1Shaders {
                 uint quadIndex = uint(gl_VertexIndex) / 4u;
                 int corner = gl_VertexIndex & 3;
                 SectionDesc d = descs[gl_InstanceIndex];
-                uint localQuad = quadIndex - uint(d.generalOffset / 84u);
+                uint localQuad = quadIndex - (uint(d.generalOffset) / 84u);
                 uint glightBase = uint(d.lightBase) + (uint(d.axisCount) + localQuad) * 2u;
                 uint glw0 = auxWords[glightBase];
                 uint glw1 = auxWords[glightBase + 1u];
@@ -719,7 +741,7 @@ public final class Lane1Shaders {
                 // survives into the vertex colour (WATER-02).
                 float alpha = float((shadeWord >> 8) & 255) / 255.0;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
-                fragLightMap = vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) / 60.0;
+                fragLightMap = (vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) * 0.25 + 0.5) / 16.0;
                 fragRelativePos = relative;
                 fragDynamicLight = evaluateLights(d.section, local, relative);
             }
@@ -763,7 +785,7 @@ public final class Lane1Shaders {
                 // (measured at Gate G1 with a self-calibrating ramp displayed through this
                 // very sample path). fragLightMap carries (block, sky); sample texel
                 // centres - the raw light/15 coordinates land on the grid's dark edges.
-                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 light = texture(lightMap, fragLightMap).rgb;
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
@@ -818,7 +840,7 @@ public final class Lane1Shaders {
                 if (texel.a < fog.alphaCutoff) discard;
                 // Same lightmap sampling contract as the shared stage: texel centres of the
                 // 16x16 grid, (block, sky) carried by fragLightMap.
-                vec3 light = texture(lightMap, (fragLightMap * 15.0 + 0.5) / 16.0).rgb;
+                vec3 light = texture(lightMap, fragLightMap).rgb;
                 vec3 rgb = texel.rgb * fragColor.rgb * (light + fragDynamicLight);
 
                 if (fog.fogMode != 0) {
@@ -839,6 +861,23 @@ public final class Lane1Shaders {
                 outColor = vec4(rgb, texel.a * fragColor.a);
             }
             """;
+
+    /**
+     * Early-Z opaque axis fragment stage for {@code SOLID} ({@code alphaCutoff == 0.0}):
+     * removes the dead {@code discard} and declares {@code early_fragment_tests} so GPU
+     * hardware Early-Z / Hi-Z culling stays active across the entire solid terrain pass.
+     */
+    public static final String TERRAIN_FRAGMENT_OPAQUE = opaqueFragment(TERRAIN_FRAGMENT);
+
+    /**
+     * Early-Z opaque general fragment stage for {@code SOLID} ({@code alphaCutoff == 0.0}).
+     */
+    public static final String GENERAL_FRAGMENT_OPAQUE = opaqueFragment(GENERAL_FRAGMENT);
+
+    private static String opaqueFragment(String source) {
+        return source.replace("#version 450\n", "#version 450\nlayout(early_fragment_tests) in;\n")
+                .replace("    if (texel.a < fog.alphaCutoff) discard;\n", "");
+    }
 
     /**
      * R-125 axis capture records the delivered atlas cell. The variant is generated from

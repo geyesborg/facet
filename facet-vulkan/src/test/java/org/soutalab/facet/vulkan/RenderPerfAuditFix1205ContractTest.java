@@ -1,0 +1,129 @@
+package org.soutalab.facet.vulkan;
+
+import org.joml.Matrix4f;
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.core.frame.CameraPose;
+import org.soutalab.facet.core.frame.FrustumPlanes;
+import org.soutalab.facet.core.lod.LodTileDesc;
+import org.soutalab.facet.vulkan.batch.DrawKeyRadixSort;
+import org.soutalab.facet.vulkan.batch.DrawSortKey;
+import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
+import org.soutalab.facet.vulkan.terrain.lane1.Lane1Shaders;
+import org.soutalab.facet.vulkan.terrain.lane4.Lane4Shaders;
+import org.soutalab.facet.vulkan.terrain.lane4.LodCullStage;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract tests pinning the rendering and performance bug fixes across Lane 1 Hi-Z SPD,
+ * PackAttachments mipmap barriers, Lane 4 LOD AO/frustum/NaN guards, DrawKeyRadixSort,
+ * and immediate/model lit vertex shaders.
+ */
+final class RenderPerfAuditFix1205ContractTest {
+
+    @Test
+    void hizSpdContinueDownsamplesSourceLevelAndCompiles() {
+        assertTrue(Lane1Shaders.HIZ_SPD_CONTINUE.contains("ivec2 lo = p0 * 2;"),
+                "HIZ_SPD_CONTINUE must downsample 2x2 (or 3x3 at odd edge) from sourceLevel into outMip0");
+        assertFalse(Lane1Shaders.HIZ_SPD_CONTINUE.contains("texelFetch(sourceLevel, p0, 0)"),
+                "HIZ_SPD_CONTINUE must not 1:1 copy sourceLevel into half-sized outMip0");
+        byte[] spirv = ModShaderCompiler.compileCompute(Lane1Shaders.HIZ_SPD_CONTINUE);
+        assertTrue(spirv.length > 0, "HIZ_SPD_CONTINUE must compile to valid SPIR-V");
+    }
+
+    @Test
+    void lane4ShadersMirrorAoIndexGuardZeroSunAndCompile() {
+        assertTrue(Lane4Shaders.LOD_VERTEX.contains("cIdx ^= 1u;"),
+                "LOD_VERTEX must mirror AO corner index when U is mirrored");
+        assertTrue(Lane4Shaders.LOD_FRAGMENT_PACK.contains("float sunLen2 = dot(pc.sunAndViewport.xyz, pc.sunAndViewport.xyz);"),
+                "LOD_FRAGMENT_PACK must guard normalize(sunDir) against zero-length vectors");
+        assertTrue(ModShaderCompiler.compile(Lane4Shaders.LOD_VERTEX, true).length > 0);
+        assertTrue(ModShaderCompiler.compile(Lane4Shaders.LOD_FRAGMENT_PACK, false).length > 0);
+    }
+
+    @Test
+    void lane4OptionAFarFrustumCullsBehindCameraAndKeepsAhead() throws Exception {
+        Matrix4f proj = new Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 16.0f, 1024.0f, true);
+        Matrix4f mv = new Matrix4f().identity(); // looking along -Z
+        float[] mvp = proj.mul(mv, new Matrix4f()).get(new float[16]);
+
+        // Use reflection to call package-private Lane4LodFrontend.extractFarFrustum
+        var m = org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend.class
+                .getDeclaredMethod("extractFarFrustum", float[].class);
+        m.setAccessible(true);
+        FrustumPlanes frustum = (FrustumPlanes) m.invoke(null, (Object) mvp);
+
+        int flags = LodTileDesc.packLodAndFlags(1, true, 0);
+        int yBounds = LodTileDesc.packYBounds(0, 64);
+        LodTileDesc ahead = new LodTileDesc(-32, 0, -256, flags, 0L, 0L, 10, 0, yBounds, 0);
+        LodTileDesc behind = new LodTileDesc(-32, 0, 256, flags, 0L, 0L, 10, 0, yBounds, 0);
+        LodCullStage.VisibleSet out = new LodCullStage.VisibleSet();
+        LodCullStage.cull(new LodTileDesc[]{ahead, behind}, 2,
+                new CameraPose(0, 64, 0, 0f, 0f), frustum, out, false);
+
+        assertEquals(1, out.visibleTiles, "behind-camera LOD tile must be culled by Option A far frustum");
+        assertEquals(0, out.opaqueSlots[0], "ahead tile (slot 0) must survive");
+    }
+
+    @Test
+    void packAttachmentsBlitMipmapFlushesBeforeWholeChainTransition() throws Exception {
+        String src = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/pack/PackAttachments.java"))
+                .replace("\r\n", "\n");
+        int genIdx = src.indexOf("private void generateMipmaps(");
+        int spdIdx = src.indexOf("private void generateMipmapsSpd(");
+        assertTrue(genIdx > 0 && spdIdx > genIdx);
+        String body = src.substring(genIdx, spdIdx);
+        assertTrue(body.contains("flushBarriers(cmd);\n        image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;"),
+                "generateMipmaps must flush the last mip's TRANSFER_DST->TRANSFER_SRC barrier before returning");
+    }
+
+    @Test
+    void drawKeyRadixSortHandlesEdgeSizesAndSingleBucketPasses() {
+        int[] empty = new int[0];
+        DrawKeyRadixSort.sort(empty, new long[0], new long[0], 0, new int[0], new int[256]);
+
+        int[] single = {0};
+        DrawKeyRadixSort.sort(single, new long[]{42L}, new long[]{7L}, 1, new int[1], new int[256]);
+        assertArrayEquals(new int[]{0}, single);
+
+        // Identical primary keys, reversed secondary keys
+        int n = 5;
+        int[] order = {0, 1, 2, 3, 4};
+        long k = DrawSortKey.encode(1, 5, 2, 0, 0);
+        long p = DrawKeyRadixSort.primaryKey(k, false);
+        long[] primary = {p, p, p, p, p};
+        long[] secondary = {4, 3, 2, 1, 0};
+        DrawKeyRadixSort.sort(order, primary, secondary, n, new int[n], new int[256]);
+        assertArrayEquals(new int[]{4, 3, 2, 1, 0}, order);
+    }
+
+    @Test
+    void allLitVertexShadersGuardZeroNormalsAgainstNaN() throws Exception {
+        String[] shaders = {
+                "src/main/shaders/immediate_tex_color_lit.vert",
+                "src/main/shaders/immediate_tex_color_lit_array.vert",
+                "src/main/shaders/immediate_tex_color_lit_records.vert",
+                "src/main/shaders/immediate_position_normal_lit_array.vert",
+                "src/main/shaders/immediate_position_normal_lit_records.vert",
+                "src/main/shaders/immediate_position_tex_normal_lit_array.vert",
+                "src/main/shaders/immediate_position_tex_normal_lit_records.vert",
+                "src/main/shaders/immediate_tex_color_normal_lit_array.vert",
+                "src/main/shaders/immediate_tex_color_normal_lit_records.vert",
+                "src/main/shaders/model_instance.vert"
+        };
+        for (String shader : shaders) {
+            String src = Files.readString(Path.of(shader));
+            assertFalse(src.contains("normalize(a_Normal)"),
+                    shader + " must guard a_Normal against zero-length NaN");
+            assertTrue(src.contains("dot(a_Normal, a_Normal)"),
+                    shader + " must check squared normal length before normalizing");
+        }
+    }
+}

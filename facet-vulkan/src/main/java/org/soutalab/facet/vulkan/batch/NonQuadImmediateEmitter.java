@@ -146,6 +146,34 @@ public final class NonQuadImmediateEmitter {
      */
     public Emission stage(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode,
             int alphaOffset) {
+        return stage(vertexData, vertexCount, bytesPerVertex, drawMode, alphaOffset, -1L);
+    }
+
+    /**
+     * Uses the group's existing vertex slice in the current slot, generating only the emitter's
+     * index stream. The caller keeps the vertex slice alive until the draw finishes.
+     */
+    public Emission stageResident(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode,
+            int alphaOffset, long vertexOffset) {
+        if (vertexOffset < 0 || vertexOffset + (long) vertexCount * bytesPerVertex > this.ring.slotCapacity()) {
+            throw new IllegalArgumentException("invalid resident vertex range at " + vertexOffset);
+        }
+        return stage(vertexData, vertexCount, bytesPerVertex, drawMode, alphaOffset, vertexOffset);
+    }
+
+    /**
+     * References a single append's complete mesh. Its index expansion is already in the slot
+     * and relative to the first vertex. List modes still use the emitter's non-indexed draw.
+     */
+    public Emission residentMesh(int drawMode, long vertexOffset, int vertexCount, long indexOffset, int indexCount) {
+        if (isNonIndexedMode(drawMode)) {
+            return new Emission(vertexOffset, -1L, 0, vertexCount);
+        }
+        return new Emission(vertexOffset, indexOffset, indexCount, vertexCount);
+    }
+
+    private Emission stage(ByteBuffer vertexData, int vertexCount, int bytesPerVertex, int drawMode,
+            int alphaOffset, long vertexOffset) {
         if (drawMode == GL11.GL_QUADS) {
             throw new IllegalArgumentException("quads are the batcher's population, not the emitter's");
         }
@@ -172,11 +200,13 @@ public final class NonQuadImmediateEmitter {
         if (alpha != null && indices == 0 && !isNonIndexedMode(drawMode)) {
             return null;
         }
-        long vertexOffset = this.ring.allocate(vertexBytes, bytesPerVertex);
         if (vertexOffset < 0L) {
-            return null;
+            vertexOffset = this.ring.allocate(vertexBytes, bytesPerVertex);
+            if (vertexOffset < 0L) {
+                return null;
+            }
+            this.ring.write(vertexOffset, vertexData);
         }
-        this.ring.write(vertexOffset, vertexData);
         if (indices == 0) {
             return new Emission(vertexOffset, -1L, 0, vertexCount);
         }

@@ -56,12 +56,25 @@ final class PackSsboArena implements AutoCloseable {
         }
     }
 
+    /**
+     * Monotonic version of the arena's buffer set (U-2): bumped whenever a
+     * buffer is created - a full (re)allocation or an undeclared index's
+     * scratch slot - so a resolution stamp taken before the creation can
+     * never match after it.
+     */
+    private long arenaVersion;
+
+    long arenaVersion() {
+        return arenaVersion;
+    }
+
     /** Creates (or recreates, on resize) every declared buffer. Contents do not survive a resize. */
     void allocate(int viewWidth, int viewHeight) {
         close();
         for (Map.Entry<Integer, ShaderStorageInfo> entry : declared.entrySet()) {
             buffers.put(entry.getKey(), create(entry.getValue(), viewWidth, viewHeight));
         }
+        arenaVersion++;
         allocatedWidth = viewWidth;
         allocatedHeight = viewHeight;
     }
@@ -125,6 +138,7 @@ final class PackSsboArena implements AutoCloseable {
             pendingZeroFills.add(new PendingZeroFill(
                     scratch.bufferHandle(), UNDECLARED_BUFFER_BYTES));
             buffers.put(index, scratch);
+            arenaVersion++;
         }
         return new FilledIndirectPointer(index, pointer.offset());
     }
