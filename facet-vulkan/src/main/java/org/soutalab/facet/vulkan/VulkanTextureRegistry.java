@@ -2663,12 +2663,12 @@ public final class VulkanTextureRegistry {
     public String blitInto(int glTextureId, VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth,
             int sourceHeight, int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitInto(glTextureId, commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null, false);
+                xoffset, yoffset, null, false, org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
     }
 
     String blitInto(int glTextureId, VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth,
             int sourceHeight, int sx, int sy, int width, int height, int xoffset, int yoffset,
-            VulkanOpaqueCopy opaqueCopy, boolean sourceFlipped) {
+            VulkanOpaqueCopy opaqueCopy, boolean sourceFlipped, int sourceLayout) {
         String refusal = blitRefusal(glTextureId, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
                 xoffset, yoffset);
         if (refusal != null) {
@@ -2678,7 +2678,7 @@ public final class VulkanTextureRegistry {
         }
         Entry entry = this.entries.get((int) (glTextureId));
         String reason = entry.texture.blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy,
-                width, height, xoffset, yoffset, opaqueCopy, sourceFlipped);
+                width, height, xoffset, yoffset, opaqueCopy, sourceFlipped, sourceLayout);
         if (reason != null) {
             this.blitRefusals++;
             this.lastBlitRefusal = reason;

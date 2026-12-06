@@ -221,7 +221,14 @@ final class VulkanOpaqueCopy {
         return set;
     }
 
-    /** Source is GENERAL and destination is TRANSFER_DST. Ends with scratch in GENERAL. */
+    /**
+     * Source is GENERAL and destination is TRANSFER_DST. Ends with scratch in GENERAL.
+     * The binding-1 descriptor declares GENERAL for the source, so the caller must actually
+     * transition the source to GENERAL before this record and back to its resting layout after
+     * it (the frame image rests in COLOR_ATTACHMENT_OPTIMAL; declaring GENERAL without the
+     * transition is VUID-vkCmdDraw-None-09600). {@code VulkanGlTexture.blitRectangleFrom}
+     * performs that transition pair on this route.
+     */
     void record(VkCommandBuffer command, long source, int sx, int sy, long destination, int dx, int dy,
             int width, int height, int sourceHeight, boolean sourceFlipped, MemoryStack stack) {
         Scratch s = this.scratch;
