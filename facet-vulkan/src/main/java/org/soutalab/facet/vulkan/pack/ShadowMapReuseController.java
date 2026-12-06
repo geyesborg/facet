@@ -11,6 +11,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 
+import java.util.List;
 import java.util.Objects;
 
 /**
@@ -118,16 +119,36 @@ final class ShadowMapReuseController {
     static final double CAMERA_MOVE_THRESHOLD_BLOCKS = 0.25d;
 
     /**
-     * Maximum reuse cycle length in fly mode: frame 0 renders, frame 1 reuses
-     * ({@code framesSinceRender == 1 < 2}), frame 2 redraws ({@code framesSinceRender == 2 >= 2}).
+     * Maximum reuse cycle length in fly mode: frame 0 renders, up to 3 subsequent
+     * frames reuse ({@code framesSinceRender < 4}) provided physical camera travel
+     * stays within {@link #FLY_REUSE_MOVE_BUDGET_BLOCKS} (and {@code 1.5%} of
+     * {@code shadowDistance}) and no near terrain or rotation invalidation fires.
      */
-    static final int MAX_REUSE_FRAMES_FLY = 2;
+    static final int MAX_REUSE_FRAMES_FLY = 4;
 
     /**
-     * Default reuse cycle length in non-fly mode (pack-compatibility safety valve for
-     * animated shadows such as {@code WATER_CAUSTICS} / waving foliage / dynamic entities).
+     * Maximum physical camera displacement (blocks) allowed while reusing a cached
+     * shadow map in fly mode before forcing a full shadow re-render. Matrix rebasing
+     * keeps interior shadows exact; this bounds far shadow-distance edge drift.
      */
-    static final int MAX_REUSE_FRAMES_STATIC = 2;
+    static final double FLY_REUSE_MOVE_BUDGET_BLOCKS = 1.5d;
+
+    /** Maximum fraction of {@code shadowDistance} allowed for fly-mode reuse travel. */
+    static final double FLY_REUSE_DISTANCE_FRACTION = 0.015d;
+
+    /**
+     * Default reuse cycle length in static (non-fly) scenes. With dynamic entity/BE
+     * change detection, camera rotation detection, block change detection, and layered
+     * partial entity updates active, genuinely static scenes can safely reuse up to 16
+     * frames (or until the sun moves &gt; {@link #SUN_ANGLE_QUANTIZATION_DEGREES}).
+     */
+    static final int MAX_REUSE_FRAMES_STATIC = 16;
+
+    /** Maximum main-camera rotation (degrees) before invalidating due to sweptMainPlanes culling. */
+    static final double CAMERA_ROTATE_THRESHOLD_STATIC_DEGREES = 2.0d;
+
+    /** Maximum main-camera rotation (degrees) in fly mode before invalidating. */
+    static final double CAMERA_ROTATE_THRESHOLD_FLY_DEGREES = 4.0d;
 
     /** Near-camera dirty radius in fly mode: section edits inside this radius invalidate immediately. */
     static final double FLY_NEAR_DIRTY_RADIUS_BLOCKS = 64.0d;
@@ -147,7 +168,7 @@ final class ShadowMapReuseController {
         NONE,
         /** {@code -Dfacet.vulkan.shadowCache=off} (or false/0) A/B switch disabled caching. */
         DISABLED_BY_PROPERTY,
-        /** Pack uses ShadowCompositePass, ComputeStage.SHADOW, or perspective shadowFov. */
+        /** A pass outside the shadow stage can write a shadow depth target, or perspective shadowFov. */
         PACK_INCOMPATIBLE,
         /** No valid shadow map has been rendered yet by this controller. */
         COLD_CACHE,
@@ -159,26 +180,66 @@ final class ShadowMapReuseController {
         DIMENSION_CHANGE,
         /** Terrain section residency changed (block place/break, rebuild, or near chunk load). */
         BLOCK_CHANGE,
+        /** Dynamic shadow casters (entities, block entities, TESRs, player) moved or changed. */
+        ENTITY_CHANGE,
         /** Sun/moon direction moved > 0.05°, day/night caster flipped, worldDay changed, or worldTime jumped. */
         TIME_OF_DAY,
         /** Rain strength, thunder strength, or active lightning bolt changed. */
         WEATHER_CHANGE,
         /** Pack shadow camera parameters (distance, interval, near/far planes) changed. */
         SHADOW_PARAMS_CHANGE,
-        /** Camera moved beyond 0.25 blocks (non-fly) or 4.0 blocks teleport guard (fly). */
+        /** Camera moved beyond threshold (0.25 blocks non-fly, or fly reuse budget / teleport guard). */
         CAMERA_MOVED,
-        /** Reached reuse cadence cap ({@code maxReuseFrames = 2}). */
+        /** Main camera rotated beyond threshold (risking sweptMainPlanes-culled terrain exposure). */
+        CAMERA_ROTATED,
+        /** Reached reuse cadence cap ({@code maxReuseFrames}). */
         REUSE_CAP_REACHED,
         /** #429-9 cadence reached: {@code shadowUpdateInterval} frames since the last rebuild. */
         INTERVAL_REACHED
     }
 
+    /** Execution action for the frame's shadow stage. */
+    enum Action {
+        /** Full shadow cull + full terrain + dynamic casters render. */
+        FULL_RENDER,
+        /**
+         * Partial layered update: restore the snapshotted static terrain shadow map
+         * ({@code shadowtex0}/{@code shadowcolor*}) and re-render only dynamic Lane 2
+         * shadow casters (entities, block entities, TESRs) + translucent shadow casters,
+         * skipping shadow terrain GPU culling and opaque terrain shadow draws entirely.
+         */
+        DYNAMIC_OVERLAY_UPDATE,
+        /** Full reuse: skip the entire shadow stage and shadow culling (0 ms shadow GPU). */
+        FULL_REUSE
+    }
+
     /** Per-frame evaluation outcome. */
-    record Decision(boolean reuse, InvalidationReason reason) {
-        static final Decision HIT = new Decision(true, InvalidationReason.NONE);
+    record Decision(Action action, InvalidationReason reason) {
+        static final Decision HIT = new Decision(Action.FULL_REUSE, InvalidationReason.NONE);
+        static final Decision PARTIAL_ENTITY = new Decision(
+                Action.DYNAMIC_OVERLAY_UPDATE, InvalidationReason.ENTITY_CHANGE);
+
+        Decision(boolean reuse, InvalidationReason reason) {
+            this(reuse ? Action.FULL_REUSE : Action.FULL_RENDER, reason);
+        }
+
+        /** Whether the entire shadow stage is skipped (full reuse). */
+        boolean reuse() {
+            return action == Action.FULL_REUSE;
+        }
+
+        /** Whether only dynamic casters are re-rendered over the static terrain snapshot. */
+        boolean isPartialEntityUpdate() {
+            return action == Action.DYNAMIC_OVERLAY_UPDATE;
+        }
+
+        /** Whether downstream passes (and dynamic overlay draws) must use rebased T_0 matrices. */
+        boolean needsRebasedMatrices() {
+            return action != Action.FULL_RENDER;
+        }
 
         static Decision miss(InvalidationReason reason) {
-            return new Decision(false, reason);
+            return new Decision(Action.FULL_RENDER, reason);
         }
     }
 
@@ -194,7 +255,9 @@ final class ShadowMapReuseController {
     private long cachedTerrainGeneration = -1L;
 
     private final Vector3d cachedCameraPos = new Vector3d();
+    private final Vector3d cachedCameraForward = new Vector3d(0.0, 0.0, -1.0);
     private final Vector3d cachedLightDir = new Vector3d(0.0, 1.0, 0.0);
+    private long cachedCasterFingerprint;
     private boolean cachedSunCaster = true;
     private long cachedWorldTime;
     private int cachedWorldDay;
@@ -217,14 +280,19 @@ final class ShadowMapReuseController {
     // Scratch buffers for zero-allocation rebasing and sun-direction math
     private final Vector3d scratchSunDir = new Vector3d();
     private final Vector3d scratchLightDir = new Vector3d();
+    private final Vector3d scratchCamForward = new Vector3d();
     private final Matrix4d scratchSunRot = new Matrix4d();
     private final Matrix4f scratchRebasedModelView = new Matrix4f();
     private final Matrix4f scratchRebasedModelViewInverse = new Matrix4f();
 
     // Telemetry counters
     private long reuseHits;
+    private long partialEntityUpdates;
+    private long fullRenders;
     private long reuseMisses;
     private long toleratedChanges;
+    private long shadowGpuTotalNanos;
+    private long shadowGpuSampleCount;
     private InvalidationReason lastInvalidationReason = InvalidationReason.COLD_CACHE;
 
     ShadowMapReuseController(PackExecutionPlan plan) {
@@ -236,24 +304,39 @@ final class ShadowMapReuseController {
     }
 
     /**
-     * Checks whether the compiled pack plan is safe for shadow map reuse.
-     * Packs with {@code ShadowCompositePass} or {@code ComputeStage.SHADOW} (e.g. voxelization
-     * or persistent {@code shadowcolorimg} compute) bypass caching automatically.
+     * Checks whether the compiled pack plan is safe for shadow map reuse (incorporates and
+     * generalizes PR #601). Only rejects packs where a pass outside {@code ShadowPass} writes
+     * to a {@code shadowtex*} depth target; packs whose {@code shadowcomp} / shadow compute
+     * passes write only {@code shadowcolor*} or custom images (such as Complementary's 3D
+     * floodfill) remain compatible because those passes still execute on reuse frames.
      */
     static boolean isPlanCompatible(PackExecutionPlan plan) {
         if (plan == null) {
             return false;
         }
         for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
-            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass) {
-                return false;
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                continue;
             }
-            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
-                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW) {
+            if (writesShadowDepthTarget(pass.outputTargets())) {
                 return false;
             }
         }
         return true;
+    }
+
+    /** Whether {@code outputTargets} names a shadow depth target ({@code shadowtex*}). */
+    static boolean writesShadowDepthTarget(List<String> outputTargets) {
+        for (String target : outputTargets) {
+            if (target != null && target.startsWith("shadowtex")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    boolean isPackCompatible() {
+        return packCompatible;
     }
 
     /**
@@ -322,14 +405,26 @@ final class ShadowMapReuseController {
         this.framesSinceRender = 0;
     }
 
-    /** Evaluates whether the current frame may reuse the cached shadow map. */
+    /** Evaluates whether the current frame may reuse or partially update the cached shadow map. */
     Decision evaluate(ShaderFrameState state,
                       String packIdentity,
                       String dimensionName,
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                isCacheEnabled(), updateInterval());
+                0L, false, isCacheEnabled(), updateInterval());
+    }
+
+    /** Full runtime evaluation including dynamic shadow caster fingerprint and terrain snapshot state. */
+    Decision evaluate(ShaderFrameState state,
+                      String packIdentity,
+                      String dimensionName,
+                      long resizeGeneration,
+                      PackTerrainDriver terrainDriver,
+                      long casterFingerprint,
+                      boolean terrainSnapshotAvailable) {
+        return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                casterFingerprint, terrainSnapshotAvailable, isCacheEnabled(), updateInterval());
     }
 
     /** Package-private overload allowing deterministic unit testing of the A/B switch. */
@@ -340,7 +435,7 @@ final class ShadowMapReuseController {
                       PackTerrainDriver terrainDriver,
                       boolean cacheEnabled) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                cacheEnabled, DEFAULT_UPDATE_INTERVAL);
+                0L, false, cacheEnabled, DEFAULT_UPDATE_INTERVAL);
     }
 
     /** Package-private overload allowing deterministic unit testing of the cadence layer. */
@@ -349,6 +444,20 @@ final class ShadowMapReuseController {
                       String dimensionName,
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver,
+                      boolean cacheEnabled,
+                      int updateInterval) {
+        return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                0L, false, cacheEnabled, updateInterval);
+    }
+
+    /** Complete package-private overload for deterministic unit testing of all paths. */
+    Decision evaluate(ShaderFrameState state,
+                      String packIdentity,
+                      String dimensionName,
+                      long resizeGeneration,
+                      PackTerrainDriver terrainDriver,
+                      long casterFingerprint,
+                      boolean terrainSnapshotAvailable,
                       boolean cacheEnabled,
                       int updateInterval) {
         if (!cacheEnabled) {
@@ -381,9 +490,6 @@ final class ShadowMapReuseController {
 
         // #429-9 cadence layer: with an interval of 2+, soft changes below are
         // tolerated inside the interval and the rebuild is schedule-governed.
-        // Hard invalidations shared with the strict form (cache switch, pack
-        // compatibility, cold cache, pack switch, resize, dimension, shadow
-        // parameters) are already handled above.
         if (updateInterval >= 2) {
             return evaluateCadence(state, terrainDriver, updateInterval);
         }
@@ -420,7 +526,7 @@ final class ShadowMapReuseController {
             return miss(InvalidationReason.TIME_OF_DAY);
         }
 
-        // Reuse cadence cap (maxReuseFrames = 2: 1 rendered frame + at most 1 reused frame)
+        // Reuse cadence cap
         boolean flying = state.isFlying;
         int maxReuseFrames = flying ? MAX_REUSE_FRAMES_FLY : MAX_REUSE_FRAMES_STATIC;
         int nextFramesSinceRender = framesSinceRender + 1;
@@ -430,15 +536,35 @@ final class ShadowMapReuseController {
 
         // Camera displacement check:
         // - Non-fly: strict 0.25-block threshold
-        // - Fly: allow 1-frame flight travel up to teleport guard (4.0 blocks), with
-        //        matrix rebasing guaranteeing exact interior shadow alignment
+        // - Fly: allow bounded flight travel (<= min(1.5 blocks, 1.5% of shadowDistance),
+        //        and never beyond teleport guard), with matrix rebasing guaranteeing exact
+        //        interior shadow alignment
         double dx = state.cameraPosition.x - cachedCameraPos.x;
         double dy = state.cameraPosition.y - cachedCameraPos.y;
         double dz = state.cameraPosition.z - cachedCameraPos.z;
         double distSq = dx * dx + dy * dy + dz * dz;
-        double moveLimit = flying ? FLY_TELEPORT_THRESHOLD_BLOCKS : CAMERA_MOVE_THRESHOLD_BLOCKS;
+        double moveLimit;
+        if (flying) {
+            double distScaled = state.shadowDistance > 0.0f
+                    ? state.shadowDistance * FLY_REUSE_DISTANCE_FRACTION
+                    : FLY_REUSE_MOVE_BUDGET_BLOCKS;
+            moveLimit = Math.min(FLY_TELEPORT_THRESHOLD_BLOCKS,
+                    Math.min(FLY_REUSE_MOVE_BUDGET_BLOCKS, Math.max(CAMERA_MOVE_THRESHOLD_BLOCKS, distScaled)));
+        } else {
+            moveLimit = CAMERA_MOVE_THRESHOLD_BLOCKS;
+        }
         if (distSq > moveLimit * moveLimit) {
             return miss(InvalidationReason.CAMERA_MOVED);
+        }
+
+        // Camera orientation check: sweptMainPlanes culls terrain behind the main frustum,
+        // so rotating the view beyond threshold requires a fresh shadow render.
+        extractCameraForward(state.gbufferModelView, scratchCamForward);
+        double rotDeg = angularDistanceDegrees(cachedCameraForward, scratchCamForward);
+        double rotLimit = flying
+                ? CAMERA_ROTATE_THRESHOLD_FLY_DEGREES : CAMERA_ROTATE_THRESHOLD_STATIC_DEGREES;
+        if (rotDeg > rotLimit) {
+            return miss(InvalidationReason.CAMERA_ROTATED);
         }
 
         // Block / terrain residency change check
@@ -452,13 +578,26 @@ final class ShadowMapReuseController {
                     return miss(InvalidationReason.BLOCK_CHANGE);
                 }
                 // In fly mode, only near-camera section mutations invalidate immediately;
-                // distant horizon chunk streaming defers to the next frame (maxReuseFrames=2).
+                // distant horizon chunk streaming defers to the next full rebuild.
                 if (terrainDriver.hasTerrainChangeWithin(cachedTerrainGeneration,
                         state.cameraPosition.x, state.cameraPosition.y, state.cameraPosition.z,
                         FLY_NEAR_DIRTY_RADIUS_BLOCKS)) {
                     return miss(InvalidationReason.BLOCK_CHANGE);
                 }
             }
+        }
+
+        // Dynamic shadow caster (entities, block entities, TESRs, player) change check:
+        // If only dynamic casters changed while static terrain/sun/camera remain valid,
+        // perform a partial layered overlay update instead of re-rendering terrain.
+        if (casterFingerprint != cachedCasterFingerprint) {
+            if (terrainSnapshotAvailable) {
+                framesSinceRender = nextFramesSinceRender;
+                partialEntityUpdates++;
+                lastInvalidationReason = InvalidationReason.ENTITY_CHANGE;
+                return Decision.PARTIAL_ENTITY;
+            }
+            return miss(InvalidationReason.ENTITY_CHANGE);
         }
 
         framesSinceRender = nextFramesSinceRender;
@@ -537,22 +676,34 @@ final class ShadowMapReuseController {
         return Decision.miss(reason);
     }
 
-    /**
-     * Records the exact world/shadow state that just rendered {@code shadowtex0}/{@code shadowtex1}
-     * / {@code shadowcolor*}, arming the cache for subsequent reuse frames.
-     */
     void recordShadowRendered(ShaderFrameState state,
                               String packIdentity,
                               String dimensionName,
                               long resizeGeneration,
                               long terrainGeneration) {
+        recordShadowRendered(state, packIdentity, dimensionName, resizeGeneration,
+                terrainGeneration, 0L);
+    }
+
+    /**
+     * Records the exact world/shadow state that just rendered {@code shadowtex0}/{@code shadowtex1}
+     * / {@code shadowcolor*}, arming the cache for subsequent reuse or partial overlay frames.
+     */
+    void recordShadowRendered(ShaderFrameState state,
+                              String packIdentity,
+                              String dimensionName,
+                              long resizeGeneration,
+                              long terrainGeneration,
+                              long casterFingerprint) {
         this.cachedPackIdentity = packIdentity;
         this.cachedDimensionName = dimensionName;
         this.cachedDimensionId = state.dimensionId;
         this.cachedResizeGeneration = resizeGeneration;
         this.cachedTerrainGeneration = terrainGeneration;
+        this.cachedCasterFingerprint = casterFingerprint;
 
         this.cachedCameraPos.set(state.cameraPosition);
+        extractCameraForward(state.gbufferModelView, this.cachedCameraForward);
         computeSunDirectionWorld(state.celestialAngle, state.sunPathRotation,
                 scratchSunRot, scratchSunDir);
         this.cachedSunCaster = scratchSunDir.y >= 0.0f;
@@ -578,7 +729,48 @@ final class ShadowMapReuseController {
         this.cachedShadowProjectionInverse.set(state.shadowProjectionInverse);
 
         this.framesSinceRender = 0;
+        this.fullRenders++;
         this.cacheValid = packCompatible && state.shadowFov == null;
+    }
+
+    /**
+     * Updates the cached dynamic caster fingerprint after a {@link Action#DYNAMIC_OVERLAY_UPDATE}
+     * frame, preserving the T_0 static terrain snapshot's matrices, camera origin, sun direction,
+     * and terrain generation.
+     */
+    void recordDynamicOverlayRendered(long casterFingerprint) {
+        this.cachedCasterFingerprint = casterFingerprint;
+    }
+
+    /** Records a harvested shadow stage GPU duration (including 0 ns on reuse frames). */
+    void noteShadowGpuTimeNanos(long nanos) {
+        if (nanos >= 0L) {
+            this.shadowGpuTotalNanos += nanos;
+            this.shadowGpuSampleCount++;
+        }
+    }
+
+    /**
+     * Extracts the world-space forward unit vector from {@code gbufferModelView}.
+     * In column-major view matrices, row 2 {@code (m02, m12, m22)} is the camera's +Z axis
+     * in world space, so {@code (-m02, -m12, -m22)} is the look direction. Falls back to
+     * {@code (0, 0, -1)} for uninitialized/zero matrices.
+     */
+    static void extractCameraForward(Matrix4f gbufferModelView, Vector3d out) {
+        if (gbufferModelView == null) {
+            out.set(0.0, 0.0, -1.0);
+            return;
+        }
+        double fx = -gbufferModelView.m02();
+        double fy = -gbufferModelView.m12();
+        double fz = -gbufferModelView.m22();
+        double lenSq = fx * fx + fy * fy + fz * fz;
+        if (lenSq < 1.0e-12) {
+            out.set(0.0, 0.0, -1.0);
+            return;
+        }
+        double invLen = 1.0 / Math.sqrt(lenSq);
+        out.set(fx * invLen, fy * invLen, fz * invLen);
     }
 
     /**
@@ -659,12 +851,24 @@ final class ShadowMapReuseController {
         return reuseHits;
     }
 
+    long partialEntityUpdates() {
+        return partialEntityUpdates;
+    }
+
+    long fullRenders() {
+        return fullRenders;
+    }
+
     long reuseMisses() {
         return reuseMisses;
     }
 
     long toleratedChanges() {
         return toleratedChanges;
+    }
+
+    long avgShadowGpuMicros() {
+        return shadowGpuSampleCount == 0L ? 0L : (shadowGpuTotalNanos / shadowGpuSampleCount) / 1000L;
     }
 
     InvalidationReason lastInvalidationReason() {
@@ -676,8 +880,11 @@ final class ShadowMapReuseController {
                 + " interval=" + updateInterval()
                 + " compatible=" + packCompatible
                 + " hits=" + reuseHits
+                + " partialEntity=" + partialEntityUpdates
+                + " fullRenders=" + fullRenders
                 + " misses=" + reuseMisses
                 + " tolerated=" + toleratedChanges
+                + " avgShadowUs=" + avgShadowGpuMicros()
                 + " lastReason=" + lastInvalidationReason;
     }
 }
