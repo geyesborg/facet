@@ -1,0 +1,292 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+/**
+ * Custom Sky resource-pack scanner (issue #429 §7 / D5).
+ *
+ * <p>Scans {@code assets/<ns>/mcpatcher/sky/world<dim>/} under
+ * {@link SkyLayer.Profile#MCPATCHER} and
+ * {@code assets/<ns>/optifine/sky/world<dim>/} under
+ * {@link SkyLayer.Profile#OPTIFINE_G5}. Leaves {@link McPatcherPackScanner}
+ * and {@link McPatcherPackIndex} untouched.</p>
+ *
+ * <ul>
+ *   <li><b>MCPatcher profile</b>: enumerates {@code sky.properties} (optional),
+ *       {@code sky0.properties} (optional), then {@code sky1.properties},
+ *       {@code sky2.properties}, ... stopping at the first missing index
+ *       {@code i >= 1}. Also collects {@code sun.properties} and
+ *       {@code moon_phases.properties} as celestial texture overrides.
+ *       Supports any integer dimension ID.</li>
+ *   <li><b>OptiFine G5 profile</b>: enumerates {@code sky1.properties} through
+ *       {@code sky999.properties}, stopping at the first missing index.
+ *       Dimensions outside {@code 0..9} are recorded in
+ *       {@link Result#rejected()} and not loaded.</li>
+ * </ul>
+ */
+public final class SkyPackScanner {
+
+    public static final int MAX_SKY_INDEX = 999;
+    public static final int G5_MIN_DIMENSION = 0;
+    public static final int G5_MAX_DIMENSION = 9;
+
+    private SkyPackScanner() {
+    }
+
+    /** A rejected or out-of-range sky entry recorded during scanning. */
+    public record RejectedEntry(String path, String reason) {
+    }
+
+    /** MCPatcher-only celestial texture override ({@code sun.properties} / {@code moon_phases.properties}). */
+    public record CelestialOverride(int dimension, String propertiesPath, String sourceTexture) {
+    }
+
+    /** Aggregated result of scanning one {@link PackResourceSource} for Custom Sky definitions. */
+    public record Result(
+            Map<Integer, List<SkyLayer>> layersByDimension,
+            Map<Integer, CelestialOverride> sunByDimension,
+            Map<Integer, CelestialOverride> moonByDimension,
+            List<RejectedEntry> rejected) {
+
+        public static final Result EMPTY = new Result(Map.of(), Map.of(), Map.of(), List.of());
+
+        public List<SkyLayer> layersFor(int dimension) {
+            return layersByDimension.getOrDefault(dimension, List.of());
+        }
+
+        public boolean hasSkyLayers(int dimension) {
+            return !layersFor(dimension).isEmpty();
+        }
+
+        public boolean isEmpty() {
+            return layersByDimension.isEmpty() && sunByDimension.isEmpty() && moonByDimension.isEmpty();
+        }
+    }
+
+    private record WorldDir(String namespace, String root, int dimension, String dirPath)
+            implements Comparable<WorldDir> {
+        @Override
+        public int compareTo(WorldDir o) {
+            int c = this.namespace.compareTo(o.namespace);
+            if (c != 0) {
+                return c;
+            }
+            c = this.root.compareTo(o.root);
+            if (c != 0) {
+                return c;
+            }
+            return Integer.compare(this.dimension, o.dimension);
+        }
+    }
+
+    public static Result scan(PackResourceSource source) throws IOException {
+        Objects.requireNonNull(source, "source");
+
+        Set<String> allPaths = new TreeSet<>();
+        Set<WorldDir> worldDirs = new TreeSet<>();
+        for (String raw : source.paths()) {
+            String path = raw.replace('\\', '/');
+            allPaths.add(path);
+            WorldDir wd = parseWorldDir(path);
+            if (wd != null) {
+                worldDirs.add(wd);
+            }
+        }
+
+        if (worldDirs.isEmpty()) {
+            return Result.EMPTY;
+        }
+
+        Map<Integer, List<SkyLayer>> byDim = new TreeMap<>();
+        Map<Integer, CelestialOverride> suns = new TreeMap<>();
+        Map<Integer, CelestialOverride> moons = new TreeMap<>();
+        List<RejectedEntry> rejected = new ArrayList<>();
+
+        for (WorldDir wd : worldDirs) {
+            SkyLayer.Profile profile = "mcpatcher".equals(wd.root())
+                    ? SkyLayer.Profile.MCPATCHER
+                    : SkyLayer.Profile.OPTIFINE_G5;
+
+            if (profile == SkyLayer.Profile.OPTIFINE_G5
+                    && (wd.dimension() < G5_MIN_DIMENSION || wd.dimension() > G5_MAX_DIMENSION)) {
+                rejected.add(new RejectedEntry(
+                        wd.dirPath(),
+                        "OPTIFINE_G5 dimension out of supported range 0..9: " + wd.dimension()));
+                continue;
+            }
+
+            List<SkyLayer> dimLayers = byDim.computeIfAbsent(wd.dimension(), k -> new ArrayList<>());
+            if (profile == SkyLayer.Profile.MCPATCHER) {
+                scanMcpatcherDir(source, allPaths, wd, dimLayers, suns, moons, rejected);
+            } else {
+                scanG5Dir(source, allPaths, wd, dimLayers, rejected);
+            }
+        }
+
+        Map<Integer, List<SkyLayer>> frozen = new LinkedHashMap<>();
+        for (Map.Entry<Integer, List<SkyLayer>> e : byDim.entrySet()) {
+            if (!e.getValue().isEmpty()) {
+                frozen.put(e.getKey(), List.copyOf(e.getValue()));
+            }
+        }
+        return new Result(
+                Collections.unmodifiableMap(frozen),
+                Collections.unmodifiableMap(suns),
+                Collections.unmodifiableMap(moons),
+                List.copyOf(rejected));
+    }
+
+    private static void scanMcpatcherDir(
+            PackResourceSource source,
+            Set<String> allPaths,
+            WorldDir wd,
+            List<SkyLayer> outLayers,
+            Map<Integer, CelestialOverride> suns,
+            Map<Integer, CelestialOverride> moons,
+            List<RejectedEntry> rejected) throws IOException {
+        // Optional sky.properties (i = -1) and sky0.properties (i = 0): missing does NOT terminate.
+        tryLoadLayer(source, allPaths, wd.dirPath() + "/sky.properties",
+                SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+        tryLoadLayer(source, allPaths, wd.dirPath() + "/sky0.properties",
+                SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+
+        // sky1.properties .. sky999.properties: terminate at the first missing index.
+        for (int i = 1; i <= MAX_SKY_INDEX; i++) {
+            String path = wd.dirPath() + "/sky" + i + ".properties";
+            if (!allPaths.contains(path)) {
+                break;
+            }
+            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.MCPATCHER, outLayers, rejected);
+        }
+
+        // MCPatcher-only sun.properties and moon_phases.properties overrides.
+        CelestialOverride sun = tryLoadCelestial(source, allPaths, wd.dimension(),
+                wd.dirPath() + "/sun.properties", rejected);
+        if (sun != null) {
+            suns.put(wd.dimension(), sun);
+        }
+        CelestialOverride moon = tryLoadCelestial(source, allPaths, wd.dimension(),
+                wd.dirPath() + "/moon_phases.properties", rejected);
+        if (moon != null) {
+            moons.put(wd.dimension(), moon);
+        }
+    }
+
+    private static void scanG5Dir(
+            PackResourceSource source,
+            Set<String> allPaths,
+            WorldDir wd,
+            List<SkyLayer> outLayers,
+            List<RejectedEntry> rejected) throws IOException {
+        // OptiFine G5 enumerates sky1..sky999 only and terminates at the first missing index.
+        for (int k = 1; k <= MAX_SKY_INDEX; k++) {
+            String path = wd.dirPath() + "/sky" + k + ".properties";
+            if (!allPaths.contains(path)) {
+                break;
+            }
+            tryLoadLayer(source, allPaths, path, SkyLayer.Profile.OPTIFINE_G5, outLayers, rejected);
+        }
+    }
+
+    private static void tryLoadLayer(
+            PackResourceSource source,
+            Set<String> allPaths,
+            String path,
+            SkyLayer.Profile profile,
+            List<SkyLayer> outLayers,
+            List<RejectedEntry> rejected) throws IOException {
+        if (!allPaths.contains(path)) {
+            return;
+        }
+        byte[] bytes = source.read(path);
+        if (bytes == null) {
+            rejected.add(new RejectedEntry(path, "unreadable properties file"));
+            return;
+        }
+        McPatcherProperties props;
+        try {
+            props = McPatcherProperties.parse(new InputStreamReader(
+                    new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
+            rejected.add(new RejectedEntry(path, "properties parse error: " + e.getMessage()));
+            return;
+        }
+        SkyLayer.ParseResult parsed = SkyLayer.parse(props, path, profile);
+        if (!parsed.isValid()) {
+            rejected.add(new RejectedEntry(path, parsed.rejectionReason()));
+            return;
+        }
+        outLayers.add(parsed.layer());
+    }
+
+    private static CelestialOverride tryLoadCelestial(
+            PackResourceSource source,
+            Set<String> allPaths,
+            int dimension,
+            String path,
+            List<RejectedEntry> rejected) throws IOException {
+        if (!allPaths.contains(path)) {
+            return null;
+        }
+        byte[] bytes = source.read(path);
+        if (bytes == null) {
+            rejected.add(new RejectedEntry(path, "unreadable celestial properties file"));
+            return null;
+        }
+        McPatcherProperties props;
+        try {
+            props = McPatcherProperties.parse(new InputStreamReader(
+                    new ByteArrayInputStream(bytes), StandardCharsets.UTF_8));
+        } catch (IOException | RuntimeException e) {
+            rejected.add(new RejectedEntry(path, "celestial properties parse error: " + e.getMessage()));
+            return null;
+        }
+        String resolved = SkyLayer.resolveSource(props.get("source"), path);
+        if (resolved == null || resolved.isBlank()) {
+            rejected.add(new RejectedEntry(path, "missing or unsafe celestial source path"));
+            return null;
+        }
+        return new CelestialOverride(dimension, path, resolved);
+    }
+
+    /**
+     * Parses {@code assets/<ns>/<mcpatcher|optifine>/sky/world<dim>/<file>.properties}.
+     */
+    private static WorldDir parseWorldDir(String path) {
+        if (!path.endsWith(".properties")) {
+            return null;
+        }
+        String[] seg = path.split("/");
+        if (seg.length != 6 || !"assets".equals(seg[0]) || !"sky".equals(seg[3])) {
+            return null;
+        }
+        String root = seg[2];
+        if (!"mcpatcher".equals(root) && !"optifine".equals(root)) {
+            return null;
+        }
+        String worldSeg = seg[4];
+        if (!worldSeg.startsWith("world") || worldSeg.length() <= "world".length()) {
+            return null;
+        }
+        int dim;
+        try {
+            dim = Integer.parseInt(worldSeg.substring("world".length()));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        String dirPath = "assets/" + seg[1] + "/" + root + "/sky/" + worldSeg;
+        return new WorldDir(seg[1], root, dim, dirPath);
+    }
+}

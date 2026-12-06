@@ -61,6 +61,7 @@ public final class ForgeSectionScanner {
     // every fill before they are repopulated for the new section's neighbourhood.
     private static final net.minecraft.world.chunk.storage.ExtendedBlockStorage[][][] STORAGES =
             new net.minecraft.world.chunk.storage.ExtendedBlockStorage[3][3][3];
+    private static final boolean[][][] STORAGE_EMPTY = new boolean[3][3][3];
     private static final byte[][][][] SKY_LIGHT_DATA = new byte[3][3][3][];
     private static final byte[][][][] BLOCK_LIGHT_DATA = new byte[3][3][3][];
     private static final Chunk[][] CHUNKS = new Chunk[3][3];
@@ -98,11 +99,14 @@ public final class ForgeSectionScanner {
     // face table classifies as column-cacheable enter this scratch (see
     // {@link ForgeBlockFaceData#stateUsesColumnTintCache}); custom-handler states
     // resolve per cell instead.
-    private static final int TINT_CACHE_SLOTS = 1024;
+    private static final int TINT_CACHE_SLOTS = 4096;
     private static final long TINT_CACHE_EMPTY = Long.MIN_VALUE;
     private static final long[] TINT_CACHE_KEYS = new long[TINT_CACHE_SLOTS];
     private static final int[] TINT_CACHE_INDICES = new int[TINT_CACHE_SLOTS];
     private static final int[] TINT_CACHE_VALUES = new int[TINT_CACHE_SLOTS];
+    private static net.minecraft.world.World lastTintCacheWorld;
+    private static ForgeBlockFaceData lastTintCacheTable;
+    private static long lastTintCacheTick = Long.MIN_VALUE;
 
     // D11-b P1-3: the previous cell's state and its table id. Block states are
     // singletons and terrain is long runs of one state (air, stone), so the identity
@@ -151,12 +155,22 @@ public final class ForgeSectionScanner {
                 chunks[cx][cz] = null;
                 for (int sy = 0; sy < 3; sy++) {
                     storages[cx][cz][sy] = null;
+                    STORAGE_EMPTY[cx][cz][sy] = true;
                     skyLightData[cx][cz][sy] = null;
                     blockLightData[cx][cz][sy] = null;
                 }
             }
         }
-        clearTintCache();
+        // Reuse the world-column tint cache across stacked/adjacent sections within the same
+        // client tick and face table; clear whenever the world, tick, or table changes.
+        long worldTick = realWorld == null ? Long.MIN_VALUE : realWorld.getTotalWorldTime();
+        if (realWorld == null || realWorld != lastTintCacheWorld
+                || table != lastTintCacheTable || worldTick != lastTintCacheTick) {
+            clearTintCache();
+            lastTintCacheWorld = realWorld;
+            lastTintCacheTable = table;
+            lastTintCacheTick = worldTick;
+        }
         if (realWorld != null) {
             for (int cx = 0; cx < 3; cx++) {
                 for (int cz = 0; cz < 3; cz++) {
@@ -174,6 +188,7 @@ public final class ForgeSectionScanner {
                                     sections[sectionIndex];
                             storages[cx][cz][sy] = storage;
                             if (storage != null) {
+                                STORAGE_EMPTY[cx][cz][sy] = storage.isEmpty();
                                 net.minecraft.world.chunk.NibbleArray sky = storage.getSkyLight();
                                 skyLightData[cx][cz][sy] = sky == null ? null : sky.getData();
                                 net.minecraft.world.chunk.NibbleArray block = storage.getBlockLight();
@@ -218,6 +233,15 @@ public final class ForgeSectionScanner {
                         Chunk chunk = chunks[cx][cz];
                         int sky = chunk != null && wy >= chunk.getHeightValue(lx, lz) ? 15 : 0;
                         snapshot.setCell(index, 0, 0, sky, WorldSectionSnapshot.NO_TINT);
+                        snapshot.setNeighborBrightness(index, false);
+                        continue;
+                    }
+                    if (STORAGE_EMPTY[cx][cz][sy]) {
+                        byte[] blockData = blockLightData[cx][cz][sy];
+                        int blockLight = blockData == null ? 0 : lightNibble(blockData, lx, ly, lz);
+                        byte[] skyData = skyLightData[cx][cz][sy];
+                        int skyLight = skyData == null ? 0 : lightNibble(skyData, lx, ly, lz);
+                        snapshot.setCell(index, 0, blockLight, skyLight, WorldSectionSnapshot.NO_TINT);
                         snapshot.setNeighborBrightness(index, false);
                         continue;
                     }
@@ -296,7 +320,7 @@ public final class ForgeSectionScanner {
                         if (tintIndices != null) {
                             pos.setPos(wx, wy, wz);
                             boolean columnCacheable = table.stateUsesColumnTintCache(id);
-                            int column = z * WorldSectionSnapshot.SIZE + x;
+                            long column = ((long) (wx & 0xFFFF) << 16) | (wz & 0xFFFFL);
                             for (int tintIndex : tintIndices) {
                                 int resolved = resolveTintedCell(columnCacheable, column, id, tintIndex,
                                         world, pos, state, ForgeSectionScanner::resolveTint, tintStats);
