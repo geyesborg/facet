@@ -652,28 +652,57 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
-        // The repack writes straight into the staging chain's mapped span
-        // (P0-4): the span's size is the expansion's own arithmetic, known
-        // before a single vertex is converted, so the draw's bytes are
-        // converted exactly once, in place - no intermediate array, no
-        // staging copy behind it.
-        long byteSize = PackVertexRepack.expandedByteSize(
-                payload.drawMode(), payload.vertexCount(), attributes);
-        if (byteSize < 0L) {
-            return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
-        }
-        PackFrameExecutor.WindowStagingLease staged =
-                executor.stageWindowVertices(slot, byteSize);
-        PackFrameExecutor.WindowDraw draw = executor.nextWindowDraw(slot, slice);
-        if (staged == null || draw == null) {
-            return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
-        }
-        int vertexCount = PackVertexRepack.repackExpandedInto(
-                payload.vertices(), payload.formatId(), payload.vertexCount(),
-                payload.drawMode(), attributes, payload.entityId(), payload.constants(),
-                staged.segment(), 0L);
-        if (vertexCount <= 0) {
-            return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+        PackRepackCache cache = executor.repackCache();
+        PackRepackCache.CacheKey cacheKey = cache.buildKey(
+                payload.vertices(), payload.formatId(), payload.drawMode(),
+                payload.entityId(), payload.constants(), attributes);
+        PackRepackCache.Hit cacheHit = cache.lookup(cacheKey);
+        long vb;
+        long off;
+        int vertexCount;
+        PackFrameExecutor.WindowDraw draw;
+        if (cacheHit != null) {
+            draw = executor.nextWindowDraw(slot, slice);
+            if (draw == null) {
+                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+            }
+            vb = cacheHit.buffer();
+            off = cacheHit.offset();
+            vertexCount = cacheHit.vertexCount();
+        } else {
+            // The repack writes straight into the staging chain's mapped span
+            // (P0-4): the span's size is the expansion's own arithmetic, known
+            // before a single vertex is converted, so the draw's bytes are
+            // converted exactly once, in place - no intermediate array, no
+            // staging copy behind it.
+            long byteSize = PackVertexRepack.expandedByteSize(
+                    payload.drawMode(), payload.vertexCount(), attributes);
+            if (byteSize < 0L) {
+                return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+            }
+            PackFrameExecutor.WindowStagingLease staged =
+                    executor.stageWindowVertices(slot, byteSize);
+            draw = executor.nextWindowDraw(slot, slice);
+            if (staged == null || draw == null) {
+                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+            }
+            vertexCount = PackVertexRepack.repackExpandedInto(
+                    payload.vertices(), payload.formatId(), payload.vertexCount(),
+                    payload.drawMode(), attributes, payload.entityId(), payload.constants(),
+                    staged.segment(), 0L);
+            if (vertexCount <= 0) {
+                return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+            }
+            PackRepackCache.Hit promoted = cache.storePersistentIfAdmitted(
+                    cacheKey, vertexCount, byteSize, staged.segment());
+            if (promoted != null) {
+                vb = promoted.buffer();
+                off = promoted.offset();
+            } else {
+                cache.recordIntraFrame(cacheKey, staged.buffer(), staged.offset(), vertexCount);
+                vb = staged.buffer();
+                off = staged.offset();
+            }
         }
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
                 payload, input, shadow);
@@ -690,8 +719,6 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 diffWidth = width;
                 diffHeight = height;
             }
-            long vb = staged.buffer();
-            long off = staged.offset();
             if (vb != diffVertexBuffer || off != diffVertexOffset) {
                 org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
                         stack.longs(vb), stack.longs(off));
