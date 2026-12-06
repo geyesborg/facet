@@ -1006,12 +1006,17 @@ final class PackAttachments implements AutoCloseable {
     /**
      * Builds the dynamic-rendering attachment list for a pass. When {@code activeColorNames}
      * is non-null, any colour target not in {@code activeColorNames} is emitted with
-     * {@code VK_NULL_HANDLE} ({@code imageView = 0L}) and {@code DONT_CARE} load/store ops:
-     * Vulkan 1.3 dynamic rendering skips all load, clear, and store memory traffic for
-     * null-view attachments while keeping {@code colorAttachmentCount} and pipeline format
-     * compatibility unchanged. Skipped targets keep their {@code clearArmed} and
-     * {@code mipDirty} state untouched so the first stage that actually writes them clears
-     * them normally.
+     * {@code VK_NULL_HANDLE} ({@code imageView = 0L}), {@code VK_FORMAT_UNDEFINED} and
+     * {@code DONT_CARE} load/store ops: Vulkan 1.3 dynamic rendering skips all load, clear,
+     * and store memory traffic for null-view attachments while keeping
+     * {@code colorAttachmentCount} aligned. The UNDEFINED format is load-bearing, not
+     * cosmetic: without the {@code dynamicRenderingUnusedAttachments} feature (never
+     * enabled here), VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912 requires the
+     * bound pipeline's {@code VkPipelineRenderingCreateInfo} format at a null-view index
+     * to be VK_FORMAT_UNDEFINED, so every pipeline derivation must read the format from
+     * these views (the DirectGl sink's NO_ATTACHMENT precedent), never from the target
+     * spec. Skipped targets keep their {@code clearArmed} and {@code mipDirty} state
+     * untouched so the first stage that actually writes them clears them normally.
      */
     ActiveRenderTargets activeTargets(List<String> outputNames, boolean clear,
                                       Collection<String> alternateOutputs,
@@ -1030,7 +1035,7 @@ final class PackAttachments implements AutoCloseable {
             if (!depthTarget && activeColorNames != null && !activeColorNames.contains(name)) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(
                         0L,
-                        target.spec.format(),
+                        0,
                         ActiveRenderTargets.LoadOp.DONT_CARE,
                         ActiveRenderTargets.StoreOp.DONT_CARE));
                 width = Math.max(width, target.width);
