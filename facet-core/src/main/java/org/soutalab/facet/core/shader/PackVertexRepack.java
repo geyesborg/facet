@@ -1424,6 +1424,20 @@ public final class PackVertexRepack {
      * Writes the normalised cross product of two edge vectors into {@code out};
      * returns false when it vanishes.
      */
+    /** The normalised cross product of two edge vectors; null when it vanishes. */
+    private static float[] geometricNormal(float e1x, float e1y, float e1z,
+                                           float e2x, float e2y, float e2z) {
+        float gx = e1y * e2z - e1z * e2y;
+        float gy = e1z * e2x - e1x * e2z;
+        float gz = e1x * e2y - e1y * e2x;
+        float lengthSq = gx * gx + gy * gy + gz * gz;
+        if (lengthSq < 1.0e-12f) {
+            return null;
+        }
+        float inv = 1.0f / (float) Math.sqrt(lengthSq);
+        return new float[]{gx * inv, gy * inv, gz * inv};
+    }
+
     private static boolean geometricNormalInto(float e1x, float e1y, float e1z,
                                                float e2x, float e2y, float e2z, float[] out) {
         float gx = e1y * e2z - e1z * e2y;
