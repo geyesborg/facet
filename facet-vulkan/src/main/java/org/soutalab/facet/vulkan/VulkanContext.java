@@ -4939,8 +4939,7 @@ public final class VulkanContext {
      * had, so the feature is an acceleration of the existing bookkeeping where it exists, never a new gate.
      */
     private boolean timelineSemaphoreSupported;
-    /** Whether {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} was reported and enabled. */
-    private boolean shaderFloat16Supported;
+    /** {@return whether {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} was reported and enabled}. */
     public boolean isShaderFloat16Supported() { return this.shaderFloat16Supported; }
     /**
      * The frame timeline (Stage 2): the one timeline semaphore every batched submission signals, or null when
