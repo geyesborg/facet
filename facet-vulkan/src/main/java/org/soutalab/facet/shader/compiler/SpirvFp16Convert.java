@@ -77,14 +77,14 @@ public final class SpirvFp16Convert {
     private static final int OP_DECORATE = 71;
     private static final int OP_COMPOSITE_CONSTRUCT = 80;
     private static final int OP_COMPOSITE_EXTRACT = 81;
-    private static final int OP_F_CONVERT = 109;
+    private static final int OP_F_CONVERT = 115;
     private static final int OP_F_NEGATE = 127;
-    private static final int OP_F_ADD = 128;
-    private static final int OP_F_SUB = 129;
-    private static final int OP_F_MUL = 130;
-    private static final int OP_F_DIV = 131;
-    private static final int OP_F_REM = 132;
-    private static final int OP_F_MOD = 133;
+    private static final int OP_F_ADD = 129;
+    private static final int OP_F_SUB = 131;
+    private static final int OP_F_MUL = 133;
+    private static final int OP_F_DIV = 136;
+    private static final int OP_F_REM = 140;
+    private static final int OP_F_MOD = 141;
     private static final int OP_VECTOR_TIMES_SCALAR = 142;
     private static final int OP_DOT = 148;
     private static final int OP_SELECT = 169;
@@ -93,10 +93,10 @@ public final class SpirvFp16Convert {
     private static final int OP_RETURN_VALUE = 254;
 
     private static final int CAPABILITY_FLOAT16 = 9;
-    private static final int DECORATION_RELAXED_PRECISION = 31;
+    private static final int DECORATION_RELAXED_PRECISION = 0;
     private static final int DECORATION_BUILT_IN = 11;
     private static final int DECORATION_BINDING = 33;
-    private static final int BUILT_IN_FRAG_COORD = 16;
+    private static final int BUILT_IN_FRAG_COORD = 15;
     private static final int BUILT_IN_FRAG_DEPTH = 22;
 
     /** Arithmetic that may be rewritten to FP16 result types in v1. */

@@ -67,8 +67,8 @@ public final class PackPlanOptimizer {
     private static final int OP_IMAGE = 100;
     private static final int OP_CONVERT_F_TO_S = 110;
     private static final int OP_ATOMIC_FIRST = 227;
-    private static final int OP_ATOMIC_LAST = 246;
-    private static final int OP_DEMOTE_TO_HELPER = 238;
+    private static final int OP_ATOMIC_LAST = 242;
+    private static final int OP_DEMOTE_TO_HELPER = 5380;
     private static final int OP_BRANCH_CONDITIONAL = 250;
     private static final int OP_SWITCH = 251;
     private static final int OP_KILL = 252;

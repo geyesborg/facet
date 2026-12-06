@@ -135,7 +135,7 @@ public final class SpirvClipCullTrim {
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
     private static final int OP_SELECT = 169;
-    private static final int OP_VECTOR_SHUFFLE = 170;
+    private static final int OP_VECTOR_SHUFFLE = 79;
     private static final int OP_PHI = 245;
     private static final int OP_RETURN = 253;
     private static final int OP_RETURN_VALUE = 254;

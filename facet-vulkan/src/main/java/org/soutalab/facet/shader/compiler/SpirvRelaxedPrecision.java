@@ -74,7 +74,7 @@ public final class SpirvRelaxedPrecision {
     private static final int OP_F_SUB = 131;
     private static final int OP_F_MUL = 133;
     private static final int OP_F_DIV = 136;
-    private static final int OP_F_REM = 139;
+    private static final int OP_F_REM = 140;
     private static final int OP_F_MOD = 141;
     private static final int OP_VECTOR_TIMES_SCALAR = 142;
     private static final int OP_MATRIX_TIMES_SCALAR = 143;

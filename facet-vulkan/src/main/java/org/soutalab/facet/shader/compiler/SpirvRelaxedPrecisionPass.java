@@ -41,7 +41,7 @@ public final class SpirvRelaxedPrecisionPass {
     // SPIR-V decorations
     private static final int DEC_RELAXED_PRECISION = 0;
     private static final int DEC_BUILT_IN = 11;
-    private static final int DEC_INVARIANT = 15;
+    private static final int DEC_INVARIANT = 18;
     private static final int DEC_NO_CONTRACTION = 42;
 
     // SPIR-V storage classes
@@ -89,7 +89,7 @@ public final class SpirvRelaxedPrecisionPass {
     private static final int OP_F_SUB = 131;
     private static final int OP_F_MUL = 133;
     private static final int OP_F_DIV = 136;
-    private static final int OP_F_REM = 139;
+    private static final int OP_F_REM = 140;
     private static final int OP_F_MOD = 141;
     private static final int OP_VECTOR_TIMES_SCALAR = 142;
     private static final int OP_MATRIX_TIMES_SCALAR = 143;
