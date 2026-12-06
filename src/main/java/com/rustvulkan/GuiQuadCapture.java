@@ -177,9 +177,28 @@ public final class GuiQuadCapture {
                 com.rustvulkan.javagpu.JavaTextures.captureAtEmission(texture);
                 float[] mv = com.rustvulkan.gl.GlState.modelview();
                 JavaText.setItemTransform(mv);
+                // The texture matrix (enchant glint's animated sweep) applies
+                // to UVs alone — texture coordinates have r=0, q=1, so the
+                // affine rows fold straight into the quad's uv pair. The
+                // convert output is a fresh array per call, mutated in place.
+                float[] tm = com.rustvulkan.gl.GlState.textureMatrix(0);
+                boolean affine = tm[3] == 0F && tm[7] == 0F && tm[11] == 0F && tm[15] == 1F;
+                float tu0 = tm[0], tu1 = tm[4], tu2 = tm[12];
+                float tv0 = tm[1], tv1 = tm[5], tv2 = tm[13];
+                boolean identity = affine && tu0 == 1F && tu1 == 0F && tu2 == 0F
+                        && tv0 == 0F && tv1 == 1F && tv2 == 0F;
+                boolean transformUv = affine && !identity;
                 for (int i = 0; i < n; i++) {
                     float[] converted = ItemModels.convert(claimed[i]);
                     if (converted != null) {
+                        if (transformUv) {
+                            for (int v = 0; v < 4; v++) {
+                                float u = converted[v * 8 + 3];
+                                float t = converted[v * 8 + 4];
+                                converted[v * 8 + 3] = tu0 * u + tu1 * t + tu2;
+                                converted[v * 8 + 4] = tv0 * u + tv1 * t + tv2;
+                            }
+                        }
                         JavaText.itemQuad(texture, converted, claimedColors[i]);
                     }
                 }

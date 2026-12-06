@@ -3527,17 +3527,28 @@ with `build/cropimg.ps1`. Findings:
 
 - Enchanted items in GUI (hotbar/creative) render as uniform PURPLE SLABS
   (`/give @p enchanted_book` or diamond_sword with ench). Non-enchanted
-  items render correctly. Working theory: the glint pass in GUI has no
-  entity scope, so `JavaModelCapture.glintModel` returns false and the
-  glint quads fall through to the ordinary tessellator capture
-  (GuiQuadCapture -> ItemPipeline) — drawing opaque, with no texture
-  matrix, no glint blend (vanilla uses SRC_COLOR/ONE + depth EQUAL), and
-  possibly an uncaptured glint texture (white fallback x purple modulate).
-  Next steps: (1) log/inspect what texture id the glint quads carry in the
-  item pipeline and whether it has a captured view; (2) decide where GUI
-  glint belongs — either teach ItemPipeline per-quad state variants
-  (texture matrix + blend) like EntityPipeline got, or scope GUI item
-  rendering so the flat-pose path can take it.
+  items render correctly. The glint pass in GUI has no entity scope, so
+  `JavaModelCapture.glintModel` returns false and the glint quads fall
+  through to the ordinary tessellator capture (GuiQuadCapture ->
+  ItemPipeline). PARTIAL FIX IN PLACE: GuiQuadCapture now folds the texture
+  matrix into quad UVs on the CPU at emission (the affine rows; convert
+  output is fresh per call) — so the glint sweep now tiles/animates UVs
+  correctly. RESULT: still uniform purple slabs — the UVs were NOT the
+  purple cause. Remaining suspects, in order: (1) the item pipeline sampler
+  is clamp-to-edge — with UVs scaled 8x by the sweep, everything outside
+  0-1 clamps to the glint texture's purple edge texels, i.e. repeat-wrap
+  is REQUIRED for glint (check what the pipeline sampler is and whether
+  per-texture sampler flags reach the bind group); (2) the glint texture
+  capture itself is broken (white fallback would be white not purple, so
+  less likely); (3) blend state — vanilla glint is SRC_COLOR/ONE additive
+  with depth EQUAL/no-write, the item pipeline is alpha/LEQUAL/write, and
+  whether the glint texture even has alpha specks matters. NEXT DIAGNOSTIC
+  STEP: log the texture id and sampler flags the glint quads carry in
+  GuiQuadCapture.draw, and check whether the purple sweeps/moves across
+  frames (two screenshots apart) — sweeping means the matrix applies and
+  the remainder is sampler/blend state. Also consider keyed pipeline
+  variants like EntityPipeline got (bf/depth per draw), with the op
+  stream carrying the state key per run.
 - Plain blocks in the creative grid mostly render with correct textures
   and roughly correct face shading, but cube silhouettes look slightly
   rounded/soft at the corners vs vanilla's crisp hexagons — possibly mip
