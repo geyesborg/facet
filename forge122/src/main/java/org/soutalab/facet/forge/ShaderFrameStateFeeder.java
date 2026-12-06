@@ -525,14 +525,17 @@ public final class ShaderFrameStateFeeder {
      */
     static float smoothHalfLife(float current, float target, float dtSeconds,
                                 float halfLifeUp, float halfLifeDown) {
+        if (!Float.isFinite(target)) {
+            return current;
+        }
         if (current == target) {
             return current;
         }
         float halfLife = target > current ? halfLifeUp : halfLifeDown;
-        if (halfLife <= 0.0f) {
+        if (!(halfLife > 0.0f) || !Float.isFinite(halfLife)) {
             return target;
         }
-        if (dtSeconds <= 0.0f) {
+        if (!(dtSeconds > 0.0f) || !Float.isFinite(dtSeconds)) {
             return current;
         }
         double factor = 1.0 - Math.exp(-LN_OF_2 * dtSeconds / halfLife);
