@@ -284,7 +284,11 @@ public final class FramePassTimings {
             // like their sibling sections - reported, never subtracted, and not
             // members of any budget split. They nest inside sky and never inside
             // each other on the vanilla path.
-            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid"};
+            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid",
+            // Track 3 pack-path attribution: report-only INSIDE brackets for the
+            // pack frame's environment build (ShaderPackAccess.onWorldPassEnd) and
+            // seated capture finish (ShaderPackRuntime.finishSeatedCapture).
+            "packFinish", "packEnvBuild"};
 
     private static final int CAPACITY = 512;
 
