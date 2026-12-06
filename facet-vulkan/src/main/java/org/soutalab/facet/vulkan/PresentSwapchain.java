@@ -72,6 +72,7 @@ final class PresentSwapchain {
 
     /** A request is owned by the window, not the replaceable swapchain wrapper. */
     private void releaseSwapchainForRebuild() {
+        frame.context.facet$awaitAsyncPresentIdle();
         funnel.pendingPresentedDumps.addAll(funnel.swapchain.takePendingPresentedImageDumps());
         long window = FacetWindow.sdl() ? FacetWindow.sdlWindowPointer() : 0L;
         if (window != 0L && funnel.swapchain.nativeWindowHandle() == window) {
