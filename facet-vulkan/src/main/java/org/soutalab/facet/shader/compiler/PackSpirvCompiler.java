@@ -818,9 +818,6 @@ public interface PackSpirvCompiler {
                 "rainStrength", "wetness", "thunderStrength", "isEyeInWater",
                 "nightVision", "blindness", "darknessFactor", "darknessLightFactor");
 
-        private static final java.util.regex.Pattern PACK_BLOCK_PATTERN = java.util.regex.Pattern.compile(
-                "binding\\s*=\\s*(\\d+)\\s*,\\s*std140\\)\\s*uniform\\s+FacetModUniforms\\s*\\{([^}]*)\\}");
-
         /**
          * Applies {@link SpirvStateFoldPass} to a fragment module when the
          * probe enables it and the lowered source's pack uniform block
@@ -833,37 +830,16 @@ public interface PackSpirvCompiler {
             if (!org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
                 return fragWords;
             }
-            if (loweredFragment == null) {
+            SpirvStateFoldPass.FoldTarget target =
+                    SpirvStateFoldPass.resolveTarget(loweredFragment, STATE_FOLD_FIELDS);
+            if (target == null) {
                 return fragWords;
             }
-            java.util.regex.Matcher block = PACK_BLOCK_PATTERN.matcher(loweredFragment);
-            if (!block.find()) {
-                return fragWords;
-            }
-            int binding = Integer.parseInt(block.group(1));
-            Set<Integer> members = new java.util.HashSet<>();
-            String[] declarations = block.group(2).split(";");
-            int index = -1;
-            for (String rawDeclaration : declarations) {
-                String declaration = rawDeclaration.trim();
-                if (declaration.isEmpty()) {
-                    continue;
-                }
-                index++;
-                String name = declaration.replaceAll("\\[[^]]*\\]\\s*$", "");
-                int lastSpace = name.lastIndexOf(' ');
-                name = (lastSpace >= 0 ? name.substring(lastSpace + 1) : name).trim();
-                if (STATE_FOLD_FIELDS.contains(name)) {
-                    members.add(index);
-                }
-            }
-            if (members.isEmpty()) {
-                return fragWords;
-            }
-            SpirvStateFoldPass.Result result = SpirvStateFoldPass.fold(fragWords, binding, members);
+            SpirvStateFoldPass.Result result =
+                    SpirvStateFoldPass.fold(fragWords, target.binding(), target.memberIndices());
             System.out.println("[Facet] FACET_STATE_SPEC program=" + programName
-                    + " binding=" + binding
-                    + " members=" + members.size()
+                    + " binding=" + target.binding()
+                    + " members=" + target.memberIndices().size()
                     + " stateLoads=" + result.stateLoads()
                     + " foldedLoads=" + result.foldedLoads());
             return result.words();
