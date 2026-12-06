@@ -3021,6 +3021,9 @@ public final class GuiCapture {
      * semantic only when every vertex in it is claimed. */
     public static boolean particle(Particle p, BufferBuilder buffer, float partial, float rotX, float rotZ,
             float rotYZ, float rotXY, float rotXZ) {
+        if (JavaParticles.active()) {
+            captureJavaParticle(p, partial, rotX, rotZ, rotYZ, rotXY, rotXZ);
+        }
         if (!(active || EntityCapture.inEntityPass()) || feed == null || foreign()) {
             return false;
         }
@@ -3099,6 +3102,45 @@ public final class GuiCapture {
         PARTICLES[at + 14] = p.getBrightnessForRender(partial);
         particleCount++;
         return virtual;
+    }
+
+    /** Java-renderer tap: the same authoritative state the wire record packs,
+     * sent to {@link JavaParticles} — camera-relative interpolated position
+     * exactly as vanilla's {@code renderParticle} computes it. */
+    private static void captureJavaParticle(Particle p, float partial, float rotX, float rotZ,
+            float rotYZ, float rotXY, float rotXZ) {
+        ParticleAccessor a = (ParticleAccessor) p;
+        TextureAtlasSprite sprite = a.rvTexture();
+        float u0, v0, u1, v1;
+        if (sprite != null) {
+            u0 = sprite.getMinU();
+            u1 = sprite.getMaxU();
+            v0 = sprite.getMinV();
+            v1 = sprite.getMaxV();
+        } else {
+            u0 = a.rvTexIndexX() / 16.0f;
+            u1 = u0 + 0.0624375f;
+            v0 = a.rvTexIndexY() / 16.0f;
+            v1 = v0 + 0.0624375f;
+        }
+        Vec3d axis = Particle.cameraViewDir;
+        double t = partial;
+        int texture = com.rustvulkan.gl.GlState.texture2d(0) ? com.rustvulkan.gl.GlState.boundTexture(0) : 0;
+        if (texture > 0) {
+            com.rustvulkan.javagpu.JavaTextures.captureRebinding(texture, 0);
+        }
+        JavaParticles.capture(
+                a.rvPrevPosX() + (a.rvPosX() - a.rvPrevPosX()) * t - Particle.interpPosX,
+                a.rvPrevPosY() + (a.rvPosY() - a.rvPrevPosY()) * t - Particle.interpPosY,
+                a.rvPrevPosZ() + (a.rvPosZ() - a.rvPrevPosZ()) * t - Particle.interpPosZ,
+                a.rvScale(), a.rvAngle(), a.rvPrevAngle(), u0, v0, u1, v1,
+                a.rvRed(), a.rvGreen(), a.rvBlue(), a.rvAlpha(),
+                p.getBrightnessForRender(partial), texture,
+                rotX, rotZ, rotYZ, rotXY, rotXZ,
+                axis == null ? 0.0f : (float) axis.x,
+                axis == null ? 0.0f : (float) axis.y,
+                axis == null ? 0.0f : (float) axis.z,
+                partial);
     }
 
     private static boolean same(float a, float b) {

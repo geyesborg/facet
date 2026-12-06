@@ -46,6 +46,7 @@ public final class JavaTextures {
 
     private static CloudPipeline cloudPipeline;
     private static EntityPipeline entityPipeline;
+    private static ParticlePipeline particlePipeline;
 
     public static void attachClouds(CloudPipeline clouds) {
         cloudPipeline = clouds;
@@ -169,6 +170,11 @@ public final class JavaTextures {
     /** Same registration for the world-space entity pipeline. */
     public static void attachEntities(EntityPipeline entities) {
         entityPipeline = entities;
+    }
+
+    /** Same registration for the particle pipeline. */
+    public static void attachParticles(ParticlePipeline particles) {
+        particlePipeline = particles;
     }
 
     public static void detach() {
@@ -518,6 +524,9 @@ public final class JavaTextures {
         }
         if (entityPipeline != null) {
             entityPipeline.invalidate(glId);
+        }
+        if (particlePipeline != null) {
+            particlePipeline.invalidate(glId);
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);

@@ -189,6 +189,9 @@ public final class JavaGpuProbe {
         meshPipeline = new com.rustvulkan.javagpu.MeshPipeline(device, queue, arena, format);
         entityPipeline = new com.rustvulkan.javagpu.EntityPipeline(device, queue, arena, format);
         JavaEntities.attach(entityPipeline);
+        com.rustvulkan.javagpu.ParticlePipeline particlePipeline = new com.rustvulkan.javagpu.ParticlePipeline(
+                device, queue, arena, format);
+        JavaParticles.attach(particlePipeline);
         if (GpuMeshCompute.validationEnabled() || GpuMeshCompute.useEnabled()) {
             GpuMeshCompute.attach(gpu.instance(), device, queue, arena);
         }
@@ -199,6 +202,7 @@ public final class JavaGpuProbe {
         JavaTextures.attachSky(skyPipeline);
         JavaTextures.attachClouds(cloudPipeline);
         JavaTextures.attachEntities(entityPipeline);
+        JavaTextures.attachParticles(particlePipeline);
         JavaText.attach(textPipeline, rectPipeline, texRectPipeline, itemPipeline, meshPipeline);
     }
 
@@ -492,7 +496,7 @@ public final class JavaGpuProbe {
                     + " ops=" + opDigest()
                     + " missingTex=" + missingTexRuns
                     + " " + GuiCapture.imFloorDigest()
-                    + " " + JavaEntities.digest());
+                    + " " + JavaEntities.digest() + " " + JavaParticles.digest());
             missingTexRuns = 0;
         }
     }
