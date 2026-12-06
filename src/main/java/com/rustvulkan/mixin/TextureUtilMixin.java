@@ -1,0 +1,31 @@
+package com.rustvulkan.mixin;
+
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+
+import net.minecraft.client.renderer.texture.TextureUtil;
+
+/**
+ * Every mipmapped upload (atlas stitching and animation frames) passes vanilla's
+ * own per-sprite mip levels through {@code uploadTextureMipmap}. The GL-less stub
+ * keeps only level 0, so the Java renderer records levels 1+ here and uses them
+ * instead of regenerating the chain from the composed atlas.
+ */
+@Mixin(TextureUtil.class)
+public abstract class TextureUtilMixin {
+
+    @Inject(method = "uploadTextureMipmap", at = @At("HEAD"))
+    private static void rustvulkan$recordMipLevels(int[][] levels, int width, int height, int x, int y,
+            boolean blur, boolean clamp, CallbackInfo ci) {
+        if (levels == null || levels.length < 2) {
+            return;
+        }
+        int texture = com.rustvulkan.gl.GlState.boundTexture(com.rustvulkan.gl.GlState.activeUnit());
+        for (int level = 1; level < levels.length; level++) {
+            com.rustvulkan.javagpu.JavaTextures.mipLevel(texture, level, levels[level],
+                    width >> level, height >> level, x >> level, y >> level);
+        }
+    }
+}

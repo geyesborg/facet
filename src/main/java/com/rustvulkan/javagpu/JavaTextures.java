@@ -66,6 +66,77 @@ public final class JavaTextures {
 
     private static final Map<Integer, Entry> ENTRIES = new HashMap<>();
 
+    /** Vanilla's own mip levels 1+ per GL texture (ARGB ints, full level size),
+     * recorded from {@code TextureUtil.uploadTextureMipmap}: per-sprite,
+     * gamma-correct blending that a box filter over the composed atlas can't
+     * reproduce. */
+    private static final class MipStore {
+        final int baseWidth;
+        final int baseHeight;
+        final int[][] levels = new int[16][];
+
+        MipStore(int baseWidth, int baseHeight) {
+            this.baseWidth = baseWidth;
+            this.baseHeight = baseHeight;
+        }
+    }
+
+    private static final Map<Integer, MipStore> MIPS = new HashMap<>();
+
+    /** One sprite region of mip {@code level} uploaded to {@code glId}. Client thread. */
+    public static void mipLevel(int glId, int level, int[] data, int width, int height, int x, int y) {
+        if (glId <= 0 || level <= 0 || level >= 16 || data == null || width <= 0 || height <= 0) {
+            return;
+        }
+        int baseWidth = org.lwjgl.opengl.GL11.glGetTexLevelParameteri(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, 0,
+                org.lwjgl.opengl.GL11.GL_TEXTURE_WIDTH);
+        int baseHeight = org.lwjgl.opengl.GL11.glGetTexLevelParameteri(org.lwjgl.opengl.GL11.GL_TEXTURE_2D, 0,
+                org.lwjgl.opengl.GL11.GL_TEXTURE_HEIGHT);
+        if (baseWidth <= 0 || baseHeight <= 0) {
+            return;
+        }
+        MipStore store = MIPS.get(glId);
+        if (store == null || store.baseWidth != baseWidth || store.baseHeight != baseHeight) {
+            store = new MipStore(baseWidth, baseHeight);
+            MIPS.put(glId, store);
+        }
+        int lw = Math.max(1, baseWidth >> level);
+        int lh = Math.max(1, baseHeight >> level);
+        int[] target = store.levels[level];
+        if (target == null) {
+            target = store.levels[level] = new int[lw * lh];
+        }
+        int rows = Math.min(height, lh - y);
+        int cols = Math.min(width, lw - x);
+        if (x < 0 || y < 0 || rows <= 0 || cols <= 0 || data.length < width * height) {
+            return;
+        }
+        for (int row = 0; row < rows; row++) {
+            System.arraycopy(data, row * width, target, (y + row) * lw + x, cols);
+        }
+    }
+
+    /** The GL texture was deleted: its recorded mip levels are gone too. */
+    public static void dropMips(int glId) {
+        MIPS.remove(glId);
+    }
+
+    private static ByteBuffer recordedLevel(int glId, Entry entry, int level, int w, int h) {
+        MipStore store = MIPS.get(glId);
+        if (store == null || store.baseWidth != entry.width || store.baseHeight != entry.height
+                || store.levels[level] == null || store.levels[level].length != w * h) {
+            return null;
+        }
+        int[] argb = store.levels[level];
+        ByteBuffer out = ByteBuffer.allocateDirect(w * h * 4);
+        for (int i = 0; i < argb.length; i++) {
+            int c = argb[i];
+            out.put(i * 4, (byte) (c >> 16)).put(i * 4 + 1, (byte) (c >> 8)).put(i * 4 + 2, (byte) c)
+                    .put(i * 4 + 3, (byte) (c >>> 24));
+        }
+        return out;
+    }
+
     private JavaTextures() {
     }
 
@@ -143,8 +214,14 @@ public final class JavaTextures {
      * 2x2 box filter. */
     public static void captureMipmapped(int glId, int unit, int levels) {
         Entry known = ENTRIES.get(glId);
-        if (known != null && !known.samplerDirty) {
+        // An earlier single-level capture of the same texture (GUI items sample
+        // the blocks atlas too) must not stand in for the mip chain.
+        if (known != null && !known.samplerDirty && known.levels >= Math.min(levels,
+                32 - Integer.numberOfLeadingZeros(Math.max(1, Math.min(known.width, known.height))))) {
             return;
+        }
+        if (known != null) {
+            invalidate(glId);
         }
         int active = com.rustvulkan.gl.GlState.activeUnit();
         if (active != unit) {
@@ -268,7 +345,7 @@ public final class JavaTextures {
         entry.width = width;
         entry.height = height;
         entry.levels = levels;
-        write(entry, pixels);
+        write(glId, entry, pixels);
         return entry;
     }
 
@@ -280,7 +357,7 @@ public final class JavaTextures {
         }
         Entry entry = ENTRIES.get(key);
         if (entry != null && entry.width == width && entry.height == height) {
-            write(entry, rgba);
+            write(key, entry, rgba);
             return;
         }
         invalidate(key);
@@ -290,15 +367,22 @@ public final class JavaTextures {
         }
     }
 
-    private static void write(Entry entry, ByteBuffer pixels) {
+    private static void write(int glId, Entry entry, ByteBuffer pixels) {
         writeLevel(entry, 0, entry.width, entry.height, pixels);
         ByteBuffer level = pixels;
         int w = entry.width;
         int h = entry.height;
         for (int i = 1; i < entry.levels; i++) {
-            level = downsample(level, w, h);
+            ByteBuffer previous = level;
+            int pw = w;
+            int ph = h;
             w = Math.max(1, w >> 1);
             h = Math.max(1, h >> 1);
+            // Vanilla's recorded level when it has one; otherwise a box filter.
+            level = recordedLevel(glId, entry, i, w, h);
+            if (level == null) {
+                level = downsample(previous, pw, ph);
+            }
             writeLevel(entry, i, w, h, level);
         }
     }

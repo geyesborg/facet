@@ -692,6 +692,7 @@ public final class EntityTextures {
     public static void deleted(int id) {
         forgetHits();
         com.rustvulkan.javagpu.JavaTextures.invalidate(id);
+        com.rustvulkan.javagpu.JavaTextures.dropMips(id);
         if (GuiCapture.foreign()) {
             return;
         }

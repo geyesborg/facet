@@ -74,6 +74,7 @@
 		"TextureManagerMixin",
 		"TextureManagerAccessor",
 		"TextureMapMixin",
+		"TextureUtilMixin",
 		"SimpleTextureAccessor",
 		"ModelManagerAccessor",
 		"BakedModelWrapperAccessor",
