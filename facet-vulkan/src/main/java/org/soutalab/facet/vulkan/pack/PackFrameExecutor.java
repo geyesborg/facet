@@ -3938,6 +3938,15 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
     private WindowStaging[] windowStaging;
+    private PackRepackCache repackCache;
+
+    PackRepackCache repackCache() {
+        if (repackCache == null) {
+            repackCache = new PackRepackCache(context.physicalDevice(), context.device(),
+                    framesInFlight);
+        }
+        return repackCache;
+    }
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
     private int handDrawTraceCount;
@@ -4027,6 +4036,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             WindowStaging staging = windowStaging[Math.floorMod(slot, framesInFlight)];
             staging.current = 0;
             staging.cursor = 0L;
+        }
+        if (repackCache != null) {
+            repackCache.beginFrame();
         }
         windowDrawCursor = 0;
         windowFrameSerial++;
@@ -4626,6 +4638,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (dummyStorageBuffer != null) {
             dummyStorageBuffer.close();
             dummyStorageBuffer = null;
+        }
+        if (repackCache != null) {
+            repackCache.close();
+            repackCache = null;
         }
         if (windowStaging != null) {
             for (WindowStaging staging : windowStaging) {

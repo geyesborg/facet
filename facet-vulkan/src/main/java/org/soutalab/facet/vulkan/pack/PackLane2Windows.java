@@ -854,22 +854,43 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
+        // Repack avoidance, in order: the content-keyed repack cache (its
+        // intra-frame tier, then the persistent cross-frame tier), the
+        // cross-pass staged reuse keyed by input id, and only then a fresh
+        // CPU repack. The cache key verifies full byte equality, so a cache
+        // hit can never alias a different vertex stream.
+        PackRepackCache cache = executor.repackCache();
+        PackRepackCache.CacheKey cacheKey = cache.buildKey(
+                payload.vertices(), payload.formatId(), payload.drawMode(),
+                payload.entityId(), payload.constants(), attributes);
+        PackRepackCache.Hit cacheHit = cache.lookup(cacheKey);
+        int stagedIdx = cacheHit == null
+                ? findCachedStagedVertexIndex(input.id(), attributes) : -1;
         long vb;
         long off;
         int vertexCount;
         PackFrameExecutor.WindowDraw draw;
-        int cacheIdx = findCachedStagedVertexIndex(input.id(), attributes);
-        if (cacheIdx >= 0) {
-            // Cross-pass (Shadow -> Main / Hand -> HandDepthOnly) vertex reuse:
-            // the same input was already repacked with identical attributes into
-            // this frame's staging chain, so skip repacking and staging reservation.
+        if (cacheHit != null || stagedIdx >= 0) {
             draw = executor.nextWindowDraw(slot, slice);
             if (draw == null) {
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
-            vb = stagedCacheBuffer[cacheIdx];
-            off = stagedCacheOffset[cacheIdx];
-            vertexCount = stagedCacheVertexCount[cacheIdx];
+            if (cacheHit != null) {
+                vb = cacheHit.buffer();
+                off = cacheHit.offset();
+                vertexCount = cacheHit.vertexCount();
+            } else {
+                // Cross-pass (Shadow -> Main / Hand -> HandDepthOnly) vertex
+                // reuse: the same input was already repacked with identical
+                // attributes into this frame's staging chain, so skip
+                // repacking and staging reservation. Record the span under
+                // its content key as well, so identical streams captured
+                // under other inputs reuse it through the cache.
+                vb = stagedCacheBuffer[stagedIdx];
+                off = stagedCacheOffset[stagedIdx];
+                vertexCount = stagedCacheVertexCount[stagedIdx];
+                cache.recordIntraFrame(cacheKey, vb, off, vertexCount);
+            }
         } else {
             // The repack writes straight into the staging chain's mapped span
             // (P0-4): the span's size is the expansion's own arithmetic, known
@@ -894,8 +915,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             if (vertexCount <= 0) {
                 return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
             }
-            vb = staged.buffer();
-            off = staged.offset();
+            PackRepackCache.Hit promoted = cache.storePersistentIfAdmitted(
+                    cacheKey, vertexCount, byteSize, staged.segment());
+            if (promoted != null) {
+                vb = promoted.buffer();
+                off = promoted.offset();
+            } else {
+                cache.recordIntraFrame(cacheKey, staged.buffer(), staged.offset(), vertexCount);
+                vb = staged.buffer();
+                off = staged.offset();
+            }
+            // Register the span this draw actually binds for the cross-pass
+            // staged reuse, whichever store supplied it.
             cacheStagedVertices(input.id(), attributes, vb, off, vertexCount);
         }
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
