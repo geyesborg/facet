@@ -370,6 +370,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("l2Entities");
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (input.window() == Lane2CaptureLedger.Window.ENTITIES && !input.translucent()) {
@@ -385,6 +386,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 emit(input, input.programName(), false, cmd, target);
             }
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("l2Entities");
     }
 
     // ------------------------------------------------------------------ tail
@@ -395,6 +397,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("l2Tail");
         resetBindDiff();
         for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
             if (isTailInput(input, particleOrdering)) {
@@ -413,6 +416,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 }
             }
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("l2Tail");
     }
 
     /**
@@ -631,17 +635,22 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (staged == null || draw == null) {
             return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("l2Repack");
         int vertexCount = PackVertexRepack.repackExpandedInto(
                 payload.vertices(), payload.formatId(), payload.vertexCount(),
                 payload.drawMode(), attributes, payload.entityId(), payload.constants(),
                 staged.segment(), 0L);
+        org.soutalab.facet.vulkan.FramePassTimings.end("l2Repack");
         if (vertexCount <= 0) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("l2Uniforms");
         patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
                 payload, input, shadow);
+        org.soutalab.facet.vulkan.FramePassTimings.end("l2Uniforms");
         int width = target.renderTargets().width();
         int height = target.renderTargets().height();
+        org.soutalab.facet.vulkan.FramePassTimings.begin("l2BindDraw");
         try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
             if (!executor.bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
                     payload.textureView(), payload.textureSampler(), draw.index())) {
@@ -663,6 +672,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             }
             org.lwjgl.vulkan.VK10.vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("l2BindDraw");
         return null;
     }
 

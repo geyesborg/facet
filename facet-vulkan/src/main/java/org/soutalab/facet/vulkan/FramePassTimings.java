@@ -304,6 +304,13 @@ public final class FramePassTimings {
             // included), gbLane2 (the Lane 2 entity / translucent-tail window)
             // and gbEnd (scope close and the alternate-image flips).
             "gbPrep", "gbSky", "gbTerrain", "gbLane2", "gbEnd",
+            // The Lane 2 window's interior (same decomposition): gbLane2 held
+            // nearly the whole gbuffers stage, so its two window calls are
+            // priced separately (l2Entities, l2Tail) and, inside one input's
+            // draw, the per-vertex repack into the pack ABI (l2Repack), the
+            // per-draw uniform patch (l2Uniforms) and the descriptor/pipeline
+            // bind plus draw issue (l2BindDraw).
+            "l2Entities", "l2Tail", "l2Repack", "l2Uniforms", "l2BindDraw",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification
