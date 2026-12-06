@@ -975,6 +975,17 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
                                 long seatFrameId, int seatFrameSlot) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExec");
+        try {
+            return executeFrameBody(cmd, ctx, env, seatFrameId, seatFrameSlot);
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExec");
+        }
+    }
+
+    private boolean executeFrameBody(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
+                                long seatFrameId, int seatFrameSlot) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHead");
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
         ActiveRenderTargets swapchain = env.swapchainTargets();
@@ -1107,6 +1118,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
 
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecHead");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packUniforms");
         // P0: pack uniforms for this frame (built-ins + custom), then the weather feed.
         // One write per stage slice: the matrix aliases are stage-relative (diagnosis
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
@@ -1148,6 +1161,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
 
+        org.soutalab.facet.vulkan.FramePassTimings.end("packUniforms");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packPrepView");
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
         VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
                 .mul(pack.frameState().gbufferModelView)
@@ -1181,6 +1196,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else {
             terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("packPrepView");
 
         // The executor census' started half (diagnosis section 7.3): past the
         // extent gate, at the head of the recording whose first command is the
@@ -1239,7 +1255,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                             || pass instanceof PackExecutionPlan.OrderedPass.FinalPass)))) {
                 lodComposedThisFrame = true;
                 int lodStart = writeTimestamp(cmd, slot);
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecLod");
                 runLodTier1Compose(cmd, activeLod, seatFrameSlot, seatFrameId);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecLod");
                 int lodEnd = writeTimestamp(cmd, slot);
                 recordStageSpan("lodCompose", lodStart, lodEnd);
             }
@@ -1256,10 +1274,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // The span closes where the pass' span opens, so no extra query
                 // is spent on the shared boundary.
                 int hizStartQuery = writeTimestamp(cmd, slot);
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHiz");
                 if (usesCenterDepthSmooth) {
                     centerDepthSampler.recordSample(cmd, attachments, slot);
                 }
                 recordPackHiZFromDepth(cmd, slot);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecHiz");
                 centerDepthSampleRecorded = true;
                 int hizEndQuery = writeTimestamp(cmd, slot);
                 if (hizStartQuery >= 0 && hizEndQuery >= 0) {
@@ -1270,12 +1290,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                 stageStartQuery = writeTimestamp(cmd, slot);
             }
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecCompute");
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
                         compute.dispatch(),
                         slot, env, compute.stage()
                                 == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW
                                 ? PackStageSlice.SHADOW : PackStageSlice.FULLSCREEN);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecCompute");
                 if (compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP) {
                     setupRanThisFrame = true;
                 }
@@ -1283,7 +1305,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (pipelineStatsPool != 0L) {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT, 0);
                 }
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecShadow");
                 runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecShadow");
                 if (pipelineStatsPool != 0L) {
                     vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT);
                     statsShadowRecorded[slot] = true;
@@ -1307,12 +1331,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (pipelineStatsPool != 0L) {
                     vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
                 }
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecGbuffers");
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecGbuffers");
                 if (pipelineStatsPool != 0L) {
                     vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
                     statsGbufRecorded[slot] = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecCopy");
                 applyBarrier(cmd, copy.barrier());
                 if ("depthtex0".equals(copy.sourceTarget())
                         && "depthtex1".equals(copy.destinationTarget())
@@ -1330,12 +1357,15 @@ public final class PackFrameExecutor implements AutoCloseable {
                     attachmentReadback.captureAfterCopy(cmd, attachments,
                             copy.sourceTarget(), copy.destinationTarget(), slot, ctx.frameId());
                 }
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecCopy");
             } else if (pass instanceof PackExecutionPlan.OrderedPass.HandPass hand) {
                 if (attachmentReadback != null) {
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.BEFORE_HAND, slot, ctx.frameId());
                 }
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHand");
                 runHandStage(cmd, hand, slot, env);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecHand");
                 if (attachmentReadback != null) {
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.AFTER_HAND, slot, ctx.frameId());
@@ -1390,6 +1420,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 recordStageSpan(timingLabel(pass), stageStartQuery, stageEndQuery);
             }
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecTail");
         // Nothing pending may outlive the pass list (P0-1): the probes and
         // the Lane 2 tail below record their own commands, and a barrier
         // left accumulated would land in the NEXT frame's command buffer,
@@ -1441,6 +1472,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // its draw was recorded. A plan without a final stage, a missing swapchain
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecTail");
         return true;
     }
 
@@ -2282,6 +2314,23 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (program == null) {
             return false;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecFullscreen");
+        try {
+            return runFullscreenPassBody(cmd, key, program, inputs, outputs, barrier,
+                    slot, env, swapchain, flipTargets, blendSpec, viewport);
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecFullscreen");
+        }
+    }
+
+    private boolean runFullscreenPassBody(VkCommandBuffer cmd, String key,
+                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
+                                   List<String> inputs, List<String> outputs,
+                                   PackExecutionPlan.BarrierSpec barrier,
+                                   int slot, PackFrameEnvironment env,
+                                   ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
+                                   PackExecutionPlan.PassViewport viewport) {
         applyBarrier(cmd, barrier);
         // Every attachment this program binds reaches its read layout here,
         // before the rendering scope opens; descriptor resolution inside the

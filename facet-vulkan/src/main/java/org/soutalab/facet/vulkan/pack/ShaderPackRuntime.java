@@ -758,6 +758,15 @@ public final class ShaderPackRuntime {
     }
 
     public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
+        try {
+            return finishSeatedCaptureBody(ctx, env);
+        } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
+        }
+    }
+
+    private boolean finishSeatedCaptureBody(FrameContext ctx, PackFrameEnvironment env) {
         VulkanContext context;
         VkCommandBuffer cmd;
         Function<VulkanContext, PackTerrainDriver> factory;

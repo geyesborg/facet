@@ -265,6 +265,27 @@ public final class FramePassTimings {
             // FrameBudgetTimings' OTHER_BUCKETS or its WORLD_PASS_MEMBERS, so nothing here is
             // subtracted anywhere.
             "packRegionIter", "packRegionBind", "packRegionDraw", "packSamplerClaim",
+            // RX BSL CPU-other decomposition (2026-12-06): the seated pack frame's recording
+            // (ShaderPackAccess.onWorldPassEnd -> ShaderPackRuntime.finishSeatedCapture ->
+            // PackFrameExecutor.executeFrame) runs at renderWorld's RETURN, after the `world`
+            // bracket has closed, so its whole CPU price sat in this split's residual and in
+            // FrameBudgetTimings' `other` (RX BSL: residual p50 6.7 ms of an 8.8 ms frame,
+            // fence 0.0 - the frame is CPU-bound on this span, PR593-AB4-RESULT-2026-12-06).
+            // These names price that span's interior at its real seams: packFinish is the
+            // runtime's finish (seat settle included), packEnvBuild the forge side's
+            // environment build ahead of it, packExec the executor's whole frame, and inside
+            // it packExecHead (extent/arena/window/shadow-reuse head), packUniforms (the P0
+            // stage-slice uniform write), packPrepView (main-view prepare, descriptor supply
+            // and the cull dispatch), the pass loop's per-kind spans (packExecShadow,
+            // packExecGbuffers, packExecFullscreen, packExecCompute, packExecCopy,
+            // packExecHand, packExecLod, packExecHiz) and packExecTail (barrier flush,
+            // window unbind, correspondence). All are inclusive and report-only like every
+            // INSIDE name: none joins TOP_LEVEL, OTHER_BUCKETS or WORLD_PASS_MEMBERS, so the
+            // residual keeps its meaning and the interior is read by containment.
+            "packFinish", "packEnvBuild", "packExec", "packExecHead", "packUniforms",
+            "packPrepView", "packExecShadow", "packExecGbuffers", "packExecFullscreen",
+            "packExecCompute", "packExecCopy", "packExecHand", "packExecLod", "packExecHiz",
+            "packExecTail",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification

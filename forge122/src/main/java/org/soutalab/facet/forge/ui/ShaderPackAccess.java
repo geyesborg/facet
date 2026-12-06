@@ -645,9 +645,11 @@ public final class ShaderPackAccess {
                 PackFrameEnvironment.Lane2Windows lane2 = session != null
                         ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
                         : PackFrameEnvironment.Lane2Windows.NONE;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packEnvBuild");
                 PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
                         mc, rt.compiledPack().frameState(), passPartialTicks,
                         ShaderPackRuntime.seatSwapchainTargets(), lane2);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
                 FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
                         mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
                                 : (int) mc.world.getWorldTime(),
