@@ -654,6 +654,7 @@ public final class VulkanTextureRegistry {
         facet$dropMemoFor(glTextureId);
         if (superseded != null) {
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             // A mirror this registry created for the same name is superseded by the renderer's own live image. It is
             // this registry's object, so it is destroyed - through the retire queue, because a recorded frame may
             // still name its view. Without this the sampling side could keep resolving the empty mirror.
@@ -753,6 +754,7 @@ public final class VulkanTextureRegistry {
         facet$dropMemoFor(glTextureId);
         if (superseded != null) {
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             final VulkanGlTexture retiredMirror = superseded.texture;
             VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
                 @Override
@@ -866,6 +868,7 @@ public final class VulkanTextureRegistry {
 
     private void retireExternal(int glTextureId, final VulkanGlTexture wrapper, String why) {
         this.mutations++;
+        this.context.noteImageViewRetired();
         facet$dropMemoFor(glTextureId);
         if (this.externalRetireLogs < 8) {
             this.externalRetireLogs++;
@@ -1027,6 +1030,7 @@ public final class VulkanTextureRegistry {
         }
         this.entries.remove((int) glTextureId);
         this.mutations++;
+        this.context.noteImageViewRetired();
         facet$dropMemoFor(glTextureId);
         facet$bindlessRelease(glTextureId);
         final VulkanGlTexture image = entry.texture;
@@ -2578,6 +2582,7 @@ public final class VulkanTextureRegistry {
         if (entry != null) {
             this.forgotten++;
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             final VulkanGlTexture image = entry.texture;
             VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
                 @Override
