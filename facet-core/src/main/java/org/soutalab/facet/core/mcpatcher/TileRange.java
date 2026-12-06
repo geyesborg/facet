@@ -30,13 +30,18 @@ public final class TileRange {
                 try {
                     int a = Integer.parseInt(t.substring(0, dash).trim());
                     int b = Integer.parseInt(t.substring(dash + 1).trim());
+                    long span = Math.abs((long) b - (long) a);
+                    if (span > 65_536L) {
+                        out.add(SKIP);
+                        continue;
+                    }
                     if (b >= a) {
-                        for (int i = a; i <= b; i++) {
-                            out.add(i);
+                        for (long i = a; i <= b; i++) {
+                            out.add((int) i);
                         }
                     } else {
-                        for (int i = a; i >= b; i--) {
-                            out.add(i);
+                        for (long i = a; i >= b; i--) {
+                            out.add((int) i);
                         }
                     }
                     continue;

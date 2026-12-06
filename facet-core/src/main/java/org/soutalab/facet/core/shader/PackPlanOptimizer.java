@@ -185,8 +185,14 @@ public final class PackPlanOptimizer {
             for (String input : pass.inputTargets()) {
                 lastRead.put(input, i);
             }
+            for (String mipInput : pass.mipmappedInputs()) {
+                lastRead.put(mipInput, i);
+            }
             for (String output : pass.outputTargets()) {
                 lastWrite.put(output, i);
+            }
+            for (String flip : flipTargetsOf(pass)) {
+                lastWrite.put(flip, i);
             }
         }
         return new Result(keptTargets, optimizedPasses, lifetimes, pruned, eliminated);
@@ -268,12 +274,26 @@ public final class PackPlanOptimizer {
                 return true;
             }
         }
+        for (String mipInput : pass.mipmappedInputs()) {
+            if (lastWrite.getOrDefault(mipInput, -1) >= 0) {
+                return true;
+            }
+        }
         for (String output : pass.outputTargets()) {
             int written = lastWrite.getOrDefault(output, -1);
             if (written >= 0) {
                 return true;
             }
             if (lastRead.getOrDefault(output, -1) > written) {
+                return true;
+            }
+        }
+        for (String flip : flipTargetsOf(pass)) {
+            int written = lastWrite.getOrDefault(flip, -1);
+            if (written >= 0) {
+                return true;
+            }
+            if (lastRead.getOrDefault(flip, -1) > written) {
                 return true;
             }
         }

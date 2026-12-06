@@ -41,7 +41,7 @@ public final class VulkanCullState {
     public static final int GL_BACK = 0x0405;
     public static final int GL_FRONT_AND_BACK = 0x0408;
     public static final int GL_CCW = 0x0901;
-    public static final int GL_CW = 0x0903;
+    public static final int GL_CW = 0x0900;
 
     private VulkanCullState() {
     }
