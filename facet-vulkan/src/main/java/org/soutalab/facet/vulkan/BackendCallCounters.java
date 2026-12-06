@@ -61,6 +61,17 @@ public final class BackendCallCounters {
     private static long lane3Dispatches;
     private static long lane3DroppedDraws;
 
+    /**
+     * Lane 3 excursions: one per {@code DirectGlDispatcher.enterLane3} depth 0&rarr;1 transition,
+     * counted unconditionally like the sink counters above (PERF-SCOUT4 V-2). The transition is
+     * in exact 1:1 correspondence with the register sync pair the converter pays per outermost
+     * dispatch, so this is the per-frame unit the converter tax is charged in. Excursions inside
+     * the boot window are filed under {@link #lane3BootExcursions} as well, mirroring
+     * {@link #lane3BootOps}.
+     */
+    private static long lane3Excursions;
+    private static long lane3BootExcursions;
+
     /** The Lane 3 sink entry groups, for the per-op breakdown of {@link #lane3SinkCalls}. */
     public enum Lane3Op {
         TEXTURE, BUFFER, FRAMEBUFFER, SHADER, DRAW, DISPATCH, BARRIER
@@ -85,6 +96,7 @@ public final class BackendCallCounters {
     private static long lastReportedLane3Draws;
     private static long lastReportedLane3Dispatches;
     private static long lastReportedLane3DroppedDraws;
+    private static long lastReportedLane3Excursions;
     private static final long[] lastReportedLane3Ops = new long[Lane3Op.values().length];
     private static long lastReportedFrame = -1L;
 
@@ -151,6 +163,32 @@ public final class BackendCallCounters {
         lane3DroppedDraws++;
     }
 
+    /**
+     * One Lane 3 excursion opened (dispatcher depth 0&rarr;1). Counted whether or not a register
+     * is attached: the excursion - and its sync cost on the converter side - exists either way.
+     */
+    public static void noteLane3Excursion() {
+        lane3Excursions++;
+        if (lane3BootOpen) {
+            lane3BootExcursions++;
+        }
+    }
+
+    /** The Lane 3 excursion total since boot. */
+    public static long lane3Excursions() {
+        return lane3Excursions;
+    }
+
+    /** The Lane 3 excursions filed under the boot window (frames 0-200). */
+    public static long lane3BootExcursions() {
+        return lane3BootExcursions;
+    }
+
+    /** The Lane 3 excursions after the boot window closed. */
+    public static long lane3SteadyExcursions() {
+        return lane3Excursions - lane3BootExcursions;
+    }
+
     /** The Lane 3 sink call total since boot - the Gate G2 boundary proof reads this. */
     public static long lane3SinkCalls() {
         return lane3SinkCalls;
@@ -182,6 +220,7 @@ public final class BackendCallCounters {
                 + " explicitBarriers=" + barriers + " fboSwitches=" + fboSwitches
                 + " lane3SinkCalls=" + lane3SinkCalls + " lane3Draws=" + lane3Draws
                 + " lane3Dispatches=" + lane3Dispatches + " lane3DroppedDraws=" + lane3DroppedDraws
+                + " lane3Excursions=" + lane3Excursions + " lane3BootExcursions=" + lane3BootExcursions
                 + " lane3Ops=[" + opBreakdown(lane3Ops) + "]"
                 + " lane3BootOps=[" + opBreakdown(lane3BootOps) + "]";
     }
@@ -221,7 +260,8 @@ public final class BackendCallCounters {
                 + " lane3SinkCalls=" + (lane3SinkCalls - lastReportedLane3SinkCalls)
                 + " lane3Draws=" + (lane3Draws - lastReportedLane3Draws)
                 + " lane3Dispatches=" + (lane3Dispatches - lastReportedLane3Dispatches)
-                + " lane3DroppedDraws=" + (lane3DroppedDraws - lastReportedLane3DroppedDraws));
+                + " lane3DroppedDraws=" + (lane3DroppedDraws - lastReportedLane3DroppedDraws)
+                + " lane3Excursions=" + (lane3Excursions - lastReportedLane3Excursions));
         Lane3Op[] ops = Lane3Op.values();
         for (int i = 0; i < ops.length; i++) {
             line.append(" sink").append(ops[i].name().charAt(0))
@@ -237,6 +277,7 @@ public final class BackendCallCounters {
         lastReportedLane3Draws = lane3Draws;
         lastReportedLane3Dispatches = lane3Dispatches;
         lastReportedLane3DroppedDraws = lane3DroppedDraws;
+        lastReportedLane3Excursions = lane3Excursions;
         System.arraycopy(lane3Ops, 0, lastReportedLane3Ops, 0, lane3Ops.length);
         lastReportedFrame = frameId;
     }
