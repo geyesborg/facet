@@ -263,4 +263,33 @@ class HudCacheRuntimeContractTest {
         assertEquals(0L, HudCacheRuntime.compositesRecorded());
         assertEquals(0L, HudCacheRuntime.redirectTransitions());
     }
+
+    @Test
+    void acquireBackFacePassConsolidatesLookupAndOneShotClear() {
+        HudCacheTarget target = allocatedFakeTarget(854, 480);
+        HudCacheRuntime.bindForTest(new HudScheduler(1_000L, 10_000_000L, 4), target);
+        HudCacheRuntime.BackFacePass pass = new HudCacheRuntime.BackFacePass();
+
+        // Disabled -> fails cleanly.
+        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertNull(pass.target);
+        assertFalse(pass.needsClear);
+
+        // Enabled + rebuild frame -> mismatched format/size fails WITHOUT consuming clear flag.
+        HudCacheRuntime.configure(true, 20);
+        assertNotNull(HudCacheRuntime.onFrameHead(854, 480, 4));
+        assertFalse(HudCacheRuntime.acquireBackFacePass(854, 480, 99, 130, pass));
+        assertFalse(HudCacheRuntime.acquireBackFacePass(640, 480, 44, 130, pass));
+
+        // Matching shape/format -> succeeds and consumes the one-shot clear on first call only.
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertEquals(target, pass.target);
+        assertEquals(HudCacheRuntime.backFace(), pass.backFace);
+        assertTrue(pass.needsClear, "first back-face pass of rebuild frame must request clear");
+
+        // Second pass in the same rebuild frame -> succeeds with needsClear=false.
+        assertTrue(HudCacheRuntime.acquireBackFacePass(854, 480, 44, 130, pass));
+        assertEquals(target, pass.target);
+        assertFalse(pass.needsClear, "subsequent back-face pass in same frame must load, not clear");
+    }
 }

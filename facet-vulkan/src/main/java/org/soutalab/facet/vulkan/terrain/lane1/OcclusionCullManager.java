@@ -320,6 +320,31 @@ public final class OcclusionCullManager {
     }
 
     /**
+     * Counts how many of the first {@code count} bits in {@code visibleBits} are clear (0 = GPU-occluded)
+     * using one 32-bit word load and hardware popcount per 32 entries.
+     */
+    public static int countGpuOccludedBits(MemorySegment visibleBits, int count) {
+        if (visibleBits == null || count <= 0) {
+            return 0;
+        }
+        int occluded = 0;
+        int fullWords = count >>> 5;
+        for (int w = 0; w < fullWords; w++) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) w * Integer.BYTES);
+            if (word != -1) {
+                occluded += Integer.bitCount(~word);
+            }
+        }
+        int rem = count & 31;
+        if (rem > 0) {
+            int mask = (1 << rem) - 1;
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) fullWords * Integer.BYTES);
+            occluded += Integer.bitCount((~word) & mask);
+        }
+        return occluded;
+    }
+
+    /**
      * Drains section visibility bits written by a previously completed {@code CULL_COMPUTE}
      * dispatch on the now-reused frame slot.
      */
@@ -328,18 +353,38 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotSectionKeys.length);
-        for (int i = 0; i < limit; i++) {
-            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
-            boolean visible = (word & (1 << (i & 31))) != 0;
-            long key = slotSectionKeys[i];
-            censusSectionTests++;
-            if (visible) {
-                sectionOccludedStreak.remove(key);
-            } else {
-                censusSectionGpuOccluded++;
-                byte prev = sectionOccludedStreak.get(key);
-                if (prev < MAX_STREAK) {
-                    sectionOccludedStreak.put(key, (byte) (prev + 1));
+        boolean emptyStreak = sectionOccludedStreak.isEmpty();
+        for (int base = 0; base < limit; base += 32) {
+            int word = visibleBits.get(ValueLayout.JAVA_INT, (long) (base >>> 5) * Integer.BYTES);
+            int end = Math.min(base + 32, limit);
+            int bits = end - base;
+            int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
+            if ((word & fullMask) == fullMask && emptyStreak) {
+                for (int i = base; i < end; i++) {
+                    if (slotSectionKeys[i] != Long.MIN_VALUE) {
+                        censusSectionTests++;
+                    }
+                }
+                continue;
+            }
+            for (int i = base; i < end; i++) {
+                long key = slotSectionKeys[i];
+                if (key == Long.MIN_VALUE) {
+                    continue;
+                }
+                boolean visible = (word & (1 << (i - base))) != 0;
+                censusSectionTests++;
+                if (visible) {
+                    if (!emptyStreak) {
+                        sectionOccludedStreak.remove(key);
+                    }
+                } else {
+                    censusSectionGpuOccluded++;
+                    byte prev = sectionOccludedStreak.get(key);
+                    if (prev < MAX_STREAK) {
+                        sectionOccludedStreak.put(key, (byte) (prev + 1));
+                        emptyStreak = false;
+                    }
                 }
             }
         }
@@ -354,18 +399,29 @@ public final class OcclusionCullManager {
             return;
         }
         int limit = Math.min(count, slotBoxKeys.length);
-        for (int i = 0; i < limit; i++) {
-            int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (i >>> 5) * Integer.BYTES);
-            boolean visible = (word & (1 << (i & 31))) != 0;
-            long key = slotBoxKeys[i];
-            censusBoxTests++;
-            if (visible) {
-                boxOccludedStreak.remove(key);
-            } else {
-                censusBoxGpuOccluded++;
-                byte prev = boxOccludedStreak.get(key);
-                if (prev < MAX_STREAK) {
-                    boxOccludedStreak.put(key, (byte) (prev + 1));
+        for (int base = 0; base < limit; base += 32) {
+            int word = boxVisibleBits.get(ValueLayout.JAVA_INT, (long) (base >>> 5) * Integer.BYTES);
+            int end = Math.min(base + 32, limit);
+            int bits = end - base;
+            int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
+            if ((word & fullMask) == fullMask && boxOccludedStreak.isEmpty()) {
+                censusBoxTests += bits;
+                continue;
+            }
+            for (int i = base; i < end; i++) {
+                boolean visible = (word & (1 << (i - base))) != 0;
+                censusBoxTests++;
+                if (visible) {
+                    if (!boxOccludedStreak.isEmpty()) {
+                        boxOccludedStreak.remove(slotBoxKeys[i]);
+                    }
+                } else {
+                    censusBoxGpuOccluded++;
+                    long key = slotBoxKeys[i];
+                    byte prev = boxOccludedStreak.get(key);
+                    if (prev < MAX_STREAK) {
+                        boxOccludedStreak.put(key, (byte) (prev + 1));
+                    }
                 }
             }
         }

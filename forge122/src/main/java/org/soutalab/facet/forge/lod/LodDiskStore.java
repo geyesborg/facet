@@ -167,7 +167,12 @@ public final class LodDiskStore {
                 if (magic != PAYLOAD_MAGIC || rawLen <= 0 || rawLen > 2 * 1024 * 1024) {
                     return null;
                 }
-                byte[] raw = lz4Decompress(frame, 8, compLen, rawLen);
+                byte[] raw;
+                try {
+                    raw = lz4Decompress(frame, 8, compLen, rawLen);
+                } catch (IllegalArgumentException corrupt) {
+                    return null;
+                }
                 return decodeGrid(raw, targetPalette);
             }
         }
@@ -344,9 +349,13 @@ public final class LodDiskStore {
     }
 
     static ColumnarSpan.ColumnGrid decodeGrid(byte[] data, LodPalette targetPalette) {
+        if (data == null || data.length < 4) {
+            return null;
+        }
         ByteBuffer buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
         int snapshotCount = buf.getInt();
-        if (snapshotCount < 0 || snapshotCount > LodPalette.MAX_MATERIALS) {
+        if (snapshotCount < 0 || snapshotCount > LodPalette.MAX_MATERIALS
+                || (long) snapshotCount * PALETTE_ENTRY_BYTES + 8L > buf.remaining()) {
             return null;
         }
         // Remap table indexed by persisted materialId; -1 = snapshot does not cover the id.
@@ -363,6 +372,9 @@ public final class LodDiskStore {
             int spanFlags = buf.getInt();
             int materialClass = buf.getInt();
             boolean usesBiomeTint = buf.get() != 0;
+            if (id < 0 || id > LodPalette.MAX_MATERIALS) {
+                return null;
+            }
             if (remap != null && id > 0) {
                 if (id >= remap.length) {
                     int oldLength = remap.length;
@@ -375,7 +387,13 @@ public final class LodDiskStore {
         }
         int width = buf.getInt();
         int spanCount = buf.getInt();
+        if (width <= 0 || width > 64 || spanCount < 0) {
+            return null;
+        }
         int cols = width * width;
+        if ((long) cols + (long) spanCount * 8L > buf.remaining()) {
+            return null;
+        }
         int[] offsets = new int[cols];
         int[] lengths = new int[cols];
         int cursor = 0;
@@ -384,6 +402,9 @@ public final class LodDiskStore {
             offsets[i] = cursor;
             lengths[i] = len;
             cursor += len;
+        }
+        if (cursor > spanCount) {
+            return null;
         }
         long[] spans = new long[spanCount];
         for (int i = 0; i < spanCount; i++) {
@@ -490,6 +511,9 @@ public final class LodDiskStore {
     }
 
     public static byte[] lz4Decompress(byte[] src, int srcOff, int srcLen, int rawLen) {
+        if (src == null || srcOff < 0 || srcLen < 0 || rawLen < 0 || srcOff + srcLen > src.length) {
+            throw new IllegalArgumentException("invalid LZ4 buffer bounds");
+        }
         byte[] dst = new byte[rawLen];
         int s = srcOff;
         int sEnd = srcOff + srcLen;
@@ -500,10 +524,16 @@ public final class LodDiskStore {
             int litLen = token >>> 4;
             if (litLen == 15) {
                 int b;
-                while ((b = src[s++] & 0xFF) == 255) {
-                    litLen += 255;
-                }
-                litLen += b;
+                do {
+                    if (s >= sEnd) {
+                        throw new IllegalArgumentException("truncated LZ4 literal length");
+                    }
+                    b = src[s++] & 0xFF;
+                    litLen += b;
+                } while (b == 255);
+            }
+            if (litLen < 0 || s + litLen > sEnd || d + litLen > rawLen) {
+                throw new IllegalArgumentException("corrupt LZ4 literal run");
             }
             System.arraycopy(src, s, dst, d, litLen);
             s += litLen;
@@ -512,14 +542,26 @@ public final class LodDiskStore {
                 break;
             }
 
+            if (s + 2 > sEnd) {
+                throw new IllegalArgumentException("truncated LZ4 match offset");
+            }
             int offset = (src[s++] & 0xFF) | ((src[s++] & 0xFF) << 8);
+            if (offset <= 0 || offset > d) {
+                throw new IllegalArgumentException("corrupt LZ4 match offset: " + offset);
+            }
             int matchLen = (token & 0xF) + LZ4_MIN_MATCH;
             if ((token & 0xF) == 15) {
                 int b;
-                while ((b = src[s++] & 0xFF) == 255) {
-                    matchLen += 255;
-                }
-                matchLen += b;
+                do {
+                    if (s >= sEnd) {
+                        throw new IllegalArgumentException("truncated LZ4 match length");
+                    }
+                    b = src[s++] & 0xFF;
+                    matchLen += b;
+                } while (b == 255);
+            }
+            if (matchLen < 0 || d + matchLen > rawLen) {
+                throw new IllegalArgumentException("corrupt LZ4 match length");
             }
             int ref = d - offset;
             for (int i = 0; i < matchLen; i++) {

@@ -1,0 +1,195 @@
+package org.soutalab.facet.core.cem;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Immutable, validated G5 CEM program parsed from one {@code .jem} file (and any referenced
+ * {@code .jpm} files). Holds the ordered {@code models} entries, the flat addressable part table,
+ * each part's sequential update plan, and pure helpers for per-entity state creation, animation
+ * evaluation, {@code attach} composition, and hierarchical transform composition.
+ */
+public final class CemProgram {
+
+    public record PartSlot(
+            int index,
+            String id,
+            boolean vanilla,
+            int parentIndex,
+            CemPart customPart) {}
+
+    public record VanillaPartSpec(String name, List<String> knownChildNames) {
+        public VanillaPartSpec {
+            Objects.requireNonNull(name, "name");
+            knownChildNames = List.copyOf(knownChildNames);
+        }
+    }
+
+    public record ChildRef(String vanillaChildName, CemModelEntry customEntry) {
+        public boolean isVanilla() {
+            return vanillaChildName != null;
+        }
+
+        public boolean isCustom() {
+            return customEntry != null;
+        }
+    }
+
+    public record ComposedVanillaPart(
+            String name,
+            boolean vanillaGeometryCleared,
+            List<ChildRef> children) {
+        public ComposedVanillaPart {
+            Objects.requireNonNull(name, "name");
+            children = List.copyOf(children);
+        }
+    }
+
+    private final String modelName;
+    private final String texturePath;
+    private final int textureWidth;
+    private final int textureHeight;
+    private final List<PartSlot> parts;
+    private final List<CemModelEntry> models;
+    private final Set<Integer> smoothIds;
+    private final float[] initialValues;
+
+    CemProgram(
+            String modelName,
+            String texturePath,
+            int textureWidth,
+            int textureHeight,
+            List<PartSlot> parts,
+            List<CemModelEntry> models,
+            Set<Integer> smoothIds,
+            float[] initialValues) {
+        this.modelName = Objects.requireNonNull(modelName, "modelName");
+        this.texturePath = texturePath;
+        this.textureWidth = textureWidth;
+        this.textureHeight = textureHeight;
+        this.parts = List.copyOf(parts);
+        this.models = List.copyOf(models);
+        this.smoothIds = Set.copyOf(smoothIds);
+        this.initialValues = initialValues.clone();
+    }
+
+    public String modelName() { return modelName; }
+    public String texturePath() { return texturePath; }
+    public int textureWidth() { return textureWidth; }
+    public int textureHeight() { return textureHeight; }
+    public List<PartSlot> parts() { return parts; }
+    public int partCount() { return parts.size(); }
+    public List<CemModelEntry> models() { return models; }
+    public Set<Integer> smoothIds() { return smoothIds; }
+
+    /** Creates an isolated per-entity evaluation state initialized to the model's base transforms. */
+    public CemState createState() {
+        return new CemState(parts.size(), initialValues, new CemSmoother(CemLimits.MAX_SMOOTH_ENTRIES));
+    }
+
+    /**
+     * Executes one model entry's animations strictly in {@code animations} array + JSON property
+     * order with live read-after-write semantics.
+     */
+    public void updateEntry(CemModelEntry entry, CemState state, CemRenderContext ctx) {
+        for (CemAnimation anim : entry.animations()) {
+            anim.execute(state, ctx);
+        }
+    }
+
+    /** Executes every model entry's update plan in {@code models} order. */
+    public void updateAll(CemState state, CemRenderContext ctx) {
+        for (CemModelEntry entry : models) {
+            updateEntry(entry, state, ctx);
+        }
+    }
+
+    /**
+     * Computes the world-space transform of {@code partIndex} by walking its parent chain and
+     * post-multiplying each child on the right:
+     * {@code M_world = M_root * ... * M_parent * M_part}.
+     */
+    public CemMat4 worldMatrix(int partIndex, CemState state, float renderScale) {
+        if (partIndex < 0 || partIndex >= parts.size()) {
+            throw new IndexOutOfBoundsException("Invalid partIndex: " + partIndex);
+        }
+        int[] chain = new int[parts.size()];
+        int count = 0;
+        int cur = partIndex;
+        while (cur >= 0) {
+            if (count >= chain.length) {
+                throw new IllegalStateException("Cycle detected in CEM part hierarchy");
+            }
+            chain[count++] = cur;
+            cur = parts.get(cur).parentIndex();
+        }
+        CemMat4 mat = CemMat4.IDENTITY;
+        for (int i = count - 1; i >= 0; i--) {
+            mat = mat.multiply(state.localMatrix(chain[i], renderScale));
+        }
+        return mat;
+    }
+
+    /**
+     * Looks up the first part slot whose {@code id} equals {@code id}, or {@code -1} if absent.
+     */
+    public int findPartIndexById(String id) {
+        if (id == null) {
+            return -1;
+        }
+        for (PartSlot slot : parts) {
+            if (id.equals(slot.id())) {
+                return slot.index();
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Applies this program's {@code models} entries in order onto a vanilla part hierarchy,
+     * implementing G5 {@code attach=false} (replacement: clears vanilla cubes/sprites and removes
+     * non-adapter-known children before appending the custom part) and {@code attach=true}
+     * (append) semantics while preserving child insertion order as draw order.
+     */
+    public Map<String, ComposedVanillaPart> compose(List<VanillaPartSpec> vanillaSpecs) {
+        final class Builder {
+            final String name;
+            boolean vanillaGeometryCleared;
+            final List<ChildRef> children = new ArrayList<>();
+
+            Builder(String name, List<String> knownChildren) {
+                this.name = name;
+                for (String child : knownChildren) {
+                    children.add(new ChildRef(child, null));
+                }
+            }
+        }
+
+        Map<String, Builder> map = new LinkedHashMap<>();
+        if (vanillaSpecs != null) {
+            for (VanillaPartSpec spec : vanillaSpecs) {
+                map.put(spec.name(), new Builder(spec.name(), spec.knownChildNames()));
+            }
+        }
+        for (CemModelEntry entry : models) {
+            Builder target = map.computeIfAbsent(entry.vanillaPart(),
+                    name -> new Builder(name, List.of()));
+            if (!entry.attach()) {
+                target.vanillaGeometryCleared = true;
+                target.children.removeIf(ChildRef::isCustom);
+            }
+            target.children.add(new ChildRef(null, entry));
+        }
+
+        Map<String, ComposedVanillaPart> out = new LinkedHashMap<>();
+        for (Builder b : map.values()) {
+            out.put(b.name, new ComposedVanillaPart(b.name, b.vanillaGeometryCleared, b.children));
+        }
+        return Collections.unmodifiableMap(out);
+    }
+}

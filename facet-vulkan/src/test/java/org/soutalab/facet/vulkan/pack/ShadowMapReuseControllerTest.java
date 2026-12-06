@@ -13,12 +13,15 @@ import org.soutalab.facet.core.frame.BlockEntitySink;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 import org.soutalab.facet.core.frame.VulkanCommandStream;
+import org.soutalab.facet.core.shader.PackExecutionPlan;
 import org.soutalab.facet.core.shader.PackTerrainDriver;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
 import org.soutalab.facet.shader.uniforms.ShaderFrameState;
 import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.Decision;
 import org.soutalab.facet.vulkan.pack.ShadowMapReuseController.InvalidationReason;
+
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -282,7 +285,7 @@ final class ShadowMapReuseControllerTest {
         assertEquals(InvalidationReason.SHADOW_PARAMS_CHANGE,
                 cParam.evaluate(sParam, "BSL_v10.1.8.zip", "overworld", 1L, driver, true).reason());
 
-        // Pack incompatible (ShadowCompositePass / ComputeStage.SHADOW)
+        // Pack incompatible (controller built with packCompatible = false)
         ShadowMapReuseController cIncompat = new ShadowMapReuseController(false);
         assertEquals(InvalidationReason.PACK_INCOMPATIBLE,
                 cIncompat.evaluate(baseState(), "MCBL.zip", "overworld", 1L, driver, true).reason());
@@ -293,6 +296,109 @@ final class ShadowMapReuseControllerTest {
         assertEquals(InvalidationReason.PACK_INCOMPATIBLE,
                 new ShadowMapReuseController(true)
                         .evaluate(sFov, "FovPack.zip", "overworld", 1L, driver, true).reason());
+    }
+
+    private static PackExecutionPlan planOf(PackExecutionPlan.OrderedPass... passes) {
+        return new PackExecutionPlan(
+                List.of(),
+                new PackExecutionPlan.PackUniformLayout(List.of(), 0),
+                List.of(passes));
+    }
+
+    private static PackExecutionPlan.OrderedPass.ShadowPass shadowStage() {
+        return new PackExecutionPlan.OrderedPass.ShadowPass(
+                "shadow", List.of(), List.of(),
+                List.of("shadowtex0", "shadowtex1", "shadowcolor0"),
+                PackExecutionPlan.BarrierSpec.NONE);
+    }
+
+    @Test
+    void planCompatibilityReleasesShadowcompThatNeverWritesShadowDepth() {
+        // Complementary's shape: a shadowcomp graphics program drawing into
+        // shadowcolor, a SHADOW-stage compute companion storing into
+        // shadowcolor, and a flood-fill compute whose stores all land on
+        // custom images (no plan output targets). None writes shadowtex*.
+        PackExecutionPlan complementaryShape = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ShadowCompositePass(
+                        "shadowcomp", null,
+                        List.of("shadowtex0", "shadowcolor0"),
+                        List.of("shadowcolor0"),
+                        PackExecutionPlan.BarrierSpec.NONE),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp1.csh", null,
+                        List.of("shadowcolor0"),
+                        List.of("shadowcolor1"),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp2.csh", null,
+                        List.of("shadowtex0"),
+                        List.of(),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()));
+        assertTrue(ShadowMapReuseController.isPlanCompatible(complementaryShape));
+
+        // End to end: a controller built from that plan primes and reuses.
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController controller = new ShadowMapReuseController(complementaryShape);
+        assertEquals(InvalidationReason.COLD_CACHE,
+                controller.evaluate(state, "Complementary.zip", "overworld", 1L, driver, true)
+                        .reason());
+        controller.recordShadowRendered(state, "Complementary.zip", "overworld", 1L,
+                driver.generation);
+        Decision hit = controller.evaluate(state, "Complementary.zip", "overworld", 1L,
+                driver, true);
+        assertTrue(hit.reuse());
+        assertEquals(InvalidationReason.NONE, hit.reason());
+
+        // A plan with no shadowcomp family at all stays compatible.
+        assertTrue(ShadowMapReuseController.isPlanCompatible(planOf(shadowStage())));
+    }
+
+    @Test
+    void planCompatibilityRejectsAnyShadowDepthWriteOutsideTheShadowStage() {
+        // A SHADOW-stage compute pass storing into the shadow depth target.
+        PackExecutionPlan computeWritesDepth = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "shadowcomp.csh", null,
+                        List.of("shadowcolor0"),
+                        List.of("shadowtex0"),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.SHADOW,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()));
+        assertFalse(ShadowMapReuseController.isPlanCompatible(computeWritesDepth));
+
+        // A shadowcomp graphics pass naming a depth target (a shape the
+        // compiler cannot produce today; the check fails safe regardless).
+        PackExecutionPlan graphicsWritesDepth = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ShadowCompositePass(
+                        "shadowcomp", null,
+                        List.of("shadowcolor0"),
+                        List.of("shadowtex1"),
+                        PackExecutionPlan.BarrierSpec.NONE));
+        assertFalse(ShadowMapReuseController.isPlanCompatible(graphicsWritesDepth));
+
+        // A depth write from any other per-frame pass would equally be
+        // sampled verbatim on a reuse frame instead of overwritten.
+        PackExecutionPlan lateWritesDepth = planOf(
+                shadowStage(),
+                new PackExecutionPlan.OrderedPass.ComputePass(
+                        "composite.csh", null,
+                        List.of("colortex0"),
+                        List.of("shadowtex0"),
+                        PackExecutionPlan.BarrierSpec.NONE,
+                        PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE,
+                        new PackExecutionPlan.OrderedPass.ComputeDispatch.Cover()));
+        assertFalse(ShadowMapReuseController.isPlanCompatible(lateWritesDepth));
+
+        // Unprovable stays incompatible.
+        assertFalse(ShadowMapReuseController.isPlanCompatible(null));
     }
 
     @Test
@@ -514,5 +620,54 @@ final class ShadowMapReuseControllerTest {
         sTp.cameraPosition.add(20.0, 0.0, 0.0);
         assertEquals(InvalidationReason.CAMERA_MOVED,
                 cTp.evaluate(sTp, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 4).reason());
+    }
+
+    @Test
+    void peekWouldReuseIsReadOnlyIdempotentAndMatchesEvaluate() {
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController c = primedController(state, driver);
+        long initialHits = c.reuseHits();
+        long initialMisses = c.reuseMisses();
+        InvalidationReason initialReason = c.lastInvalidationReason();
+
+        // Calling peekWouldReuse multiple times (e.g. entity sweep + block-entity sweep)
+        // must remain true and must NOT mutate counters or framesSinceRender.
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertEquals(initialHits, c.reuseHits(), "peek must not increment reuseHits");
+        assertEquals(initialMisses, c.reuseMisses(), "peek must not increment reuseMisses");
+        assertEquals(initialReason, c.lastInvalidationReason(), "peek must not alter lastInvalidationReason");
+
+        // Actual evaluate commits the exact same HIT decision
+        Decision d1 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertTrue(d1.reuse());
+        assertEquals(initialHits + 1L, c.reuseHits());
+
+        // Now reuse cap is reached: peek must predict false without mutating misses
+        assertFalse(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        assertEquals(initialMisses, c.reuseMisses(), "peek miss must not increment reuseMisses");
+        Decision d2 = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertFalse(d2.reuse());
+        assertEquals(InvalidationReason.REUSE_CAP_REACHED, d2.reason());
+
+        // Re-arm and verify terrain change invalidation agrees between peek and evaluate
+        c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        driver.generation++;
+        assertFalse(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1));
+        Decision dTerrain = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 1);
+        assertFalse(dTerrain.reuse());
+        assertEquals(InvalidationReason.BLOCK_CHANGE, dTerrain.reason());
+
+        // Cadence mode: peek must also avoid mutating toleratedChanges
+        c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        long tolBefore = c.toleratedChanges();
+        state.cameraPosition.add(1.0, 0.0, 0.0);
+        assertTrue(c.peekWouldReuse(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3));
+        assertEquals(tolBefore, c.toleratedChanges(), "peek must not increment toleratedChanges");
+        assertTrue(c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver, true, 3).reuse());
+        assertEquals(tolBefore + 1L, c.toleratedChanges());
     }
 }

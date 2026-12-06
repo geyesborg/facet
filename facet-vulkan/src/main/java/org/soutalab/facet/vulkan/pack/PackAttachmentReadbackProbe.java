@@ -305,7 +305,10 @@ final class PackAttachmentReadbackProbe implements AutoCloseable {
     }
 
     private static float clamp01(float value) {
-        return Math.max(0.0f, Math.min(1.0f, value));
+        if (!(value > 0.0f)) {
+            return 0.0f;
+        }
+        return Math.min(1.0f, value);
     }
 
     // --------------------------------------------------------- pure maths
