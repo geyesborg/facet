@@ -11,6 +11,7 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass;
 import org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.UpsampleMode;
 import org.soutalab.facet.core.shader.PackImageNames;
+import org.soutalab.facet.vulkan.pack.SpirvReflection;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -68,15 +69,35 @@ public final class HalfResCompositePlanner {
             }
         }
 
-        // Pre-compute canonical bound input targets per pass from SPIR-V reflection.
+        // Map pass name -> fragment SPIR-V words so we can filter declared bindings down to
+        // samplers actually loaded in the compiled SPIR-V (shared headers like Complementary's
+        // uniforms.glsl declare every colortex*/depthtex*/shadowtex* in every pass).
+        Map<String, int[]> fragWordsByPass = new HashMap<>();
+        for (OrderedPass pass : passes) {
+            if (pass.program().isPresent() && pass.program().get().fragmentWords() != null) {
+                fragWordsByPass.put(pass.name(), pass.program().get().fragmentWords());
+            }
+        }
+
+        // Pre-compute canonical bound input targets actually used per pass.
         Map<String, Set<String>> boundInputsByPass = new HashMap<>();
         if (namedBindings != null) {
             for (Map.Entry<String, List<NamedDescriptorBinding>> entry : namedBindings.entrySet()) {
+                Set<Integer> usedBindings = SpirvReflection.usedUniformConstantBindings(
+                        fragWordsByPass.get(entry.getKey()));
                 Set<String> names = new HashSet<>();
                 for (NamedDescriptorBinding b : entry.getValue()) {
-                    if (b.name() != null && !b.name().isEmpty()) {
-                        names.add(PackImageNames.canonical(b.name()));
+                    if (b.name() == null || b.name().isEmpty()) {
+                        continue;
                     }
+                    if (usedBindings != null && !usedBindings.contains(b.binding())) {
+                        continue;
+                    }
+                    String canonical = PackImageNames.canonical(b.name());
+                    if (b.kind() != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        canonical = PackImageNames.hardwareSamplerTarget(canonical);
+                    }
+                    names.add(canonical);
                 }
                 boundInputsByPass.put(entry.getKey(), names);
             }
@@ -217,8 +238,8 @@ public final class HalfResCompositePlanner {
             OrderedPass next = passes.get(j);
             if (next instanceof OrderedPass.FinalPass finalPass) {
                 Set<String> finalBound = boundInputsByPass.getOrDefault(finalPass.name(), Set.of());
-                if (finalBound.contains(target)) {
-                    return true;
+                if (!finalBound.isEmpty()) {
+                    return finalBound.contains(target);
                 }
                 for (String in : finalPass.inputTargets()) {
                     if (target.equals(PackImageNames.canonical(in))) {

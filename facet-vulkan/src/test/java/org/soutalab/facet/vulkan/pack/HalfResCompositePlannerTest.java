@@ -221,4 +221,50 @@ class HalfResCompositePlannerTest {
         assertNotNull(fragSpirv);
         assertTrue(fragSpirv.length > 16);
     }
+
+    @Test
+    void spirvUsedBindingsIgnoresUnusedHeaderSamplersAndNormalizesShadowHW() {
+        String fragGlsl = """
+                #version 450
+                layout(location = 0) in vec2 vUv;
+                layout(location = 0) out vec4 oColor;
+                layout(set = 0, binding = 0) uniform sampler2D colortex0;
+                layout(set = 0, binding = 1) uniform sampler2D colortex3;
+                layout(set = 0, binding = 2) uniform sampler2D depthtex0;
+                void main() {
+                    oColor = texture(colortex0, vUv);
+                }
+                """;
+        byte[] bytes = ModShaderCompiler.compile(fragGlsl, false);
+        int[] words = new int[bytes.length / 4];
+        java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer().get(words);
+        Set<Integer> used = SpirvReflection.usedUniformConstantBindings(words);
+        assertNotNull(used);
+        assertEquals(Set.of(0), used, "Only binding 0 (colortex0) is actually sampled");
+
+        List<RenderTargetSpec> targets = List.of(
+                colorTarget("colortex0", true, 1.0f),
+                colorTarget("colortex3", true, 1.0f),
+                depthTarget("depthtex0")
+        );
+        SpirvModuleBundle bloomSpirv = new SpirvModuleBundle(new int[]{0x07230203}, words, null, null);
+        List<OrderedPass> passes = List.of(
+                // Declares colortex0, colortex3, depthtex0 in header, but SPIR-V only samples colortex0
+                new OrderedPass.CompositePass("composite4", bloomSpirv,
+                        List.of("colortex0", "colortex3", "depthtex0"), List.of("colortex3"),
+                        BarrierSpec.NONE, List.of("colortex3"), PassViewport.FULL),
+                new OrderedPass.CompositePass("composite5", DUMMY_SPIRV,
+                        List.of("colortex0", "colortex3"), List.of("colortex3"),
+                        BarrierSpec.NONE, List.of("colortex3"), PassViewport.FULL),
+                new OrderedPass.FinalPass("final", DUMMY_SPIRV, List.of("colortex3"), BarrierSpec.NONE)
+        );
+        Map<String, List<NamedDescriptorBinding>> bindings = Map.of(
+                "composite4", List.of(sampler(0, "colortex0"), sampler(1, "colortex3"), sampler(2, "depthtex0")),
+                "composite5", List.of(sampler(0, "colortex0"), sampler(1, "colortex3")),
+                "final", List.of(sampler(0, "colortex3"))
+        );
+        Map<String, HalfResPassPlan> plans = HalfResCompositePlanner.analyze(targets, passes, bindings, Set.of());
+        assertEquals(Set.of("composite4"), plans.keySet());
+        assertEquals(UpsampleMode.BILINEAR, plans.get("composite4").outputUpsamples().get("colortex3"));
+    }
 }
