@@ -92,6 +92,42 @@ python3 scripts/instrument-index.py --check
 
 For development setup and GPU verification procedures, see [docs/development.md](docs/development.md).
 
+## Performance
+
+Frame rates measured with Facet's own benchmark legs. Each table is one measurement
+session under one set of conditions; figures from different sessions are not mixed.
+Reference figures are pinned values measured once under the same conditions.
+
+### AMD Radeon RX 6400 — 1280×720, measured 2026-12-07
+
+Build `d0855182` (main). Generated world, render distance 12, in flight (the project's
+G4 benchmark form); present mode MAILBOX, validation layers and present readback off
+(speed form). Facet FPS is the measured average over the measurement window
+(512 frames); the reference FPS is derived from its pinned median frame time
+(6.170 ms). Runs: `g4remeasure-1207` (vanilla / BSL arms).
+
+| Scene | Facet | Reference |
+| --- | ---: | ---: |
+| Vanilla | 785.6 FPS | — |
+| BSL v10.1.8 | 216.3 FPS | Demonica (OpenGL) + BSL: 162 FPS |
+
+Complementary has no established measurement on this GPU yet: a defect in Facet's
+startup shader compilation (shader-compile timeouts during pack loading) currently
+prevents the pack from becoming active in the benchmark window. A fix is in progress
+(PR #692).
+
+### Intel HD Graphics 620 — 1280×720, measured 2026-12-06
+
+Build `811ba3b0` (main). Generated world (seed 12345678), render distance 12, in flight;
+validation layers and present readback off (speed form). FPS is derived from the median
+(p50) frame time — p50 is the typical frame. Runs: `agera-2x-plan-1206`.
+
+| Scene | Facet | Reference |
+| --- | ---: | ---: |
+| Vanilla | 129 FPS | Celeritas: 208 FPS |
+| BSL v10.1.8 | 23.0 FPS | Demonica (OpenGL) + BSL: 21.9 FPS |
+| ComplementaryReimagined r5.9.3 | 17.4 FPS | Demonica (OpenGL) + Complementary: 10.5 FPS |
+
 ## License
 
 Facet is licensed under the **GNU Lesser General Public License v3.0 (LGPL-3.0)**.

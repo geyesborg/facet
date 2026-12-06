@@ -21,14 +21,43 @@ public final class ModShaderCompiler {
      */
     private static final long COMPILE_STACK_BYTES = 16L * 1024L * 1024L;
 
+    /** The default for {@link #compileTimeoutMs()}. */
+    private static final long DEFAULT_COMPILE_TIMEOUT_MS = 30_000L;
+
     /**
      * The longest one compile may hold its caller. glslang/shaderc has no internal deadline, so a pathological
      * mod shader could otherwise park the calling (render) thread forever and take the worker and its shaderc
      * handles with it (audit-gl-deep G3). A healthy compile of even a large program is seconds; thirty seconds
      * separates "slow" from "stuck" with room to spare. {@code -Dfacet.shaderc.timeoutMs=<n>} overrides, and a
      * value of 0 or less disables the deadline (the pre-fix behaviour, kept as a debugging escape hatch).
+     * The property is read per compile, not once at class load, so a test (or a live tuning session) can
+     * change it without restarting the process.
+     * <p>
+     * The deadline refuses the program for <em>this</em> attempt only; it no longer discards the work. A
+     * compile that outlives its deadline keeps running on its abandoned worker, and when it does finish,
+     * its result is harvested into the {@link SpirvDiskCache} (see the timeout branch of
+     * {@link #compileWithShaderc(String, int, String, java.util.function.Consumer)}), so the next attempt
+     * at the same stage - a retry later in the run, or the next launch - is a cache hit instead of a
+     * second full-price compile that times out identically. Before the harvest, a stage whose honest
+     * compile time exceeded the deadline could never be compiled at all, on any run, ever: measured with
+     * ComplementaryReimagined_r5.9.3 on an RX 6400 (G4REMEASURE-2026-12-07), three fragment compiles of
+     * ~104k chars each burned the full 30 s and left the pack's startup unable to finish inside its
+     * window, with nothing cached to show for the time.
      */
-    private static final long COMPILE_TIMEOUT_MS = Long.getLong("facet.shaderc.timeoutMs", 30_000L).longValue();
+    private static long compileTimeoutMs() {
+        return Long.getLong("facet.shaderc.timeoutMs", DEFAULT_COMPILE_TIMEOUT_MS).longValue();
+    }
+
+    /**
+     * A compile that did not finish within {@link #compileTimeoutMs()}. A distinct type so a caller can
+     * tell "this stage is slow" (a later attempt may hit the harvested cache entry) from "this stage is
+     * broken" (shaderc rejected it), which the pre-harvest code lumped into one IllegalStateException.
+     */
+    public static final class ShadercTimeoutException extends IllegalStateException {
+        private ShadercTimeoutException(String message) {
+            super(message);
+        }
+    }
 
     /**
      * Compiles in flight at once. Each worker carries a 16 MB stack reservation and its own shaderc compiler, and
@@ -42,6 +71,9 @@ public final class ModShaderCompiler {
             new java.util.concurrent.atomic.AtomicInteger();
     /** Compiles abandoned at the deadline; the worker's fate is named in {@link #compile}'s timeout branch. */
     private static final java.util.concurrent.atomic.AtomicLong COMPILE_TIMEOUTS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** Abandoned compiles that eventually finished and had their result harvested into the disk cache. */
+    private static final java.util.concurrent.atomic.AtomicLong COMPILE_LATE_HARVESTS =
             new java.util.concurrent.atomic.AtomicLong();
     /** Compiles refused because {@link #MAX_CONCURRENT_COMPILES} were already in flight. */
     private static final java.util.concurrent.atomic.AtomicLong COMPILE_CONCURRENCY_REFUSALS =
@@ -84,7 +116,8 @@ public final class ModShaderCompiler {
      * (see {@link #compileWithShaderc}) and stores the result for the next run.
      */
     public static byte[] compile(String source, boolean vertex) {
-        return SpirvDiskCache.loadOrCompile(source, vertex, () -> compileWithShaderc(source, vertex));
+        return SpirvDiskCache.loadOrCompile(source, vertex, () -> compileWithShaderc(source, vertex,
+                lateResult -> SpirvDiskCache.store(source, vertex, lateResult)));
     }
 
     /**
@@ -111,14 +144,31 @@ public final class ModShaderCompiler {
      * turns any {@code RuntimeException} from here into a refused program, so a stuck compile now fails the one
      * program instead of the whole frame loop.
      */
-    private static byte[] compileWithShaderc(String source, boolean vertex) {
+    private static byte[] compileWithShaderc(String source, boolean vertex,
+            java.util.function.Consumer<byte[]> lateResultHarvest) {
         return compileWithShaderc(source, vertex
                 ? org.lwjgl.util.shaderc.Shaderc.shaderc_vertex_shader
-                : org.lwjgl.util.shaderc.Shaderc.shaderc_fragment_shader);
+                : org.lwjgl.util.shaderc.Shaderc.shaderc_fragment_shader,
+                SpirvDiskCache.keyFor(source, vertex).substring(0, 12), lateResultHarvest);
     }
 
     private static byte[] compileWithShaderc(String source, int shaderKind) {
+        return compileWithShaderc(source, shaderKind, null, null);
+    }
+
+    /**
+     * Runs one shaderc compile on a worker under the deadline. When the deadline passes, the caller is
+     * released with a {@link ShadercTimeoutException} but the worker is <em>not</em> discarded: if it
+     * eventually produces a result and a {@code lateResultHarvest} was supplied (the graphics route
+     * passes the disk-cache store), the result is harvested through it, so the compile's cost is paid
+     * once per source instead of once per attempt. The compute/geometry routes pass no harvest: the
+     * disk cache's key space is the graphics pair, so their late results are still dropped (counted
+     * in the timeout line, named as a residual in COMP-SHADERC-SEAT-2026-12-07).
+     */
+    private static byte[] compileWithShaderc(String source, int shaderKind, String sourceKey,
+            java.util.function.Consumer<byte[]> lateResultHarvest) {
         boolean vertex = shaderKind == org.lwjgl.util.shaderc.Shaderc.shaderc_vertex_shader;
+        long timeoutMs = compileTimeoutMs();
         if (!available()) {
             throw new IllegalStateException("shaderc unavailable: " + unavailableReason());
         }
@@ -131,18 +181,36 @@ public final class ModShaderCompiler {
         try {
             byte[][] out = new byte[1][];
             Throwable[] thrown = new Throwable[1];
+            java.util.concurrent.atomic.AtomicBoolean abandoned =
+                    new java.util.concurrent.atomic.AtomicBoolean();
             Thread worker = new Thread(null, () -> {
                 try {
                     out[0] = Holder.compile(source, shaderKind);
                 } catch (Throwable failure) {
                     thrown[0] = failure;
                 }
+                if (out[0] != null && lateResultHarvest != null && abandoned.get()) {
+                    // The caller already gave up on this compile; the result is still worth keeping.
+                    // Storing it here is what turns a >deadline stage from permanently uncompilable
+                    // into merely slow once. The store swallows its own failures; the catch is a
+                    // second belt so a harvest problem can never kill the worker noisily.
+                    try {
+                        lateResultHarvest.accept(out[0]);
+                        long harvests = COMPILE_LATE_HARVESTS.incrementAndGet();
+                        System.out.println("[Facet] FACET_MOD_SHADERC_LATE_STORE sourceKey=" + sourceKey
+                                + " vertex=" + vertex + " sourceChars=" + source.length()
+                                + " spirvBytes=" + out[0].length + " lateHarvests=" + harvests
+                                + " (an abandoned compile finished; its result is in the disk cache)");
+                    } catch (Throwable ignored) {
+                        // The cache store counts its own failures; nothing else to do on a dead worker.
+                    }
+                }
             }, "facet-mod-shaderc", COMPILE_STACK_BYTES);
             worker.setDaemon(true);
             worker.start();
             try {
-                if (COMPILE_TIMEOUT_MS > 0L) {
-                    worker.join(COMPILE_TIMEOUT_MS);
+                if (timeoutMs > 0L) {
+                    worker.join(timeoutMs);
                 } else {
                     worker.join();
                 }
@@ -153,16 +221,21 @@ public final class ModShaderCompiler {
             if (worker.isAlive()) {
                 // The deadline passed with the worker still inside shaderc. Releasing its compiler from here
                 // would race the native compile it is running, so the worker is abandoned: it is a daemon (the
-                // process can still exit), and if it ever returns, its own finally releases the handles. What
-                // leaks for a truly stuck compile is one worker and one shaderc compiler until process exit -
-                // named and counted here, against the previous shape where the render thread itself never
-                // came back.
+                // process can still exit), and if it ever returns, its own finally releases the handles - and,
+                // on the graphics route, its result is harvested into the disk cache (above). What leaks for a
+                // truly stuck compile is one worker and one shaderc compiler until process exit - named and
+                // counted here, against the previous shape where the render thread itself never came back.
+                abandoned.set(true);
                 long timeouts = COMPILE_TIMEOUTS.incrementAndGet();
-                System.out.println("[Facet] FACET_MOD_SHADERC_TIMEOUT timeoutMs=" + COMPILE_TIMEOUT_MS
-                        + " vertex=" + vertex + " sourceChars=" + source.length() + " timeouts=" + timeouts
-                        + " (the worker is abandoned; the program is refused)");
-                throw new IllegalStateException("shaderc compile did not finish within " + COMPILE_TIMEOUT_MS
-                        + " ms; refusing the program (worker abandoned)");
+                System.out.println("[Facet] FACET_MOD_SHADERC_TIMEOUT timeoutMs=" + timeoutMs
+                        + " vertex=" + vertex + " sourceChars=" + source.length()
+                        + " sourceKey=" + (sourceKey == null ? "-" : sourceKey)
+                        + " timeouts=" + timeouts
+                        + " (the worker is abandoned; the program is refused for this attempt"
+                        + (lateResultHarvest == null ? "" : "; a late finish will be cached") + ")");
+                throw new ShadercTimeoutException("shaderc compile did not finish within " + timeoutMs
+                        + " ms; refusing the program for this attempt (worker abandoned"
+                        + (lateResultHarvest == null ? ")" : "; its late result will be cached)"));
             }
             if (thrown[0] != null) {
                 throw thrown[0] instanceof RuntimeException runtime ? runtime
@@ -177,6 +250,7 @@ public final class ModShaderCompiler {
     /** {@return the timeout and concurrency refusals so far}, in the census style of the stub's summaries. */
     public static String compileRefusalSummary() {
         return "shadercTimeouts=" + COMPILE_TIMEOUTS.get()
+                + " shadercLateHarvests=" + COMPILE_LATE_HARVESTS.get()
                 + " shadercConcurrencyRefusals=" + COMPILE_CONCURRENCY_REFUSALS.get()
                 + " " + SpirvDiskCache.summary();
     }
