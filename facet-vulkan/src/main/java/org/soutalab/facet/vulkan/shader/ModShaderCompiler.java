@@ -161,7 +161,9 @@ public final class ModShaderCompiler {
      * released with a {@link ShadercTimeoutException} but the worker is <em>not</em> discarded: if it
      * eventually produces a result and a {@code lateResultHarvest} was supplied (the graphics route
      * passes the disk-cache store), the result is harvested through it, so the compile's cost is paid
-     * once per source instead of once per attempt. The compute/geometry routes pass no harvest: the
+     * once per source instead of once per attempt. The worker also holds its in-flight slot until it
+     * finishes, so abandoned compiles count against {@code MAX_CONCURRENT_COMPILES} exactly like live
+     * ones. The compute/geometry routes pass no harvest: the
      * disk cache's key space is the graphics pair, so their late results are still dropped (counted
      * in the timeout line, named as a residual in COMP-SHADERC-SEAT-2026-12-07).
      */
@@ -178,12 +180,31 @@ public final class ModShaderCompiler {
             throw new IllegalStateException("too many concurrent shader compiles (limit "
                     + MAX_CONCURRENT_COMPILES + "); refusing this program rather than queueing");
         }
-        try {
-            byte[][] out = new byte[1][];
-            Throwable[] thrown = new Throwable[1];
-            java.util.concurrent.atomic.AtomicBoolean abandoned =
-                    new java.util.concurrent.atomic.AtomicBoolean();
-            Thread worker = new Thread(null, () -> {
+        // The in-flight slot is held until the worker actually finishes - NOT until the
+        // caller stops waiting at the deadline. The previous shape released the slot in a
+        // finally around the join, so every timed-out compile freed its slot while its
+        // native compile kept running: the cap never bounded the compiles alive at once,
+        // and a cold Complementary boot piled abandoned glslang workers up until the
+        // process had touched ~21 GB of anonymous memory (nearly all of it swapped out)
+        // and the kernel OOM-killed it (2026-12-07, COMP-OOM-DIAG-2026-12-07). With the
+        // slot held, live plus abandoned compiles together never exceed
+        // MAX_CONCURRENT_COMPILES; a caller that arrives while every slot is busy is
+        // refused, exactly like an over-cap arrival. The release is idempotent: the
+        // worker releases when it finishes (after the harvest attempt), and the caller
+        // releases only when the worker could not be started at all.
+        java.util.concurrent.atomic.AtomicBoolean slotReleased =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable releaseSlot = () -> {
+            if (slotReleased.compareAndSet(false, true)) {
+                COMPILES_IN_FLIGHT.decrementAndGet();
+            }
+        };
+        byte[][] out = new byte[1][];
+        Throwable[] thrown = new Throwable[1];
+        java.util.concurrent.atomic.AtomicBoolean abandoned =
+                new java.util.concurrent.atomic.AtomicBoolean();
+        Thread worker = new Thread(null, () -> {
+            try {
                 try {
                     out[0] = Holder.compile(source, shaderKind);
                 } catch (Throwable failure) {
@@ -205,46 +226,53 @@ public final class ModShaderCompiler {
                         // The cache store counts its own failures; nothing else to do on a dead worker.
                     }
                 }
-            }, "facet-mod-shaderc", COMPILE_STACK_BYTES);
-            worker.setDaemon(true);
+            } finally {
+                releaseSlot.run();
+            }
+        }, "facet-mod-shaderc", COMPILE_STACK_BYTES);
+        worker.setDaemon(true);
+        try {
             worker.start();
-            try {
-                if (timeoutMs > 0L) {
-                    worker.join(timeoutMs);
-                } else {
-                    worker.join();
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("interrupted while compiling", interrupted);
-            }
-            if (worker.isAlive()) {
-                // The deadline passed with the worker still inside shaderc. Releasing its compiler from here
-                // would race the native compile it is running, so the worker is abandoned: it is a daemon (the
-                // process can still exit), and if it ever returns, its own finally releases the handles - and,
-                // on the graphics route, its result is harvested into the disk cache (above). What leaks for a
-                // truly stuck compile is one worker and one shaderc compiler until process exit - named and
-                // counted here, against the previous shape where the render thread itself never came back.
-                abandoned.set(true);
-                long timeouts = COMPILE_TIMEOUTS.incrementAndGet();
-                System.out.println("[Facet] FACET_MOD_SHADERC_TIMEOUT timeoutMs=" + timeoutMs
-                        + " vertex=" + vertex + " sourceChars=" + source.length()
-                        + " sourceKey=" + (sourceKey == null ? "-" : sourceKey)
-                        + " timeouts=" + timeouts
-                        + " (the worker is abandoned; the program is refused for this attempt"
-                        + (lateResultHarvest == null ? "" : "; a late finish will be cached") + ")");
-                throw new ShadercTimeoutException("shaderc compile did not finish within " + timeoutMs
-                        + " ms; refusing the program for this attempt (worker abandoned"
-                        + (lateResultHarvest == null ? ")" : "; its late result will be cached)"));
-            }
-            if (thrown[0] != null) {
-                throw thrown[0] instanceof RuntimeException runtime ? runtime
-                        : new IllegalStateException("shaderc threw: " + thrown[0], thrown[0]);
-            }
-            return out[0];
-        } finally {
-            COMPILES_IN_FLIGHT.decrementAndGet();
+        } catch (RuntimeException | Error startFailure) {
+            releaseSlot.run();
+            throw startFailure;
         }
+        try {
+            if (timeoutMs > 0L) {
+                worker.join(timeoutMs);
+            } else {
+                worker.join();
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while compiling", interrupted);
+        }
+        if (worker.isAlive()) {
+            // The deadline passed with the worker still inside shaderc. Releasing its compiler from here
+            // would race the native compile it is running, so the worker is abandoned: it is a daemon (the
+            // process can still exit), and if it ever returns, its own finally releases the handles - and,
+            // on the graphics route, its result is harvested into the disk cache (above). The worker also
+            // keeps its in-flight slot until it finishes, so the concurrency cap bounds abandoned compiles
+            // too. What leaks for a truly stuck compile is one worker, one shaderc compiler and one slot
+            // until process exit - named and counted here, against the previous shape where the render
+            // thread itself never came back.
+            abandoned.set(true);
+            long timeouts = COMPILE_TIMEOUTS.incrementAndGet();
+            System.out.println("[Facet] FACET_MOD_SHADERC_TIMEOUT timeoutMs=" + timeoutMs
+                    + " vertex=" + vertex + " sourceChars=" + source.length()
+                    + " sourceKey=" + (sourceKey == null ? "-" : sourceKey)
+                    + " timeouts=" + timeouts
+                    + " (the worker is abandoned; the program is refused for this attempt"
+                    + (lateResultHarvest == null ? "" : "; a late finish will be cached") + ")");
+            throw new ShadercTimeoutException("shaderc compile did not finish within " + timeoutMs
+                    + " ms; refusing the program for this attempt (worker abandoned"
+                    + (lateResultHarvest == null ? ")" : "; its late result will be cached)"));
+        }
+        if (thrown[0] != null) {
+            throw thrown[0] instanceof RuntimeException runtime ? runtime
+                    : new IllegalStateException("shaderc threw: " + thrown[0], thrown[0]);
+        }
+        return out[0];
     }
 
     /** {@return the timeout and concurrency refusals so far}, in the census style of the stub's summaries. */
