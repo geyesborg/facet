@@ -16,9 +16,10 @@ import org.soutalab.facet.core.mcpatcher.PackResourceSource;
  * definitions from {@code assets/minecraft/optifine/cem/<modelName>.jem} across active resource
  * packs on every resource/atlas reload (wired from {@code CtmAtlas.register}).
  *
- * <p>Scope note: entity model adapter registration and {@code RenderManager}/{@code RenderLivingBase}
- * render replacement are intentionally deferred to a dedicated follow-up because the tree does not
- * yet carry a model-adapter registry seat.</p>
+ * <p>Render consumption: {@link CemAdapterRegistry} maps model names to vanilla model part
+ * tables and {@code RenderLivingBaseCemMixin} / {@link CemRenderRuntime} evaluate the loaded
+ * programs per entity at render time. Reloads invalidate the render-side caches via
+ * {@link CemRenderRuntime#invalidateAll()}.</p>
  */
 public final class FacetCem {
 
@@ -33,6 +34,7 @@ public final class FacetCem {
     public static void clear() {
         programs = Map.of();
         skipped = List.of();
+        CemRenderRuntime.invalidateAll();
     }
 
     /**
@@ -46,6 +48,7 @@ public final class FacetCem {
             return;
         }
         CemPackScanner.Result result = CemPackScanner.scan(source);
+        CemRenderRuntime.invalidateAll();
         programs = Collections.unmodifiableMap(new LinkedHashMap<>(result.programs()));
         skipped = List.copyOf(result.skipped());
         if (!programs.isEmpty()) {
