@@ -464,7 +464,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         int layer = layerOf(kind);
         TerrainSectionStore store = world.store();
-        long generation = store.generation();
+        long generation = translucentOnly ? store.translucentGeneration() : store.generation();
         // The published frustum planes are camera-relative, so the cull test needs the view's
         // pose to shift section AABBs by the camera origin (NEON-G1-DEPTH-RULING defect #1).
         // The pose is part of the cache key: a reused FrustumPlanes instance must not pin a
@@ -484,16 +484,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
-            // W2: one snapshot call replaces the per-section synchronized lookups
-            // (a binary search and a hash lookup per visible section per rebuild).
-            // The snapshot's arrays are consistent under one generation; a residency
-            // change after it was built bumps the generation and the next pass
-            // rebuilds, and the slab ranges it carries are timeline-deferred frees,
-            // so reading them for this pass stays valid.
-            TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
-            SectionDesc[] descriptors = snapshot.descs();
-            int[] candidateSlots = translucentOnly ? store.translucentSlots() : null;
-            int candidateCount = translucentOnly ? candidateSlots.length : descriptors.length;
+            // Read directly from the store's persistent stable slot table (zero array allocation).
+            // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
+            // compact translucentSlots list (~50-150 entries vs ~2,500) and skips opaque sorting.
+            TerrainSectionStore.SlotView view = store.slotView();
+            int[] candidateSlots = translucentOnly ? view.translucentSlots : view.activeSlots;
+            int candidateCount = translucentOnly ? view.translucentCount : view.activeCount;
+            SectionDesc[] descriptors = view.descs;
             if (candidateCount > cacheSlots.length) {
                 int capacity = Math.max(candidateCount, Math.max(16, cacheSlots.length * 2));
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
@@ -522,16 +519,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             double poseX = pose.x();
             double poseY = pose.y();
             double poseZ = pose.z();
-            int[] coords = snapshot.sectionCoords();
-            TerrainSectionStore.LayerRange[][] snapLayers = snapshot.layers();
-            int[][] snapFaceCounts = snapshot.axisFaceCounts();
-            float[][] snapCentroids = snapshot.translucentCentroids();
-            boolean[] snapCoplanar = snapshot.translucentCoplanar();
+            int[] coords = view.sectionCoords;
+            TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
+            int[][] snapFaceCounts = view.axisFaceCounts;
+            float[][] snapCentroids = view.translucentCentroids;
+            boolean[] snapCoplanar = view.translucentCoplanar;
             int[] visBits = shadowPass
-                    ? visibilityGraph.computeShadowVisibility(snapshot)
-                    : visibilityGraph.computeMainVisibility(snapshot, pose, frustum);
-            for (int ci = 0; ci < candidateCount; ci++) {
-                int slot = translucentOnly ? candidateSlots[ci] : ci;
+                    ? visibilityGraph.computeShadowVisibility(view)
+                    : visibilityGraph.computeMainVisibility(view, pose, frustum);
+            for (int idx = 0; idx < candidateCount; idx++) {
+                int slot = candidateSlots[idx];
                 if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
                     continue;
                 }
