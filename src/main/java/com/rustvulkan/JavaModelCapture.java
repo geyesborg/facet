@@ -550,6 +550,8 @@ public final class JavaModelCapture {
                     && EntityCapture.validFireShape(entity.width, entity.height, bottom)) {
                 EntityCapture.nativeFire(entity.getEntityId(), pose.x, pose.y, pose.z, entity.width,
                         entity.height, bottom, Minecraft.getMinecraft().getRenderManager().playerViewY, 15728880);
+                JavaParticles.captureFire(pose.x, pose.y, pose.z, entity.width,
+                        entity.height, bottom, Minecraft.getMinecraft().getRenderManager().playerViewY, 15728880);
             }
         }
         return scope.mode == Mode.REPLACE;

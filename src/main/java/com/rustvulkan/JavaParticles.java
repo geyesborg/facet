@@ -61,6 +61,8 @@ public final class JavaParticles {
         viewY = y;
         viewZ = z;
         count = 0;
+        fireCount = 0;
+        fireUvValid = false;
         frameOpen = true;
         JavaShadows.beginFrame();
     }
@@ -80,7 +82,7 @@ public final class JavaParticles {
 
     public static String digest() {
         ParticlePipeline target = pipeline;
-        return "part=" + count + "/" + JavaShadows.entities() + "sh" + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
+        return "part=" + count + "/" + JavaShadows.entities() + "sh" + fireCount + "fire" + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
     }
 
     /** {@code GuiCapture.particle}: one base-implementation particle. The
@@ -131,6 +133,42 @@ public final class JavaParticles {
         count++;
     }
 
+    /** Per-fire frame storage: absolute pos3, width, height, bottomOffset,
+     * viewYaw, lightU, lightV. Positions are absolute world coordinates
+     * (entity pose space); the flush subtracts the view position, matching
+     * the Rust path's {@code pos - camera.eye}. */
+    private static final int FIRE_FLOATS = 9;
+    private static float[] fireValues = new float[FIRE_FLOATS * 16];
+    private static int fireCount;
+    private static int fireTexture = -1;
+    /** Fire sprite uv rects in the blocks atlas, fetched lazily per frame:
+     * [0..4) fire_layer_0 u0,v0,u1,v1, [4..8) fire_layer_1. */
+    private static final float[] FIRE_UV = new float[8];
+    private static boolean fireUvValid;
+
+    /** {@code JavaModelCapture} fire hook: one burning entity. Same inputs
+     * the wire record carries; validated upstream by {@code validFireShape}. */
+    public static void captureFire(double x, double y, double z, float width, float height,
+            float bottomOffset, float viewYaw, int light) {
+        if (!active() || !frameOpen) {
+            return;
+        }
+        if (fireCount == fireValues.length / FIRE_FLOATS) {
+            fireValues = java.util.Arrays.copyOf(fireValues, fireValues.length * 2);
+        }
+        int at = fireCount * FIRE_FLOATS;
+        fireValues[at] = (float) x;
+        fireValues[at + 1] = (float) y;
+        fireValues[at + 2] = (float) z;
+        fireValues[at + 3] = width;
+        fireValues[at + 4] = height;
+        fireValues[at + 5] = bottomOffset;
+        fireValues[at + 6] = viewYaw;
+        fireValues[at + 7] = light & 0xffff;
+        fireValues[at + 8] = (light >>> 16) & 0xffff;
+        fireCount++;
+    }
+
     public static int count() {
         return count;
     }
@@ -141,7 +179,11 @@ public final class JavaParticles {
      * about the camera axis. */
     public static void flush() {
         ParticlePipeline target = pipeline;
-        if (target == null || count == 0) {
+        if (target == null) {
+            return;
+        }
+        flushFire(target);
+        if (count == 0) {
             return;
         }
         float rx = rotX, rz = rotZ, ryz = rotYZ, rxy = rotXY, rxz = rotXZ;
@@ -192,6 +234,107 @@ public final class JavaParticles {
             emit(target, texture, px + cx3, py + cy3, pz + cz3, u0, v1, r, g, b, a, lu, lv);
         }
     }
+
+    /** Expands the frame's entity fires. Port of {@code native/src/entity_fire.rs}:
+     * stacked billboards rotated about the entity's vertical axis toward the
+     * viewer, shrinking and rising per layer, alternating the two fire
+     * sprites (mirrored on odd meshes). Positions bake {@code pos - eye} so
+     * they land in the same camera-relative space as particles. */
+    private static void flushFire(ParticlePipeline target) {
+        if (fireCount == 0) {
+            return;
+        }
+        if (!fireUvValid) {
+            fireUvValid = true;
+            fireTexture = -1;
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            net.minecraft.client.renderer.texture.TextureMap map = mc.getTextureMapBlocks();
+            if (map != null) {
+                fireTexture = map.getGlTextureId();
+                com.rustvulkan.javagpu.JavaTextures.captureAtEmission(fireTexture);
+                String[] names = {"minecraft:blocks/fire_layer_0", "minecraft:blocks/fire_layer_1"};
+                for (int i = 0; i < 2; i++) {
+                    net.minecraft.client.renderer.texture.TextureAtlasSprite sprite = map.getAtlasSprite(names[i]);
+                    FIRE_UV[i * 4] = sprite.getMinU();
+                    FIRE_UV[i * 4 + 1] = sprite.getMinV();
+                    FIRE_UV[i * 4 + 2] = sprite.getMaxU();
+                    FIRE_UV[i * 4 + 3] = sprite.getMaxV();
+                }
+            }
+        }
+        if (fireTexture <= 0) {
+            return;
+        }
+        for (int f = 0; f < fireCount; f++) {
+            int at = f * FIRE_FLOATS;
+            float ex = (float) (fireValues[at] - viewX);
+            float ey = (float) (fireValues[at + 1] - viewY);
+            float ez = (float) (fireValues[at + 2] - viewZ);
+            float width = fireValues[at + 3];
+            float height = fireValues[at + 4];
+            float bottom = fireValues[at + 5];
+            double yaw = -Math.toRadians(fireValues[at + 6]);
+            float lu = fireValues[at + 7];
+            float lv = fireValues[at + 8];
+            float scale = width * 1.4f;
+            float h = height / scale;
+            if (h <= 0.0f) {
+                continue;
+            }
+            int layers = -1;
+            for (int cnt = 1; cnt <= 128; cnt++) {
+                h -= 0.45f;
+                if (h <= 0.0f) {
+                    layers = cnt;
+                    break;
+                }
+            }
+            if (layers < 0) {
+                continue;
+            }
+            float depth = -0.3f + (float) Math.floor(height / scale) * 0.02f;
+            float cos = (float) Math.cos(yaw), sin = (float) Math.sin(yaw);
+            float wmul = 1.0f, bottomOff = bottom, zoff = 0.0f;
+            for (int layer = 0; layer < layers; layer++) {
+                // Mesh choice cycles 1,3,0,2: even meshes use fire_layer_0,
+                // odd mesh indices mirror horizontally. Mesh i uses sprite i/2.
+                int mesh = (layer % 2) * 2 + ((layer / 2) % 2 == 0 ? 1 : 0);
+                int rect = (mesh / 2) * 4;
+                boolean mirror = mesh % 2 == 1;
+                float u0 = FIRE_UV[rect], v0 = FIRE_UV[rect + 1];
+                float u1 = FIRE_UV[rect + 2], v1 = FIRE_UV[rect + 3];
+                float right = mirror ? u0 : u1;
+                float left = mirror ? u1 : u0;
+                // Quad corners in mesh space: (±0.5, 0/1.4, 0), then scaled by
+                // the layer width, lifted by -bottomOff/zoff, pushed back by
+                // depth, rotated about Y, scaled by the fire scale and moved
+                // to the entity's camera-relative position.
+                for (int c = 0; c < 4; c++) {
+                    float mx = (c == 0 || c == 3 ? 0.5f : -0.5f) * wmul;
+                    float my = c < 2 ? 0.0f : 1.4f;
+                    float x0 = mx;
+                    float y0 = my - bottomOff;
+                    float z0 = zoff + depth;
+                    float rx = x0 * cos + z0 * sin;
+                    float rz = -x0 * sin + z0 * cos;
+                    corners[c][0] = rx * scale + ex;
+                    corners[c][1] = y0 * scale + ey;
+                    corners[c][2] = rz * scale + ez;
+                }
+                emit(target, fireTexture, corners[0][0], corners[0][1], corners[0][2], right, v1, 1, 1, 1, 1, lu, lv);
+                emit(target, fireTexture, corners[1][0], corners[1][1], corners[1][2], left, v1, 1, 1, 1, 1, lu, lv);
+                emit(target, fireTexture, corners[2][0], corners[2][1], corners[2][2], left, v0, 1, 1, 1, 1, lu, lv);
+                emit(target, fireTexture, corners[0][0], corners[0][1], corners[0][2], right, v1, 1, 1, 1, 1, lu, lv);
+                emit(target, fireTexture, corners[2][0], corners[2][1], corners[2][2], left, v0, 1, 1, 1, 1, lu, lv);
+                emit(target, fireTexture, corners[3][0], corners[3][1], corners[3][2], right, v0, 1, 1, 1, 1, lu, lv);
+                bottomOff -= 0.45f;
+                wmul *= 0.9f;
+                zoff += 0.03f;
+            }
+        }
+    }
+
+    private static final float[][] corners = new float[4][3];
 
     private static void emit(ParticlePipeline target, int texture, float x, float y, float z,
             float u, float v, float r, float g, float b, float a, float lu, float lv) {
