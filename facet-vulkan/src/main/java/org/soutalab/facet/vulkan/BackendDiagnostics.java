@@ -297,7 +297,7 @@ final class BackendDiagnostics {
                 + "facet/nativeDrawSkips[" + NativeDrawSkipCensus.summary() + "] "
                 + "facet/noCameraSkips[" + NoCameraSkipCensus.summary() + "] "
                 + "facet/vulkan-check passes=" + funnel.terrainStatistics.passSubmissions() + " skipped=" + funnel.terrainStatistics.passSkips() + " errors="
-                + funnel.terrainStatistics.passErrors() + " lastDraw=" + funnel.terrainStatistics.lastDrawCommands() + " lastSections=" + funnel.terrainStatistics.lastSectionsDrawn()
+                + funnel.terrainStatistics.passErrors()
                 + " skipReason=" + (funnel.terrainStatistics.lastSkipReason() == null ? "none" : funnel.terrainStatistics.lastSkipReason().replace(' ', '_'))
                 + " immediateState=" + funnel.immediateStatistics.immediateStateCalls() + " immediateOffered=" + funnel.immediateStatistics.immediateBatchesOffered()
                 + " frameId=" + frame.frameId + " flushCount=" + funnel.immediateStatistics.flushCount()

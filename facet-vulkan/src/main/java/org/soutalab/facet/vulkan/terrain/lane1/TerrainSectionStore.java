@@ -371,7 +371,7 @@ public final class TerrainSectionStore {
             generalCounts[layer] = geometry.generalLayer(layer).size();
         }
         int[] cornerLight = geometry.cornerLight();
-        return doUpload(sectionX, sectionY, sectionZ, axisCounts, generalCounts,
+        return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
                 geometry.mcEntityIds(), geometry.midTexCoords(),
                 geometry.midBlock(), null, new LightWriter() {
                     @Override
@@ -451,7 +451,7 @@ public final class TerrainSectionStore {
                 }
             };
         }
-        return doUpload(sectionX, sectionY, sectionZ, raw.axisCounts(), raw.generalCounts(),
+        return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
                 raw.midBlockColumn(), raw.preparedFaceCounts(), lightWriter, new LayerWriter() {
                     @Override
@@ -517,7 +517,7 @@ public final class TerrainSectionStore {
         void writeLight(MemorySegment segment);
     }
 
-    private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ,
+    private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
                                  float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
                                  LightWriter lightWriter, LayerWriter writer, long timelineValue) {
@@ -725,7 +725,7 @@ public final class TerrainSectionStore {
             midBlockBase = (int) (midBlockOffset / 4L);
         }
         FramePassTimings.end("stSlabWrite");
-        resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, 0,
+        resident.desc = new SectionDesc(sectionX, sectionY, sectionZ, sectionFlags,
                 axisOffset, generalOffset, axisCount, generalCount, lightDataBase, mcEntityBase,
                 midTexCoordBase, midBlockBase);
 
@@ -906,10 +906,24 @@ public final class TerrainSectionStore {
 
     /** Writes every resident descriptor, in key order, into {@code out} at {@code offset}; returns the count. */
     public synchronized int writeDescriptors(MemorySegment out, long offset) {
+        return writeDescriptors(out, offset, null);
+    }
+
+    /**
+     * Writes every resident descriptor in key order into {@code out} at {@code offset}, and when
+     * {@code outSectionKeys} is non-null also populates each slot's occlusion section key in the
+     * same pass (avoiding a separate readback pass over the staging buffer).
+     */
+    public synchronized int writeDescriptors(MemorySegment out, long offset, long[] outSectionKeys) {
         ensureSorted();
         long cursor = offset;
         for (int i = 0; i < sortedCount; i++) {
-            sortedDescs[i].writeTo(out, cursor);
+            SectionDesc desc = sortedDescs[i];
+            desc.writeTo(out, cursor);
+            if (outSectionKeys != null) {
+                outSectionKeys[i] = OcclusionCullManager.sectionKey(
+                        desc.sectionX(), desc.sectionY(), desc.sectionZ());
+            }
             cursor += SectionDesc.BYTE_SIZE;
         }
         return sortedCount;
@@ -1253,6 +1267,42 @@ public final class TerrainSectionStore {
                                    boolean[] translucentCoplanar,
                                    int[][] axisFaceCounts,
                                    int[] sectionCoords) {
+    }
+
+    private int[] translucentSlotsCache;
+    private long translucentSlotsCacheGeneration = -1L;
+
+    /**
+     * Slot indices of residents with translucent geometry, for the current
+     * generation, built lazily on first demand and cached until the next
+     * residency change. The only consumer is the translucent-only candidate
+     * iteration in the draw stage, which engages only when GPU indirect
+     * culling is active — so paths that never draw translucent-only
+     * (integrated GPUs, where culling is off) never pay the build that
+     * PR #576 originally charged to every snapshot rebuild.
+     */
+    public synchronized int[] translucentSlots() {
+        if (translucentSlotsCache == null
+                || translucentSlotsCacheGeneration != generation) {
+            int count = 0;
+            for (int i = 0; i < sortedCount; i++) {
+                LayerRange tr = sortedResidents[i].layers[LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    count++;
+                }
+            }
+            int[] slots = new int[count];
+            int ti = 0;
+            for (int i = 0; i < sortedCount && ti < count; i++) {
+                LayerRange tr = sortedResidents[i].layers[LAYER_TRANSLUCENT];
+                if (tr != null && tr.axisQuadCount() + tr.generalQuadCount() > 0) {
+                    slots[ti++] = i;
+                }
+            }
+            translucentSlotsCache = slots;
+            translucentSlotsCacheGeneration = generation;
+        }
+        return translucentSlotsCache;
     }
 
     // Reusable scratch arrays for synchronized bucketAxisQuadsByFace (avoid per-upload GC churn).

@@ -58,6 +58,7 @@ public final class WorldSectionSnapshot {
     private final int[] fluids = new int[VOLUME];
     private final byte[] blockLight = new byte[VOLUME];
     private final byte[] skyLight = new byte[VOLUME];
+    private boolean hasSkyLight = true;
     private final int[] tintRgb = new int[VOLUME];
     private Long2IntOpenHashMap extraTints;
     private int[] fluidTints;
@@ -132,6 +133,7 @@ public final class WorldSectionSnapshot {
         this.sectionX = sectionX;
         this.sectionY = sectionY;
         this.sectionZ = sectionZ;
+        this.hasSkyLight = true;
         if (fluidsWritten) {
             Arrays.fill(fluids, 0);
             fluidsWritten = false;
@@ -173,6 +175,18 @@ public final class WorldSectionSnapshot {
 
     public int sectionZ() {
         return sectionZ;
+    }
+
+    public void setHasSkyLight(boolean hasSkyLight) {
+        this.hasSkyLight = hasSkyLight;
+    }
+
+    public boolean hasSkyLight() {
+        return hasSkyLight;
+    }
+
+    byte[] skyLightArray() {
+        return skyLight;
     }
 
     public void setCell(int index, int state, int blockLight, int skyLight, int tintRgb) {

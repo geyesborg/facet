@@ -15,6 +15,7 @@ import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
+import org.soutalab.facet.core.shader.PackPlanOptimizer;
 import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
@@ -453,13 +454,22 @@ public final class FacetPackCompiler {
             int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
             String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
 
+            boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
+                    || kind == TerrainPassKind.MAIN_CUTOUT;
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
-                            patched.geometry(), uniformPacker.layout()),
+                    isOpaqueMainTerrain
+                            ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
+                                    fragment, patched.geometry(), uniformPacker.layout())
+                            : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
+                                    patched.geometry(), uniformPacker.layout()),
                     caps);
             PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(), fragment,
-                            patched.geometry(), uniformPacker.layout()),
+                    isOpaqueMainTerrain
+                            ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
+                                    patch.general().vertex(), fragment, patched.geometry(),
+                                    uniformPacker.layout())
+                            : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
+                                    fragment, patched.geometry(), uniformPacker.layout()),
                     caps);
             namedBindings.put("terrain:" + kind.name(),
                     withFetchNames(compiled.namedBindings(), false));
@@ -489,7 +499,8 @@ public final class FacetPackCompiler {
                     withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
                     true,
                     null,
-                    DepthCompareOp.LESS_OR_EQUAL);
+                    DepthCompareOp.LESS_OR_EQUAL,
+                    compiledGeneral.depthPrepassFragmentWords());
             terrainPrograms.put(kind, new TerrainStageProgram(
                     kind,
                     compiled.spirv(),
@@ -501,7 +512,8 @@ public final class FacetPackCompiler {
                     withFetchBindings(src.getName(), compiled.bindings(), false),
                     false,
                     generalProgram,
-                    DepthCompareOp.LESS_OR_EQUAL));
+                    DepthCompareOp.LESS_OR_EQUAL,
+                    compiled.depthPrepassFragmentWords()));
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -589,6 +601,14 @@ public final class FacetPackCompiler {
         }
         pruneUnreferencedSnapshots(renderTargets, passes, namedBindings);
         refineColorPingPong(renderTargets, passes);
+        // The load-time RenderGraph optimizer (q-facet-v040-0195, stage 1): lifetime
+        // analysis over the assembled pass list, dead-target pruning outside the
+        // executor's fixed target vocabulary, and elimination of barriers that order
+        // no declared target hazard. Appearance-invariant by construction; the counts
+        // ride the compile log below.
+        PackPlanOptimizer.Result optimizedPlan = PackPlanOptimizer.optimize(renderTargets, passes);
+        renderTargets = optimizedPlan.renderTargets();
+        passes = optimizedPlan.passes();
         PackExecutionPlan executionPlan = new PackExecutionPlan(
                 renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack),
                 new PackSkyWeatherDirectives(
@@ -607,6 +627,13 @@ public final class FacetPackCompiler {
                 terrainPrograms.size(),
                 nonTerrainSpecs.size(),
                 passes.size());
+        if (!optimizedPlan.prunedTargetNames().isEmpty()
+                || !optimizedPlan.eliminatedBarrierPassNames().isEmpty()) {
+            ShaderLogger.LOGGER.info(
+                    "[Facet] FACET_PACK_PLAN_OPTIMIZER prunedTargets={} eliminatedBarriers={}",
+                    optimizedPlan.prunedTargetNames(),
+                    optimizedPlan.eliminatedBarrierPassNames());
+        }
         // The pack's unsupplied harvested members, once per compile (R-218):
         // members no builtin, custom or declared initializer supplies read
         // the zero writer's defined zeros, and the compile says which ones
@@ -2779,7 +2806,8 @@ public final class FacetPackCompiler {
         if (trimmed == dropped) {
             return dropped == bundle ? compiled
                     : new PackSpirvCompiler.CompiledProgram(
-                            dropped, compiled.bindings(), compiled.namedBindings());
+                            dropped, compiled.bindings(), compiled.namedBindings(),
+                            compiled.depthPrepassFragmentWords());
         }
         SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
         SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());
@@ -2792,7 +2820,8 @@ public final class FacetPackCompiler {
                 caps.maxClipDistances(), caps.maxCullDistances(),
                 caps.maxCombinedClipAndCullDistances());
         return new PackSpirvCompiler.CompiledProgram(
-                trimmed, compiled.bindings(), compiled.namedBindings());
+                trimmed, compiled.bindings(), compiled.namedBindings(),
+                compiled.depthPrepassFragmentWords());
     }
 
     /**

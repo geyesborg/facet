@@ -138,6 +138,7 @@ public final class ForgeSectionScanner {
         // information the world getters return (the light rules below replicate
         // Chunk.getLightFor, including the null-storage canSeeSky rule), at array-read cost.
         net.minecraft.world.World realWorld = world instanceof net.minecraft.world.World w ? w : null;
+        snapshot.setHasSkyLight(realWorld == null || realWorld.provider == null || realWorld.provider.hasSkyLight());
         // The reused working set (P1-4): the previous fill's neighbourhood is dropped
         // before this section's is gathered.
         net.minecraft.world.chunk.storage.ExtendedBlockStorage[][][] storages = STORAGES;

@@ -52,14 +52,10 @@ public final class TerrainStatisticsReport {
     /** How many pipeline statistics one query reads. */
     public static final int COUNTERS = 6;
 
-    /** Index of the pass's logical draw-command count in an accumulated value set. */
-    public static final int DRAWS = 6;
-    /** Index of the pass's drawn-section count in an accumulated value set. */
-    public static final int SECTIONS = 7;
     /** Index of the pass's unsorted budget charge (vertices) in an accumulated value set. */
-    public static final int BUDGET_CHARGE = 8;
-    /** How many longs one accumulated value set holds: the counters plus draws, sections and charge. */
-    public static final int VALUES = 9;
+    public static final int BUDGET_CHARGE = 6;
+    /** How many longs one accumulated value set holds: the counters plus the charge. */
+    public static final int VALUES = 7;
 
     /**
      * The statistic bits the pool counts. Only the six that need no extra device feature: the geometry and
@@ -146,11 +142,6 @@ public final class TerrainStatisticsReport {
         return quads <= 0L ? 0.0 : (double) totals[VS_INVOCATIONS] / (double) quads;
     }
 
-    /** {@return logical draw commands per drawn section}; 1.0 is the one-run-per-section shape. */
-    public static double drawsPerSection(long draws, long sections) {
-        return sections <= 0L ? 0.0 : (double) draws / (double) sections;
-    }
-
     /**
      * {@return the share of assembled primitives the clipping stage did not pass on}. Whether this is the
      * facing-cull rate is a hypothesis the S0/S1 difference decides (design H1); the number is reported
@@ -184,13 +175,10 @@ public final class TerrainStatisticsReport {
                     .append(" clipIn=").append(v[CLIPPING_INVOCATIONS])
                     .append(" clipOut=").append(v[CLIPPING_PRIMITIVES])
                     .append(" fs=").append(v[FS_INVOCATIONS])
-                    .append(" draws=").append(v[DRAWS])
-                    .append(" sections=").append(v[SECTIONS])
                     .append(" charge=").append(v[BUDGET_CHARGE])
                     .append(" vsiPerFrame=").append(perFrame(v[VS_INVOCATIONS], frames))
                     .append(" quadsPerFrame=").append(perFrame(v[IA_PRIMITIVES] / 2L, frames))
                     .append(" vsiPerQuad=").append(ratio(vsiPerQuad(v)))
-                    .append(" drawsPerSection=").append(ratio(drawsPerSection(v[DRAWS], v[SECTIONS])))
                     .append(" culledFraction=").append(ratio(culledFraction(v)))
                     .append(']');
         }
@@ -220,8 +208,6 @@ public final class TerrainStatisticsReport {
                     .append(" clipIn=").append(v[CLIPPING_INVOCATIONS])
                     .append(" clipOut=").append(v[CLIPPING_PRIMITIVES])
                     .append(" fs=").append(v[FS_INVOCATIONS])
-                    .append(" draws=").append(v[DRAWS])
-                    .append(" sections=").append(v[SECTIONS])
                     .append(" charge=").append(v[BUDGET_CHARGE])
                     .append(']');
         }
