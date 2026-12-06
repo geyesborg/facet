@@ -326,7 +326,9 @@ public final class EntityPipeline implements AutoCloseable {
         WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_None());
         pipelineNoCull = createPipeline(vertex, primitive, multisample, fragment, depthStencil, "entity pipeline nocull");
 
-        ring = new GpuRingBuffer(device, queue, arena, CAMERA_SLOT + START_DRAWS * DRAW_WORDS * 4, 3,
+        // Six slots: the world batch and the hand batch each upload once per
+        // frame, so a frame consumes two — keep three frames of buffering.
+        ring = new GpuRingBuffer(device, queue, arena, CAMERA_SLOT + START_DRAWS * DRAW_WORDS * 4, 6,
                 Wgpu.BUFFER_USAGE_STORAGE | Wgpu.BUFFER_USAGE_UNIFORM, "entity draws");
         dynamicOffsets = arena.allocate(8, 4);
 

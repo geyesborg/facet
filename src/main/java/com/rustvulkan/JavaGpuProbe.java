@@ -359,6 +359,26 @@ public final class JavaGpuProbe {
                     long[] meshOffsets = meshPipeline.upload(scaled.getScaledWidth(), scaled.getScaledHeight());
                     // World first: vanilla renders terrain before any GUI content.
                     JavaTerrain.draw(pass);
+                    // First-person hand: after the world, depth cleared — wgpu
+                    // has no mid-pass clear, so the pass restarts with colour
+                    // loading and depth clearing, the same mechanism the op
+                    // stream's own depth clears use.
+                    if (JavaEntities.handActive()) {
+                        WebGPU.wgpuRenderPassEncoderEnd(pass);
+                        WebGPU.wgpuRenderPassEncoderRelease(pass);
+                        WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Load());
+                        if (!depthAttachment.equals(MemorySegment.NULL)) {
+                            com.rustvulkan.wgpu.WGPURenderPassDepthStencilAttachment.depthLoadOp(
+                                    depthAttachment, WebGPU.WGPULoadOp_Clear());
+                            com.rustvulkan.wgpu.WGPURenderPassDepthStencilAttachment.depthClearValue(
+                                    depthAttachment, 1.0F);
+                        }
+                        pass = WebGPU.wgpuCommandEncoderBeginRenderPass(encoder, passDescriptor);
+                        JavaEntities.drawHand(pass,
+                                com.rustvulkan.javagpu.JavaTextures.viewFor(JavaTerrain.lightKey()));
+                        // Later GUI depth clears must not resurrect the world's depth.
+                        WGPURenderPassColorAttachment.loadOp(attachment, WebGPU.WGPULoadOp_Load());
+                    }
                     int opCount = JavaText.opCount();
                     for (int opIndex = 0; opIndex < opCount; opIndex++) {
                         int type = JavaText.opType(opIndex);

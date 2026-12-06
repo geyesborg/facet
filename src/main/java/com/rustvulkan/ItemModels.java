@@ -122,7 +122,22 @@ final class ItemModels {
         }
         int[] meshes;
         int[] tints;
+        // The in-process renderer always needs the converted quads; the
+        // wire keeps the file path whenever Rust can bake it.
+        Map<Integer, List<float[]>> groups = new LinkedHashMap<>();
         try {
+            for (BakedQuad quad : quads) {
+                float[] converted = convert(quad);
+                if (converted == null) {
+                    if (file == null) {
+                        RustVulkanMod.LOGGER.warn("Unconvertible baked quad in {} state {}", model.getClass().getName(), state);
+                        UNSUPPORTED.put(key, true);
+                        return null;
+                    }
+                } else {
+                    groups.computeIfAbsent(quad.getTintIndex(), ignored -> new ArrayList<>()).add(converted);
+                }
+            }
             if (file != null) {
                 tints = new int[groupSet.size()];
                 meshes = new int[groupSet.size()];
@@ -134,16 +149,6 @@ final class ItemModels {
                 }
                 writeModelFile(feed, file, tints, meshes);
             } else {
-                Map<Integer, List<float[]>> groups = new LinkedHashMap<>();
-                for (BakedQuad quad : quads) {
-                    float[] converted = convert(quad);
-                    if (converted == null) {
-                        RustVulkanMod.LOGGER.warn("Unconvertible baked quad in {} state {}", model.getClass().getName(), state);
-                        UNSUPPORTED.put(key, true);
-                        return null;
-                    }
-                    groups.computeIfAbsent(quad.getTintIndex(), ignored -> new ArrayList<>()).add(converted);
-                }
                 meshes = new int[groups.size()];
                 tints = new int[groups.size()];
                 int i = 0;
@@ -163,6 +168,7 @@ final class ItemModels {
             return null;
         }
         MODELS.put(key, registered);
+        JavaEntities.itemRegistered(registered.id(), tints, groups);
         RustVulkanMod.LOGGER.debug("Exported flat model {} ({} tint groups) for {} state {}",
                 registered.id(), tints.length, model.getClass().getSimpleName(), state);
         return registered;

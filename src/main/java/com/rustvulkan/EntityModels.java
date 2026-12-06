@@ -661,6 +661,7 @@ public final class EntityModels {
             registered = new Registered(id, nodes, index, new Binding(id, index, rootFlags));
             writeDefinition(feed, id, nodes);
             MODELS.put(owner, registered);
+            JavaEntities.modelRegistered(id, nodes);
             lastBindingOwner = null;
             RustVulkanMod.LOGGER.debug("Exported CPU model {} with {} parts, without GL capture", id, nodes.size());
         }
@@ -757,6 +758,10 @@ public final class EntityModels {
             float[] root, Material material, List<Transform> parts) {
         if (feed == null || !EntityCapture.frameOpen()) {
             return false;
+        }
+        if (JavaEntities.active()) {
+            JavaEntities.captureFor(material.texture());
+            JavaEntities.framePose(model, entity, root, material, parts);
         }
         int length = body(material, parts);
         writePose(feed, model, entity, x, y, z, root, material, BODY_SCRATCH, length);

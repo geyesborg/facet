@@ -44,6 +44,29 @@ public final class JavaEntities {
 
     /** Model id → per-node base vertex in the pipeline store (-1: no geometry). */
     private static final Map<Integer, int[]> REGISTERED = new HashMap<>();
+    /** Model id → the model's node list, for frame poses (hands) that arrive
+     * with only the id. */
+    private static final Map<Integer, java.util.List<EntityModels.Node>> NODES = new HashMap<>();
+    /** Flat item model id → per-tint-group quads (stride-8 float arrays). */
+    private static final Map<Integer, float[][][]> ITEM_QUADS = new HashMap<>();
+    /** Item model id → per-node base vertex in the pipeline store. */
+    private static final Map<Integer, int[]> ITEM_BASES = new HashMap<>();
+
+    // Buffered hand draws: composed modelview + material per node, replayed
+    // into the pipeline when the hand pass opens (after the world, depth cleared).
+    private static final float[][] HAND_MV = new float[64][];
+    private static final float[][] HAND_COLOR = new float[64][];
+    private static final float[][] HAND_OVERLAY = new float[64][];
+    private static final float[] HAND_LU = new float[64];
+    private static final float[] HAND_LV = new float[64];
+    private static final int[] HAND_ALPHA_FUNC = new int[64];
+    private static final float[] HAND_ALPHA_REF = new float[64];
+    private static final int[] HAND_FLAGS = new int[64];
+    private static final int[] HAND_TEXTURE = new int[64];
+    private static final int[] HAND_BASE = new int[64];
+    private static final int[] HAND_QUADS = new int[64];
+    private static final int[] HAND_CULL = new int[64];
+    private static int handDraws;
 
     // Matrix scratch, reused per pose evaluation on the client thread.
     private static final float[] BASE = new float[16];
@@ -56,6 +79,24 @@ public final class JavaEntities {
 
     public static void attach(EntityPipeline target) {
         pipeline = target;
+    }
+
+    /** {@code EntityModels.register}: the model's node list, so frame poses
+     * (first-person hands) can resolve parents from the model id alone. */
+    public static void modelRegistered(int id, java.util.List<EntityModels.Node> nodes) {
+        NODES.put(id, nodes);
+    }
+
+    /** {@code ItemModels.register}: a flat item model's converted quads per
+     * tint group — the hand's item geometry, registered into the pipeline
+     * store lazily on first pose. */
+    public static void itemRegistered(int id, int[] tints, java.util.Map<Integer, java.util.List<float[]>> groups) {
+        float[][][] perGroup = new float[tints.length][][];
+        for (int i = 0; i < tints.length; i++) {
+            java.util.List<float[]> quads = groups.get(tints[i]);
+            perGroup[i] = quads == null ? new float[0][] : quads.toArray(new float[0][]);
+        }
+        ITEM_QUADS.put(id, perGroup);
     }
 
     public static void detach() {
@@ -244,6 +285,170 @@ public final class JavaEntities {
         out[8] = r02 * sz; out[9] = r12 * sz; out[10] = r22 * sz; out[11] = 0;
         out[12] = x; out[13] = y; out[14] = z; out[15] = 1;
         return out;
+    }
+
+    /** {@code EntityModels.framePose}: a frame-scoped pose outside the entity
+     * pass — first-person hands. The entity id is {@code -1 - slot}; positions
+     * are zero and the hand matrix chain supplies the whole transform. */
+    public static void framePose(int model, int entity, float[] root, EntityModels.Material material,
+            java.util.List<EntityModels.Transform> parts) {
+        EntityPipeline target = pipeline;
+        int slot = -1 - entity;
+        if (target == null || slot < 0 || slot > 1 || handDraws + parts.size() > HAND_MV.length) {
+            return;
+        }
+        JavaFirstPerson.Hand hand = JavaFirstPerson.hand(slot);
+        if (!hand.present) {
+            return;
+        }
+        // base = handMatrix · root, then the node chain exactly like the world path.
+        float[] handMatrix = new float[16];
+        JavaFirstPerson.matrix(hand, handMatrix);
+        float[] base = new float[16];
+        multiply(base, handMatrix, root);
+
+        int[] vertices = itemBases(target, model);
+        java.util.List<EntityModels.Node> nodes = null;
+        if (vertices == null) {
+            vertices = REGISTERED.get(model);
+            nodes = NODES.get(model);
+        }
+        if (vertices == null) {
+            return;
+        }
+
+        int flags = material.flags();
+        int shaderFlags = (flags & 16) != 0 ? 1 : 0;
+        if ((flags & EntityDrawState.FOG) != 0) {
+            shaderFlags |= 2;
+        }
+        int alphaFunc = (flags & 32) != 0 ? material.alphaFunc() : 519;
+        float alphaRef = material.alphaRef();
+        int cull = (flags & 1) != 0 ? 1 : 0;
+        float[] color = material.color();
+        float[] overlay = material.overlay();
+        float[] lightmap = material.lightmap();
+
+        // Two passes like the world path: compose every node first (a hidden
+        // parent's transform still carries its children), then emit the
+        // chained-visible ones.
+        boolean[] visible = new boolean[parts.size()];
+        float[][] composed = new float[parts.size()][];
+        for (int i = 0; i < parts.size(); i++) {
+            EntityModels.Transform t = parts.get(i);
+            float[] local = localMatrix(TMP, t.x(), t.y(), t.z(), t.rx(), t.ry(), t.rz(), t.sx(), t.sy(), t.sz());
+            int parent = nodes != null && i < nodes.size() ? nodes.get(i).parent() : -1;
+            composed[i] = new float[16];
+            if (parent >= 0 && parent < i) {
+                multiply(composed[i], composed[parent], local);
+                visible[i] = t.visible() && visible[parent];
+            } else {
+                multiply(composed[i], base, local);
+                visible[i] = t.visible();
+            }
+        }
+        for (int i = 0; i < parts.size() && handDraws < HAND_MV.length; i++) {
+            if (!visible[i] || i >= vertices.length || vertices[i] < 0) {
+                continue;
+            }
+            int at = handDraws++;
+            HAND_MV[at] = composed[i];
+            HAND_COLOR[at] = color;
+            HAND_OVERLAY[at] = overlay;
+            HAND_LU[at] = lightmap[0];
+            HAND_LV[at] = lightmap[1];
+            HAND_ALPHA_FUNC[at] = alphaFunc;
+            HAND_ALPHA_REF[at] = alphaRef;
+            HAND_FLAGS[at] = shaderFlags;
+            HAND_TEXTURE[at] = com.rustvulkan.EntityTextures.glForHandle(material.texture());
+            HAND_BASE[at] = vertices[i];
+            HAND_QUADS[at] = itemQuadCount(model, vertices[i]);
+            HAND_CULL[at] = cull;
+        }
+    }
+
+    /** Per-node base vertices for a flat item model, registering on first use. */
+    private static int[] itemBases(EntityPipeline target, int model) {
+        float[][][] groups = ITEM_QUADS.get(model);
+        if (groups == null) {
+            return null;
+        }
+        int[] bases = ITEM_BASES.get(model);
+        if (bases != null) {
+            return bases;
+        }
+        bases = new int[groups.length];
+        for (int i = 0; i < groups.length; i++) {
+            float[][] quads = groups[i];
+            if (quads.length == 0) {
+                bases[i] = -1;
+                continue;
+            }
+            float[] flat = new float[quads.length * 32];
+            for (int q = 0; q < quads.length; q++) {
+                System.arraycopy(quads[q], 0, flat, q * 32, 32);
+            }
+            bases[i] = target.addVertices(flat);
+        }
+        ITEM_BASES.put(model, bases);
+        return bases;
+    }
+
+    /** Quads behind a base vertex: grouped flat arrays are uniform per node,
+     * recovered from the store registration maps. */
+    private static int itemQuadCount(int model, int baseVertex) {
+        float[][][] groups = ITEM_QUADS.get(model);
+        if (groups != null) {
+            int[] bases = ITEM_BASES.get(model);
+            if (bases != null) {
+                for (int i = 0; i < bases.length; i++) {
+                    if (bases[i] == baseVertex) {
+                        return groups[i].length;
+                    }
+                }
+            }
+        }
+        // Entity models: the count was the node's own at registration time —
+        // recovered from the node list.
+        java.util.List<EntityModels.Node> nodes = NODES.get(model);
+        if (nodes != null) {
+            int[] bases = REGISTERED.get(model);
+            if (bases != null) {
+                for (int i = 0; i < bases.length; i++) {
+                    if (bases[i] == baseVertex) {
+                        return nodes.get(i).quads().size();
+                    }
+                }
+            }
+        }
+        return 0;
+    }
+
+    /** Whether the frame produced any hand draws. */
+    public static boolean handActive() {
+        return handDraws > 0;
+    }
+
+    /** The hand pass, after the world with depth cleared: replays the buffered
+     * hand nodes into the pipeline under the captured hand projection. The
+     * projection of the main hand covers both — vanilla uses one projection
+     * for the whole hand pass. */
+    public static void drawHand(java.lang.foreign.MemorySegment pass, java.lang.foreign.MemorySegment lightView) {
+        EntityPipeline target = pipeline;
+        if (target == null || handDraws == 0) {
+            handDraws = 0;
+            return;
+        }
+        JavaFirstPerson.Hand hand = JavaFirstPerson.hand(0).present ? JavaFirstPerson.hand(0) : JavaFirstPerson.hand(1);
+        target.beginFrame(hand.proj, LIGHT0, LIGHT1, FOG);
+        for (int i = 0; i < handDraws; i++) {
+            target.draw(HAND_MV[i], HAND_COLOR[i], HAND_OVERLAY[i], HAND_LU[i], HAND_LV[i],
+                    HAND_ALPHA_FUNC[i], HAND_ALPHA_REF[i], HAND_FLAGS[i], HAND_TEXTURE[i], HAND_BASE[i],
+                    HAND_QUADS[i], HAND_CULL[i]);
+        }
+        target.draw(pass, lightView);
+        handDraws = 0;
+        JavaFirstPerson.frameRendered();
     }
 
     /** Probe pass: the frame's entity nodes draw after the sky and before the

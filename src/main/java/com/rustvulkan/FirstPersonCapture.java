@@ -206,8 +206,12 @@ public final class FirstPersonCapture {
                 .putInt(Float.floatToRawIntBits(swing)).putInt(Float.floatToRawIntBits(equip)).putInt(using)
                 .putInt(Float.floatToRawIntBits(useTicks)).putInt(Float.floatToRawIntBits(maxUse))
                 .putInt(Float.floatToRawIntBits(fov));
-        for (float v : GlState.modelview()) {
+        float[] mv = GlState.modelview();
+        for (float v : mv) {
             feed.putInt(Float.floatToRawIntBits(v));
         }
+        // The projection is the hand's own at this point (renderHand set it up):
+        // capture it rather than redoing gluPerspective's near/far math.
+        JavaFirstPerson.capture(slot, kind, right, swing, equip, using, useTicks, maxUse, mv, GlState.projection());
     }
 }
