@@ -5038,6 +5038,11 @@ public final class VulkanContext {
         return this.shaderCullDistanceSupported;
     }
 
+    /** {@return whether the device was created with {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} enabled}. */
+    public boolean shaderFloat16Enabled() {
+        return this.shaderFloat16Supported;
+    }
+
     /** {@return whether the device was created with {@code vertexPipelineStoresAndAtomics} enabled}. */
     public boolean vertexPipelineStoresAndAtomicsEnabled() {
         return this.vertexPipelineStoresAndAtomicsSupported;
@@ -5423,6 +5428,11 @@ public final class VulkanContext {
     /** {@return the live device's {@code VkDriverId}, or -1 before the driver info has been queried}. */
     public static int driverId() {
         return driverId;
+    }
+
+    /** {@return whether the live device is driven by Mesa AMD RADV ({@code VK_DRIVER_ID_MESA_RADV_KHR})}. */
+    public static boolean isRadvDriver() {
+        return driverId == KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR;
     }
 
     /** {@return the rendering device and its API version}, or "unavailable". */
@@ -6059,6 +6069,10 @@ public final class VulkanContext {
                         org.lwjgl.system.MemoryUtil.memPutLong(indirectCountFeatures.address() + 8L, createInfo.pNext());
                     }
                     createInfo.pNext(indirectCountFeatures.address());
+                }
+                if (this.shaderFloat16Supported && isRadvDriver()) {
+                    PackCompilerCapabilities.publishDevice(
+                            PackCompilerCapabilities.deviceOrDefault().withRadvFp16(true));
                 }
             }
             org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures = null;

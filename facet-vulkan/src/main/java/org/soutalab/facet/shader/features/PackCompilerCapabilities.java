@@ -46,7 +46,8 @@ public record PackCompilerCapabilities(
         boolean clipDistanceSupported,
         boolean cullDistanceSupported,
         boolean shaderFloat16Supported,
-        int vendorId) {
+        int vendorId,
+        boolean radvFp16Supported) {
 
     public static final int VENDOR_INTEL = 0x8086;
     public boolean isIntelGpu() { return vendorId == VENDOR_INTEL; }
@@ -68,17 +69,17 @@ public record PackCompilerCapabilities(
         this(supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
                 supportsTesselation, supportsGeometryShader, maxGlslVersion,
                 maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
-                clipDistanceSupported, cullDistanceSupported, false, 0);
+                clipDistanceSupported, cullDistanceSupported, false, 0, false);
     }
 
     /** Default Vulkan 1.3 capabilities (with geometry shaders enabled, optional FP16 off until device publishes). */
     public static final PackCompilerCapabilities DEFAULT_VULKAN_13 = new PackCompilerCapabilities(
-            true, true, true, true, false, true, 450, 8, 8, 8, true, true, false, 0);
+            true, true, true, true, false, true, 450, 8, 8, 8, true, true, false, 0, false);
 
     /** Returns a copy with the physical device's measured geometry-shader support. */
     public static PackCompilerCapabilities forDevice(boolean geometryShaderSupported) {
         return new PackCompilerCapabilities(
-                true, true, true, true, false, geometryShaderSupported, 450, 8, 8, 8, true, true, false, 0);
+                true, true, true, true, false, geometryShaderSupported, 450, 8, 8, 8, true, true, false, 0, false);
     }
 
     /**
@@ -140,7 +141,8 @@ public record PackCompilerCapabilities(
                 supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
                 supportsTesselation, supportsGeometryShader, maxGlslVersion,
                 maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
-                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId);
+                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId,
+                radvFp16Supported);
     }
 
     /** Returns a copy carrying one device's measured clip/cull feature bits. */
@@ -150,7 +152,8 @@ public record PackCompilerCapabilities(
                 supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
                 supportsTesselation, supportsGeometryShader, maxGlslVersion,
                 maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
-                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId);
+                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId,
+                radvFp16Supported);
     }
 
     /** Returns a copy carrying one device's measured {@code shaderFloat16} feature bit and PCI vendor ID. */
@@ -159,12 +162,23 @@ public record PackCompilerCapabilities(
                 supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
                 supportsTesselation, supportsGeometryShader, maxGlslVersion,
                 maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
-                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId);
+                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId,
+                radvFp16Supported);
     }
 
     /** Returns a copy carrying one device's measured {@code shaderFloat16} feature bit. */
     public PackCompilerCapabilities withShaderFloat16(boolean shaderFloat16Supported) {
         return withShaderFloat16(shaderFloat16Supported, vendorId);
+    }
+
+    /** Returns a copy carrying whether AMD RADV FP16 fullscreen lowering is enabled. */
+    public PackCompilerCapabilities withRadvFp16(boolean radvFp16Supported) {
+        return new PackCompilerCapabilities(
+                supportsCompute, supportsSSBO, supportsImageLoadStore, supportsBufferBlending,
+                supportsTesselation, supportsGeometryShader, maxGlslVersion,
+                maxClipDistances, maxCullDistances, maxCombinedClipAndCullDistances,
+                clipDistanceSupported, cullDistanceSupported, shaderFloat16Supported, vendorId,
+                radvFp16Supported);
     }
 
     /** Active capabilities consulted by static {@link FeatureFlags} checks. */
