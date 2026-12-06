@@ -3402,21 +3402,21 @@ combines them; a mod doing so renders slightly wrong for that draw.
 The Java-owned wgpu renderer gained the remaining per-frame world visuals,
 each ported from its proven Rust implementation and verified in game:
 
-- **Particles** ( + ): vanilla's
+- **Particles** (`JavaParticles` + `javagpu/ParticlePipeline`): vanilla's
   billboard corner math with interpolated-angle quaternion rotation about the
   camera axis, camera-relative positions, per-particle texture runs.
-- **Entity ground shadows** (): 's exact block scan
-  tapped at , quads expanded into the particle pipeline
+- **Entity ground shadows** (`JavaShadows`): `NativeShadow`'s exact block scan
+  tapped at `Render.renderShadow`, quads expanded into the particle pipeline
   (same vertex layout/blend/depth state), shadow.png resolved lazily through
   the texture manager.
-- **Entity fire** (): port of  —
+- **Entity fire** (`JavaParticles.captureFire`): port of `entity_fire.rs` —
   stacked flame billboards rotated about the entity's Y axis toward the viewer,
   shrinking 0.9x/rising 0.45 per layer, alternating mirrored fire sprites.
-- **Selection outline** ( + ): port
-  of  — screen-space fat lines replicating glLineWidth(2),
+- **Selection outline** (`JavaSelection` + `javagpu/SelectionPipeline`): port
+  of `selection_box.rs` — screen-space fat lines replicating glLineWidth(2),
   static 72-vertex mesh in a storage buffer, black 0.4 alpha, no depth write.
 
 Still missing in the Java renderer: enchant glint (texture matrix), nameplates,
-leads, weather (rain/snow), block-break crack overlay, TESRs, entity hurt
+leads, weather (rain/snow), block-break crack overlay, TESRs; the entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
-experiment in / remains uncommitted.
+experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
