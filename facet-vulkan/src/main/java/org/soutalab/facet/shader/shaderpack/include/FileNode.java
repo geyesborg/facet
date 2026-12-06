@@ -127,13 +127,18 @@ public class FileNode {
 			}
 
 			if (target.startsWith("\"")) {
-				if (target.length() < 2 || !target.endsWith("\"")) {
+				int closeQuote = target.indexOf('"', 1);
+				if (closeQuote < 0) {
 					// Opening quote without its closing quote.
 					malformed++;
 					continue;
 				}
-
-				target = target.substring(1, target.length() - 1);
+				String trailing = target.substring(closeQuote + 1).trim();
+				if (!trailing.isEmpty() && !trailing.startsWith("//") && !trailing.startsWith("/*")) {
+					malformed++;
+					continue;
+				}
+				target = target.substring(1, closeQuote);
 			} else if (target.endsWith("\"")) {
 				// Closing quote without its opening quote.
 				malformed++;
