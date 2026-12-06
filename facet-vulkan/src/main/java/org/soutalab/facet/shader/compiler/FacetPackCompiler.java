@@ -121,6 +121,34 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // PR-A: Graphics-only shadow-to-gbuffer edge when no ComputeStage.SHADOW
+    // (shadowcomp) or preceding compute pass ran. Omits COMPUTE_SHADER_BIT and
+    // SHADER_WRITE_BIT so the driver does not serialize against compute stages.
+    private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER_GRAPHICS = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    // PR-A: Graphics-only shadow-to-gbuffer edge when a graphics pass wrote a
+    // storage image/SSBO without any preceding compute pass. Covers VS/FS
+    // shader writes without COMPUTE_SHADER_BIT.
+    private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER_GRAPHICS_STORAGE = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_SHADER_READ_BIT);
+
     // The src side also covers compute writes: a stage's compute companions write
     // render targets through storage images, and the next graphics pass samples
     // them - without the compute stage/access in the src mask that edge has no
@@ -1512,6 +1540,11 @@ public final class FacetPackCompiler {
                     ? BarrierSpec.NONE
                     : barriers.consumeBeginOrShadowBarrier();
             barriers.noteDepthWrite();
+            for (TerrainPassKind kind : shadowKinds) {
+                barriers.noteGraphicsBindings(namedBindings.get("terrain:" + kind.name()));
+            }
+            barriers.noteGraphicsBindings(namedBindings.get("shadow"));
+            barriers.noteGraphicsBindings(namedBindings.get("shadow_water"));
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
                     List.copyOf(shadowKinds),
@@ -2120,6 +2153,7 @@ public final class FacetPackCompiler {
      */
     private static final class BarrierTracker {
         private boolean pendingComputeWrite;
+        private boolean pendingGraphicsStorageWrite;
         private boolean pendingDepthWrite;
 
         void noteComputeWrite() {
@@ -2135,17 +2169,23 @@ public final class FacetPackCompiler {
                 return;
             }
             for (NamedDescriptorBinding binding : bindings) {
-                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE
-                        || binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_BUFFER) {
-                    pendingComputeWrite = true;
+                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                    pendingGraphicsStorageWrite = true;
+                    return;
+                }
+                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                        && !org.soutalab.facet.shader.transform.FacetTerrainFetch.isFetchBinding(binding.name())
+                        && !"facetDrawData".equals(binding.name())) {
+                    pendingGraphicsStorageWrite = true;
                     return;
                 }
             }
         }
 
         BarrierSpec consumeBeginOrShadowBarrier() {
-            if (pendingComputeWrite) {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
                 pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
                 pendingDepthWrite = false;
                 return BARRIER_COMPUTE_TO_GRAPHICS;
             }
@@ -2159,10 +2199,20 @@ public final class FacetPackCompiler {
         BarrierSpec consumeGBufferEntryBarrier(boolean hasShadowPass) {
             if (pendingComputeWrite) {
                 pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
                 pendingDepthWrite = false;
                 return BARRIER_SHADOW_TO_GBUFFER;
             }
-            if (hasShadowPass || pendingDepthWrite) {
+            if (pendingGraphicsStorageWrite) {
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER_GRAPHICS_STORAGE;
+            }
+            if (hasShadowPass) {
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER_GRAPHICS;
+            }
+            if (pendingDepthWrite) {
                 pendingDepthWrite = false;
                 return BARRIER_GRAPHICS_TO_FRAGMENT;
             }
@@ -2170,16 +2220,18 @@ public final class FacetPackCompiler {
         }
 
         BarrierSpec consumeGBufferSubpassBarrier() {
-            if (pendingComputeWrite) {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
                 pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
                 return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
             }
             return BARRIER_GRAPHICS_TO_FRAGMENT;
         }
 
         BarrierSpec consumeFullscreenBarrier() {
-            if (pendingComputeWrite) {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
                 pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
                 pendingDepthWrite = false;
                 return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
             }
@@ -2191,8 +2243,9 @@ public final class FacetPackCompiler {
         }
 
         BarrierSpec consumeFinalBarrier() {
-            if (pendingComputeWrite) {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
                 pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
                 pendingDepthWrite = false;
                 return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
             }
@@ -2341,7 +2394,46 @@ public final class FacetPackCompiler {
                 bakeAlphaTest(patchedFsh, resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)),
                 stage);
         String patchedGsh = bakeRenderStage(transformed.get(PatchShaderType.GEOMETRY), stage);
+        // PR-A: opaque terrain shadow passes (SHADOW_SOLID, SHADOW_CUTOUT) never render
+        // entities or held items, so entityId and currentRenderedItemId are provably -1.
+        // Baking them as compile-time constants lets shaderc -O dead-code-eliminate
+        // entity/item discard branches (e.g. if (entityId > 0) ... discard;) and restore
+        // hardware Early-Z on SHADOW_SOLID without changing the frame UBO layout.
+        if ((kind == TerrainPassKind.SHADOW_SOLID || kind == TerrainPassKind.SHADOW_CUTOUT)
+                && isShadowOpaqueEarlyZEnabled()) {
+            patchedVsh = bakeShadowTerrainIds(patchedVsh);
+            patchedFsh = bakeShadowTerrainIds(patchedFsh);
+            patchedGsh = bakeShadowTerrainIds(patchedGsh);
+        }
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh, patchedGsh));
+    }
+
+    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowOpaqueEarlyZ=0}). */
+    static boolean isShadowOpaqueEarlyZEnabled() {
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.shadowOpaqueEarlyZ", true);
+    }
+
+    private static final java.util.regex.Pattern ENTITY_ID_DECLARATION =
+            java.util.regex.Pattern.compile(
+                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+entityId(?:\\s*=\\s*[^;,]+)?\\s*;");
+
+    private static final java.util.regex.Pattern CURRENT_RENDERED_ITEM_ID_DECLARATION =
+            java.util.regex.Pattern.compile(
+                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+currentRenderedItemId(?:\\s*=\\s*[^;,]+)?\\s*;");
+
+    /**
+     * Replaces {@code entityId} and {@code currentRenderedItemId} uniform declarations
+     * with compile-time {@code const int ... = -1;} constants for opaque terrain shadow
+     * variants ({@code SHADOW_SOLID} and {@code SHADOW_CUTOUT}).
+     */
+    static String bakeShadowTerrainIds(String source) {
+        if (source == null) {
+            return null;
+        }
+        String baked = ENTITY_ID_DECLARATION.matcher(source)
+                .replaceAll("const int entityId = -1;");
+        return CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
+                .replaceAll("const int currentRenderedItemId = -1;");
     }
 
     /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */

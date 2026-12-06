@@ -482,9 +482,39 @@ final class PackAttachments implements AutoCloseable {
      * arming do not move it - resolution never reads those.
      */
     private long attachmentVersion;
+    /**
+     * PR-A: when true, {@code shadowtex1} reads alias {@code shadowtex0} because
+     * the frame's shadow stage had zero translucent shadow casters and skipped
+     * the {@code shadowtex0 -> shadowtex1} snapshot copy and 2nd rendering scope.
+     */
+    private boolean shadowTex1AliasedToShadowTex0;
 
     long attachmentVersion() {
         return attachmentVersion;
+    }
+
+    void setShadowTex1AliasedToShadowTex0(boolean aliased) {
+        boolean effective = aliased
+                && targets.containsKey("shadowtex0")
+                && targets.containsKey("shadowtex1");
+        if (this.shadowTex1AliasedToShadowTex0 != effective) {
+            this.shadowTex1AliasedToShadowTex0 = effective;
+            attachmentVersion++;
+        }
+    }
+
+    boolean isShadowTex1AliasedToShadowTex0() {
+        return shadowTex1AliasedToShadowTex0;
+    }
+
+    private Target readTarget(String name) {
+        if (shadowTex1AliasedToShadowTex0 && "shadowtex1".equals(name)) {
+            Target shadow0 = targets.get("shadowtex0");
+            if (shadow0 != null) {
+                return shadow0;
+            }
+        }
+        return targets.get(name);
     }
 
     /** (Re)creates every image for the given view extent. Call only while no pack frame is in flight. */
@@ -493,6 +523,7 @@ final class PackAttachments implements AutoCloseable {
             return;
         }
         destroyImages();
+        shadowTex1AliasedToShadowTex0 = false;
         resizeGeneration++;
         attachmentVersion++;
         viewWidth = newViewWidth;
@@ -774,12 +805,12 @@ final class PackAttachments implements AutoCloseable {
 
     /** The image view sampled by later passes (the read side of a ping-pong pair). */
     long readView(String name) {
-        return targets.get(name).read().sampledView;
+        return readTarget(name).read().sampledView;
     }
 
     /** The attachment image view on the read side of a target (used by Lane 4 Tier 1 compose). */
     long readAttachmentView(String name) {
-        return targets.get(name).read().view;
+        return readTarget(name).read().view;
     }
 
     /**
@@ -789,7 +820,7 @@ final class PackAttachments implements AutoCloseable {
      * and only those levels are ever written (by the mip generation blits).
      */
     boolean hasMipChain(String name) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         return target != null && target.mipLevels > 1;
     }
 
@@ -799,12 +830,12 @@ final class PackAttachments implements AutoCloseable {
     }
 
     long readImage(String name) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         return target == null ? 0L : target.read().image;
     }
 
     int readLayout(String name) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         return target == null ? VK_IMAGE_LAYOUT_UNDEFINED : target.read().layout;
     }
 
@@ -962,7 +993,7 @@ final class PackAttachments implements AutoCloseable {
      * is not granted by its sampler's {@code maxLod}.
      */
     void transitionReadToSampled(VkCommandBuffer cmd, String name, boolean needsMip) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         if (target == null) {
             return;
         }
@@ -1020,13 +1051,56 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
+     * PR-A: rewrites colour attachments whose target names are in {@code deadColorTargets}
+     * (provably unread by every pass in the pack) to {@code LoadOp.DONT_CARE} and
+     * {@code StoreOp.DONT_CARE}, eliding dead clear/load/store VRAM bandwidth while
+     * keeping the attachment format layout intact for pipeline compatibility.
+     */
+    static ActiveRenderTargets discardUnusedColorAttachments(
+            ActiveRenderTargets targets, List<String> outputTargets, Set<String> deadColorTargets) {
+        if (deadColorTargets == null || deadColorTargets.isEmpty() || targets.colorAttachments().isEmpty()) {
+            return targets;
+        }
+        List<String> colorNames = new ArrayList<>(targets.colorAttachments().size());
+        for (String name : outputTargets) {
+            if (name != null && !name.startsWith("depthtex") && !name.startsWith("shadowtex")) {
+                colorNames.add(name);
+            }
+        }
+        if (colorNames.size() != targets.colorAttachments().size()) {
+            return targets;
+        }
+        List<ActiveRenderTargets.RenderTargetView> colors =
+                new ArrayList<>(targets.colorAttachments().size());
+        boolean changed = false;
+        for (int i = 0; i < colorNames.size(); i++) {
+            ActiveRenderTargets.RenderTargetView view = targets.colorAttachments().get(i);
+            if (deadColorTargets.contains(colorNames.get(i))
+                    && (view.loadOp() != ActiveRenderTargets.LoadOp.DONT_CARE
+                        || view.storeOp() != ActiveRenderTargets.StoreOp.DONT_CARE)) {
+                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                        view.format(), ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE));
+                changed = true;
+            } else {
+                colors.add(view);
+            }
+        }
+        if (!changed) {
+            return targets;
+        }
+        return new ActiveRenderTargets(colors, targets.depthAttachment(),
+                targets.width(), targets.height());
+    }
+
+    /**
      * Publishes a layout the read image was moved to by a seat that records its own
      * barriers outside this tracker (the Lane 1 Hi-Z build, C-2a). The tracker's own
      * transitions keep working from the recorded layout, so the next boundary is a
      * no-op instead of a transition from a stale layout.
      */
     void noteReadLayout(String name, int layout) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         if (target != null) {
             target.read().layout = layout;
         }
@@ -1147,7 +1221,7 @@ final class PackAttachments implements AutoCloseable {
 
     /** Transitions the read image of a target to GENERAL (storage image access). */
     void transitionReadToGeneral(VkCommandBuffer cmd, String name) {
-        Target target = targets.get(name);
+        Target target = readTarget(name);
         if (target == null) {
             return;
         }
