@@ -510,7 +510,11 @@ final class PresentSwapchain {
             facet$noteBorrowBypass("sample-capture");
             return;
         }
+        long acquireStartNanos = FrameBudgetTimings.enabled() ? System.nanoTime() : 0L;
         target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.frameId & 1L));
+        if (acquireStartNanos != 0L) {
+            FrameBudgetTimings.addAcquireWait(System.nanoTime() - acquireStartNanos);
+        }
         // The borrow's fatal verdict (DP-16): the call's boolean used to be the only output, so an
         // out-of-date or lost-surface acquire latched nothing here - the rebuild the composed
         // present's own acquire would have asked for was incidental, and a frame whose present was

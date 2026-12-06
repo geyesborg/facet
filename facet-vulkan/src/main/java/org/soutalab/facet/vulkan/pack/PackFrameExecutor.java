@@ -961,6 +961,32 @@ public final class PackFrameExecutor implements AutoCloseable {
         return renderingDepth;
     }
 
+    /**
+     * Pure read-only prediction of whether the upcoming {@link #executeFrame} will reuse the
+     * cached shadow map and skip the shadow stage.
+     *
+     * <p>Invariant: invoked during {@code RenderGlobal.renderEntities}, strictly after
+     * {@code setupCameraTransform}, {@code setupTerrain}, and {@code updateChunks} have
+     * completed for this frame, so {@code pack.frameState()} (all non-fog fields) and
+     * {@code terrainDriver.terrainResidencyGeneration()} match what {@link #executeFrame} will
+     * observe at world-pass end. When the swapchain extent differs from the last sized extent
+     * (meaning {@code attachments.resize} will advance {@code resizeGeneration}) or the
+     * executor is not yet sized, this conservatively returns {@code false} so the shadow supply
+     * sweep runs and no entity shadow can ever be dropped on a shadow-render frame.
+     */
+    public boolean willReuseShadowThisFrame(String packIdentity, ActiveRenderTargets swapchain) {
+        if (!hasPlannedShadowPass || !pack.terrainPrograms().hasShadowPass() || !sized) {
+            return false;
+        }
+        if (swapchain != null
+                && (swapchain.width() != lastViewWidth || swapchain.height() != lastViewHeight)) {
+            return false;
+        }
+        return shadowReuse.peekWouldReuse(
+                pack.frameState(), packIdentity, pack.dimensionName(),
+                attachments.resizeGeneration(), terrainDriver);
+    }
+
     // ------------------------------------------------------------------ frame entry
 
     /**

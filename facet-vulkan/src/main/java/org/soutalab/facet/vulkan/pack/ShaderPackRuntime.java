@@ -560,6 +560,21 @@ public final class ShaderPackRuntime {
         return executor;
     }
 
+    /**
+     * Pure read-only prediction of whether the active pack's executor will reuse the cached
+     * shadow map on the current seated frame (and thus skip the shadow stage). Used by the
+     * shadow supply sweeps during {@code RenderGlobal.renderEntities} to skip redundant
+     * shadow-only entity and block-entity rendering when {@code skipShadowForCacheReuse()}
+     * would discard those draws at world-pass end.
+     */
+    public boolean willReuseShadowThisFrame() {
+        PackFrameExecutor exec = this.executor;
+        if (exec == null || compiledPack == null) {
+            return false;
+        }
+        return exec.willReuseShadowThisFrame(activePackName, seatSwapchainTargets());
+    }
+
     // ---- The native frame seat (S6: delegated to PackSeatState) --------------------
 
     /** Why a native frame seat closed - the seat lifetime census' reason classification
@@ -811,9 +826,17 @@ public final class ShaderPackRuntime {
             }
         }
         if (recordingBegun) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
+            long packRecordStartNanos = org.soutalab.facet.vulkan.FrameBudgetTimings.enabled()
+                    ? System.nanoTime() : 0L;
             try {
                 recorded = recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
             } finally {
+                if (packRecordStartNanos != 0L) {
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.addPackRecord(
+                            System.nanoTime() - packRecordStartNanos);
+                }
+                org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
                 if (sink != null) {
                     sink.endPackRecording();
                 }
