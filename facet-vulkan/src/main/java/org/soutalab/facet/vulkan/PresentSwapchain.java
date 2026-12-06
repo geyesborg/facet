@@ -237,7 +237,29 @@ final class PresentSwapchain {
         }
     }
 
-    private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+    private static volatile boolean displayGetWindowResolved;
+    private static volatile java.lang.reflect.Method displayGetWindowMethod;
+
+    /**
+     * Resolves and caches {@code org.lwjgl.opengl.Display.getWindow()} so swapchain creation does not
+     * pay {@code Class.forName} + {@code getMethod} repeatedly.
+     */
+    static java.lang.reflect.Method cachedDisplayGetWindowMethod() {
+        if (!displayGetWindowResolved) {
+            java.lang.reflect.Method resolved = null;
+            try {
+                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
+                resolved = display.getMethod("getWindow");
+            } catch (ReflectiveOperationException | LinkageError ignored) {
+                // Fall through: Display is absent or lacks getWindow in this environment.
+            }
+            displayGetWindowMethod = resolved;
+            displayGetWindowResolved = true;
+        }
+        return displayGetWindowMethod;
+    }
+
+    private static long resolveCurrentWindowHandle() {
         // Under the GL-less window there is no current context to ask, so the handle comes from Display - the same
         // GLFW window either way. Reflective because facet-vulkan does not depend on the lwjglxx shim.
         //
@@ -246,13 +268,40 @@ final class PresentSwapchain {
         long window = FacetWindow.sdl() ? FacetWindow.sdlWindowPointer()
                 : org.lwjgl.glfw.GLFW.glfwGetCurrentContext();
         if (window == 0L) {
-            try {
-                Class<?> display = Class.forName("org.lwjgl.opengl.Display");
-                window = ((Long) display.getMethod("getWindow").invoke(null)).longValue();
-            } catch (ReflectiveOperationException | LinkageError ignored) {
-                // Fall through: no window means no swapchain.
+            java.lang.reflect.Method getWindow = cachedDisplayGetWindowMethod();
+            if (getWindow != null) {
+                try {
+                    window = ((Long) getWindow.invoke(null)).longValue();
+                } catch (ReflectiveOperationException | LinkageError ignored) {
+                    // Fall through: no window means no swapchain.
+                }
             }
         }
+        return window;
+    }
+
+    private boolean ensureSwapchainExists(boolean consumeExtentMismatch) {
+        // Steady-state fast path: when a live swapchain already exists, skip the per-frame window-handle
+        // lookup (and its reflective Display.getWindow() fallback under GL-less mode) unless an extent
+        // mismatch actually drops the swapchain and forces recreation below.
+        if (funnel.swapchain != null) {
+            int[] drawable = funnel.cachedWindowFramebufferSize();
+            int framebufferWidth = drawable[0];
+            int framebufferHeight = drawable[1];
+            if (framebufferWidth <= 0 || framebufferHeight <= 0) {
+                // A minimised window has no drawable: the swapchain stays as it is and the frame swaps through GL.
+                funnel.presentSkipReason = "window has no drawable size";
+                return false;
+            }
+            if (consumeExtentMismatch) {
+                dropSwapchainOnExtentMismatch(framebufferWidth, framebufferHeight);
+            }
+            if (funnel.swapchain != null) {
+                forwardPendingPresentedDumps();
+                return true;
+            }
+        }
+        long window = resolveCurrentWindowHandle();
         if (window == 0L) {
             frame.reports.record("swapchain unavailable: no current " + (FacetWindow.sdl() ? "SDL" : "GLFW") + " window");
             return false;
@@ -269,15 +318,6 @@ final class PresentSwapchain {
             // A minimised window has no drawable: the swapchain stays as it is and the frame swaps through GL.
             funnel.presentSkipReason = "window has no drawable size";
             return false;
-        }
-        if (funnel.swapchain != null) {
-            if (consumeExtentMismatch) {
-                dropSwapchainOnExtentMismatch(framebufferWidth, framebufferHeight);
-            }
-            if (funnel.swapchain != null) {
-                forwardPendingPresentedDumps();
-                return true;
-            }
         }
         java.util.List<String> reasons = new java.util.ArrayList<String>();
         long adopt = window == this.reusableSurfaceWindow ? this.reusableSurface : 0L;

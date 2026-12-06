@@ -321,6 +321,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
     private long[] presentAcquireSemaphores = new long[0];
     private long[] presentAcquireOwnerImage = new long[0];
     private int presentAcquireCursor;
+    private int poolTargetImageCount;
     /** The semaphore the live borrow's acquire signals; handed out once by {@link #presentAcquireSemaphore()}. */
     private long presentAcquireSemaphoreUsed = VK_NULL_HANDLE;
     private boolean presentAcquireWaitPending;
@@ -871,6 +872,15 @@ public final class GllessFrameTarget implements FrameImageTarget {
     }
 
     /**
+     * {@return whether the current acquire semaphore pool already covers {@code imageCount}} without
+     * needing recreation: a pool grown past {@code imageCount} by {@link #growPresentAcquirePool()}
+     * stays valid for the same swapchain image count instead of thrashing every frame.
+     */
+    static boolean presentAcquirePoolSatisfies(int poolTargetImageCount, int currentLength, int imageCount) {
+        return imageCount > 0 && poolTargetImageCount == imageCount && currentLength >= imageCount;
+    }
+
+    /**
      * Sizes the acquire semaphore pool to the lender's image count. A pool of the previous size is retired
      * through the retire queue rather than destroyed in place: a replaced semaphore can still be the one a
      * queued submission waits on, the same hazard the swapchain's own pool replacement guards against.
@@ -881,7 +891,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         if (imageCount <= 0) {
             return false;
         }
-        if (this.presentAcquireSemaphores.length == imageCount) {
+        if (presentAcquirePoolSatisfies(this.poolTargetImageCount, this.presentAcquireSemaphores.length, imageCount)) {
             return true;
         }
         VkDevice device = this.context.device();
@@ -906,6 +916,7 @@ public final class GllessFrameTarget implements FrameImageTarget {
         this.presentAcquireOwnerImage = new long[imageCount];
         java.util.Arrays.fill(this.presentAcquireOwnerImage, -1L);
         this.presentAcquireCursor = 0;
+        this.poolTargetImageCount = imageCount;
         if (replaced.length > 0) {
             final long[] retired = replaced;
             VulkanRetireQueue.retire(device.address(), () -> {
@@ -4941,6 +4952,8 @@ public final class GllessFrameTarget implements FrameImageTarget {
             org.lwjgl.vulkan.VK10.vkDestroySemaphore(device, semaphore, null);
         }
         this.presentAcquireSemaphores = new long[0];
+        this.presentAcquireOwnerImage = new long[0];
+        this.poolTargetImageCount = 0;
         this.defaultPair.release();
         for (Pair pair : this.chainPairs.values()) {
             pair.release();
