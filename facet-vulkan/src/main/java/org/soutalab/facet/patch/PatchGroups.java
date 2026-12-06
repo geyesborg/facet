@@ -291,9 +291,10 @@ public final class PatchGroups {
               "compat.LittleTilesRenderingThreadMixin"
         );
         group("compat_mcpatcher", "MCPatcher pack features", false,
-              "pack Custom Colors and CIT armor textures stop applying and blocks and armor fall back to the vanilla colours and textures; vanilla rendering and all other pack features are untouched",
+              "pack Custom Colors, CIT armor textures and Random Entities stop applying and blocks, armor and mobs fall back to the vanilla colours and textures; vanilla rendering and all other pack features are untouched",
               "mcpatcher.BlockColorsCustomColorsMixin",
-              "mcpatcher.ItemCitArmorMixin"
+              "mcpatcher.ItemCitArmorMixin",
+              "mcpatcher.RenderRandomEntitiesMixin"
         );
     }
 }
