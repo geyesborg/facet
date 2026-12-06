@@ -101,7 +101,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                        long oldBytes, long newBytes, long needBytes, long allocNanos) {
     }
 
-    private record DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
+    record DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
                             int entityId, int attrHash,
                             List<PackVertexRepack.Attribute> attributes,
                             float[] constColor, float[] constTex, float[] constLightmap,
