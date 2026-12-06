@@ -4303,6 +4303,66 @@ public final class ModGlslTranslator {
             vec4 facet_pow_guard(float facet_base, vec4 facet_exp) {
                 return facet_pow_guard(vec4(facet_base), facet_exp);
             }
+            float facet_pow_guard_half(float facet_base, float facet_exp) {
+                return sqrt(facet_base > 0.0 ? facet_base : 0.0);
+            }
+            vec2 facet_pow_guard_half(vec2 facet_base, vec2 facet_exp) {
+                return sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0))));
+            }
+            vec3 facet_pow_guard_half(vec3 facet_base, vec3 facet_exp) {
+                return sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0))));
+            }
+            vec4 facet_pow_guard_half(vec4 facet_base, vec4 facet_exp) {
+                return sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0))));
+            }
+            vec2 facet_pow_guard_half(vec2 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec2(facet_exp));
+            }
+            vec3 facet_pow_guard_half(vec3 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec3(facet_exp));
+            }
+            vec4 facet_pow_guard_half(vec4 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec4(facet_exp));
+            }
+            vec2 facet_pow_guard_half(float facet_base, vec2 facet_exp) {
+                return facet_pow_guard_half(vec2(facet_base), facet_exp);
+            }
+            vec3 facet_pow_guard_half(float facet_base, vec3 facet_exp) {
+                return facet_pow_guard_half(vec3(facet_base), facet_exp);
+            }
+            vec4 facet_pow_guard_half(float facet_base, vec4 facet_exp) {
+                return facet_pow_guard_half(vec4(facet_base), facet_exp);
+            }
+            float facet_pow_guard_quarter(float facet_base, float facet_exp) {
+                return sqrt(sqrt(facet_base > 0.0 ? facet_base : 0.0));
+            }
+            vec2 facet_pow_guard_quarter(vec2 facet_base, vec2 facet_exp) {
+                return sqrt(sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0)))));
+            }
+            vec3 facet_pow_guard_quarter(vec3 facet_base, vec3 facet_exp) {
+                return sqrt(sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0)))));
+            }
+            vec4 facet_pow_guard_quarter(vec4 facet_base, vec4 facet_exp) {
+                return sqrt(sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0)))));
+            }
+            vec2 facet_pow_guard_quarter(vec2 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec2(facet_exp));
+            }
+            vec3 facet_pow_guard_quarter(vec3 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec3(facet_exp));
+            }
+            vec4 facet_pow_guard_quarter(vec4 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec4(facet_exp));
+            }
+            vec2 facet_pow_guard_quarter(float facet_base, vec2 facet_exp) {
+                return facet_pow_guard_quarter(vec2(facet_base), facet_exp);
+            }
+            vec3 facet_pow_guard_quarter(float facet_base, vec3 facet_exp) {
+                return facet_pow_guard_quarter(vec3(facet_base), facet_exp);
+            }
+            vec4 facet_pow_guard_quarter(float facet_base, vec4 facet_exp) {
+                return facet_pow_guard_quarter(vec4(facet_base), facet_exp);
+            }
             """;
 
     /**
@@ -4360,7 +4420,7 @@ public final class ModGlslTranslator {
         }
         boolean census = fractionalPowGuardCensusEnabled();
         PowRewriteStats stats = new PowRewriteStats();
-        String rewritten = rewritePowCalls(s, false, census, stats);
+        String rewritten = rewritePowCalls(s, true, census, stats);
         if (stats.total == 0) {
             return s;
         }
@@ -4370,7 +4430,7 @@ public final class ModGlslTranslator {
                     + " quarterEligible=" + stats.quarterEligible
                     + " generalEmitted=" + stats.generalEmitted
                     + " fastSqrtEmitted=" + stats.fastSqrtEmitted
-                    + " fastSqrt=false");
+                    + " fastSqrt=true");
         }
         return POW_GUARD_HELPERS + rewritten;
     }
