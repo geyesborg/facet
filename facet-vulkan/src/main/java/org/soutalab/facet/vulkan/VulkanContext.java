@@ -4617,6 +4617,10 @@ public final class VulkanContext {
     private boolean dynamicRenderingSupported;
     /** Whether synchronization2 (Vulkan 1.3 core) was enabled on the device: the barrier2 surface the frame executor is built on. */
     private boolean synchronization2Supported;
+    /** Whether subgroupSizeControl (Vulkan 1.3 core) was enabled on the device. */
+    private boolean subgroupSizeControlSupported;
+    /** Whether this Intel GPU supports fragment-stage {@code requiredSubgroupSize = 16}. */
+    private boolean intelFragmentSimd16Preferred;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
     private org.soutalab.facet.vulkan.hal.VulkanMemoryProfile memoryProfile;
     /** {@code VkPhysicalDeviceVulkan11Features.shaderDrawParameters}: gl_DrawID in shaders, Vulkan 1.1. */
@@ -4644,6 +4648,37 @@ public final class VulkanContext {
     /** {@return whether synchronization2 is enabled on this device}. */
     public boolean synchronization2Supported() {
         return synchronization2Supported;
+    }
+
+    /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
+    public boolean subgroupSizeControlSupported() {
+        return subgroupSizeControlSupported;
+    }
+
+    /**
+     * {@return whether this device is an Intel GPU supporting Vulkan 1.3 {@code subgroupSizeControl}
+     * with {@code requiredSubgroupSize = 16} on fragment stages}.
+     */
+    public boolean intelFragmentSimd16Preferred() {
+        return intelFragmentSimd16Preferred;
+    }
+
+    private boolean probeIntelFragmentSimd16(
+            org.lwjgl.system.MemoryStack stack,
+            org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties) {
+        if (!this.subgroupSizeControlSupported || deviceProperties.vendorID() != 0x8086) {
+            return false;
+        }
+        org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties props13 =
+                org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties.calloc(stack).sType$Default();
+        org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack)
+                        .sType$Default()
+                        .pNext(props13.address());
+        org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
+        boolean fragAllowed = (props13.requiredSubgroupSizeStages()
+                & org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT) != 0;
+        return fragAllowed && props13.minSubgroupSize() <= 16 && props13.maxSubgroupSize() >= 16;
     }
 
     /** {@return the memory profile selected for this device at creation}. */
@@ -5629,15 +5664,19 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
                 this.dynamicRenderingSupported = supported13.dynamicRendering();
                 this.synchronization2Supported = supported13.synchronization2();
+                this.subgroupSizeControlSupported = supported13.subgroupSizeControl();
                 if (!this.dynamicRenderingSupported) {
                     throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
                             + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
                 }
-                if (this.dynamicRenderingSupported || this.synchronization2Supported) {
+                this.intelFragmentSimd16Preferred = probeIntelFragmentSimd16(stack, deviceProperties);
+                if (this.dynamicRenderingSupported || this.synchronization2Supported
+                        || this.subgroupSizeControlSupported) {
                     vulkan13Features = org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features.calloc(stack)
                             .sType$Default()
                             .dynamicRendering(this.dynamicRenderingSupported)
-                            .synchronization2(this.synchronization2Supported);
+                            .synchronization2(this.synchronization2Supported)
+                            .subgroupSizeControl(this.subgroupSizeControlSupported);
                     createInfo.pNext(vulkan13Features.address());
                 }
             }

@@ -17,16 +17,19 @@ import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
+import org.lwjgl.vulkan.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
 import org.lwjgl.vulkan.VkVertexInputBindingDescription;
+import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.core.shader.BlendOp;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DepthCompareOp;
+import org.soutalab.facet.shader.compiler.SpirvAnvOptimizer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
@@ -344,7 +347,16 @@ final class PackPipelineFactory implements AutoCloseable {
         long vertexModule = shaderModule(request.vertexWords());
         boolean hasFragment = request.fragmentWords() != null;
         boolean hasGeometry = request.geometryWords() != null;
-        long fragmentModule = hasFragment ? shaderModule(request.fragmentWords()) : 0L;
+        boolean anvOptEnabled = hasFragment && context.intelFragmentSimd16Preferred()
+                && !FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false);
+        int[] effectiveFragmentWords = request.fragmentWords();
+        if (anvOptEnabled) {
+            effectiveFragmentWords = SpirvAnvOptimizer.applyDontUnrollForHeavyLoops(
+                    effectiveFragmentWords, SpirvAnvOptimizer.HEAVY_LOOP_THRESHOLD);
+        }
+        long fragmentModule = hasFragment ? shaderModule(effectiveFragmentWords) : 0L;
+        boolean requestFragSimd16 = anvOptEnabled
+                && SpirvAnvOptimizer.shouldRequestSimd16(effectiveFragmentWords);
         SpirvReflection.ModuleInfo vertexInfo = SpirvReflection.reflect(request.vertexWords());
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -358,11 +370,18 @@ final class PackPipelineFactory implements AutoCloseable {
                     .module(vertexModule)
                     .pName(stack.UTF8("main"));
             if (hasFragment) {
-                stages.get(stageIdx++)
+                VkPipelineShaderStageCreateInfo fragStage = stages.get(stageIdx++)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                         .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
                         .module(fragmentModule)
                         .pName(stack.UTF8("main"));
+                if (requestFragSimd16) {
+                    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroup =
+                            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.calloc(stack)
+                                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO)
+                                    .requiredSubgroupSize(16);
+                    fragStage.pNext(reqSubgroup.address());
+                }
             }
             if (hasGeometry) {
                 stages.get(stageIdx)
