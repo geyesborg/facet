@@ -2494,6 +2494,18 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.funnel.facet$noteClosedRecordAttempt("hiz");
             return;
         }
+        // Pack-promoted frames already built the shared pyramid from the pack's
+        // depthtex0 mid-frame (PackFrameExecutor.recordPackHiZFromDepth). The built-in
+        // build below seeds from the GL frame target's depth, which carries no terrain
+        // on pack frames - the pack window suppresses the frame side's own world
+        // writes to that target - so recording it here overwrites the pack pyramid
+        // with the depth clear value (1.0) later in the same command buffer, and the
+        // shared Hi-Z occlusion test then sees an all-far pyramid and never occludes
+        // (q-facet-v040-0312: sectionGpuOccluded=0 and boxGpuOccluded=0 across
+        // 3,825,107 section tests in the BSL acceptance leg, both arms).
+        if (this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
+            return;
+        }
         // K3's term (G2-31, D11-a shape): the HiZ build files as its own non-overlapping
         // span, the cull seat's twin; the pre-D11-a outer lane1_barriers nest around both
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
