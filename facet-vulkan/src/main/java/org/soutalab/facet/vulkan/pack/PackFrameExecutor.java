@@ -341,6 +341,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final ShadowMapReuseController shadowReuse;
     /** Frames with a shadow decision so far; drives the FACET_SHADOW_CACHE summary cadence. */
     private long shadowDecisionFrames;
+    /** Cadence (in executed frames) for periodic FACET_U2_STAMP telemetry lines (matches FACET_SHADOW_CACHE). */
+    static final long U2_STAMP_LOG_CADENCE_FRAMES = 300L;
+    /** Executed pack frames so far; drives the FACET_U2_STAMP summary cadence. */
+    private long u2StampLogFrames;
+    /** Cumulative U-2 descriptor resolution stamp cache hits (read-only telemetry). */
+    private long u2StampHits;
+    /** Cumulative U-2 descriptor resolution stamp cache misses (read-only telemetry). */
+    private long u2StampMisses;
+    /** Cumulative bindSet calls outside the U-2 cacheable path (read-only telemetry). */
+    private long u2StampUncacheable;
     private String activePackIdentity;
     private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
     private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
@@ -1550,7 +1560,28 @@ public final class PackFrameExecutor implements AutoCloseable {
         // its draw was recorded. A plan without a final stage, a missing swapchain
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
+        maybeLogU2StampSummary();
         return true;
+    }
+
+    /**
+     * Emits the periodic FACET_U2_STAMP telemetry line on the same cadence as
+     * FACET_SHADOW_CACHE (frame 1, then every 300th frame). Read-only telemetry;
+     * does not alter rendering or presentation paths.
+     */
+    private void maybeLogU2StampSummary() {
+        if (++u2StampLogFrames % U2_STAMP_LOG_CADENCE_FRAMES == 1L) {
+            System.out.println(formatU2StampSummary(
+                    u2StampHits, u2StampMisses, u2StampUncacheable, u2StampLogFrames));
+        }
+    }
+
+    static String formatU2StampSummary(long hits, long misses, long uncacheable, long frames) {
+        long total = hits + misses;
+        double hitPct = total > 0L ? (hits * 100.0) / total : 0.0;
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_U2_STAMP hits=%d misses=%d hitRate=%.1f%% uncacheable=%d frames=%d",
+                hits, misses, hitPct, uncacheable, frames);
     }
 
     /**
@@ -3726,6 +3757,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && info.lastWritesBySlotSlice[flag] != null
                     && info.resolvedStampBySlotSlice[flag] == stamp) {
                 org.soutalab.facet.vulkan.BackendCallCounters.noteU2StampHit();
+                u2StampHits++;
                 // K-13: the skipped resolution would have re-noted every
                 // fallback its writes fell to; replay the stored notes so
                 // the census keeps its per-resolution counting.
@@ -3742,6 +3774,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 return;
             }
+            u2StampMisses++;
+        } else {
+            u2StampUncacheable++;
         }
         if (cacheable) {
             org.soutalab.facet.vulkan.BackendCallCounters.noteU2StampMiss();
