@@ -181,7 +181,7 @@ class LandedFixGuardContractTest {
                 "the compile deadline is the named property");
         assertTrue(compiler.contains("MAX_CONCURRENT_COMPILES"),
                 "concurrent compiles are capped");
-        assertTrue(compiler.contains("worker.join(COMPILE_TIMEOUT_MS)"),
+        assertTrue(compiler.contains("worker.join(timeoutMs)"),
                 "the compile worker is joined with the deadline, not unboundedly");
 
         String entry = read(GL_ENTRY);
