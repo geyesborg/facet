@@ -68,6 +68,16 @@ public final class MeshBuffers {
     private int distinctTextureCount;
 
     private TerrainSectionStore.TranslucentMeta translucentMeta;
+    private final int[] preparedFaceCounts = new int[12];
+    private boolean faceBucketsPrepared;
+    // Worker-local scratch for prepareFaceBuckets() (zero GC once pooled buffers are warm).
+    private byte[] bucketFaces = new byte[0];
+    private int[] bucketDstOf = new int[0];
+    private int[] bucketTmpAxis = new int[0];
+    private int[] bucketTmpLight = new int[0];
+    private short[] bucketTmpAux = new short[0];
+    private float[] bucketTmpMid = new float[0];
+    private int[] bucketTmpMidBlock = new int[0];
 
     public MeshBuffers() {
         for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
@@ -98,6 +108,7 @@ public final class MeshBuffers {
         Arrays.fill(axisCounts, 0);
         Arrays.fill(generalCounts, 0);
         translucentMeta = null;
+        faceBucketsPrepared = false;
         this.auxEnabled = aux;
         this.midEnabled = mid;
         this.midBlockEnabled = midBlock;
@@ -200,6 +211,8 @@ public final class MeshBuffers {
             // A post-build append (the LittleTiles drain append) invalidates the
             // worker-prepared translucent reduction; toRaw re-prepares on demand.
             translucentMeta = null;
+        } else {
+            faceBucketsPrepared = false;
         }
         noteTextureIndex(quad.textureIndex());
     }
@@ -312,6 +325,135 @@ public final class MeshBuffers {
     /** One layer's general per-corner light words: {@code generalCount(layer) * 2} valid entries. */
     public int[] generalLightArray(int layer) {
         return generalLight[layer];
+    }
+
+    /**
+     * Stable O(N) 6-direction face bucketing of SOLID & CUTOUT axis quads on the mesh worker
+     * thread (over ordinary cached Java arrays), keeping parallel light and auxiliary arrays in
+     * exact lockstep so the render thread's upload never reads back slab memory.
+     */
+    void prepareFaceBuckets() {
+        Arrays.fill(preparedFaceCounts, 0);
+        for (int layer = 0; layer < TerrainSectionStore.LAYER_TRANSLUCENT; layer++) {
+            int count = axisCounts[layer];
+            if (count <= 0) {
+                continue;
+            }
+            int[] words = axisWords[layer];
+            int[] counts = new int[6];
+            if (bucketFaces.length < count) {
+                bucketFaces = new byte[count];
+                bucketDstOf = new int[count];
+            }
+            byte[] faces = bucketFaces;
+            int distinct = 0;
+            for (int i = 0; i < count; i++) {
+                int word0 = words[i * 4];
+                int axis = (word0 >>> 18) & 3;
+                int neg = (word0 >>> 20) & 1;
+                int face = Math.min(5, axis * 2 + neg);
+                faces[i] = (byte) face;
+                if (counts[face]++ == 0) {
+                    distinct++;
+                }
+            }
+            System.arraycopy(counts, 0, preparedFaceCounts, layer * 6, 6);
+            if (distinct <= 1) {
+                continue;
+            }
+            int[] offsets = new int[6];
+            int sum = 0;
+            for (int f = 0; f < 6; f++) {
+                offsets[f] = sum;
+                sum += counts[f];
+            }
+            int[] dstOf = bucketDstOf;
+            for (int i = 0; i < count; i++) {
+                dstOf[i] = offsets[faces[i]]++;
+            }
+            int wordLen = count * 4;
+            if (bucketTmpAxis.length < wordLen) {
+                bucketTmpAxis = new int[wordLen];
+            }
+            int[] tmpAxis = bucketTmpAxis;
+            for (int i = 0; i < count; i++) {
+                int s = i * 4;
+                int d = dstOf[i] * 4;
+                tmpAxis[d] = words[s];
+                tmpAxis[d + 1] = words[s + 1];
+                tmpAxis[d + 2] = words[s + 2];
+                tmpAxis[d + 3] = words[s + 3];
+            }
+            System.arraycopy(tmpAxis, 0, words, 0, wordLen);
+
+            int[] light = axisLight[layer];
+            int lightLen = count * 2;
+            if (light != null && light.length >= lightLen) {
+                if (bucketTmpLight.length < lightLen) {
+                    bucketTmpLight = new int[lightLen];
+                }
+                int[] tmpLight = bucketTmpLight;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 2;
+                    int d = dstOf[i] * 2;
+                    tmpLight[d] = light[s];
+                    tmpLight[d + 1] = light[s + 1];
+                }
+                System.arraycopy(tmpLight, 0, light, 0, lightLen);
+            }
+            if (auxEnabled) {
+                short[] aux = axisAux[layer];
+                if (bucketTmpAux.length < count) {
+                    bucketTmpAux = new short[count];
+                }
+                short[] tmp = bucketTmpAux;
+                for (int i = 0; i < count; i++) {
+                    tmp[dstOf[i]] = aux[i];
+                }
+                System.arraycopy(tmp, 0, aux, 0, count);
+            }
+            if (midEnabled) {
+                float[] mid = axisMid[layer];
+                int midLen = count * 2;
+                if (bucketTmpMid.length < midLen) {
+                    bucketTmpMid = new float[midLen];
+                }
+                float[] tmp = bucketTmpMid;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 2;
+                    int d = dstOf[i] * 2;
+                    tmp[d] = mid[s];
+                    tmp[d + 1] = mid[s + 1];
+                }
+                System.arraycopy(tmp, 0, mid, 0, midLen);
+            }
+            if (midBlockEnabled) {
+                int[] mb = axisMidBlock[layer];
+                int mbLen = count * 4;
+                if (bucketTmpMidBlock.length < mbLen) {
+                    bucketTmpMidBlock = new int[mbLen];
+                }
+                int[] tmp = bucketTmpMidBlock;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 4;
+                    int d = dstOf[i] * 4;
+                    tmp[d] = mb[s];
+                    tmp[d + 1] = mb[s + 1];
+                    tmp[d + 2] = mb[s + 2];
+                    tmp[d + 3] = mb[s + 3];
+                }
+                System.arraycopy(tmp, 0, mb, 0, mbLen);
+            }
+        }
+        faceBucketsPrepared = true;
+    }
+
+    boolean faceBucketsPrepared() {
+        return faceBucketsPrepared;
+    }
+
+    int[] preparedFaceCounts() {
+        return faceBucketsPrepared ? preparedFaceCounts : null;
     }
 
     void prepareTranslucentMeta() {

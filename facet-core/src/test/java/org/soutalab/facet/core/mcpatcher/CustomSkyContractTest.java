@@ -1,0 +1,329 @@
+package org.soutalab.facet.core.mcpatcher;
+
+import org.junit.jupiter.api.Test;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract tests for Custom Sky (issue #429 §7 / D5):
+ * {@link SkyLayer}, {@link SkyFrameInputs}, {@link SkySmoothState},
+ * {@link SkyEvaluator}, and {@link SkyPackScanner}.
+ */
+class CustomSkyContractTest {
+
+    private static final String G5_PATH = "assets/minecraft/optifine/sky/world0/sky1.properties";
+    private static final String MC_PATH = "assets/minecraft/mcpatcher/sky/world0/sky1.properties";
+
+    private static SkyLayer parseValid(String text, String path, SkyLayer.Profile profile) {
+        SkyLayer.ParseResult result = SkyLayer.parse(McPatcherProperties.parse(text), path, profile);
+        assertTrue(result.isValid(), "expected valid layer, rejected with: " + result.rejectionReason());
+        return result.layer();
+    }
+
+    private static SkyFrameInputs frame(int dayTicks, double worldTime, float celestial,
+                                        float rain, float thunder, String biome, Integer y) {
+        return new SkyFrameInputs(0, dayTicks, worldTime, celestial, rain, thunder, biome, y);
+    }
+
+    @Test
+    void g5LinearFadeMatchesQuarterHalfThreeQuarterMidpoints() {
+        // 6:00 (0) -> 7:00 (1000) fade-in, 17:00 (11000) -> 18:00 (12000) fade-out
+        SkyLayer layer = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        assertEquals(0, layer.startFadeInTicks());
+        assertEquals(1000, layer.endFadeInTicks());
+        assertEquals(11000, layer.startFadeOutTicks());
+        assertEquals(12000, layer.endFadeOutTicks());
+
+        assertEquals(0.25f, SkyEvaluator.timeFade(layer, frame(250, 250.9, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.50f, SkyEvaluator.timeFade(layer, frame(500, 500.5, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.75f, SkyEvaluator.timeFade(layer, frame(750, 750.2, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(1.00f, SkyEvaluator.timeFade(layer, frame(6000, 6000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.75f, SkyEvaluator.timeFade(layer, frame(11250, 11250.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.50f, SkyEvaluator.timeFade(layer, frame(11500, 11500.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.25f, SkyEvaluator.timeFade(layer, frame(11750, 11750.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.00f, SkyEvaluator.timeFade(layer, frame(18000, 18000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+    }
+
+    @Test
+    void mcpatcherCosineFadeHitsEndpointsAndDiffersFromLinearAtMidpoint() {
+        // 6:00 (x=0) -> 12:00 (x=pi/2) -> 18:00 (x=pi) => f(x) = sin(x)
+        SkyLayer layer = parseValid(
+                "startFadeIn=6:00:00\nendFadeIn=12:00:00\nendFadeOut=18:00:00\n",
+                MC_PATH, SkyLayer.Profile.MCPATCHER);
+
+        assertEquals(0.0f, SkyEvaluator.timeFade(layer, frame(0, 0.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(1.0f, SkyEvaluator.timeFade(layer, frame(6000, 6000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        assertEquals(0.0f, SkyEvaluator.timeFade(layer, frame(12000, 12000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        // Midpoint 9:00 (tick 3000, x=pi/4): sin(pi/4) = sqrt(2)/2 ~= 0.7071 (not linear 0.5)
+        assertEquals((float) (Math.sqrt(2.0) / 2.0),
+                SkyEvaluator.timeFade(layer, frame(3000, 3000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        // Night (0:00, tick 18000, x=3pi/2): sin(3pi/2) = -1 -> clamped to 0
+        assertEquals(0.0f, SkyEvaluator.timeFade(layer, frame(18000, 18000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+    }
+
+    @Test
+    void mcpatcherFadeFalseAndWrapAroundOrderingWork() {
+        SkyLayer alwaysOn = parseValid("fade=false\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
+        assertFalse(alwaysOn.fade());
+        assertEquals(1.0f, SkyEvaluator.timeFade(alwaysOn, frame(18000, 18000.5, 0f, 0f, 0f, null, 64)), 1e-4f);
+
+        // Night sky wrapping past midnight: 20:00 -> 00:00 -> 04:00 (seconds supported)
+        SkyLayer night = parseValid(
+                "startFadeIn=20:00:00\nendFadeIn=00:00:00\nendFadeOut=04:00:00\n",
+                MC_PATH, SkyLayer.Profile.MCPATCHER);
+        // 00:00 is tick 18000 -> peak 1.0
+        assertEquals(1.0f, SkyEvaluator.timeFade(night, frame(18000, 18000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        // 20:00 is tick 14000 -> 0.0
+        assertEquals(0.0f, SkyEvaluator.timeFade(night, frame(14000, 14000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+        // 04:00 is tick 22000 -> 0.0
+        assertEquals(0.0f, SkyEvaluator.timeFade(night, frame(22000, 22000.0, 0f, 0f, 0f, null, 64)), 1e-4f);
+    }
+
+    @Test
+    void weatherWeightsNormalizeThunderByRainAndHandleUnknowns() {
+        String base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        SkyLayer clearOnly = parseValid(base, G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        SkyLayer rainOnly = parseValid(base + "weather=rain\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        SkyLayer thunderOnly = parseValid(base + "weather=thunder\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        SkyLayer clearAndRain = parseValid(base + "weather=clear rain\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        SkyLayer emptyWeather = parseValid(base + "weather=\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        // rain=0.8, thunder=0.4 => thunderNorm = 0.5, clear=0.2, rain=0.3, thunder=0.5
+        assertEquals(0.2f, SkyEvaluator.weatherWeight(clearOnly, 0.8f, 0.4f), 1e-4f);
+        assertEquals(0.3f, SkyEvaluator.weatherWeight(rainOnly, 0.8f, 0.4f), 1e-4f);
+        assertEquals(0.5f, SkyEvaluator.weatherWeight(thunderOnly, 0.8f, 0.4f), 1e-4f);
+        assertEquals(0.5f, SkyEvaluator.weatherWeight(clearAndRain, 0.8f, 0.4f), 1e-4f);
+        assertEquals(0.0f, SkyEvaluator.weatherWeight(emptyWeather, 0.0f, 0.0f), 1e-4f);
+
+        // Unknown weather token produces a warning and is ignored
+        SkyLayer.ParseResult withUnknown = SkyLayer.parse(
+                McPatcherProperties.parse(base + "weather=clear hail\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertTrue(withUnknown.isValid());
+        assertFalse(withUnknown.warnings().isEmpty());
+        assertEquals(1.0f, SkyEvaluator.weatherWeight(withUnknown.layer(), 0.0f, 0.0f), 1e-4f);
+
+        // MCPatcher uses 1 - rainStrength regardless of thunder
+        SkyLayer mc = parseValid("fade=false\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
+        assertEquals(0.25f, SkyEvaluator.weatherWeight(mc, 0.75f, 0.75f), 1e-4f);
+    }
+
+    @Test
+    void daysGateUsesStartFadeInPhase() {
+        // startFadeIn = 12:00 (tick 6000), endFadeIn = 13:00 (7000), endFadeOut = 18:00 (12000)
+        SkyLayer layer = parseValid(
+                "startFadeIn=12:00\nendFadeIn=13:00\nendFadeOut=18:00\ndays=0\ndaysLoop=8\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        // worldTime = 8000 (day 0 after 6000): (8000 - 6000) / 24000 = 0 -> active
+        assertTrue(SkyEvaluator.isActive(layer, frame(8000, 8000.0, 0f, 0f, 0f, null, 64)));
+        // worldTime = 24000 + 8000 = 32000 (day 1): (32000 - 6000) / 24000 = 1 -> inactive
+        assertFalse(SkyEvaluator.isActive(layer, frame(8000, 32000.0, 0f, 0f, 0f, null, 64)));
+        // worldTime = 8 * 24000 + 8000 = 200000 (wraps back to day 0) -> active
+        assertTrue(SkyEvaluator.isActive(layer, frame(8000, 200000.0, 0f, 0f, 0f, null, 64)));
+        // Phase check: worldTime = 2000 (before startFadeIn=6000) => shifted = -4000 => floorMod wraps to day 7
+        assertEquals(7, SkyEvaluator.g5DayIndex(2000.0, 6000, 8));
+    }
+
+    @Test
+    void nightGateSkipsInactiveWindowInclusiveOfBoundaries() {
+        SkyLayer layer = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        // endFadeOut=12000, startFadeIn=0 => night is [12000..23999] U {0}
+        assertFalse(SkyEvaluator.isActive(layer, frame(12000, 12000.0, 0f, 0f, 0f, null, 64)));
+        assertFalse(SkyEvaluator.isActive(layer, frame(18000, 18000.0, 0f, 0f, 0f, null, 64)));
+        assertFalse(SkyEvaluator.isActive(layer, frame(0, 0.0, 0f, 0f, 0f, null, 64)));
+        assertTrue(SkyEvaluator.isActive(layer, frame(1, 1.0, 0f, 0f, 0f, null, 64)));
+        assertTrue(SkyEvaluator.isActive(layer, frame(6000, 6000.0, 0f, 0f, 0f, null, 64)));
+        assertTrue(SkyEvaluator.isActive(layer, frame(11999, 11999.0, 0f, 0f, 0f, null, 64)));
+    }
+
+    @Test
+    void validationRejectsInvalidG5LayersAndDerivesStartFadeOutWithClamp() {
+        // Missing required times
+        assertFalse(SkyLayer.parse(McPatcherProperties.parse("blend=add\n"), G5_PATH, SkyLayer.Profile.OPTIFINE_G5)
+                .isValid());
+        // Segments do not sum to 24000 (explicit startFadeOut inside fade-in interval)
+        SkyLayer.ParseResult badSum = SkyLayer.parse(
+                McPatcherProperties.parse("startFadeIn=6:00\nendFadeIn=10:00\nstartFadeOut=8:00\nendFadeOut=18:00\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertFalse(badSum.isValid());
+        assertNotNull(badSum.rejectionReason());
+
+        // Negative speed and non-positive daysLoop rejected
+        assertFalse(SkyLayer.parse(
+                McPatcherProperties.parse("startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\nspeed=-0.5\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid());
+        assertFalse(SkyLayer.parse(
+                McPatcherProperties.parse("startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\ndaysLoop=0\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid());
+
+        // Path traversal rejected
+        assertFalse(SkyLayer.parse(
+                McPatcherProperties.parse("source=../../outside.png\nstartFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5).isValid());
+
+        // Derived startFadeOut overlaps [s0, s1] -> clamped to s1!
+        // s0=6:00 (0), s1=10:00 (4000), e1=12:00 (6000) => derived e0 = 6000 - 4000 = 2000 in [0, 4000] => clamped to 4000
+        SkyLayer clamped = parseValid(
+                "startFadeIn=6:00\nendFadeIn=10:00\nendFadeOut=12:00\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(4000, clamped.startFadeOutTicks());
+    }
+
+    @Test
+    void blendProfileSeparationAndAxisReordering() {
+        String g5Base = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+
+        // MCPatcher accepts color, none, and numeric custom pairs
+        SkyLayer mcColor = parseValid("fade=false\nblend=color\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
+        assertEquals(SkyLayer.BlendMode.COLOR, mcColor.blend().mode());
+        assertTrue(mcColor.blend().mode().isMcpatcherOnly());
+
+        SkyLayer mcCustom = parseValid("fade=false\nblend=770 1\n", MC_PATH, SkyLayer.Profile.MCPATCHER);
+        assertEquals(SkyLayer.BlendMode.CUSTOM, mcCustom.blend().mode());
+        assertEquals(770, mcCustom.blend().srcFactor());
+        assertEquals(1, mcCustom.blend().dstFactor());
+        assertTrue(mcCustom.blend().mode().isMcpatcherOnly());
+
+        // Unknown blend in MCPatcher rejects layer
+        assertFalse(SkyLayer.parse(McPatcherProperties.parse("fade=false\nblend=bogus\n"),
+                MC_PATH, SkyLayer.Profile.MCPATCHER).isValid());
+
+        // In G5, MCPatcher-only forms fall back to ADD with warning
+        SkyLayer.ParseResult g5Color = SkyLayer.parse(McPatcherProperties.parse(g5Base + "blend=color\n"),
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertTrue(g5Color.isValid());
+        assertEquals(SkyLayer.BlendMode.ADD, g5Color.layer().blend().mode());
+        assertFalse(g5Color.warnings().isEmpty());
+
+        // Axis reordering: (x, y, z) -> (z, y, -x)
+        SkyLayer axisLayer = parseValid(g5Base + "axis=0.5 0.25 1.0\n", G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        assertEquals(1.0f, axisLayer.axis().x(), 1e-6f);
+        assertEquals(0.25f, axisLayer.axis().y(), 1e-6f);
+        assertEquals(-0.5f, axisLayer.axis().z(), 1e-6f);
+    }
+
+    @Test
+    void rotationNonIntegerSpeedCorrectionInG5VsMcpatcher() {
+        SkyLayer g5 = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\nspeed=1.5\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+        SkyLayer mc = parseValid(
+                "fade=false\nspeed=1.5\n",
+                MC_PATH, SkyLayer.Profile.MCPATCHER);
+
+        // Day 0 noon (worldTime=6000, (6000+18000)/24000 = 1 => f4 = frac(1 * 0.5) = 0.5)
+        float g5Day0 = SkyEvaluator.rotationDegrees(g5, frame(6000, 6000.0, 0.25f, 0f, 0f, null, 64));
+        // Day 1 noon (worldTime=30000, (30000+18000)/24000 = 2 => f4 = frac(2 * 0.5) = 0.0)
+        float g5Day1 = SkyEvaluator.rotationDegrees(g5, frame(6000, 30000.0, 0.25f, 0f, 0f, null, 64));
+
+        assertEquals(360.0f * (0.5f + 0.25f * 1.5f), g5Day0, 1e-3f);
+        assertEquals(360.0f * (0.0f + 0.25f * 1.5f), g5Day1, 1e-3f);
+        assertEquals(180.0f, Math.abs(g5Day0 - g5Day1), 1e-3f);
+
+        // MCPatcher has no day-continuity offset
+        float mcDay0 = SkyEvaluator.rotationDegrees(mc, frame(6000, 6000.0, 0.25f, 0f, 0f, null, 64));
+        float mcDay1 = SkyEvaluator.rotationDegrees(mc, frame(6000, 30000.0, 0.25f, 0f, 0f, null, 64));
+        assertEquals(mcDay0, mcDay1, 1e-4f);
+        assertEquals(0.25f * 360.0f * 1.5f, mcDay0, 1e-4f);
+    }
+
+    @Test
+    void smoothFloatProgressesWithInjectedClockAndPositionWeightUsesAnd() {
+        SkyLayer layer = parseValid(
+                "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\nbiomes=Plains Desert\nheights=60-80\ntransition=2.0\n",
+                G5_PATH, SkyLayer.Profile.OPTIFINE_G5);
+
+        // Missing entity (cameraY == null) => 0
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Plains", null)));
+        // Biome matches, height outside => 0 (AND)
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Plains", 59)));
+        // Biome mismatch, height inside => 0 (AND)
+        assertEquals(0.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "Forest", 70)));
+        // Both match (case & whitespace normalized) => 1
+        assertEquals(1.0f, SkyEvaluator.rawPositionWeight(layer, frame(6000, 6000.0, 0f, 0f, 0f, "  PLAINS ", 80)));
+
+        SkySmoothState smooth = new SkySmoothState();
+        // t = 10.0s: starts outside -> initializes immediately to 0.0
+        SkyEvaluator.Evaluation e0 = SkyEvaluator.evaluate(
+                layer, frame(6000, 6000.0, 0f, 0f, 0f, "Forest", 70), smooth, 10.0);
+        assertFalse(e0.visible());
+        assertEquals(0.0f, smooth.currentValue(), 1e-5f);
+
+        // t = 11.0s (dt=1.0s, transition=2.0s): moves halfway toward 1.0 -> 0.5
+        SkyEvaluator.Evaluation e1 = SkyEvaluator.evaluate(
+                layer, frame(6000, 6000.0, 0f, 0f, 0f, "Plains", 70), smooth, 11.0);
+        assertTrue(e1.visible());
+        assertEquals(0.5f, e1.brightness(), 1e-4f);
+
+        // t = 13.0s (dt=2.0s >= transition): snaps to 1.0
+        SkyEvaluator.Evaluation e2 = SkyEvaluator.evaluate(
+                layer, frame(6000, 6000.0, 0f, 0f, 0f, "Plains", 70), smooth, 13.0);
+        assertTrue(e2.visible());
+        assertEquals(1.0f, e2.brightness(), 1e-4f);
+    }
+
+    @Test
+    void scannerEnforcesGapTerminationAndProfileRules() throws IOException {
+        Map<String, byte[]> files = new LinkedHashMap<>();
+        String validG5 = "startFadeIn=6:00\nendFadeIn=7:00\nendFadeOut=18:00\n";
+        String validMc = "fade=false\n";
+
+        // G5 world0: sky0 (ignored), sky1, sky2, gap at sky3 -> sky4 NOT loaded
+        files.put("assets/minecraft/optifine/sky/world0/sky0.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky2.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/optifine/sky/world0/sky4.properties", validG5.getBytes(StandardCharsets.UTF_8));
+        // G5 world10: out of 0..9 -> recorded in rejected
+        files.put("assets/minecraft/optifine/sky/world10/sky1.properties", validG5.getBytes(StandardCharsets.UTF_8));
+
+        // MCPatcher world-1: sky.properties (absent), sky0, sky1, gap at sky2 -> sky3 NOT loaded
+        // plus sun.properties & moon_phases.properties
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sky0.properties", validMc.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sky1.properties", validMc.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sky3.properties", validMc.getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/sun.properties",
+                "source=./custom_sun.png\n".getBytes(StandardCharsets.UTF_8));
+        files.put("assets/minecraft/mcpatcher/sky/world-1/moon_phases.properties",
+                "source=./custom_moon.png\n".getBytes(StandardCharsets.UTF_8));
+
+        SkyPackScanner.Result result = SkyPackScanner.scan(PackResourceSource.ofMap(files));
+
+        List<SkyLayer> dim0 = result.layersFor(0);
+        assertEquals(2, dim0.size());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky1.properties", dim0.get(0).propertiesPath());
+        assertEquals("assets/minecraft/optifine/sky/world0/sky2.properties", dim0.get(1).propertiesPath());
+
+        assertTrue(result.layersFor(10).isEmpty());
+        assertTrue(result.rejected().stream().anyMatch(r -> r.path().contains("world10")));
+
+        List<SkyLayer> dimNether = result.layersFor(-1);
+        assertEquals(2, dimNether.size());
+        assertEquals("assets/minecraft/mcpatcher/sky/world-1/sky0.properties", dimNether.get(0).propertiesPath());
+        assertEquals("assets/minecraft/mcpatcher/sky/world-1/sky1.properties", dimNether.get(1).propertiesPath());
+
+        assertNotNull(result.sunByDimension().get(-1));
+        assertEquals("assets/minecraft/mcpatcher/sky/world-1/custom_sun.png",
+                result.sunByDimension().get(-1).sourceTexture());
+        assertNotNull(result.moonByDimension().get(-1));
+        assertEquals("assets/minecraft/mcpatcher/sky/world-1/custom_moon.png",
+                result.moonByDimension().get(-1).sourceTexture());
+        assertNull(result.sunByDimension().get(0));
+    }
+}
