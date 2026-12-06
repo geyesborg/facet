@@ -82,6 +82,16 @@ public interface PackTerrainDriver {
                                    TerrainStageProgram program);
 
     /**
+     * Whether the shadow view has at least one visible translucent terrain section
+     * ({@link TerrainPassKind#SHADOW_TRANSLUCENT}) to draw this frame (PR-A).
+     * Defaults to {@code true} so drivers without an upfront visibility check keep
+     * the full shadow snapshot path.
+     */
+    default boolean hasShadowTranslucentSections() {
+        return true;
+    }
+
+    /**
      * The terrain lane's fetch buffers for one frame slot, for the pack executor to write
      * into the terrain programs' descriptor sets (Method A, diagnosis T0-2): pack terrain
      * vertex shaders pull their vertices from the same resident slabs the lane's own
