@@ -21,7 +21,7 @@ class TerrainStatisticsReportTest {
 
 
     private static long[] totals(long iaV, long iaP, long vsi, long clipIn, long clipOut, long fs,
-            long draws, long sections, long charge) {
+            long charge) {
         long[] v = new long[TerrainStatisticsReport.VALUES];
         v[TerrainStatisticsReport.IA_VERTICES] = iaV;
         v[TerrainStatisticsReport.IA_PRIMITIVES] = iaP;
@@ -29,8 +29,6 @@ class TerrainStatisticsReportTest {
         v[TerrainStatisticsReport.CLIPPING_INVOCATIONS] = clipIn;
         v[TerrainStatisticsReport.CLIPPING_PRIMITIVES] = clipOut;
         v[TerrainStatisticsReport.FS_INVOCATIONS] = fs;
-        v[TerrainStatisticsReport.DRAWS] = draws;
-        v[TerrainStatisticsReport.SECTIONS] = sections;
         v[TerrainStatisticsReport.BUDGET_CHARGE] = charge;
         return v;
     }
@@ -73,34 +71,30 @@ class TerrainStatisticsReportTest {
     @Test
     void vsiPerQuadReadsFourOrSixAndNothingBetween() {
         // 200 primitives are 100 quads: 400 invocations is the reused-vertex reading, 600 the unreused one.
-        assertEquals(4.0, TerrainStatisticsReport.vsiPerQuad(totals(600, 200, 400, 0, 0, 0, 0, 0, 400)), 1e-9);
-        assertEquals(6.0, TerrainStatisticsReport.vsiPerQuad(totals(600, 200, 600, 0, 0, 0, 0, 0, 400)), 1e-9);
-        assertEquals(0.0, TerrainStatisticsReport.vsiPerQuad(totals(0, 0, 0, 0, 0, 0, 0, 0, 0)), 1e-9);
-    }
-
-    @Test
-    void drawsPerSectionIsOneForTheSingleRunShape() {
-        assertEquals(1.0, TerrainStatisticsReport.drawsPerSection(28, 28), 1e-9);
-        assertEquals(3.0, TerrainStatisticsReport.drawsPerSection(30, 10), 1e-9);
-        assertEquals(0.0, TerrainStatisticsReport.drawsPerSection(5, 0), 1e-9);
+        assertEquals(4.0, TerrainStatisticsReport.vsiPerQuad(totals(600, 200, 400, 0, 0, 0, 400)), 1e-9);
+        assertEquals(6.0, TerrainStatisticsReport.vsiPerQuad(totals(600, 200, 600, 0, 0, 0, 400)), 1e-9);
+        assertEquals(0.0, TerrainStatisticsReport.vsiPerQuad(totals(0, 0, 0, 0, 0, 0, 0)), 1e-9);
     }
 
     @Test
     void culledFractionIsTheClippingDropOverAssembledPrimitives() {
-        assertEquals(0.1, TerrainStatisticsReport.culledFraction(totals(600, 200, 400, 100, 80, 0, 0, 0, 0)), 1e-9);
-        assertEquals(0.0, TerrainStatisticsReport.culledFraction(totals(0, 0, 0, 0, 0, 0, 0, 0, 0)), 1e-9);
+        assertEquals(0.1, TerrainStatisticsReport.culledFraction(totals(600, 200, 400, 100, 80, 0, 0)), 1e-9);
+        assertEquals(0.0, TerrainStatisticsReport.culledFraction(totals(0, 0, 0, 0, 0, 0, 0)), 1e-9);
     }
 
     @Test
     void theWindowLineCarriesTheCountersAndTheDerivedRatios() {
         Map<String, long[]> perPass = new LinkedHashMap<>();
-        perPass.put("solid", totals(120000, 40000, 80000, 39000, 38000, 900000, 600, 200, 80000));
+        perPass.put("solid", totals(120000, 40000, 80000, 39000, 38000, 900000, 80000));
         String line = TerrainStatisticsReport.formatWindow(200L, perPass);
         assertTrue(line.contains("frames=200"), line);
         assertTrue(line.contains("solid[vsi=80000 iaV=120000 iaP=40000"), line);
-        assertTrue(line.contains("draws=600 sections=200 charge=80000"), line);
+        assertTrue(line.contains("charge=80000"), line);
         assertTrue(line.contains("vsiPerQuad=4.000"), line);
-        assertTrue(line.contains("drawsPerSection=3.000"), line);
+        // q-facet-v040-0340: the draws/sections columns were structurally always zero (their
+        // counters had no writer anywhere in the repo) and were removed, not re-fed.
+        assertTrue(!line.contains("draws="), line);
+        assertTrue(!line.contains("sections="), line);
     }
 
     @Test
@@ -108,7 +102,7 @@ class TerrainStatisticsReportTest {
         String off = TerrainStatisticsReport.formatSummary(false, "device", 0, 0, 0, 0, Map.of());
         assertEquals("terrainStats=[supported=false reason=device]", off);
         Map<String, long[]> totals = new LinkedHashMap<>();
-        totals.put("solid", totals(120000, 40000, 80000, 39000, 38000, 900000, 600, 200, 80000));
+        totals.put("solid", totals(120000, 40000, 80000, 39000, 38000, 900000, 80000));
         String on = TerrainStatisticsReport.formatSummary(true, "", 612, 0, 0, 0, totals);
         assertTrue(on.contains("terrainStats=[supported=true samples=612 droppedPasses=0 droppedSamples=0 readFailures=0"), on);
         assertTrue(on.contains("solid[vsi=80000"), on);

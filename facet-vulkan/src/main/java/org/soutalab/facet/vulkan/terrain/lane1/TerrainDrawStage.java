@@ -76,6 +76,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private FrustumPlanes cachedFrustum;
     private CameraPose cachedPose;
     private boolean cachedShadow;
+    private boolean cachedTranslucentOnly;
     private long cachedGeneration = -1L;
     private float cachedShadowDistance;
     private float cachedShadowGate = -1.0f;
@@ -442,17 +443,20 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // P1-1 / R-369 (§1 S5-A): dispatch GPU dual-cull indirect draw commands for BOTH
         // main non-translucent passes AND shadow passes when their respective GPU compute
         // culls are armed for this frame. Translucent stays on CPU back-to-front sort.
-        boolean useIndirect = indirectSink != null
+        boolean gpuIndirectActive = indirectSink != null
                 && indirectSink.canDrawIndirect()
-                && !isTranslucent(kind)
                 && (kind.isShadow()
                         ? shadowIndirectArmed(activeFrameId)
                         : indirectArmed(activeFrameId));
-        if (useIndirect) {
+        if (gpuIndirectActive && !isTranslucent(kind)) {
             indirectSink.drawPass(cmd, kind, layerOf(kind), program);
             Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
             return;
         }
+        boolean translucent = isTranslucent(kind);
+        // When opaque passes run via GPU indirect, only translucent falls back to the CPU
+        // visible cache: scan only translucent-bearing sections instead of the whole store.
+        boolean translucentOnly = translucent && gpuIndirectActive;
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
         if (frustum == null) {
             throw new IllegalStateException("terrain pass " + kind + " recorded before its view "
@@ -473,6 +477,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         CameraPose mainPose = kind.isShadow() ? world.mainPose() : null;
         float shadowDistance = kind.isShadow() ? world.shadowDistance() : 0.0f;
         if (!java.util.Objects.equals(cachedFrustum, frustum) || cachedShadow != kind.isShadow()
+                || (cachedTranslucentOnly && !translucentOnly)
                 || cachedGeneration != generation || cachedShadowGate != gate
                 || !java.util.Objects.equals(pose, cachedPose)
                 || !java.util.Objects.equals(culling, cachedCulling)
@@ -487,8 +492,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // so reading them for this pass stays valid.
             TerrainSectionStore.ResidentSnapshot snapshot = store.snapshot();
             SectionDesc[] descriptors = snapshot.descs();
-            if (descriptors.length > cacheSlots.length) {
-                int capacity = Math.max(descriptors.length, Math.max(16, cacheSlots.length * 2));
+            int[] candidateSlots = translucentOnly ? store.translucentSlots() : null;
+            int candidateCount = translucentOnly ? candidateSlots.length : descriptors.length;
+            if (candidateCount > cacheSlots.length) {
+                int capacity = Math.max(candidateCount, Math.max(16, cacheSlots.length * 2));
                 cacheSlots = Arrays.copyOf(cacheSlots, capacity);
                 cacheDescs = Arrays.copyOf(cacheDescs, capacity);
                 cacheRanges = Arrays.copyOf(cacheRanges, capacity);
@@ -523,7 +530,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[] visBits = shadowPass
                     ? visibilityGraph.computeShadowVisibility(snapshot)
                     : visibilityGraph.computeMainVisibility(snapshot, pose, frustum);
-            for (int slot = 0; slot < descriptors.length; slot++) {
+            for (int ci = 0; ci < candidateCount; ci++) {
+                int slot = translucentOnly ? candidateSlots[ci] : ci;
                 if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
                     continue;
                 }
@@ -586,7 +594,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 Arrays.fill(cacheCentroids, count, cacheCount, null);
             }
             cacheCount = count;
-            if (!shadowPass && pose != null && count > 1) {
+            if (!shadowPass && !translucentOnly && pose != null && count > 1) {
                 buildOpaqueFrontToBackOrder(pose, count);
                 opaqueOrderValid = true;
             } else {
@@ -595,6 +603,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
+            cachedTranslucentOnly = translucentOnly;
             cachedGeneration = generation;
             cachedShadowGate = gate;
             cachedShadowDistance = shadowDistance;
@@ -606,7 +615,6 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // their sections back-to-front (see ensureTranslucentOrder); within a section the
         // emission plan orders the quads back-to-front where one was built, and sections
         // without a plan emit their two layer ranges as they always have.
-        boolean translucent = isTranslucent(kind);
         boolean groupStreams = !translucent;
         // Each pass sorts from its own camera, so each keeps its own order, plans and sort
         // origin (the main and shadow passes of one pack frame are blocks apart).
