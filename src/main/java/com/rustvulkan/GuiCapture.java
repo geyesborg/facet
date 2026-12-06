@@ -2873,7 +2873,7 @@ public final class GuiCapture {
      * the glyphs were drawn under; the probe compare is a belt for state outside
      * the stream (and cheap while the run is empty anyway). */
     public static void glyph(int packed, float x, float y) {
-        if (NameplateCapture.onGlyph(packed, x, y)) {
+        if (NameplateCapture.onGlyph(packed, x, y) || SignTextCapture.onGlyph(packed, x, y)) {
             return;
         }
         if (!(active || EntityCapture.inEntityPass()) || feed == null || foreign()) {

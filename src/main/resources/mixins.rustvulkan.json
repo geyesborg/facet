@@ -30,6 +30,7 @@
 		"LightUtilMixin",
 		"RenderPlayerAccessor",
 		"RenderLivingMixin",
+		"SignRendererMixin",
 		"RenderMixin",
 		"ModelBoxAccessor",
 		"TexturedQuadAccessor",

@@ -3483,37 +3483,26 @@ each ported from its proven Rust implementation and verified in game:
   (even empty) — a rig without it silently never executes. `Age:-32768` item
   entities never despawn, so repeated summon rigs accumulate copies.
 
-Still missing in the Java renderer: sign text and the entity hurt
-overlay is wired but not visually verified. The desktop-freeze window-pump
-experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
+Still missing in the Java renderer: the entity hurt overlay is wired but
+not visually verified. The desktop-freeze window-pump experiment in
+`RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
 
-### Sign text — design for the next session (researched, not started)
+### Sign text — completed and verified in game
 
-No sign-text capture exists anywhere (the Rust renderer never had one either)
-— this is a NEW capture path, not a port. The design mirrors the nameplate
-machinery, which fits exactly:
+`SignTextCapture` + `SignRendererMixin` implement the design that was
+researched here (it was a NEW capture path — the Rust renderer never had
+one): the mixin arms at `TileEntitySignRenderer.render` HEAD and closes at
+RETURN, glyphs route through `GuiCapture.glyph` alongside the nameplate
+check, the root matrix snapshots lazily at the first glyph (the fully
+composed sign-face transform), same-material runs emit into
+`JavaNameplates.capture` with width 0 (no plate). Verified in game: four
+lines render centered, black, correct scale and orientation on a standing
+sign's face, no background plate, no interference with GUI text.
 
-- Vanilla `TileEntitySignRenderer.render`: after rendering the post it
-  translates to the sign face, scales by 0.010416667/-0.010416667, then calls
-  `fontrenderer.drawString(line, -width/2, j*10 - lines*5, 0)` per line
-  (4 lines max, color 0/black). The glyph stream flows through the standard
-  FontRenderer path that `GuiCapture.glyph` already intercepts.
-- New `SignTextCapture` mirroring `NameplateCapture`: a mixin arms collection
-  at `TileEntitySignRenderer.render` HEAD and closes at RETURN. Do NOT
-  snapshot the transform at arm time — the lazy `currentRoot()` snapshot at
-  the first glyph captures the fully-composed sign-face matrix, exactly like
-  nameplates. The origin is the TESR's (x,y,z) render position plus the
-  render-manager renderPos, same convention as the TESR poses.
-- Glyph routing: `GuiCapture.glyph` needs to consult the sign scope alongside
-  `NameplateCapture.onGlyph` — check both, they're never active together.
-- Expansion: reuse `JavaNameplates.capture`/`flush` as-is with `width=0`
-  (no plate for signs) — the pen-space math, texture capture and streaming
-  are identical. The font texture capture fix (`captureRebinding`) already
-  covers it.
-- Sign text color is pure black (0) — check the alpha-test interplay in the
-  particle shader since black-on-dark-sign needs no special handling but
-  the wood behind must depth-occlude correctly (vanilla draws text with
-  depth test on, no offset).
-- Test rig: `/setblock -60 91 292 standing_sign 0 replace {Text1:"{\"text\":\"hello\"}"}`
-  — or place an oak sign with NBT; verify the post renders (already does via
-  TESR port) and the text appears on the face.
+Test-harness gotcha found the hard way: `rustvulkan-dev.properties` is
+read by `java.util.Properties`, which eats backslashes — NBT JSON in a
+`blockdata` command needs doubled backslashes (`\\"` in the file for each
+`\"` in the command) or the parse silently fails and the test rig is blank.
+Also: standing sign rotation 0 faces south (+z), rotation 4 is edge-on to
+a south viewer; and a `/tp` target even half a block past a platform edge
+drops the player to the ground between repeat intervals.
