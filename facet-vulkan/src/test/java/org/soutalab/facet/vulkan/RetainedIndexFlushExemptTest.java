@@ -43,9 +43,9 @@ class RetainedIndexFlushExemptTest {
     void theStampIsDecidedOnceAtGroupCreation() throws IOException {
         String source = backendSource();
         int decided = source.indexOf(
-                "this.currentGroupIndexFlushExempt = false;");
+                "this.currentGroupIndexFlushExempt = retained != null;");
         assertTrue(decided >= 0,
-                "group creation stamps the scratch non-exempt (the exemption switch is retired)");
+                "group creation stamps retained groups exempt from transient pendingImmediateIndices");
     }
 
     @Test
