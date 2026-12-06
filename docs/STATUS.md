@@ -3506,3 +3506,42 @@ read by `java.util.Properties`, which eats backslashes — NBT JSON in a
 Also: standing sign rotation 0 faces south (+z), rotation 4 is edge-on to
 a south viewer; and a `/tp` target even half a block past a platform edge
 drops the player to the ground between repeat intervals.
+
+### Texture animation — fixed and verified (commit feac431)
+
+Water/lava/portal/fire froze at frame 0 because the Rust design cancelled
+vanilla  once the atlas shipped its sprite layout (Rust
+re-animated from strips; the Java renderer never did). Now vanilla stays
+authoritative: with the probe active ( — new static,
+set when  succeeds) the tick runs, and  forwards
+each sprite rectangle into the captured wgpu texture at every mip level
+via . Verified: waterfall/lava regions change
+frame to frame while static stone is pixel-identical.
+
+### Creative-menu items — reproduced, diagnosed, NOT yet fixed
+
+Reproduction harness that works:  opens the
+inventory (SendKeys keystrokes DO reach the game — only mouse clicks don't),
+ types chat commands. Crop-zoom
+with . Findings:
+
+- Enchanted items in GUI (hotbar/creative) render as uniform PURPLE SLABS
+  ( or diamond_sword with ench). Non-enchanted
+  items render correctly. Working theory: the glint pass in GUI has no
+  entity scope, so  returns false and the
+  glint quads fall through to the ordinary tessellator capture
+  (GuiQuadCapture -> ItemPipeline) — drawing opaque, with no texture
+  matrix, no glint blend (vanilla uses SRC_COLOR/ONE + depth EQUAL), and
+  possibly an uncaptured glint texture (white fallback x purple modulate).
+  Next steps: (1) log/inspect what texture id the glint quads carry in the
+  item pipeline and whether it has a captured view; (2) decide where GUI
+  glint belongs — either teach ItemPipeline per-quad state variants
+  (texture matrix + blend) like EntityPipeline got, or scope GUI item
+  rendering so the flat-pose path can take it.
+- Plain blocks in the creative grid mostly render with correct textures
+  and roughly correct face shading, but cube silhouettes look slightly
+  rounded/soft at the corners vs vanilla's crisp hexagons — possibly mip
+  blur or subtle depth-ordering inside one item (the pipeline derives
+  depth from sz with a tiny affine, 0.5 - sz*0.00001). Not yet root-caused;
+  Matthew reported "textures for blocks are broken in the creative menu"
+  and the exact symptom he means needs confirming against this list.
