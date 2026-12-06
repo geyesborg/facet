@@ -1929,7 +1929,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             return;
         }
         if (!canCull() || descStore != store || descCount == 0
-                || descCount * MAX_SOLID_AXIS_RUNS > maxSolidAxisIndirectCount()) {
+                || descCount * MAX_AXIS_RUNS_PER_SECTION > maxAxisIndirectCount()) {
             drawStage.disarmIndirect();
             drawStage.disarmShadowIndirect();
             return;
