@@ -36,6 +36,9 @@ public final class CemSmoother {
 
     public float smooth(int id, float target, float upSec, float downSec, double nowSeconds) {
         Entry entry = entries.get(id);
+        if (!Float.isFinite(target) || !Double.isFinite(nowSeconds)) {
+            return entry != null ? entry.valueLast : 0.0f;
+        }
         if (entry == null) {
             if (entries.size() >= maxEntries) {
                 throw new IllegalStateException(
@@ -46,12 +49,12 @@ public final class CemSmoother {
         }
         double dt = nowSeconds - entry.timeLastSec;
         entry.timeLastSec = nowSeconds;
-        if (dt <= 0.0) {
+        if (!(dt > 0.0) || !Double.isFinite(dt)) {
             return entry.valueLast;
         }
         float delta = target - entry.valueLast;
         float fadeSec = delta >= 0.0f ? upSec : downSec;
-        if (fadeSec <= 0.0f) {
+        if (!(fadeSec > 0.0f) || !Float.isFinite(fadeSec)) {
             entry.valueLast = target;
             return target;
         }

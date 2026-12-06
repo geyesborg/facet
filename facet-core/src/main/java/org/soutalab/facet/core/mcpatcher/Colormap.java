@@ -42,6 +42,6 @@ public final class Colormap {
     }
 
     private static double clamp01(double v) {
-        return v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v;
+        return !(v > 0.0) ? 0.0 : v > 1.0 ? 1.0 : v;
     }
 }
