@@ -64,7 +64,13 @@ class PackStateVariantsTest {
             void main() {
                 float rain = rainStrength * 2.0 + wetness;
                 float water = isEyeInWater == 1 ? 0.25 : 1.0;
-                float night = nightVision * 0.5;
+                // max(..., 0.0) pins a float zero constant into the module:
+                // SpirvStateFoldPass can only fold a load when a zero constant
+                // of the load's type already exists in the module, and without
+                // a 0.0 literal no float member folds (the int member folds via
+                // the access-chain index-0 constant), which made the clear and
+                // rain buckets fold the same count in CI (run 47707279795).
+                float night = max(nightVision, 0.0) * 0.5;
                 outColor = vec4(rain + water + night + frameTime);
             }
             """;
