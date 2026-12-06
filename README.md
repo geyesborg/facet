@@ -29,6 +29,19 @@ Key design choices:
 - **Direct-GL converter for mods only.** Mods that issue raw OpenGL calls are served by a general-purpose GL-to-Vulkan converter. Vanilla rendering (Tessellator), Forge baked models (`ModelReplay`), terrain, and the built-in shader-pack pipeline all run on native Vulkan paths and never go through the GL converter. No external addons are required.
 - **Built-in video settings.** Facet ships its own video settings and shader-pack configuration UI, localized in English and Japanese.
 
+## What Facet Replaces
+
+Facet owns the entire rendering pipeline, so the renderer and shader mods in its space cannot coexist with it — they are refused at startup (see [Compatibility](#compatibility)). What they provided is built in instead:
+
+- **OptiFine** — the renderer, shader packs, and video settings. Facet renders everything itself, interprets Iris-format shader packs natively, and ships its own video settings UI (including an OptiFine-style FOV zoom).
+- **Demonica** — the OpenGL shader-pack pipeline. Shader packs are interpreted by Facet itself (see [Shader Packs](#shader-packs)).
+- **Actinium** — the Angelica-lineage GL renderer for 1.12.2. Terrain rendering, the GL/shader pipeline, and shader-pack support are all provided by Facet itself.
+- **Celeritas** — the chunk renderer. Terrain is rendered by Facet's own GPU-driven Vulkan pipeline, with zero Celeritas code. The other terrain renderers (Nothirium, Vintagium, Relictium) are refused at startup for the same reason.
+- **Celeritas addons** (Dynamic Lights, Leaf Culling, Extra) — these hook into Celeritas through external addon APIs, which Facet removes. Their features are built in instead; dynamic lights are native and on by default.
+- **LOD mods** — Facet has its own LOD system (Lane 4) that builds simplified terrain beyond the loaded chunks and draws it in the same pipeline. It is currently opt-in: enable the LOD toggle in the video settings (off by default).
+
+One item is a goal rather than a finished replacement: the **Angelica** stack as a whole — a Vulkan-native counterpart to the 1.7.10 GL-backend mod whose lineage Actinium carried to 1.12.2. Facet's Direct-GL converter already serves the mods that issue raw OpenGL calls; full Angelica equivalence is the stated design target, not a claim.
+
 ## Requirements
 
 | Component | Requirement |
@@ -91,6 +104,66 @@ python3 scripts/instrument-index.py --check
 ```
 
 For development setup and GPU verification procedures, see [docs/development.md](docs/development.md).
+
+## Performance
+
+Frame rates measured with Facet's own benchmark legs. Each table is one GPU; where a
+table combines sessions, each row names its own build and form, and figures from
+different sessions are never placed in the same row. Reference figures are pinned
+values measured once under the same conditions.
+
+### AMD Radeon RX 6400 — 1280×720, measured 2026-12-05 – 2026-12-07
+
+Three sessions on this GPU; the rows are not from the same run, so each row names its
+own build, form, and date. All are generated-world measurements at render distance 12
+with present mode MAILBOX and validation layers and present readback off (speed
+form). For the static-pose and G4 rows, Facet FPS is the measured average over the
+measurement window (512 frames); for the direct A/B row it is derived from the
+median (p50) frame time — p50 is the typical frame. Reference FPS is likewise
+derived from the pinned median frame time (Demonica + BSL 6.170 ms; Celeritas
+vanilla 0.779 ms).
+
+| Scene | Facet | Reference | Build / form |
+| --- | ---: | ---: | --- |
+| Vanilla (static pose) | 932.8 FPS | — | `39da5ff50` (PR #678 integration build), static high-altitude pose, 2026-12-07. Runs: `auditc3-0461` |
+| Vanilla (in flight) | 258 FPS | Celeritas: 1,284 FPS | `067dd0a3a` (main), direct A/B against Celeritas 2.5.0-dev, 2026-12-05. Runs: `celeritas-vanilla-ab-1205` |
+| BSL v10.1.8 | 216.3 FPS | Demonica (OpenGL) + BSL: 162 FPS | `d0855182` (main), in flight (G4 benchmark form), 2026-12-07. Runs: `g4remeasure-1207` |
+
+Complementary has no established measurement on this GPU yet: a defect in Facet's
+startup shader compilation (shader-compile timeouts during pack loading) prevented
+the pack from becoming active in the benchmark window. The fix has landed (PR #692);
+the first established Complementary measurement on this GPU is still to come.
+
+### Intel UHD Graphics 630 — 1280×720, measured 2026-12-06
+
+Build `b1e5fd20` (main). Generated world, render distance 12, in flight (the project's
+G4 benchmark form); validation layers and present readback off (speed form). FPS is
+derived from the median (p50) frame time — p50 is the typical frame. Reference figures
+are pinned values measured once under the same conditions: Demonica (OpenGL) for the
+packs, and Celeritas for vanilla (direct A/B, measured 2026-12-05, pinned median
+frame time 4.145 ms). Runs: `g4-remeasure-sol-1206`.
+
+| Scene | Facet | Reference |
+| --- | ---: | ---: |
+| Vanilla | 143 FPS | Celeritas: 241 FPS |
+| BSL v10.1.8 | 24.7 FPS | Demonica (OpenGL) + BSL: 20.2 FPS |
+| ComplementaryReimagined r5.9.3 | 14.3 FPS | Demonica (OpenGL) + Complementary: 12.6 FPS |
+
+At p50 Facet is ahead of the Demonica reference in both packs on this GPU, but still
+short of the project's own target of half the reference frame time (40.3 FPS for BSL,
+25.2 FPS for Complementary): the goal is not yet met on UHD Graphics 630.
+
+### Intel HD Graphics 620 — 1280×720, measured 2026-12-06
+
+Build `811ba3b0` (main). Generated world (seed 12345678), render distance 12, in flight;
+validation layers and present readback off (speed form). FPS is derived from the median
+(p50) frame time — p50 is the typical frame. Runs: `agera-2x-plan-1206`.
+
+| Scene | Facet | Reference |
+| --- | ---: | ---: |
+| Vanilla | 129 FPS | Celeritas: 208 FPS |
+| BSL v10.1.8 | 23.0 FPS | Demonica (OpenGL) + BSL: 21.9 FPS |
+| ComplementaryReimagined r5.9.3 | 17.4 FPS | Demonica (OpenGL) + Complementary: 10.5 FPS |
 
 ## License
 
