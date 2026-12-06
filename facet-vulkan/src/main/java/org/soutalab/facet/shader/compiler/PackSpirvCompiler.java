@@ -423,6 +423,25 @@ public interface PackSpirvCompiler {
             byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
             int[] vertWords = bytesToWords(vertBytes);
             int[] fragWords = bytesToWords(fragBytes);
+            java.util.List<NamedDescriptorBinding> named = namedBindings(lowered);
+            org.soutalab.facet.shader.features.PackCompilerCapabilities fp16Caps =
+                    org.soutalab.facet.shader.features.PackCompilerCapabilities.active();
+            boolean fp16SizeEligible = !fp16Caps.isIntelGpu()
+                    || org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16All")
+                    || (fragWords.length >= 5_000 && fragWords.length <= 10_500);
+            if (fp16Caps.shaderFloat16Supported()
+                    && fp16SizeEligible
+                    && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16")) {
+                java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
+                for (NamedDescriptorBinding binding : named) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                            && (binding.name().startsWith("depthtex")
+                            || binding.name().startsWith("shadowtex"))) {
+                        depthBindings.add(binding.binding());
+                    }
+                }
+                fragWords = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings).words();
+            }
             int[] geomWords = lowered.geometry() == null ? null
                     : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
 
@@ -447,7 +466,7 @@ public interface PackSpirvCompiler {
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
                     windowSupply);
-            return new CompiledProgram(bundle, plan, namedBindings(lowered), depthPrepassFragWords);
+            return new CompiledProgram(bundle, plan, named, depthPrepassFragWords);
         }
 
         @Override
