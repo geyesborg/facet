@@ -131,8 +131,8 @@ class PackShadowDistanceWindowContractTest {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
         assertTrue(executor.contains("shadowPass.entityCullDistance(env.shadowDistance())"),
                 "the executor resolves the plan's multiplier against the base shadow distance");
-        assertTrue(executor.contains("windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,\n"
-                        + "                    shadowEntityCullDistance)"),
-                "the resolved distance rides the window bind");
+        assertTrue(executor.contains("windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,\n"
+                        + "                    shadowEntityCullDistance,"),
+                "the resolved distance rides the unified window bind");
     }
 }
