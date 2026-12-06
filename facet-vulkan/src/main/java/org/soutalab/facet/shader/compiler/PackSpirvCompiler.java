@@ -608,7 +608,7 @@ public interface PackSpirvCompiler {
                 fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
             }
             int[] vertWords = bytesToWords(vertBytes);
-            int[] fragWords = SpirvPhiWebSplitPass.rewrite(bytesToWords(fragBytes));
+            int[] fragWords = SpirvRelaxedPrecisionPass.rewrite(SpirvPhiWebSplitPass.rewrite(bytesToWords(fragBytes)));
             java.util.List<NamedDescriptorBinding> named = namedBindings(lowered);
             org.soutalab.facet.shader.features.PackCompilerCapabilities fp16Caps =
                     org.soutalab.facet.shader.features.PackCompilerCapabilities.active();
