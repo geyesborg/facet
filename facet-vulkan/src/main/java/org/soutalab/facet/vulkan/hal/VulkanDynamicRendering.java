@@ -144,6 +144,7 @@ public final class VulkanDynamicRendering {
         return switch (op) {
             case STORE -> VK_ATTACHMENT_STORE_OP_STORE;
             case DONT_CARE -> VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            case NONE -> VK13.VK_ATTACHMENT_STORE_OP_NONE;
         };
     }
 }
