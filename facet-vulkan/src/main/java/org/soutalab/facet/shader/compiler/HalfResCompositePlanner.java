@@ -197,7 +197,7 @@ public final class HalfResCompositePlanner {
             return false;
         }
         for (AttachmentBlendSpec att : blendSpec.attachments()) {
-            if (att.enabled()) {
+            if (att.blendEnabled()) {
                 return true;
             }
         }

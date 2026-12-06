@@ -2541,7 +2541,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             bilateralUpsampler.recordUpsample(
                     cmd, slot, currentFrameId, mode,
-                    dstView.format(), dstView.imageView(),
+                    dstView.format(), dstView.imageViewHandle(),
                     scratch.view, fullDepthView, guideView,
                     scratch.width, scratch.height,
                     attachments.width(outName), attachments.height(outName),
