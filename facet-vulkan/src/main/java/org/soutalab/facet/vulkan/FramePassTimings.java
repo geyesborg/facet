@@ -295,6 +295,15 @@ public final class FramePassTimings {
             // translucent order), and the sink's Vulkan draw issue (tdsSinkDraw).
             // Inclusive, report-only, members of no split.
             "tdsCacheBuild", "tdsEmit", "tdsSinkDraw",
+            // The gbuffers stage's own seams (same decomposition): the terrain
+            // record above measured ~0 while the stage itself held the pack
+            // frame's largest span, so the stage's remaining blocks are priced
+            // directly - gbPrep (barriers, binding-driven transitions, feedback
+            // copies, target resolution, stream open), gbSky (the Lane 2 sky
+            // window), gbTerrain (the terrain-kind recording loops, prepass
+            // included), gbLane2 (the Lane 2 entity / translucent-tail window)
+            // and gbEnd (scope close and the alternate-image flips).
+            "gbPrep", "gbSky", "gbTerrain", "gbLane2", "gbEnd",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification

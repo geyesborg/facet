@@ -1690,6 +1690,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private void runGBufferStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.GBufferPass pass,
                                    int slot, PackFrameEnvironment env,
                                    long seatFrameId, int seatFrameSlot) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("gbPrep");
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
@@ -1746,6 +1747,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean translucent = pass.translucent();
         attachments.flushBarriers(cmd);
         stream.beginRendering(clear);
+        org.soutalab.facet.vulkan.FramePassTimings.end("gbPrep");
         try {
             if (!translucent && env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
                 // The sky window (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29):
@@ -1753,8 +1755,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // the frame's first writer, as in the fixed path's order. With
                 // the NONE windows (no capture session bound) the seat does
                 // not exist.
+                org.soutalab.facet.vulkan.FramePassTimings.begin("gbSky");
                 env.lane2().drawMainSky(cmd, stageTarget("gbuffers", clear, slot));
+                org.soutalab.facet.vulkan.FramePassTimings.end("gbSky");
             }
+            org.soutalab.facet.vulkan.FramePassTimings.begin("gbTerrain");
             if (!translucent && (mainSolidDepthPrepass || mainCutoutDepthPrepass)) {
                 // Unified in-scope depth prepass: resolve the winning frontmost depth across
                 // both MAIN_SOLID and MAIN_CUTOUT first, then shade surviving fragments with
@@ -1794,15 +1799,20 @@ public final class PackFrameExecutor implements AutoCloseable {
                     }
                 }
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("gbTerrain");
+            org.soutalab.facet.vulkan.FramePassTimings.begin("gbLane2");
             if (!translucent) {
                 env.lane2().drawMainEntities(cmd, stageTarget("gbuffers", clear, slot));
             } else {
                 env.lane2().drawMainTranslucentTail(cmd, stageTarget("gbuffers", clear, slot));
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("gbLane2");
         } finally {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("gbEnd");
             stream.endRendering();
         }
         alternateOutputs.forEach(attachments::flip);
+        org.soutalab.facet.vulkan.FramePassTimings.end("gbEnd");
 
         // The depth snapshot (depthtex1, ahead of the deferred passes - the
         // no-translucent snapshot of the OptiFine depth contract; depthtex2
