@@ -3449,21 +3449,25 @@ each ported from its proven Rust implementation and verified in game:
   summoning a fence-leashed animal needs `Leashed:1b` alongside the
   `Leash:{X,Y,Z}` compound, and the fence must exist before the summon.
 
-- **Nameplates** (`JavaNameplates`, WIP committed but not rendering): port of
+- **Nameplates** (`JavaNameplates`, committed, verified in game): port of
   `entity_text.rs` — pen-space glyph quads with vanilla's corner math (ASCII
   cells off charWidth, unicode off glyphWidth, italic shear), the 25%-black
   plate, CPU-transformed through the captured billboard root into
   camera-relative space, streamed into the particle pipeline at the
-  particle-pass flush. Wired end to end, but bounded npdiag probes show
-  `NameplateCapture.begin` never fires for a named cow — `renderLivingLabel`
-  is never reached even in creative mode. Next step: trace whether
-  `Render.doRender`'s `renderName` chain runs at all in the Java renderer
-  pass (mixin ordering/cancellation suspects), then whether glyph routing
-  collects. Test rig: fence/stone pad at (-60,91,292), named cow via
-  `CustomName`+`CustomNameVisible` (the minimap sees the name, so the summon
-  is correct).
+  particle-pass flush. Two bugs found: (1) a debugging red herring — a
+  `@Shadow` probe on `canRenderName` failed to apply in the reobfuscated
+  runtime (no refmap entry), killing the whole mixin with a FATAL apply
+  error during startup, so every probe in the game never fired because the
+  game never reached the world — lesson: never `@Shadow` methods that lack
+  refmap entries, and check `latest.log` for mixin apply errors before
+  trusting silent probes; (2) the real renderer bug — the particle pipeline
+  drops runs whose texture has no captured view, and nothing captured the
+  font sheet: `JavaTextures.captureRebinding` at emission time in
+  `JavaNameplates.capture` fixes it. Verified: a `CustomName`+`CustomNameVisible`
+  cow shows its plate with correct text, position, billboarding and the
+  see-through pass.
 
-Still missing in the Java renderer: enchant glint (texture matrix), nameplates
-(WIP above), sign text (world-space font). The entity hurt
+Still missing in the Java renderer: enchant glint (texture matrix), sign
+text (world-space font — will reuse the nameplate machinery). The entity hurt
 overlay is wired but not visually verified. The desktop-freeze window-pump
 experiment in `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
