@@ -60,9 +60,15 @@ public final class ShaderCacheIO {
     public static String readStr(ByteBuffer in) {
         final int n = in.getInt();
         if (n == -1) return null;
-        final int pos = in.position();
-        in.position(pos + n);
-        return new String(in.array(), in.arrayOffset() + pos, n, StandardCharsets.UTF_8);
+        if (n < 0 || n > in.remaining()) throw new BufferUnderflowException();
+        if (in.hasArray()) {
+            final int pos = in.position();
+            in.position(pos + n);
+            return new String(in.array(), in.arrayOffset() + pos, n, StandardCharsets.UTF_8);
+        }
+        final byte[] bytes = new byte[n];
+        in.get(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 
     public static int readCount(ByteBuffer in) {
@@ -88,7 +94,8 @@ public final class ShaderCacheIO {
     }
 
     public static int[] readInts(ByteBuffer in) {
-        final int n = readCount(in);
+        final int n = in.getInt();
+        if (n < 0 || n > in.remaining() / Integer.BYTES) throw new BufferUnderflowException();
         final int[] out = new int[n];
         for (int i = 0; i < n; i++) out[i] = in.getInt();
         return out;

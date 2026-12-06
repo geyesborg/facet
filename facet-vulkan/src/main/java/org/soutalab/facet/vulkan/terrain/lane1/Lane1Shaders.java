@@ -532,6 +532,7 @@ public final class Lane1Shaders {
                     int bit = int(findLSB(mask));
                     mask &= mask - 1ul;
                     LightRecord light = lights[bit];
+                    if (light.radius <= 0.0) continue;
                     float distance = length(light.position - relativePos);
                     float attenuation = clamp(1.0 - distance / light.radius, 0.0, 1.0);
                     sum += light.color * (light.intensity * attenuation * attenuation);
