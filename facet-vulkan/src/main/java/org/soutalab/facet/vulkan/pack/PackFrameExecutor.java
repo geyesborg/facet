@@ -980,12 +980,19 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors, int colorLayout) {
+        beginRendering(cmd, stack, targets, clearColors, colorLayout,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
+
+    private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
+                                  ActiveRenderTargets targets, float[][] clearColors,
+                                  int colorLayout, int depthLayout) {
         // Every accumulated transition lands before the scope opens (P0-1):
         // the scope's attachments and sampled inputs are in their layouts
         // from this point, and no barrier is ever recorded inside a scope.
         attachments.flushBarriers(cmd);
         VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
-                colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);
+                colorLayout, depthLayout, false);
         renderingDepth++;
     }
 
@@ -2563,6 +2570,188 @@ public final class PackFrameExecutor implements AutoCloseable {
         return false;
     }
 
+    /** Upper depth bound for hardware Early-Z sky rejection (strictly below cleared sky 1.0). */
+    static final float SKY_EARLY_Z_MAX_DEPTH_BOUNDS = 0.999999f;
+    /** Probe name under {@code -Dfacet.debug.probes} for toggling read-only depth Early-Z (default on). */
+    static final String READ_ONLY_DEPTH_EARLY_Z_PROBE = "facet.pack.readOnlyDepthEarlyZ";
+
+    private final Map<String, Boolean> skyDiscardProvenCache = new HashMap<>();
+
+    /**
+     * Pure-function eligibility gate for binding {@code depthtex0} as a read-only depth
+     * attachment ({@code VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL}, {@code STORE_OP_NONE})
+     * with hardware Depth Bounds Test {@code [0.0, 0.999999]} on a fullscreen pass.
+     */
+    static boolean isFullscreenReadOnlyDepthEarlyZEligible(
+            boolean probeEnabled,
+            boolean depthBoundsEnabled,
+            boolean isSwapchain,
+            boolean depthAvailable,
+            boolean outputsContainsDepth,
+            boolean flipTargetsContainsDepth,
+            int depthWidth,
+            int depthHeight,
+            ActiveRenderTargets colorTargets,
+            BlendStateSpec blendSpec,
+            boolean readsDepthAsSampled,
+            boolean readsDepthAsStorage,
+            boolean skyDiscardProven) {
+        if (!probeEnabled || !depthBoundsEnabled || isSwapchain || !depthAvailable
+                || outputsContainsDepth || flipTargetsContainsDepth
+                || !readsDepthAsSampled || readsDepthAsStorage || !skyDiscardProven
+                || colorTargets == null || colorTargets.depthAttachment() != null) {
+            return false;
+        }
+        if (depthWidth != colorTargets.width() || depthHeight != colorTargets.height()) {
+            return false;
+        }
+        List<ActiveRenderTargets.RenderTargetView> colors = colorTargets.colorAttachments();
+        for (int i = 0; i < colors.size(); i++) {
+            if (colors.get(i).loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+                return false;
+            }
+            if (blendSpec != null && blendSpec.forAttachment(i).blendEnabled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Conservatively checks whether a fragment SPIR-V module provably discards sky pixels
+     * ({@code depth >= 1.0} / {@code depth == 1.0} read from a binding in {@code depthBindings})
+     * before storing any fragment output, without writing {@code gl_FragDepth}.
+     */
+    static boolean spirvProvesSkyDiscard(int[] fragWords, Set<Integer> depthBindings) {
+        if (fragWords == null || fragWords.length < 5 || fragWords[0] != 0x07230203
+                || depthBindings == null || depthBindings.isEmpty()) {
+            return false;
+        }
+        if (fragmentWritesDepth(fragWords)) {
+            return false;
+        }
+        Map<Integer, Integer> varToBinding = new HashMap<>();
+        Map<Integer, Integer> varToSet = new HashMap<>();
+        Set<Integer> outputVars = new java.util.HashSet<>();
+        int float32TypeId = 0;
+        Set<Integer> skyThresholdConsts = new java.util.HashSet<>();
+        Set<Integer> depthDerivedIds = new java.util.HashSet<>();
+        Set<Integer> skyCondIds = new java.util.HashSet<>();
+
+        int i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (wc <= 0 || i + wc > fragWords.length) {
+                return false;
+            }
+            if (op == 71 && wc >= 4) {
+                if (fragWords[i + 2] == 33) {
+                    varToBinding.put(fragWords[i + 1], fragWords[i + 3]);
+                } else if (fragWords[i + 2] == 34) {
+                    varToSet.put(fragWords[i + 1], fragWords[i + 3]);
+                }
+            } else if (op == 22 && wc == 3 && fragWords[i + 2] == 32 && float32TypeId == 0) {
+                float32TypeId = fragWords[i + 1];
+            } else if (op == 43 && wc == 4 && float32TypeId != 0 && fragWords[i + 1] == float32TypeId) {
+                float val = Float.intBitsToFloat(fragWords[i + 3]);
+                if (val >= 0.9999f && val <= 1.0f) {
+                    skyThresholdConsts.add(fragWords[i + 2]);
+                }
+            } else if (op == 59 && wc >= 4 && fragWords[i + 3] == 3) {
+                // OpVariable ... Output (StorageClass 3)
+                outputVars.add(fragWords[i + 2]);
+            }
+            i += wc;
+        }
+        if (skyThresholdConsts.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<Integer, Integer> e : varToBinding.entrySet()) {
+            if (varToSet.getOrDefault(e.getKey(), 0) == 0 && depthBindings.contains(e.getValue())) {
+                depthDerivedIds.add(e.getKey());
+            }
+        }
+        if (depthDerivedIds.isEmpty()) {
+            return false;
+        }
+
+        // Collect blocks that immediately discard before any Output store.
+        Set<Integer> immediateDiscardBlocks = new java.util.HashSet<>();
+        int currentBlock = -1;
+        boolean blockWroteOutput = false;
+        i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (op == 248 && wc >= 2) {
+                // OpLabel
+                currentBlock = fragWords[i + 1];
+                blockWroteOutput = false;
+            } else if (op == 62 && wc >= 3 && outputVars.contains(fragWords[i + 1])) {
+                // OpStore to Output
+                blockWroteOutput = true;
+            } else if ((op == 252 || op == 4416 || op == 5380) && currentBlock >= 0 && !blockWroteOutput) {
+                // OpKill / OpTerminateInvocation / OpDemoteToHelperInvocation
+                immediateDiscardBlocks.add(currentBlock);
+            }
+            i += wc;
+        }
+        if (immediateDiscardBlocks.isEmpty()) {
+            return false;
+        }
+
+        // Track depth sample -> scalar extract -> comparison against >= 0.9999f..1.0f -> conditional discard
+        // before any Output store in the entry block.
+        Set<Integer> nonSkyCondIds = new java.util.HashSet<>();
+        boolean sawOutputStore = false;
+        i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (op == 62 && wc >= 3 && outputVars.contains(fragWords[i + 1])) {
+                sawOutputStore = true;
+            } else if ((op == 61 || op == 65 || op == 66 || op == 81 || op == 83 || op == 100
+                    || op == 86 || op == 87 || op == 88 || op == 89 || op == 90 || op == 95)
+                    && wc >= 4 && depthDerivedIds.contains(fragWords[i + 3])) {
+                // OpLoad / AccessChain / CompositeExtract / CopyObject / OpImage / OpSampledImage / Sample / Fetch
+                depthDerivedIds.add(fragWords[i + 2]);
+            } else if ((op == 180 || op == 181 || op == 186 || op == 187 || op == 190 || op == 191) && wc >= 5) {
+                // OpFOrdEqual(180)/OpFUnordEqual(181) / OpFOrdGreaterThan(186)/Unord(187)
+                // / OpFOrdGreaterThanEqual(190)/Unord(191): depth >= 1.0 (or depth == 1.0 / depth > 0.9999)
+                int lhs = fragWords[i + 3];
+                int rhs = fragWords[i + 4];
+                if ((depthDerivedIds.contains(lhs) && skyThresholdConsts.contains(rhs))
+                        || ((op == 180 || op == 181) && depthDerivedIds.contains(rhs) && skyThresholdConsts.contains(lhs))) {
+                    skyCondIds.add(fragWords[i + 2]);
+                }
+            } else if ((op == 184 || op == 185 || op == 188 || op == 189) && wc >= 5) {
+                // OpFOrdLessThan(184)/Unord(185) / OpFOrdLessThanEqual(188)/Unord(189)
+                int lhs = fragWords[i + 3];
+                int rhs = fragWords[i + 4];
+                if (skyThresholdConsts.contains(lhs) && depthDerivedIds.contains(rhs)) {
+                    // 1.0 <= depth or 0.9999 < depth -> true means sky
+                    skyCondIds.add(fragWords[i + 2]);
+                } else if ((op == 184 || op == 185) && depthDerivedIds.contains(lhs) && skyThresholdConsts.contains(rhs)) {
+                    // depth < 1.0 -> false means sky
+                    nonSkyCondIds.add(fragWords[i + 2]);
+                }
+            } else if (op == 250 && wc >= 4 && !sawOutputStore) {
+                // OpBranchConditional <cond> <trueLabel> <falseLabel>
+                if (skyCondIds.contains(fragWords[i + 1])
+                        && immediateDiscardBlocks.contains(fragWords[i + 2])) {
+                    return true;
+                }
+                if (nonSkyCondIds.contains(fragWords[i + 1])
+                        && immediateDiscardBlocks.contains(fragWords[i + 3])) {
+                    return true;
+                }
+            }
+            i += wc;
+        }
+        return false;
+    }
+
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
                                    org.soutalab.facet.core.shader.SpirvModuleBundle program,
                                    List<String> inputs, List<String> outputs,
@@ -2576,20 +2765,70 @@ public final class PackFrameExecutor implements AutoCloseable {
             return false;
         }
         applyBarrier(cmd, barrier);
-        // Every attachment this program binds reaches its read layout here,
-        // before the rendering scope opens; descriptor resolution inside the
-        // scope records no transitions (the renderpass-barrier seat). The
-        // plan's input list stays as the graph record; the bindings are the
-        // operative truth, including storage-bound inputs the list's sampled
-        // reading would have missed.
-        transitionProgramInputs(cmd, key);
-        boolean fullViewport = viewport == null || viewport.isFull();
         ActiveRenderTargets targets;
+        boolean useReadOnlyDepthEarlyZ = false;
         if (swapchain != null) {
             ProgramInfo info = programs.get(key);
             boolean hasDiscard = info == null || info.fragmentHasDiscard;
+            boolean fullViewport = viewport == null || viewport.isFull();
+            transitionProgramInputs(cmd, key);
             targets = optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport, hasDiscard);
         } else {
+            targets = attachments.activeTargets(outputs, true, flipTargets);
+            boolean fullViewport = viewport == null || viewport.isFull();
+            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec, fullViewport, deadOutputs);
+
+            ProgramInfo info = programs.get(key);
+            boolean readsDepthAsSampled = false;
+            boolean readsDepthAsStorage = false;
+            Set<Integer> depthBindings = null;
+            if (info != null) {
+                for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                    String name = info.nameByBinding.get(binding.binding());
+                    if ("depthtex0".equals(name)) {
+                        if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                            readsDepthAsStorage = true;
+                        } else if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                                || binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                            readsDepthAsSampled = true;
+                            if (depthBindings == null) {
+                                depthBindings = new java.util.HashSet<>(2);
+                            }
+                            depthBindings.add(binding.binding());
+                        }
+                    }
+                }
+            }
+            boolean skyDiscardProven = false;
+            if (readsDepthAsSampled && !readsDepthAsStorage && depthBindings != null) {
+                final Set<Integer> bindingsFinal = depthBindings;
+                skyDiscardProven = skyDiscardProvenCache.computeIfAbsent(key,
+                        k -> spirvProvesSkyDiscard(program.fragmentWords(), bindingsFinal));
+            }
+            boolean depthAvailable = attachments.has("depthtex0")
+                    && attachments.readView("depthtex0") != VK_NULL_HANDLE
+                    && attachments.formatOf("depthtex0") != 0;
+            useReadOnlyDepthEarlyZ = isFullscreenReadOnlyDepthEarlyZEligible(
+                    org.soutalab.facet.core.FacetDebugFlags.probeBool(READ_ONLY_DEPTH_EARLY_Z_PROBE, true),
+                    context.depthBoundsEnabled(),
+                    false,
+                    depthAvailable,
+                    outputs.contains("depthtex0"),
+                    flipTargets.contains("depthtex0"),
+                    depthAvailable ? attachments.widthOf("depthtex0") : 0,
+                    depthAvailable ? attachments.heightOf("depthtex0") : 0,
+                    targets,
+                    blendSpec,
+                    readsDepthAsSampled,
+                    readsDepthAsStorage,
+                    skyDiscardProven);
+            // Every attachment this program binds reaches its read layout here,
+            // before the rendering scope opens; descriptor resolution inside the
+            // scope records no transitions (the renderpass-barrier seat). When
+            // read-only depth Early-Z is active, depthtex0 transitions directly
+            // to VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL so the depth attachment
+            // and sampled descriptor share the exact same legal layout (VUID=0).
+            transitionProgramInputs(cmd, key, useReadOnlyDepthEarlyZ ? "depthtex0" : null);
             // A flipped output renders into the alternate (write) image and is
             // published by the flip after the pass; an unflipped output renders
             // into the image later passes read - writing it to the alternate
@@ -2606,9 +2845,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             targets = attachments.activeTargets(outputs, true, flipTargets);
             targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec,
                     fullViewport, deadOutputs);
+            if (useReadOnlyDepthEarlyZ) {
+                ActiveRenderTargets.RenderTargetView roDepth = new ActiveRenderTargets.RenderTargetView(
+                        attachments.readView("depthtex0"),
+                        attachments.formatOf("depthtex0"),
+                        ActiveRenderTargets.LoadOp.LOAD,
+                        ActiveRenderTargets.StoreOp.NONE);
+                targets = new ActiveRenderTargets(
+                        targets.colorAttachments(), roDepth, targets.width(), targets.height());
+            }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
-        long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat);
+        long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
+                ^ (useReadOnlyDepthEarlyZ ? 0x9E3779B97F4A7C15L : 0L);
         it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
         long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
         if (pipeline == 0L) {
@@ -2616,7 +2865,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
                 colorFormats.add(view.format());
             }
-            String cacheKey = key + "@" + colorFormats + "/" + depthFormat;
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
+                    + (useReadOnlyDepthEarlyZ ? "#roDepthBounds" : "");
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                     cacheKey,
                     program.vertexWords(), program.fragmentWords(), null,
@@ -2633,7 +2883,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     colorFormats, depthFormat,
                     blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
                     false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
+                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT,
+                    true,
+                    useReadOnlyDepthEarlyZ,
+                    0.0f,
+                    SKY_EARLY_Z_MAX_DEPTH_BOUNDS);
             pipeline = pipelines.graphicsPipeline(request);
             if (fsByShape == null) {
                 fsByShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
@@ -2648,6 +2902,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // it is in (FRAME_TARGET_COLOR_LAYOUT), not the attachment-optimal
                 // layout the pack-owned targets are transitioned to.
                 beginRendering(cmd, stack, targets, null, FRAME_TARGET_COLOR_LAYOUT);
+            } else if (useReadOnlyDepthEarlyZ) {
+                beginRendering(cmd, stack, targets, clearColorsOf(outputs),
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
             } else {
                 beginRendering(cmd, stack, targets, clearColorsOf(outputs));
             }
@@ -2907,6 +3165,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
+        transitionProgramInputs(cmd, programKey, null);
+    }
+
+    private void transitionProgramInputs(VkCommandBuffer cmd, String programKey,
+                                         String readOnlyDepthTarget) {
         ProgramInfo info = programs.get(programKey);
         if (info == null) {
             return;
@@ -2919,10 +3182,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             switch (binding.kind()) {
                 case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, name);
                 case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER -> {
-                    long consumerStages =
-                            PackAttachments.pipelineStageMaskForShaderStages(binding.stageMask());
-                    attachments.transitionReadToSampled(cmd, name,
-                            mipRequested(programKey, name), consumerStages);
+                    if (readOnlyDepthTarget != null && readOnlyDepthTarget.equals(name)) {
+                        attachments.transitionReadToDepthReadOnly(cmd, name);
+                    } else {
+                        long consumerStages =
+                                PackAttachments.pipelineStageMaskForShaderStages(binding.stageMask());
+                        attachments.transitionReadToSampled(cmd, name,
+                                mipRequested(programKey, name), consumerStages);
+                    }
                 }
                 default -> {
                 }
@@ -3416,8 +3683,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             if (name != null && attachments.has(name)) {
+                int layout = attachments.readLayout(name) == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                        ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 return slot.setSampledImage(binding.binding(),
-                        attachments.readView(name));
+                        attachments.readView(name), layout);
             }
             if (name != null && customImages.has(name)) {
                 return slot.setSampledImageGeneral(binding.binding(),
@@ -3477,8 +3747,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     true,
                     shadowSampler,
                     attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name));
+            int layout = attachments.readLayout(name) == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                    ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             return slot.setCombinedImage(binding.binding(),
-                    attachments.readView(name), sampler);
+                    attachments.readView(name), sampler, layout);
         }
         if (name != null && customImages.has(name)) {
             long sampler = textures.sampler(
