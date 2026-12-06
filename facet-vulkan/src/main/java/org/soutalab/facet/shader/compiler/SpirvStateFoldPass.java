@@ -199,4 +199,47 @@ public final class SpirvStateFoldPass {
         }
         return new Result(out == null ? words : out, stateLoads, foldedLoads);
     }
+
+    /** A resolved fold target: the uniform block's binding and the member indices to fold. */
+    public record FoldTarget(int binding, Set<Integer> memberIndices) {
+    }
+
+    private static final java.util.regex.Pattern PACK_BLOCK_PATTERN = java.util.regex.Pattern.compile(
+            "binding\\s*=\\s*(\\d+)\\s*,\\s*std140\\)\\s*uniform\\s+FacetModUniforms\\s*\\{([^}]*)\\}");
+
+    /**
+     * Resolves the fold target for {@code fieldNames} from a lowered
+     * fragment source: the {@code FacetModUniforms} block the translator
+     * emitted (in layout order) supplies both the descriptor binding and
+     * each field's member index, so the fold follows whatever layout the
+     * translator produced for the program. Returns {@code null} when the
+     * source carries no such block or none of the named fields.
+     */
+    public static FoldTarget resolveTarget(String loweredFragment, Set<String> fieldNames) {
+        if (loweredFragment == null || fieldNames == null || fieldNames.isEmpty()) {
+            return null;
+        }
+        java.util.regex.Matcher block = PACK_BLOCK_PATTERN.matcher(loweredFragment);
+        if (!block.find()) {
+            return null;
+        }
+        int binding = Integer.parseInt(block.group(1));
+        Set<Integer> members = new java.util.HashSet<>();
+        String[] declarations = block.group(2).split(";");
+        int index = -1;
+        for (String rawDeclaration : declarations) {
+            String declaration = rawDeclaration.trim();
+            if (declaration.isEmpty()) {
+                continue;
+            }
+            index++;
+            String name = declaration.replaceAll("\\[[^]]*\\]\\s*$", "");
+            int lastSpace = name.lastIndexOf(' ');
+            name = (lastSpace >= 0 ? name.substring(lastSpace + 1) : name).trim();
+            if (fieldNames.contains(name)) {
+                members.add(index);
+            }
+        }
+        return members.isEmpty() ? null : new FoldTarget(binding, Set.copyOf(members));
+    }
 }
