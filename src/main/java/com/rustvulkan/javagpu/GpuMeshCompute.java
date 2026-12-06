@@ -225,6 +225,7 @@ public final class GpuMeshCompute implements AutoCloseable {
     private static final boolean USE = switchEnabled("use", false);
     private static final boolean RESIDENT = switchEnabled("resident", true);
     private static final boolean RESIDENT_HALO = switchEnabled("residentHalo", false);
+    private static final boolean ASYNC = switchEnabled("async", false);
     /** Opt-in GPU timestamps per mesh/compact/sort pass (bounded stats only). */
     private static final boolean GPU_TIME = switchEnabled("gputime", false);
     private static final int TS_COUNT = 6;
@@ -278,6 +279,13 @@ public final class GpuMeshCompute implements AutoCloseable {
      * side-by-side probe; use skips CPU quad emission for dispatchable sections. */
     public static boolean useEnabled() {
         return USE;
+    }
+
+    /** Opt-in deferred completion: workers enqueue and finish the compile
+     * without vertex bytes; the client-thread upload materializes the result.
+     * Requires use mode; see docs/GPU_MESHER.md "Async completion". */
+    public static boolean asyncEnabled() {
+        return ASYNC;
     }
 
     private static String loadWgsl() {
@@ -477,6 +485,14 @@ public final class GpuMeshCompute implements AutoCloseable {
      * serializing behind one dispatcher lock. */
     public Result dispatch(GpuMeshInput input, GpuMeshTable table,
             float cameraX, float cameraY, float cameraZ) {
+        return enqueue(input, table, cameraX, cameraY, cameraZ).await();
+    }
+
+    /** Non-blocking enqueue: the section joins the next coordinator batch and
+     * the returned handle completes when its readback lands. Async compile
+     * integration awaits the handle at upload time instead of in the worker. */
+    public Handle enqueue(GpuMeshInput input, GpuMeshTable table,
+            float cameraX, float cameraY, float cameraZ) {
         if (closed) {
             throw new IllegalStateException("mesh compute closed");
         }
@@ -485,20 +501,39 @@ public final class GpuMeshCompute implements AutoCloseable {
         }
         Request request = new Request(input, table, cameraX, cameraY, cameraZ);
         pending.add(request);
-        try {
-            return request.future.get();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("interrupted waiting for GPU mesh", e);
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException) {
-                throw (RuntimeException) cause;
+        return new Handle(request.future);
+    }
+
+    /** A pending GPU mesh result. Result bytes are valid only after the
+     * future completes; {@link #await} blocks for that and rethrows failures
+     * exactly as the synchronous dispatch did. */
+    public static final class Handle {
+        private final CompletableFuture<Result> future;
+
+        Handle(CompletableFuture<Result> future) {
+            this.future = future;
+        }
+
+        public boolean isDone() {
+            return future.isDone();
+        }
+
+        public Result await() {
+            try {
+                return future.get();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted waiting for GPU mesh", e);
+            } catch (ExecutionException e) {
+                Throwable cause = e.getCause();
+                if (cause instanceof RuntimeException) {
+                    throw (RuntimeException) cause;
+                }
+                if (cause instanceof Error) {
+                    throw (Error) cause;
+                }
+                throw new IllegalStateException("GPU mesh dispatch failed", cause);
             }
-            if (cause instanceof Error) {
-                throw (Error) cause;
-            }
-            throw new IllegalStateException("GPU mesh dispatch failed", cause);
         }
     }
 

@@ -67,6 +67,8 @@
 		"OpenGlHelperMixin",
 		"VertexBufferMixin",
 		"ChunkRenderContainerMixin",
+		"ChunkRenderDispatcherMixin",
+		"CompiledChunkAccessor",
 		"RenderChunkMixin",
 		"RenderChunkBridge",
 		"ChunkCacheBridge",

@@ -650,6 +650,93 @@ clean F3+A reloads and world switches, validation still 0 mismatches.
 arrays and re-dispatches each validated section through the halo path,
 logging `residentXdiff` differences.
 
+### Async completion — design investigation (2026-12-05, not yet implemented)
+
+The remaining synchronous handoff was investigated against the actual vanilla
+compile/upload plumbing (1.12.2 Forge, cleanroom-wide-ids stripped sources).
+Key facts that shape the design:
+
+- **Upload is already a deferred future.** `ChunkRenderWorker.processTask`
+  finishes the compile without reading geometry bytes, then enqueues one
+  `uploadChunk` ListenableFuture per started layer. The futures run on the
+  client thread and read `generator.getRegionRenderCacheBuilder()
+  .getWorldRendererByLayer(layer)` — the SAME BufferBuilder objects the
+  worker compiled into. The bytes are not consumed by vanilla between
+  compile-finish and upload, except as noted below.
+- **Therefore the async injection seam is natural**: key pending GPU handles
+  by BufferBuilder identity (weak/identity map), and materialize the GPU
+  bytes into the builder inside the upload path before vanilla reads it.
+  Workers never block; the GPU gets a full compile-to-upload window
+  (typically a frame or more) to finish, so the upload-time wait is almost
+  always zero.
+- **Compile-time consumers that must still be satisfied in the worker:**
+  - `postRenderBlocks` (mirrored in JavaMesher's bridge) calls
+    `sortVertexData` + `setState(vertexState)` for translucent and
+    `finishDrawing` for every started layer, IN THE WORKER. The vertex
+    state is the resort data source, so a GPU-materialized translucent
+    layer must re-run the state capture after injection — or injection
+    must happen before the postRenderBlocks-equivalent fixup. Simplest
+    correct rule: at injection time do bytes + translucent state capture +
+    correct layer-used fixup together, before anything reads them.
+  - `compiledChunk.setLayerUsed/isLayerStarted` drive both upload iteration
+    and rendering. GPU vertex counts are unknown at compile time, so the
+    worker must conservatively mark every layer the input analysis says the
+    section may produce (a proven superset of what the shader can emit,
+    from the same source facts the gates use). An over-marked layer uploads
+    an empty or absent buffer — verify empty-upload cost is acceptable; an
+    under-marked layer loses geometry.
+- **RESORT_TRANSPARENCY compiles** read the builder contents at resort time
+  (`bufferBuilderIn.sortVertexData` in the resort task) — safe if injection
+  materialized real bytes at first upload. But the compile-time `setState`
+  snapshot would be empty without the fixup above.
+- **Aborted compiles** (chunk unload before upload) leak registry entries:
+  the map must be weak-keyed or explicitly cleaned on compile discard.
+- **finishDrawing-after-injection semantics** need checking: the worker's
+  postRenderBlocks already calls finishDrawing on the (empty) builder;
+  whether addVertexData + a second finishDrawing on the client thread is
+  legal in 1.12 BufferBuilder must be verified in vanilla source before
+  implementing. If not, the worker must skip finishDrawing for GPU-pending
+  layers and injection performs the single finishDrawing.
+
+Implementation order: (1) `GpuMeshCompute.enqueue` returning a Handle with
+isDone/await/result (dispatch stays enqueue+await — behaviour unchanged,
+independently committable); (2) JavaMesher async branch behind a new
+`gpumesher.async` switch, conservative layer marking, registry; (3) upload
+injection hook in the uploadChunk path or in VertexBufferMixin.bufferData
+HEAD keyed by buffer identity, with the fixups above; (4) validate-mode
+byte comparison must pass with async on before any timing measurement.
+
+### Async completion implemented (2026-12-05, verified live)
+
+`gpumesher.async=true` (with `gpumesher.use`) implements the design above:
+
+- `GpuMeshCompute.enqueue` returns a Handle; `dispatch` remains enqueue+await.
+- `GpuMeshAsync` keys pending handles per BufferBuilder (identity map).
+  JavaMesher clears the compile's builders at every compile start (region
+  builders are pooled and reused) and, in async use-mode, enqueues without
+  blocking, registers all four layer builders and conservatively marks every
+  layer started. Workers never wait on the GPU.
+- `ChunkRenderDispatcherMixin` injects at uploadChunk HEAD on the client
+  thread only: uploadChunk re-enters itself through the deferred upload
+  queue, so the hook runs immediately before vanilla reads the builder.
+  Injection awaits the handle (normally long done), then replays exactly
+  what the synchronous worker did: begin/translation, addVertexData, the
+  translucent sortVertexData + setState capture with the compile-time
+  camera, finishDrawing, setLayerUsed.
+- Known first-slice limitations: all four layers upload even when empty;
+  a deep upload queue can still find the GPU unfinished and briefly block
+  the client thread (bounded by GPU throughput; workers never block).
+
+Live result in the modded test world: 832/832 sections dispatchable, zero
+injection failures, world renders correctly. Worker-side cost per compile
+fell to resolve 0.217 + pack 0.452 + dispatch 0.004 = ~0.67 ms (CPU
+JavaMesher: 0.91-1.09 ms) — the GPU path now beats the CPU mesher per worker
+even before parallelism, because the 8 workers no longer serialize behind
+the compute thread. Compute-thread wall remains ~1.25 ms/section (~800
+sections/s GPU throughput, latency-bound); that is now parallel capacity
+rather than blocked workers. Next: direct terrain-arena output (removes the
+readback entirely) and larger in-flight batching.
+
 ### Remaining gaps before production-quality GPU meshing
 
 - The capture is now fully covered, but it is still only one modded test

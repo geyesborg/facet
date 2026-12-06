@@ -586,6 +586,15 @@ public final class JavaMesher {
             BlockColors blockColors = Minecraft.getMinecraft().getBlockColors();
             BlockModelRenderer modelRenderer = dispatcher.getBlockModelRenderer();
             RegionRenderCacheBuilder cacheBuilder = generator.getRegionRenderCacheBuilder();
+            if (GpuMeshCompute.asyncEnabled()) {
+                // Region builders are pooled; a stale pending entry from an
+                // aborted compile must never inject into this reuse.
+                java.util.List<BufferBuilder> layerBuilders = new java.util.ArrayList<>(4);
+                for (BlockRenderLayer layer : BlockRenderLayer.values()) {
+                    layerBuilders.add(cacheBuilder.getWorldRendererByLayer(layer));
+                }
+                com.rustvulkan.javagpu.GpuMeshAsync.clearBuilders(layerBuilders);
+            }
             boolean debugWorld = worldView.getWorldType() == WorldType.DEBUG_ALL_BLOCK_STATES;
             SectionWorld sectionWorld = new SectionWorld(worldView, blockpos);
             Emit emit = PIPELINE ? EMIT.get() : null;
@@ -742,7 +751,27 @@ public final class JavaMesher {
                 emit.flat.resetBlockInfo();
             }
 
-            if (gpuUse) {
+            if (gpuUse && GpuMeshCompute.asyncEnabled()) {
+                // Deferred completion: enqueue without blocking, register the
+                // builders for upload-time injection and mark every layer
+                // started (conservative superset — the injection no-ops empty
+                // layers). The worker never waits on the GPU.
+                long phaseNs = System.nanoTime();
+                GpuMeshCompute.Handle handle = GpuMeshCompute.get().enqueue(gpuInput, GPU_MESH_TABLE, x, y, z);
+                java.util.List<BufferBuilder> layerBuilders = new java.util.ArrayList<>(4);
+                for (BlockRenderLayer layer : BlockRenderLayer.values()) {
+                    layerBuilders.add(cacheBuilder.getWorldRendererByLayer(layer));
+                }
+                com.rustvulkan.javagpu.GpuMeshAsync.register(layerBuilders, handle, x, y, z, blockpos);
+                gpuMeshDispatchNs += System.nanoTime() - phaseNs;
+                for (BlockRenderLayer layer : BlockRenderLayer.values()) {
+                    BufferBuilder bufferbuilder = cacheBuilder.getWorldRendererByLayerId(layer.ordinal());
+                    if (!compiledchunk.isLayerStarted(layer)) {
+                        compiledchunk.setLayerStarted(layer);
+                        bridge.rvPreRenderBlocks(bufferbuilder, blockpos);
+                    }
+                }
+            } else if (gpuUse) {
                 long phaseNs = System.nanoTime();
                 GpuMeshCompute.Result result = GpuMeshCompute.get().dispatch(gpuInput, GPU_MESH_TABLE, x, y, z);
                 long dispatchEndNs = System.nanoTime();
