@@ -4341,6 +4341,66 @@ public final class ModGlslTranslator {
             vec4 facet_pow_guard(float facet_base, vec4 facet_exp) {
                 return facet_pow_guard(vec4(facet_base), facet_exp);
             }
+            float facet_pow_guard_half(float facet_base, float facet_exp) {
+                return sqrt(facet_base > 0.0 ? facet_base : 0.0);
+            }
+            vec2 facet_pow_guard_half(vec2 facet_base, vec2 facet_exp) {
+                return sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0))));
+            }
+            vec3 facet_pow_guard_half(vec3 facet_base, vec3 facet_exp) {
+                return sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0))));
+            }
+            vec4 facet_pow_guard_half(vec4 facet_base, vec4 facet_exp) {
+                return sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0))));
+            }
+            vec2 facet_pow_guard_half(vec2 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec2(facet_exp));
+            }
+            vec3 facet_pow_guard_half(vec3 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec3(facet_exp));
+            }
+            vec4 facet_pow_guard_half(vec4 facet_base, float facet_exp) {
+                return facet_pow_guard_half(facet_base, vec4(facet_exp));
+            }
+            vec2 facet_pow_guard_half(float facet_base, vec2 facet_exp) {
+                return facet_pow_guard_half(vec2(facet_base), facet_exp);
+            }
+            vec3 facet_pow_guard_half(float facet_base, vec3 facet_exp) {
+                return facet_pow_guard_half(vec3(facet_base), facet_exp);
+            }
+            vec4 facet_pow_guard_half(float facet_base, vec4 facet_exp) {
+                return facet_pow_guard_half(vec4(facet_base), facet_exp);
+            }
+            float facet_pow_guard_quarter(float facet_base, float facet_exp) {
+                return sqrt(sqrt(facet_base > 0.0 ? facet_base : 0.0));
+            }
+            vec2 facet_pow_guard_quarter(vec2 facet_base, vec2 facet_exp) {
+                return sqrt(sqrt(mix(vec2(0.0), facet_base, greaterThan(facet_base, vec2(0.0)))));
+            }
+            vec3 facet_pow_guard_quarter(vec3 facet_base, vec3 facet_exp) {
+                return sqrt(sqrt(mix(vec3(0.0), facet_base, greaterThan(facet_base, vec3(0.0)))));
+            }
+            vec4 facet_pow_guard_quarter(vec4 facet_base, vec4 facet_exp) {
+                return sqrt(sqrt(mix(vec4(0.0), facet_base, greaterThan(facet_base, vec4(0.0)))));
+            }
+            vec2 facet_pow_guard_quarter(vec2 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec2(facet_exp));
+            }
+            vec3 facet_pow_guard_quarter(vec3 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec3(facet_exp));
+            }
+            vec4 facet_pow_guard_quarter(vec4 facet_base, float facet_exp) {
+                return facet_pow_guard_quarter(facet_base, vec4(facet_exp));
+            }
+            vec2 facet_pow_guard_quarter(float facet_base, vec2 facet_exp) {
+                return facet_pow_guard_quarter(vec2(facet_base), facet_exp);
+            }
+            vec3 facet_pow_guard_quarter(float facet_base, vec3 facet_exp) {
+                return facet_pow_guard_quarter(vec3(facet_base), facet_exp);
+            }
+            vec4 facet_pow_guard_quarter(float facet_base, vec4 facet_exp) {
+                return facet_pow_guard_quarter(vec4(facet_base), facet_exp);
+            }
             """;
 
     /**
@@ -4398,7 +4458,7 @@ public final class ModGlslTranslator {
         }
         boolean census = fractionalPowGuardCensusEnabled();
         PowRewriteStats stats = new PowRewriteStats();
-        String rewritten = rewritePowCalls(s, false, census, stats);
+        String rewritten = rewritePowCalls(s, true, census, stats);
         if (stats.total == 0) {
             return s;
         }
@@ -4408,7 +4468,7 @@ public final class ModGlslTranslator {
                     + " quarterEligible=" + stats.quarterEligible
                     + " generalEmitted=" + stats.generalEmitted
                     + " fastSqrtEmitted=" + stats.fastSqrtEmitted
-                    + " fastSqrt=false");
+                    + " fastSqrt=true");
         }
         return POW_GUARD_HELPERS + rewritten;
     }
@@ -4745,15 +4805,25 @@ public final class ModGlslTranslator {
         if (!NUMBER_LITERAL.matcher(text).matches()) {
             throw notConstant(d, text);
         }
-        String digits = text.endsWith("f") || text.endsWith("F") ? text.substring(0, text.length() - 1) : text;
         try {
-            if (digits.startsWith("0x") || digits.startsWith("0X") || digits.startsWith("+0x")
-                    || digits.startsWith("-0x")) {
-                boolean negative = digits.startsWith("-");
-                String hex = digits.substring(digits.indexOf('x') + 1);
+            if (text.startsWith("0x") || text.startsWith("0X")
+                    || text.startsWith("+0x") || text.startsWith("+0X")
+                    || text.startsWith("-0x") || text.startsWith("-0X")) {
+                boolean negative = text.startsWith("-");
+                int xPos = text.indexOf('x');
+                if (xPos < 0) {
+                    xPos = text.indexOf('X');
+                }
+                String hex = text.substring(xPos + 1);
+                if (hex.endsWith("u") || hex.endsWith("U")) {
+                    hex = hex.substring(0, hex.length() - 1);
+                }
                 long v = Long.parseLong(hex, 16);
                 return (float) (negative ? -v : v);
             }
+            String digits = text.endsWith("f") || text.endsWith("F")
+                    || text.endsWith("u") || text.endsWith("U")
+                    ? text.substring(0, text.length() - 1) : text;
             return (float) Double.parseDouble(digits);
         } catch (NumberFormatException bad) {
             throw notConstant(d, text);
@@ -4762,13 +4832,13 @@ public final class ModGlslTranslator {
 
     /** {@return the scalar components of one element of a uniform type} (a matrix counts its columns' scalars). */
     private static int scalarComponents(String type) {
+        if (isMatrixType(type)) {
+            return matrixColumns(type);
+        }
         return switch (type) {
             case "vec2", "ivec2", "uvec2", "bvec2", "dvec2" -> 2;
             case "vec3", "ivec3", "uvec3", "bvec3", "dvec3" -> 3;
             case "vec4", "ivec4", "uvec4", "bvec4", "dvec4" -> 4;
-            case "mat2" -> 2;
-            case "mat3" -> 3;
-            case "mat4" -> 4;
             default -> 1;
         };
     }

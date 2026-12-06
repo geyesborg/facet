@@ -1164,6 +1164,23 @@ public final class VulkanContext {
     private long generation;
 
     /**
+     * Monotonic generation bumped whenever a {@code VkImageView} or {@code VkSampler}
+     * that may be referenced by a cached descriptor set is retired or destroyed (audit X8).
+     */
+    private final java.util.concurrent.atomic.AtomicLong imageViewRetireGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Returns the monotonic image-view / sampler retirement generation for this context. */
+    public long imageViewRetireGeneration() {
+        return this.imageViewRetireGeneration.get();
+    }
+
+    /** Records that a {@code VkImageView} or {@code VkSampler} on this context has been retired or destroyed. */
+    public void noteImageViewRetired() {
+        this.imageViewRetireGeneration.incrementAndGet();
+    }
+
+    /**
      * The most recent device-loss report in this process, in the form {@link #facet$deviceCreationFailure}
      * quotes (item 529, candidate (a)). Static because the reader is a <em>successor</em> context: after a
      * loss, a renderer reload creates a new context whose {@code vkCreateDevice} refusal is the downstream
@@ -1670,6 +1687,7 @@ public final class VulkanContext {
                     }
                     submit.pSignalSemaphores(stack.longs(signalHandles));
                 }
+                facet$awaitAsyncPresentIdle();
                 VulkanContext.queueSubmitCalls++;
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit(submitWithSemaphores)");
                 // From here the queue owns the command buffer and the fence. The three outcomes are kept apart,
@@ -1860,6 +1878,7 @@ public final class VulkanContext {
                 long fence = fenceHandle.get(0);
                 boolean fenceHeld = false;
                 try {
+                    facet$awaitAsyncPresentIdle();
                     VulkanContext.queueSubmitCalls++;
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit");
                         // The queue accepted this one-shot submission, so the layout transitions recorded into
@@ -2295,6 +2314,7 @@ public final class VulkanContext {
      * caller's own making.
      */
     public void facet$flushBatchedSubmits() {
+        facet$awaitAsyncPresentIdle();
         if (this.pendingBatchedSubmits.isEmpty()) {
             return;
         }
@@ -2359,6 +2379,129 @@ public final class VulkanContext {
     }
 
     /**
+     * Attaches {@code signalSemaphore} to the last entry currently queued in {@link #pendingBatchedSubmits}
+     * when the direct-present layout transition was already folded into the frame's own command buffer,
+     * eliminating the separate pre-recorded transition command buffer on the hot path.
+     *
+     * @return {@code true} if the semaphore was attached to a pending entry; {@code false} if no pending
+     *         entry exists (caller falls back to submitting the pre-recorded transition buffer)
+     */
+    public boolean facet$attachPresentSignalToLastPending(long signalSemaphore) {
+        if (signalSemaphore == VK_NULL_HANDLE || this.pendingBatchedSubmits.isEmpty()) {
+            return false;
+        }
+        DeferredSubmit last = this.pendingBatchedSubmits.get(this.pendingBatchedSubmits.size() - 1);
+        if (last.signalSemaphores == null || last.signalSemaphores.length == 0) {
+            last.signalSemaphores = new long[] {signalSemaphore};
+        } else {
+            long[] grown = java.util.Arrays.copyOf(last.signalSemaphores, last.signalSemaphores.length + 1);
+            grown[last.signalSemaphores.length] = signalSemaphore;
+            last.signalSemaphores = grown;
+        }
+        return true;
+    }
+
+    private AsyncPresentSubmitter<SharedBatch, DeferredSubmit> asyncPresentSubmitter;
+
+    private AsyncPresentSubmitter<SharedBatch, DeferredSubmit> ensureAsyncPresentSubmitter() {
+        if (this.asyncPresentSubmitter == null) {
+            this.asyncPresentSubmitter = new AsyncPresentSubmitter<>(
+                    this::submitBatch,
+                    (borrowed, renderFinished) -> this.presentEngine.present(borrowed, renderFinished),
+                    (batch, entries) -> {
+                        this.usable = false;
+                        this.deviceLost = true;
+                        abandonFailedBatch(batch, new java.util.ArrayList<>(entries));
+                    },
+                    borrowed -> {
+                        if (this.presentEngine != null && borrowed != null) {
+                            this.presentEngine.abandon(borrowed);
+                        }
+                        return null;
+                    });
+        }
+        return this.asyncPresentSubmitter;
+    }
+
+    /** {@return whether this context can offload the current pending batch + direct present to the async worker}. */
+    public boolean facet$canAsyncPresent() {
+        return AsyncPresentSubmitter.ENABLED
+                && !this.deviceLost
+                && this.usable
+                && this.frameTimeline != null
+                && this.presentEngine != null
+                && !this.pendingBatchedSubmits.isEmpty();
+    }
+
+    /**
+     * Detaches the pending batch on the render thread (pre-allocating its timeline value in strict
+     * submission order and committing GL layout recordings) and hands {@code vkQueueSubmit},
+     * any deferred Hi-Z async-compute reduction, and {@code vkQueuePresentKHR} to the dedicated
+     * FIFO worker thread.
+     */
+    public void facet$enqueueAsyncBatchAndPresent(long swapchainHandle,
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed, long renderFinished) {
+        SharedBatch batch = this.pendingBatch;
+        this.pendingBatch = null;
+        final java.util.function.LongConsumer reduction = this.pendingHiZReduction;
+        this.pendingHiZReduction = null;
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
+        java.util.ArrayList<DeferredSubmit> entries = submitter.borrowEntriesList();
+        entries.clear();
+        entries.addAll(this.pendingBatchedSubmits);
+        this.pendingBatchedSubmits.clear();
+        if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
+            synchronized (this.timelineValueLock) {
+                batch.timelineValue = this.frameTimeline.nextValue();
+            }
+        }
+        for (DeferredSubmit entry : entries) {
+            if (entry.commandBuffer != null && !entry.externalBuffer) {
+                VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);
+            }
+        }
+        Runnable flushHook = this.postBatchFlushHook;
+        if (flushHook != null && !facet$recordingOpen() && !facet$hasPendingBatchedSubmits()) {
+            flushHook.run();
+        }
+        final long batchTimelineValue = batch.timelineValue;
+        Runnable postSubmitHook = reduction == null ? null : () -> reduction.accept(batchTimelineValue);
+        submitter.enqueue(batch, entries, swapchainHandle, borrowed, renderFinished, postSubmitHook);
+    }
+
+    /** Waits until all offloaded async submit/present jobs have finished on the worker thread. */
+    public void facet$awaitAsyncPresentIdle() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter != null) {
+            submitter.awaitIdle();
+        }
+    }
+
+    java.util.List<AsyncPresentSubmitter.Verdict> facet$drainAsyncPresentVerdicts() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        return submitter == null ? java.util.Collections.emptyList() : submitter.drainVerdicts();
+    }
+
+    String facet$asyncPresentTimingSummary() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter == null) {
+            return "asyncPresent=0";
+        }
+        return "asyncPresent=" + submitter.asyncEnqueues()
+                + " workerSubmitMs=" + (submitter.workerSubmitNanos() / 1_000_000L)
+                + " workerQueueMs=" + (submitter.workerQueueNanos() / 1_000_000L);
+    }
+
+    private void closeAsyncPresentSubmitter() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter != null) {
+            submitter.awaitIdle();
+            submitter.close();
+            this.asyncPresentSubmitter = null;
+        }
+    }
+
+    /**
      * {@return whether deferred entries are still queued for the next
      * {@link #facet$flushBatchedSubmits()}}: work that has been recorded but not yet
      * submitted. A teardown gate reads this because submitting is what turns a recorded
@@ -2419,6 +2562,27 @@ public final class VulkanContext {
         return n;
     }
 
+    /**
+     * Coalesces contiguous entries into the minimum number of {@code VkSubmitInfo} groups that preserve
+     * exact Vulkan semaphore semantics: a {@code VkSubmitInfo} waits on its {@code pWaitSemaphores}
+     * before executing all its {@code pCommandBuffers} in order and signals its {@code pSignalSemaphores}
+     * after all of them complete. Therefore an entry may join the current group whenever the previous
+     * entry has no signals and the current entry has no waits (e.g. a wait-only frame command buffer
+     * followed by a signal-only present transition coalesces into ONE {@code VkSubmitInfo}).
+     */
+    static int planSubmitGroupsInto(boolean[] hasWaits, boolean[] hasSignals, int length, int[] sizes) {
+        int n = 0;
+        for (int i = 0; i < length;) {
+            int end = i + 1;
+            while (end < length && !hasSignals[end - 1] && !hasWaits[end]) {
+                end++;
+            }
+            sizes[n++] = end - i;
+            i = end;
+        }
+        return n;
+    }
+
     static long coalescedCommandBuffers;
     static long savedSubmitInfos;
 
@@ -2437,7 +2601,8 @@ public final class VulkanContext {
     }
 
     /** Scratch for {@link #submitChunk}: rebuilt at the head of each call, never retained. */
-    private boolean[] submitChunkBarriers = new boolean[SUBMIT_CHUNK];
+    private boolean[] submitChunkWaits = new boolean[SUBMIT_CHUNK];
+    private boolean[] submitChunkSignals = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
 
     private Throwable submitChunk(java.util.ArrayList<DeferredSubmit> entries, int from, int to, long fence,
@@ -2445,26 +2610,29 @@ public final class VulkanContext {
             long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int chunkSize = to - from;
-            if (this.submitChunkBarriers.length < chunkSize) {
-                this.submitChunkBarriers = new boolean[chunkSize];
+            if (this.submitChunkWaits.length < chunkSize) {
+                this.submitChunkWaits = new boolean[chunkSize];
+                this.submitChunkSignals = new boolean[chunkSize];
                 this.submitChunkGroups = new int[chunkSize];
             }
-            boolean[] barriers = this.submitChunkBarriers;
+            boolean[] waits = this.submitChunkWaits;
+            boolean[] signals = this.submitChunkSignals;
             for (int i = from; i < to; i++) {
                 DeferredSubmit e = entries.get(i);
-                barriers[i - from] = (e.waitSemaphores != null && e.waitSemaphores.length > 0)
-                        || (e.signalSemaphores != null && e.signalSemaphores.length > 0);
+                waits[i - from] = e.waitSemaphores != null && e.waitSemaphores.length > 0;
+                signals[i - from] = e.signalSemaphores != null && e.signalSemaphores.length > 0;
             }
-            int groupCount = planSubmitGroupsInto(barriers, chunkSize, this.submitChunkGroups);
+            int groupCount = planSubmitGroupsInto(waits, signals, chunkSize, this.submitChunkGroups);
             int[] groups = this.submitChunkGroups;
             VkSubmitInfo.Buffer submits = VkSubmitInfo.calloc(groupCount, stack);
             int position = from;
             for (int i = 0; i < groupCount; i++) {
                 int count = groups[i];
-                DeferredSubmit entry = entries.get(position);
+                DeferredSubmit firstEntry = entries.get(position);
+                DeferredSubmit lastEntry = entries.get(position + count - 1);
                 VkSubmitInfo submit = submits.get(i).sType$Default();
                 if (count == 1) {
-                    submit.pCommandBuffers(stack.pointers(entry.commandBuffer));
+                    submit.pCommandBuffers(stack.pointers(firstEntry.commandBuffer));
                 } else {
                     PointerBuffer pointers = stack.mallocPointer(count);
                     for (int j = 0; j < count; j++) {
@@ -2477,15 +2645,15 @@ public final class VulkanContext {
                         && waitTimelineSemaphore != VK_NULL_HANDLE
                         && waitTimelineValue > 0L;
                 boolean attachSignalTimeline = i == groupCount - 1 && timelineValue > 0L;
-                int binaryWaits = entry.waitSemaphores == null ? 0 : entry.waitSemaphores.length;
-                int binarySignals = entry.signalSemaphores == null ? 0 : entry.signalSemaphores.length;
+                int binaryWaits = firstEntry.waitSemaphores == null ? 0 : firstEntry.waitSemaphores.length;
+                int binarySignals = lastEntry.signalSemaphores == null ? 0 : lastEntry.signalSemaphores.length;
 
                 if (attachWaitTimeline) {
                     LongBuffer waitHandles = stack.mallocLong(binaryWaits + 1);
                     IntBuffer waitStageBuf = stack.mallocInt(binaryWaits + 1);
                     for (int w = 0; w < binaryWaits; w++) {
-                        waitHandles.put(w, entry.waitSemaphores[w]);
-                        waitStageBuf.put(w, waitStageAt(entry, w));
+                        waitHandles.put(w, firstEntry.waitSemaphores[w]);
+                        waitStageBuf.put(w, waitStageAt(firstEntry, w));
                     }
                     waitHandles.put(binaryWaits, waitTimelineSemaphore);
                     waitStageBuf.put(binaryWaits, waitTimelineStageMask);
@@ -2495,22 +2663,22 @@ public final class VulkanContext {
                 } else if (binaryWaits > 0) {
                     IntBuffer waitStageBuf = stack.mallocInt(binaryWaits);
                     for (int w = 0; w < binaryWaits; w++) {
-                        waitStageBuf.put(w, waitStageAt(entry, w));
+                        waitStageBuf.put(w, waitStageAt(firstEntry, w));
                     }
                     submit.waitSemaphoreCount(binaryWaits);
-                    submit.pWaitSemaphores(stack.longs(entry.waitSemaphores));
+                    submit.pWaitSemaphores(stack.longs(firstEntry.waitSemaphores));
                     submit.pWaitDstStageMask(waitStageBuf);
                 }
 
                 if (attachSignalTimeline) {
                     LongBuffer signalHandles = stack.mallocLong(binarySignals + 1);
                     for (int s = 0; s < binarySignals; s++) {
-                        signalHandles.put(s, entry.signalSemaphores[s]);
+                        signalHandles.put(s, lastEntry.signalSemaphores[s]);
                     }
                     signalHandles.put(binarySignals, timelineSemaphore);
                     submit.pSignalSemaphores(signalHandles);
                 } else if (binarySignals > 0) {
-                    submit.pSignalSemaphores(stack.longs(entry.signalSemaphores));
+                    submit.pSignalSemaphores(stack.longs(lastEntry.signalSemaphores));
                 }
 
                 if (attachWaitTimeline || attachSignalTimeline) {
@@ -2574,7 +2742,7 @@ public final class VulkanContext {
         // The value rides the last chunk's last submit info. On a timeline device it is the batch's only
         // confirmation - the batch carries no fence (R-56); on the fallback path the shared fence the last
         // chunk arms confirms the same batch beside it.
-        if (this.frameTimeline != null && !entries.isEmpty()) {
+        if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
             synchronized (this.timelineValueLock) {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
@@ -2705,6 +2873,16 @@ public final class VulkanContext {
      * fences are unarmed and read NOT_READY, which is the truthful answer a poll owes.
      */
     public int facet$pollDeferredSubmits() {
+        return facet$pollDeferredSubmits(-1L);
+    }
+
+    /**
+     * Polls deferred submissions using an optional caller-supplied completed timeline counter value.
+     * When {@code knownCompletedTimelineValue >= 0L}, timeline-backed batches are judged against that value
+     * without issuing a redundant {@code vkGetSemaphoreCounterValue} ioctl; when negative, the timeline
+     * counter is queried at most once on demand.
+     */
+    public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -2716,7 +2894,7 @@ public final class VulkanContext {
         // counter-only reclaim over fence-carrying batches reset fences whose completion had never been
         // observed through the fence; measured on the Stage 2 integration leg, agera: 9 occurrences, all on
         // batches the counter alone had judged) has no object left to attach to.
-        long timelineCompleted = -1L;
+        long timelineCompleted = knownCompletedTimelineValue;
         while (!this.deferredSubmits.isEmpty()) {
             DeferredSubmit head = this.deferredSubmits.peek();
             if (head.batch != null && head.batch == this.pendingBatch) {
@@ -3356,6 +3534,7 @@ public final class VulkanContext {
      * Render thread only.
      */
     public void delete() {
+        closeAsyncPresentSubmitter();
         if (this.deviceLost) {
             // Let the OS reclaim native resources when the process exits. A
             // vkResetFences dereference already faulted in NVIDIA's driver, so
@@ -4617,6 +4796,13 @@ public final class VulkanContext {
     private boolean dynamicRenderingSupported;
     /** Whether synchronization2 (Vulkan 1.3 core) was enabled on the device: the barrier2 surface the frame executor is built on. */
     private boolean synchronization2Supported;
+    /** Whether subgroupSizeControl (Vulkan 1.3 core) was reported and enabled on the device. */
+    private boolean subgroupSizeControlSupported;
+    private int minSubgroupSize;
+    private int maxSubgroupSize;
+    private int requiredSubgroupSizeStages;
+    /** Whether depthBounds (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
+    private boolean depthBoundsSupported;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
     private org.soutalab.facet.vulkan.hal.VulkanMemoryProfile memoryProfile;
     /** {@code VkPhysicalDeviceVulkan11Features.shaderDrawParameters}: gl_DrawID in shaders, Vulkan 1.1. */
@@ -4644,6 +4830,31 @@ public final class VulkanContext {
     /** {@return whether synchronization2 is enabled on this device}. */
     public boolean synchronization2Supported() {
         return synchronization2Supported;
+    }
+
+    /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
+    public boolean subgroupSizeControlEnabled() {
+        return subgroupSizeControlSupported;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.minSubgroupSize, or 0 if unavailable}. */
+    public int minSubgroupSize() {
+        return minSubgroupSize;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.maxSubgroupSize, or 0 if unavailable}. */
+    public int maxSubgroupSize() {
+        return maxSubgroupSize;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.requiredSubgroupSizeStages bitmask}. */
+    public int requiredSubgroupSizeStages() {
+        return requiredSubgroupSizeStages;
+    }
+
+    /** {@return whether VkPhysicalDeviceFeatures.depthBounds is enabled on this device}. */
+    public boolean depthBoundsEnabled() {
+        return depthBoundsSupported;
     }
 
     /** {@return the memory profile selected for this device at creation}. */
@@ -5508,6 +5719,7 @@ public final class VulkanContext {
             // for the fragment-stage mirror of the family.
             this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
             this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
+            this.depthBoundsSupported = supportedFeatures.depthBounds();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5526,6 +5738,7 @@ public final class VulkanContext {
             enabledFeatures.textureCompressionBC(this.textureCompressionBCSupported);
             enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
             enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
+            enabledFeatures.depthBounds(this.depthBoundsSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -5637,15 +5850,27 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
                 this.dynamicRenderingSupported = supported13.dynamicRendering();
                 this.synchronization2Supported = supported13.synchronization2();
+                this.subgroupSizeControlSupported = supported13.subgroupSizeControl();
+                org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties props13 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                                .pNext(props13.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
+                this.minSubgroupSize = props13.minSubgroupSize();
+                this.maxSubgroupSize = props13.maxSubgroupSize();
+                this.requiredSubgroupSizeStages = props13.requiredSubgroupSizeStages();
                 if (!this.dynamicRenderingSupported) {
                     throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
                             + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
                 }
-                if (this.dynamicRenderingSupported || this.synchronization2Supported) {
+                if (this.dynamicRenderingSupported || this.synchronization2Supported
+                        || this.subgroupSizeControlSupported) {
                     vulkan13Features = org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features.calloc(stack)
                             .sType$Default()
                             .dynamicRendering(this.dynamicRenderingSupported)
-                            .synchronization2(this.synchronization2Supported);
+                            .synchronization2(this.synchronization2Supported)
+                            .subgroupSizeControl(this.subgroupSizeControlSupported);
                     createInfo.pNext(vulkan13Features.address());
                 }
             }
