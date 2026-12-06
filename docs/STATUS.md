@@ -3467,19 +3467,21 @@ each ported from its proven Rust implementation and verified in game:
   cow shows its plate with correct text, position, billboarding and the
   see-through pass.
 
-- **Enchant glint / flat item poses** (WIP committed, compiles, unverified):
+- **Enchant glint / flat item poses** (committed, verified in game — dropped
+  enchanted swords show blue blade + purple glint sheen; plain drops render):
   the entity pipeline's draw record carries the captured GL texture matrix
   (applied to UVs in the vertex shader, identity for non-glint draws), and
   `EntityModels.flatPose` now feeds a new `JavaEntities.flatPose` world-space
   path — item entities, item frames and glint redraws were all Rust-feed-only
   before, so this also ports plain dropped items, not just the glint.
-  Verification gap: a test rig summoning an enchanted diamond-sword item
-  entity at (-60,91.5,292) showed nothing at all — uninvestigated whether the
-  summon NBT failed (1.12 item-entity syntax is finicky) or the chain has
-  another break. Next step: first verify whether ANY item entity renders
-  (plain unenchanted drop), then check glint specifically; watch for the
-  per-tint-group emission pattern in `emitFlat` (one pose per tint, others
-  hidden) interacting with the flat pose draw loop.
+  The fix: pipelines are per-draw state variants keyed on the captured GL
+  state (cull, depth func/write, blend factors+equations), created lazily.
+  Remaining minor gap: the pipeline sampler is ClampToEdge but the glint
+  noise tiles (texture matrix scales UV by 8) — repeat-wrap per draw would
+  be exact; visually close already. Test-harness notes: `timedCommands`
+  only run when a `commands=` property is present in the dev properties file
+  (even empty) — a rig without it silently never executes. `Age:-32768` item
+  entities never despawn, so repeated summon rigs accumulate copies.
 
 Still missing in the Java renderer: sign
 text (world-space font — will reuse the nameplate machinery). The entity hurt
