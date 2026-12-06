@@ -192,6 +192,20 @@ public final class GuiQuadCapture {
                 // items and disables it for flat sprites — the pipeline shades
                 // directionally exactly when vanilla did.
                 boolean lit = (com.rustvulkan.gl.GlState.state()[0] & 16) != 0;
+                // Blend/depth state at emission — the enchant glint pass is
+                // SRC_COLOR/ONE additive with EQUAL depth and no writes, and
+                // the item pipeline keys variants on this exactly like the
+                // mesh floor. STATE layout: flags [0], depthFunc [1],
+                // blend srcRGB/dstRGB/srcA/dstA [2..5].
+                int[] glState = com.rustvulkan.gl.GlState.state();
+                int stateKey = JavaText.pipelineStateKey(glState[0], glState[1],
+                        glState[2], glState[3], glState[4], glState[5]);
+                // Alpha test rides per quad — masking sprite transparency is
+                // what confines the enchant glint to the item's shape (the
+                // glint redraws the full model quad under EQUAL depth).
+                // Flag bit 32, func in [8], ref bits in [9]; ALWAYS is a no-op.
+                int alphaFunc = (glState[0] & 32) != 0 && glState[8] != 519 ? glState[8] : 0;
+                float alphaRef = Float.intBitsToFloat(glState[9]);
                 for (int i = 0; i < n; i++) {
                     float[] converted = ItemModels.convert(claimed[i]);
                     if (converted != null) {
@@ -203,7 +217,8 @@ public final class GuiQuadCapture {
                                 converted[v * 8 + 4] = tv0 * u + tv1 * t + tv2;
                             }
                         }
-                        JavaText.itemQuad(texture, converted, claimedColors[i], lit);
+                        JavaText.itemQuad(texture, converted, claimedColors[i], lit, stateKey,
+                                alphaFunc, alphaRef);
                     }
                 }
             }

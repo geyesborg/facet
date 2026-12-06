@@ -423,7 +423,8 @@ public final class JavaGpuProbe {
                             MemorySegment view = JavaTextures.viewFor(JavaText.opTex(opIndex));
                             if (!view.equals(MemorySegment.NULL)) {
                                 itemPipeline.draw(pass, itemOffsets,
-                                        itemPipeline.bindGroupFor(JavaText.opTex(opIndex), view),
+                                        itemPipeline.bindGroupFor(JavaText.opTex(opIndex), view,
+                                                JavaTextures.samplerFlags(JavaText.opTex(opIndex))),
                                         JavaText.opStart(opIndex), JavaText.opLen(opIndex));
                             }
                         } else if (type == 4) {

@@ -480,10 +480,11 @@ public final class JavaText {
      * {@code ItemModels.convert} output; {@code argb} is the quad's color in
      * vanilla ARGB (the renderQuadColor argument). {@code lit} is the
      * GL_LIGHTING state at emission — gui3d items shade directionally. */
-    public static void itemQuad(int glTexture, float[] converted32, int argb, boolean lit) {
+    public static void itemQuad(int glTexture, float[] converted32, int argb, boolean lit, int stateKey,
+            int alphaFunc, float alphaRef) {
         if (logging()) {
             float[] quad = converted32.clone();
-            recording.add(() -> itemQuad(glTexture, quad, argb, lit));
+            recording.add(() -> itemQuad(glTexture, quad, argb, lit, stateKey, alphaFunc, alphaRef));
             usesTexture(glTexture);
         }
         com.rustvulkan.javagpu.ItemPipeline target = items;
@@ -491,7 +492,7 @@ public final class JavaText {
             return;
         }
         op(3, target.quadCount(), glTexture);
-        target.quad(converted32, rx, ry, rz, packArgb(argb), lit);
+        target.quad(converted32, rx, ry, rz, packArgb(argb), lit, stateKey, alphaFunc, alphaRef);
     }
 
     /** Residual tessellator floor: canonicalizes the draw's vertices into
@@ -697,6 +698,22 @@ public final class JavaText {
         } else {
             meshSkipped++;
         }
+    }
+
+    /** Combined pipeline-variant key for the mesh floor and the item
+     * pipeline: depth ordinal/write/test in bits 0-4, blend factor ordinals
+     * in bits 5-20, blend-off bit 21. */
+    public static int pipelineStateKey(int glFlags, int depthFunc, int bf0, int bf1, int bf2, int bf3) {
+        int depthKey = 0;
+        if ((glFlags & 2) != 0) {
+            int func = depthFunc >= 0x200 && depthFunc <= 0x207 ? depthFunc : 0x203;
+            depthKey = (func - 0x200) | 16 | ((glFlags & 4) != 0 ? 8 : 0);
+        }
+        int blendKey = blendOrdinal(bf0) | blendOrdinal(bf1) << 4 | blendOrdinal(bf2) << 8
+                | blendOrdinal(bf3) << 12
+                | ((glFlags & 8) == 0 ? 1 << 16 : 0)
+                | (((glFlags >> 9) & 0xf) << 17);
+        return depthKey | blendKey << 5;
     }
 
     /** 4-bit ordinal for a GL blend factor: 0/1 = ZERO/ONE, 2-10 = the
