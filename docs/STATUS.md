@@ -3483,8 +3483,11 @@ each ported from its proven Rust implementation and verified in game:
   (even empty) — a rig without it silently never executes. `Age:-32768` item
   entities never despawn, so repeated summon rigs accumulate copies.
 
-Still missing in the Java renderer: the entity hurt overlay is wired but
-not visually verified. The desktop-freeze window-pump experiment in
+The entity hurt overlay is verified in game (commit ae9a996): a cow with
+pinned hurtTime renders solid red exactly like vanilla's damage flash —
+capture, transport and the shader overlay-mix confirmed end to end. The
+DevAuto `hurtTest=<radius>` dev hook follows the crackTest pattern. The
+desktop-freeze window-pump experiment in
 `RustWindowBridge.java`/`LoadingScreen.java` remains uncommitted.
 
 ### Sign text — completed and verified in game
