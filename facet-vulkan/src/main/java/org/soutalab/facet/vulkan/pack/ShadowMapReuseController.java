@@ -364,6 +364,38 @@ final class ShadowMapReuseController {
         this.framesSinceRender = 0;
     }
 
+    /**
+     * Pure read-only prediction of whether {@link #evaluate} would reuse the cached shadow map
+     * for the given frame state without advancing {@code framesSinceRender} or telemetry counters.
+     *
+     * <p>Used by the shadow supply sweeps during {@code RenderGlobal.renderEntities} (after
+     * {@code setupCameraTransform}, {@code setupTerrain}, and {@code updateChunks} have run)
+     * to skip redundant shadow-only entity/block-entity draws that {@code skipShadowForCacheReuse}
+     * would otherwise discard. Because this runs the exact same predicate as {@link #evaluate}
+     * with {@code commit=false}, it is idempotent across multiple calls in the same frame and
+     * guaranteed to agree with {@link #evaluate} when the inputs are unchanged.
+     */
+    boolean peekWouldReuse(ShaderFrameState state,
+                           String packIdentity,
+                           String dimensionName,
+                           long resizeGeneration,
+                           PackTerrainDriver terrainDriver) {
+        return peekWouldReuse(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                isCacheEnabled(), updateInterval());
+    }
+
+    /** Package-private overload allowing deterministic unit testing of {@link #peekWouldReuse}. */
+    boolean peekWouldReuse(ShaderFrameState state,
+                           String packIdentity,
+                           String dimensionName,
+                           long resizeGeneration,
+                           PackTerrainDriver terrainDriver,
+                           boolean cacheEnabled,
+                           int updateInterval) {
+        return evaluateCore(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                cacheEnabled, updateInterval, false).reuse();
+    }
+
     /** Evaluates whether the current frame may reuse the cached shadow map. */
     Decision evaluate(ShaderFrameState state,
                       String packIdentity,
@@ -393,24 +425,36 @@ final class ShadowMapReuseController {
                       PackTerrainDriver terrainDriver,
                       boolean cacheEnabled,
                       int updateInterval) {
+        return evaluateCore(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                cacheEnabled, updateInterval, true);
+    }
+
+    private Decision evaluateCore(ShaderFrameState state,
+                                  String packIdentity,
+                                  String dimensionName,
+                                  long resizeGeneration,
+                                  PackTerrainDriver terrainDriver,
+                                  boolean cacheEnabled,
+                                  int updateInterval,
+                                  boolean commit) {
         if (!cacheEnabled) {
-            return miss(InvalidationReason.DISABLED_BY_PROPERTY);
+            return miss(InvalidationReason.DISABLED_BY_PROPERTY, commit);
         }
         if (!packCompatible || state.shadowFov != null) {
-            return miss(InvalidationReason.PACK_INCOMPATIBLE);
+            return miss(InvalidationReason.PACK_INCOMPATIBLE, commit);
         }
         if (!cacheValid) {
-            return miss(InvalidationReason.COLD_CACHE);
+            return miss(InvalidationReason.COLD_CACHE, commit);
         }
         if (!Objects.equals(packIdentity, cachedPackIdentity)) {
-            return miss(InvalidationReason.PACK_SWITCH);
+            return miss(InvalidationReason.PACK_SWITCH, commit);
         }
         if (resizeGeneration != cachedResizeGeneration) {
-            return miss(InvalidationReason.ATTACHMENT_RESIZE);
+            return miss(InvalidationReason.ATTACHMENT_RESIZE, commit);
         }
         if (state.dimensionId != cachedDimensionId
                 || !Objects.equals(dimensionName, cachedDimensionName)) {
-            return miss(InvalidationReason.DIMENSION_CHANGE);
+            return miss(InvalidationReason.DIMENSION_CHANGE, commit);
         }
 
         // Shadow projection / snap parameters
@@ -418,7 +462,7 @@ final class ShadowMapReuseController {
                 || Float.compare(state.shadowIntervalSize, cachedShadowIntervalSize) != 0
                 || Float.compare(state.shadowNearPlane, cachedShadowNearPlane) != 0
                 || Float.compare(state.shadowFarPlane, cachedShadowFarPlane) != 0) {
-            return miss(InvalidationReason.SHADOW_PARAMS_CHANGE);
+            return miss(InvalidationReason.SHADOW_PARAMS_CHANGE, commit);
         }
 
         // #429-9 cadence layer: with an interval of 2+, soft changes below are
@@ -427,7 +471,7 @@ final class ShadowMapReuseController {
         // compatibility, cold cache, pack switch, resize, dimension, shadow
         // parameters) are already handled above.
         if (updateInterval >= 2) {
-            return evaluateCadence(state, terrainDriver, updateInterval);
+            return evaluateCadence(state, terrainDriver, updateInterval, commit);
         }
 
         // Weather state (rain, thunder, lightning)
@@ -435,23 +479,23 @@ final class ShadowMapReuseController {
         if (Math.abs(state.rainStrength - cachedRainStrength) > WEATHER_EPSILON
                 || Math.abs(state.thunderStrength - cachedThunderStrength) > WEATHER_EPSILON
                 || lightningActive != cachedLightningActive) {
-            return miss(InvalidationReason.WEATHER_CHANGE);
+            return miss(InvalidationReason.WEATHER_CHANGE, commit);
         }
 
         // Time of day & sun-angle quantization (<= 0.05°)
         if (state.worldDay != cachedWorldDay
                 || Float.compare(state.sunPathRotation, cachedSunPathRotation) != 0) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         long worldTimeDelta = state.worldTime - cachedWorldTime;
         if (worldTimeDelta < 0L || worldTimeDelta > MAX_CONTINUOUS_WORLD_TIME_TICKS) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         computeSunDirectionWorld(state.celestialAngle, state.sunPathRotation,
                 scratchSunRot, scratchSunDir);
         boolean currentSunCaster = scratchSunDir.y >= 0.0f;
         if (currentSunCaster != cachedSunCaster) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         scratchLightDir.set(scratchSunDir);
         if (!currentSunCaster) {
@@ -459,7 +503,7 @@ final class ShadowMapReuseController {
         }
         double angleDeg = angularDistanceDegrees(cachedLightDir, scratchLightDir);
         if (angleDeg > SUN_ANGLE_QUANTIZATION_DEGREES) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
 
         // Reuse cadence cap (maxReuseFrames = 2: 1 rendered frame + at most 1 reused frame)
@@ -467,7 +511,7 @@ final class ShadowMapReuseController {
         int maxReuseFrames = flying ? MAX_REUSE_FRAMES_FLY : MAX_REUSE_FRAMES_STATIC;
         int nextFramesSinceRender = framesSinceRender + 1;
         if (nextFramesSinceRender >= maxReuseFrames) {
-            return miss(InvalidationReason.REUSE_CAP_REACHED);
+            return miss(InvalidationReason.REUSE_CAP_REACHED, commit);
         }
 
         // Camera displacement check:
@@ -480,31 +524,33 @@ final class ShadowMapReuseController {
         double distSq = dx * dx + dy * dy + dz * dz;
         double moveLimit = flying ? FLY_TELEPORT_THRESHOLD_BLOCKS : CAMERA_MOVE_THRESHOLD_BLOCKS;
         if (distSq > moveLimit * moveLimit) {
-            return miss(InvalidationReason.CAMERA_MOVED);
+            return miss(InvalidationReason.CAMERA_MOVED, commit);
         }
 
         // Block / terrain residency change check
         if (terrainDriver != null) {
             long currentTerrainGen = terrainDriver.terrainResidencyGeneration();
             if (currentTerrainGen < 0L || cachedTerrainGeneration < 0L) {
-                return miss(InvalidationReason.BLOCK_CHANGE);
+                return miss(InvalidationReason.BLOCK_CHANGE, commit);
             }
             if (currentTerrainGen != cachedTerrainGeneration) {
                 if (!flying) {
-                    return miss(InvalidationReason.BLOCK_CHANGE);
+                    return miss(InvalidationReason.BLOCK_CHANGE, commit);
                 }
                 // In fly mode, only near-camera section mutations invalidate immediately;
                 // distant horizon chunk streaming defers to the next frame (maxReuseFrames=2).
                 if (terrainDriver.hasTerrainChangeWithin(cachedTerrainGeneration,
                         state.cameraPosition.x, state.cameraPosition.y, state.cameraPosition.z,
                         FLY_NEAR_DIRTY_RADIUS_BLOCKS)) {
-                    return miss(InvalidationReason.BLOCK_CHANGE);
+                    return miss(InvalidationReason.BLOCK_CHANGE, commit);
                 }
             }
         }
 
-        framesSinceRender = nextFramesSinceRender;
-        reuseHits++;
+        if (commit) {
+            framesSinceRender = nextFramesSinceRender;
+            reuseHits++;
+        }
         return Decision.HIT;
     }
 
@@ -517,17 +563,18 @@ final class ShadowMapReuseController {
      * else is tolerated until the schedule fires ({@link InvalidationReason#INTERVAL_REACHED}).
      */
     private Decision evaluateCadence(ShaderFrameState state,
-                                       PackTerrainDriver terrainDriver,
-                                       int interval) {
+                                     PackTerrainDriver terrainDriver,
+                                     int interval,
+                                     boolean commit) {
         // Semantic time changes: the cached map's meaning changes, not just its age.
         if (state.worldDay != cachedWorldDay
                 || Float.compare(state.sunPathRotation, cachedSunPathRotation) != 0) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         computeSunDirectionWorld(state.celestialAngle, state.sunPathRotation, scratchSunRot, scratchSunDir);
         boolean currentSunCaster = scratchSunDir.y >= 0.0f;
         if (currentSunCaster != cachedSunCaster) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         scratchLightDir.set(scratchSunDir);
         if (!currentSunCaster) {
@@ -535,12 +582,12 @@ final class ShadowMapReuseController {
         }
         double sunDriftDegrees = angularDistanceDegrees(cachedLightDir, scratchLightDir);
         if (sunDriftDegrees > CADENCE_GROSS_SUN_DRIFT_DEGREES) {
-            return miss(InvalidationReason.TIME_OF_DAY);
+            return miss(InvalidationReason.TIME_OF_DAY, commit);
         }
         // A lightning flip is a discrete lighting event, not drift.
         boolean lightningActive = state.lightningBoltPosition.w > 0.5f;
         if (lightningActive != cachedLightningActive) {
-            return miss(InvalidationReason.WEATHER_CHANGE);
+            return miss(InvalidationReason.WEATHER_CHANGE, commit);
         }
         // Teleport guard: beyond this travel the rebased window no longer covers the view.
         double camDx = state.cameraPosition.x - cachedCameraPos.x;
@@ -548,34 +595,38 @@ final class ShadowMapReuseController {
         double camDz = state.cameraPosition.z - cachedCameraPos.z;
         double camDistSq = camDx * camDx + camDy * camDy + camDz * camDz;
         if (camDistSq > CADENCE_TELEPORT_GUARD_BLOCKS * CADENCE_TELEPORT_GUARD_BLOCKS) {
-            return miss(InvalidationReason.CAMERA_MOVED);
+            return miss(InvalidationReason.CAMERA_MOVED, commit);
         }
         // Schedule: rebuild once the interval since the last render is reached.
         int nextFramesSinceRender = framesSinceRender + 1;
         if (nextFramesSinceRender >= interval) {
-            return miss(InvalidationReason.INTERVAL_REACHED);
+            return miss(InvalidationReason.INTERVAL_REACHED, commit);
         }
-        // Soft-change accounting: what the strict form would have rebuilt for.
-        // Diagnostics only; the tolerance itself is the cadence contract.
-        long worldTimeDelta = state.worldTime - cachedWorldTime;
-        boolean softChange = sunDriftDegrees > SUN_ANGLE_QUANTIZATION_DEGREES
-                || worldTimeDelta < 0L || worldTimeDelta > MAX_CONTINUOUS_WORLD_TIME_TICKS
-                || Math.abs((double) state.rainStrength - cachedRainStrength) > WEATHER_EPSILON
-                || Math.abs((double) state.thunderStrength - cachedThunderStrength) > WEATHER_EPSILON
-                || camDistSq > CAMERA_MOVE_THRESHOLD_BLOCKS * CAMERA_MOVE_THRESHOLD_BLOCKS
-                || (terrainDriver != null
-                        && terrainDriver.terrainResidencyGeneration() != cachedTerrainGeneration);
-        if (softChange) {
-            toleratedChanges++;
+        if (commit) {
+            // Soft-change accounting: what the strict form would have rebuilt for.
+            // Diagnostics only; the tolerance itself is the cadence contract.
+            long worldTimeDelta = state.worldTime - cachedWorldTime;
+            boolean softChange = sunDriftDegrees > SUN_ANGLE_QUANTIZATION_DEGREES
+                    || worldTimeDelta < 0L || worldTimeDelta > MAX_CONTINUOUS_WORLD_TIME_TICKS
+                    || Math.abs((double) state.rainStrength - cachedRainStrength) > WEATHER_EPSILON
+                    || Math.abs((double) state.thunderStrength - cachedThunderStrength) > WEATHER_EPSILON
+                    || camDistSq > CAMERA_MOVE_THRESHOLD_BLOCKS * CAMERA_MOVE_THRESHOLD_BLOCKS
+                    || (terrainDriver != null
+                            && terrainDriver.terrainResidencyGeneration() != cachedTerrainGeneration);
+            if (softChange) {
+                toleratedChanges++;
+            }
+            framesSinceRender = nextFramesSinceRender;
+            reuseHits++;
         }
-        framesSinceRender = nextFramesSinceRender;
-        reuseHits++;
         return Decision.HIT;
     }
 
-    private Decision miss(InvalidationReason reason) {
-        reuseMisses++;
-        lastInvalidationReason = reason;
+    private Decision miss(InvalidationReason reason, boolean commit) {
+        if (commit) {
+            reuseMisses++;
+            lastInvalidationReason = reason;
+        }
         return Decision.miss(reason);
     }
 

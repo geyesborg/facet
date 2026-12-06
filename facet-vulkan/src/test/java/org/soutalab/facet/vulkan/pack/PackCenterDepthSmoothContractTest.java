@@ -171,8 +171,12 @@ class PackCenterDepthSmoothContractTest {
                         "builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);")
                         && executor.contains("this.centerDepthSampler = builtCenterDepthSampler;"),
                 "the executor creates the sampler with its frames-in-flight count");
-        assertTrue(occurrences(executor, "centerDepthSampler.recordSample(cmd, attachments, slot);") >= 2,
-                "the record hook covers the composite/final branches and the loop-end fallback");
+        assertTrue(occurrences(executor, "centerDepthSampler.recordSample(cmd, attachments, slot);") >= 1,
+                "the record hook runs at the frame tail after FinalPass");
+        int finalBranch = executor.indexOf("OrderedPass.FinalPass finalPass");
+        int recordCall = executor.indexOf("centerDepthSampler.recordSample(cmd, attachments, slot);");
+        assertTrue(finalBranch >= 0 && recordCall > finalBranch,
+                "the centre-depth sample is recorded after FinalPass at the frame tail");
         assertTrue(executor.contains("centerDepthSampler.close();"),
                 "the sampler's lifetime is the executor's");
     }

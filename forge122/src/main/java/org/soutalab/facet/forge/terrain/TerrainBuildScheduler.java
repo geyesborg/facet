@@ -120,6 +120,7 @@ public final class TerrainBuildScheduler implements AutoCloseable {
                 byte[][] scratch = lightRuleScratch.get();
                 snapshot.applyRenderLightRule(scratch[0], scratch[1]);
                 meshers.get().mesh(snapshot, data, options, out);
+                out.prepareFaceBuckets();
                 out.prepareTranslucentMeta();
             } catch (RuntimeException | Error failure) {
                 // A build that throws after the checkout returns its buffers here

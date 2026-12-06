@@ -601,7 +601,9 @@ public final class TextureCopyService {
                     String recorded = this.host.registry().blitInto(destName, commands, image,
                             sourceImageWidth, sourceImageHeight, x, y, width, height, xoffset, yoffset,
                             windowSource ? this.opaqueCopy : null,
-                            windowSource && facet$borrowedFrameImage(image));
+                            windowSource && facet$borrowedFrameImage(image),
+                            windowSource ? facet$readRestingLayout(image)
+                                    : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
                     if (recorded == null) {
                         // Relinquish the buffer before handing it off: a failed submit may already have disposed
                         // of it, and a later flush may fail after a batch has partly reached the GPU.
