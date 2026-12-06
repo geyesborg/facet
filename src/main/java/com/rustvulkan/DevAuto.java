@@ -15,6 +15,8 @@ import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.command.ICommandSender;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.integrated.IntegratedServer;
+import net.minecraft.util.math.BlockPos;
+import java.util.Map;
 import net.minecraft.util.text.ITextComponent;
 import net.minecraft.world.storage.ISaveHandler;
 import net.minecraft.world.storage.WorldInfo;
@@ -41,6 +43,7 @@ public final class DevAuto {
     private int sceneBTicks;
     private boolean commandsRun;
     private int timedTicks;
+    private static boolean crackLogged;
 
     /** Sender for {@code repeatCommands} that swallows all feedback — the vanilla
      * {@code MinecraftServer} sender logs every result unconditionally, which
@@ -246,6 +249,26 @@ public final class DevAuto {
                     RustVulkanMod.LOGGER.info("Dev automation (tick {}): {}", now, c);
                     server.addScheduledTask(() -> server.getCommandManager().executeCommand(server, c));
                 }
+            }
+        }
+        String crackTest = props.getProperty("crackTest");
+        if (crackTest != null && mc.world != null && mc.player != null) {
+            String[] parts = crackTest.split(",");
+            BlockPos pos = new BlockPos(Integer.parseInt(parts[0].trim()), Integer.parseInt(parts[1].trim()),
+                    Integer.parseInt(parts[2].trim()));
+            int stage = parts.length > 3 ? Integer.parseInt(parts[3].trim()) : 5;
+            com.rustvulkan.mixin.RenderGlobalAccessor access = (com.rustvulkan.mixin.RenderGlobalAccessor) mc.renderGlobal;
+            Map<Integer, net.minecraft.client.renderer.DestroyBlockProgress> damaged = access.rvDamagedBlocks();
+            net.minecraft.client.renderer.DestroyBlockProgress progress = damaged.get(mc.player.getEntityId());
+            if (progress == null || !progress.getPosition().equals(pos)) {
+                progress = new net.minecraft.client.renderer.DestroyBlockProgress(mc.player.getEntityId(), pos);
+                damaged.put(mc.player.getEntityId(), progress);
+            }
+            progress.setPartialBlockDamage(stage);
+            progress.setCloudUpdateTick(access.getRvCloudTickCounter());
+            if (!crackLogged) {
+                crackLogged = true;
+                RustVulkanMod.LOGGER.info("crackTest: injected damage at {} stage {} key {}", pos, stage, mc.player.getEntityId());
             }
         }
         String repeatCommands = props.getProperty("repeatCommands");

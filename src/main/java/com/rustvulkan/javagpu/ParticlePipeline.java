@@ -137,6 +137,16 @@ public final class ParticlePipeline implements AutoCloseable {
     private int overflowed;
 
     public ParticlePipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
+        this(device, queue, arena, surfaceFormat, false);
+    }
+
+    /** {@code crack} switches the draw state to vanilla's dig-crack overlay:
+     * multiply blend (DST_COLOR/SRC_COLOR), back-face culling, depth writes
+     * and Forge's polygon offset (-1 factor, -10 units) as wgpu depth bias. */
+    private final boolean crack;
+
+    public ParticlePipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat, boolean crack) {
+        this.crack = crack;
         this.device = device;
         this.queue = queue;
         this.arena = arena;
@@ -205,12 +215,15 @@ public final class ParticlePipeline implements AutoCloseable {
         MemorySegment blend = arena.allocate(WGPUBlendState.layout()).fill((byte) 0);
         MemorySegment blendColor = WGPUBlendState.color(blend);
         WGPUBlendComponent.operation(blendColor, WebGPU.WGPUBlendOperation_Add());
-        WGPUBlendComponent.srcFactor(blendColor, WebGPU.WGPUBlendFactor_SrcAlpha());
-        WGPUBlendComponent.dstFactor(blendColor, WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
+        WGPUBlendComponent.srcFactor(blendColor, crack
+                ? WebGPU.WGPUBlendFactor_Dst() : WebGPU.WGPUBlendFactor_SrcAlpha());
+        WGPUBlendComponent.dstFactor(blendColor, crack
+                ? WebGPU.WGPUBlendFactor_Src() : WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
         MemorySegment blendAlpha = WGPUBlendState.alpha(blend);
         WGPUBlendComponent.operation(blendAlpha, WebGPU.WGPUBlendOperation_Add());
         WGPUBlendComponent.srcFactor(blendAlpha, WebGPU.WGPUBlendFactor_One());
-        WGPUBlendComponent.dstFactor(blendAlpha, WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
+        WGPUBlendComponent.dstFactor(blendAlpha, crack
+                ? WebGPU.WGPUBlendFactor_Zero() : WebGPU.WGPUBlendFactor_OneMinusSrcAlpha());
         WGPUColorTargetState.blend(target, blend);
 
         MemorySegment fragment = arena.allocate(WGPUFragmentState.layout()).fill((byte) 0);
@@ -222,7 +235,7 @@ public final class ParticlePipeline implements AutoCloseable {
         MemorySegment primitive = arena.allocate(WGPUPrimitiveState.layout()).fill((byte) 0);
         WGPUPrimitiveState.topology(primitive, WebGPU.WGPUPrimitiveTopology_TriangleList());
         WGPUPrimitiveState.frontFace(primitive, WebGPU.WGPUFrontFace_CCW());
-        WGPUPrimitiveState.cullMode(primitive, WebGPU.WGPUCullMode_None());
+        WGPUPrimitiveState.cullMode(primitive, crack ? WebGPU.WGPUCullMode_Back() : WebGPU.WGPUCullMode_None());
 
         MemorySegment multisample = arena.allocate(WGPUMultisampleState.layout()).fill((byte) 0);
         WGPUMultisampleState.count(multisample, 1);
@@ -230,9 +243,15 @@ public final class ParticlePipeline implements AutoCloseable {
 
         MemorySegment depthStencil = arena.allocate(WGPUDepthStencilState.layout()).fill((byte) 0);
         WGPUDepthStencilState.format(depthStencil, WebGPU.WGPUTextureFormat_Depth32Float());
-        // Vanilla particles test depth but don't write it.
-        WGPUDepthStencilState.depthWriteEnabled(depthStencil, 0);
+        // Vanilla particles test depth but don't write it; the crack overlay
+        // writes depth and pulls forward with Forge's polygon offset, mirrored
+        // as wgpu depth bias (units -> constant, factor -> slope scale).
+        WGPUDepthStencilState.depthWriteEnabled(depthStencil, crack ? 1 : 0);
         WGPUDepthStencilState.depthCompare(depthStencil, WebGPU.WGPUCompareFunction_LessEqual());
+        if (crack) {
+            WGPUDepthStencilState.depthBias(depthStencil, -10);
+            WGPUDepthStencilState.depthBiasSlopeScale(depthStencil, -1.0f);
+        }
         Wgpu.stencilDefaults(WGPUDepthStencilState.stencilFront(depthStencil));
         Wgpu.stencilDefaults(WGPUDepthStencilState.stencilBack(depthStencil));
 

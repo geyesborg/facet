@@ -82,7 +82,7 @@ public final class JavaParticles {
 
     public static String digest() {
         ParticlePipeline target = pipeline;
-        return "part=" + count + "/" + JavaShadows.entities() + "sh" + fireCount + "fire" + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
+        return "part=" + count + "/" + JavaShadows.entities() + "sh" + fireCount + "fire" + JavaDamage.quads() + "crk" + JavaDamage.totalQuads() + "tq" + JavaDamage.passes() + "ps" + (target == null ? "" : " gpu" + target.totalDrawn() + " ovf" + target.overflowed());
     }
 
     /** {@code GuiCapture.particle}: one base-implementation particle. The

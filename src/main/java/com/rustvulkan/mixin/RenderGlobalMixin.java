@@ -92,7 +92,10 @@ public abstract class RenderGlobalMixin {
     @Inject(method = "drawBlockDamageTexture", at = @At("HEAD"), cancellable = true)
     private void rustvulkan$damagedBegin(Tessellator tessellator, BufferBuilder buffer, Entity entity,
             float partialTicks, CallbackInfo ci) {
-        if (com.rustvulkan.NativeDamage.render((RenderGlobal) (Object) this, entity, partialTicks)) {
+        if (com.rustvulkan.JavaDamage.active()
+                && com.rustvulkan.JavaDamage.render((RenderGlobal) (Object) this, entity, partialTicks)) {
+            ci.cancel();
+        } else if (com.rustvulkan.NativeDamage.render((RenderGlobal) (Object) this, entity, partialTicks)) {
             ci.cancel();
         } else {
             GuiCapture.open(GuiCapture.Scope.CRACK);

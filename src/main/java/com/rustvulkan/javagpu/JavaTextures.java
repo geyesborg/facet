@@ -172,10 +172,17 @@ public final class JavaTextures {
         entityPipeline = entities;
     }
 
-    /** Same registration for the particle pipeline. */
+    /** Same registration for the particle pipeline. Additional particle-layout
+     * pipelines (the crack overlay variant) register through the same hook. */
     public static void attachParticles(ParticlePipeline particles) {
-        particlePipeline = particles;
+        if (particlePipeline == null) {
+            particlePipeline = particles;
+        } else {
+            extraParticles.add(particles);
+        }
     }
+
+    private static final java.util.List<ParticlePipeline> extraParticles = new java.util.ArrayList<>();
 
     public static void detach() {
         if (terrainPipeline != null) {
@@ -527,6 +534,9 @@ public final class JavaTextures {
         }
         if (particlePipeline != null) {
             particlePipeline.invalidate(glId);
+        }
+        for (ParticlePipeline extra : extraParticles) {
+            extra.invalidate(glId);
         }
         WebGPU.wgpuTextureViewRelease(entry.view);
         WebGPU.wgpuTextureDestroy(entry.texture);
