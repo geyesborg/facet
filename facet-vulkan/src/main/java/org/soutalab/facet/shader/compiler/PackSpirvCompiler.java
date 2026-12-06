@@ -493,10 +493,16 @@ public interface PackSpirvCompiler {
             boolean fp16Disabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16");
             int fragWordsIn = fragWords.length;
             int fp16LoweredIds = -1;
-            if (fp16Caps.shaderFloat16Supported()
-                    && fp16SizeEligible
-                    && !fp16Excluded
-                    && !fp16Disabled) {
+            // FP16 lowering stack (#646 gating + #643 forms): the exclusion set
+            // (incl. deferred1, the RADV sky seat) and the facet.pack.noFp16 kill
+            // switch gate every lowering form. Inside the gate,
+            // facet.pack.fp16TypeLevel on a shaderFloat16-enabled device selects
+            // the type-level rewrite (SpirvFp16Convert, #643); otherwise the
+            // value-level pass (SpirvFloat16Pass, #646) runs where the device
+            // capability and the Intel size window allow, with the
+            // RelaxedPrecision decoration pass (#643, ex-#599) as fallback form.
+            // Depth-derived data flow stays protected inside all passes.
+            if (!fp16Disabled && !fp16Excluded) {
                 java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
                 for (NamedDescriptorBinding binding : named) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
@@ -505,9 +511,16 @@ public interface PackSpirvCompiler {
                         depthBindings.add(binding.binding());
                     }
                 }
-                SpirvFloat16Pass.Result lowered16 = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings);
-                fragWords = lowered16.words();
-                fp16LoweredIds = lowered16.loweredIds();
+                if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16TypeLevel")
+                        && org.soutalab.facet.shader.features.Fp16DeviceCap.shaderFloat16Enabled()) {
+                    fragWords = SpirvFp16Convert.convertFragment(fragWords, depthBindings).words();
+                } else if (fp16Caps.shaderFloat16Supported() && fp16SizeEligible) {
+                    SpirvFloat16Pass.Result lowered16 = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings);
+                    fragWords = lowered16.words();
+                    fp16LoweredIds = lowered16.loweredIds();
+                } else {
+                    fragWords = SpirvRelaxedPrecision.relaxFragment(fragWords, depthBindings).words();
+                }
             }
             if (fp16Caps.shaderFloat16Supported()) {
                 // One line per program per pack compile: the presented-frame
