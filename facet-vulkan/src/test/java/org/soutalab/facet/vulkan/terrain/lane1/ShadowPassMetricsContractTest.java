@@ -1,7 +1,7 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.junit.jupiter.api.Test;
-import org.soutalab.facet.vulkan.modshader.ModShaderCompiler;
+import org.soutalab.facet.vulkan.shader.ModShaderCompiler;
 
 import java.io.IOException;
 import java.nio.file.Files;
