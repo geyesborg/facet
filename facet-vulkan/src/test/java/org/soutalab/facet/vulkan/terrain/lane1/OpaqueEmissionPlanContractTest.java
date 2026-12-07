@@ -12,14 +12,22 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * q-facet-v040-0705: the opaque emission plan must stay equivalent to the
  * per-pass emit walk it replaces. The equivalence rests on four seats, and
  * each is pinned here so a later edit cannot silently drop one:
- * (1) the plan is built at cache build time (buildOpaquePlans is called from
- * the rebuild block, not from the pass path), (2) the shadow keep mask used
- * by the plan comes from the build pose - the cache key pins the pose for
- * every emit on the cache, (3) the one emit-time input outside the cache
- * key, faceBucketCulling, is recorded with the plan and a mismatch falls
- * back to the walk, and (4) the watched-section census is replayed from the
- * plan records at emit time in walk order (axis commands, then the entry's
- * general command).
+ * (1) the plans are armed at cache build time (prepareOpaquePlans is called
+ * from the rebuild block) and each layer's plan is built lazily on that
+ * layer's first pass against the cache (q-facet-v040-0712) - the build
+ * inputs are the cache contents plus the pass pose, which the cache key
+ * pins to the build-time values, so the lazy plan is the build-time plan,
+ * (2) the shadow keep mask used by the plan comes from the build pose - the
+ * cache key pins the pose for every emit on the cache, (3) the one
+ * emit-time input outside the cache key, faceBucketCulling, is recorded
+ * per layer with its plan and a mismatch falls back to the walk, and
+ * (4) the watched-section census is replayed from the plan records at emit
+ * time in walk order (axis commands, then the entry's general command).
+ * q-facet-v040-0712 adds two more pins: (5) the plan buffers and per-entry
+ * tables are capacity buffers reused across rebuilds (no shared scratch,
+ * no per-rebuild copy), and (6) plan uses and flag-mismatch fallbacks are
+ * counted on the FACET_TDS_COUNTS line, so a plan that never lands is
+ * visible in a leg.
  */
 class OpaqueEmissionPlanContractTest {
 
@@ -32,18 +40,24 @@ class OpaqueEmissionPlanContractTest {
     }
 
     @Test
-    void planIsBuiltAtCacheBuildTime() throws IOException {
+    void plansAreArmedAtCacheBuildAndBuiltLazilyPerLayer() throws IOException {
         String s = source();
-        assertTrue(s.contains("buildOpaquePlans(pose, shadowPass, translucentOnly);"),
-                "cache rebuild must build the opaque plans");
-        assertTrue(s.contains("private void buildOpaquePlans(CameraPose pose, boolean shadowPass,"
-                + " boolean translucentOnly)"), "plan builder must exist");
+        assertTrue(s.contains("prepareOpaquePlans(translucentOnly);"),
+                "cache rebuild must arm the opaque plans");
+        assertTrue(s.contains("private void prepareOpaquePlans(boolean translucentOnly)"),
+                "plan arming must exist");
+        assertTrue(s.contains("private void buildOpaquePlanLayer(int li, CameraPose pose,"
+                + " boolean shadowPass)"), "per-layer plan builder must exist");
+        assertTrue(s.contains("if (!opaquePlanBuilt[layer]) {"),
+                "pass must check whether its layer's plan is built");
+        assertTrue(s.contains("buildOpaquePlanLayer(layer, pose, shadowPass);"),
+                "pass must build its layer's plan on first use");
     }
 
     @Test
     void shadowKeepMaskComesFromBuildPose() throws IOException {
         String s = source();
-        int build = s.indexOf("private void buildOpaquePlans");
+        int build = s.indexOf("private void buildOpaquePlanLayer");
         int emit = s.indexOf("private int planEmit");
         String body = s.substring(build, emit);
         assertTrue(body.contains("ShadowCullGpuParams.faceKeepMask(pose)"),
@@ -55,16 +69,44 @@ class OpaqueEmissionPlanContractTest {
     @Test
     void faceBucketFlagMismatchFallsBackToWalk() throws IOException {
         String s = source();
-        assertTrue(s.contains("boolean useOpaquePlan = !translucent && opaquePlanValid"),
+        assertTrue(s.contains("if (!translucent && opaquePlanValid) {"),
                 "plan use must be gated on plan validity");
-        assertTrue(s.contains("&& faceBucketCulling == opaquePlanFaceBucketCulling;"),
-                "plan use must be gated on the recorded faceBucketCulling flag");
+        assertTrue(s.contains("useOpaquePlan = faceBucketCulling == opaquePlanFaceBucketCulling[layer];"),
+                "plan use must be gated on the flag recorded with that layer's plan");
+    }
+
+    @Test
+    void planBuffersAreCapacityReused() throws IOException {
+        String s = source();
+        assertTrue(!s.contains("opaquePlanScratch"),
+                "the shared plan scratch and its per-rebuild copy must stay gone");
+        int build = s.indexOf("private void buildOpaquePlanLayer");
+        int emit = s.indexOf("private int planEmit");
+        String body = s.substring(build, emit);
+        assertTrue(body.contains("axisStart.length < emissionCount + 1"),
+                "the axis-start table must be a grow-only capacity buffer");
+        assertTrue(body.contains("general.length < emissionCount"),
+                "the general-index table must be a grow-only capacity buffer");
+        String emitBody = s.substring(emit, s.indexOf("return index + 1;", emit));
+        assertTrue(emitBody.contains("opaquePlan[layer]"),
+                "plan commands must be written into the layer's own capacity buffer");
+    }
+
+    @Test
+    void planUseAndFallbackAreCounted() throws IOException {
+        String s = source();
+        assertTrue(s.contains("tdsPlanUses++;"), "plan uses must be counted");
+        assertTrue(s.contains("tdsPlanFallbacks++;"),
+                "flag-mismatch fallbacks must be counted");
+        assertTrue(s.contains("\" planUses=\" + tdsPlanUses")
+                        && s.contains("\" planFallbacks=\" + tdsPlanFallbacks"),
+                "the FACET_TDS_COUNTS line must print both counters");
     }
 
     @Test
     void censusIsReplayedFromPlanInWalkOrder() throws IOException {
         String s = source();
-        int use = s.indexOf("boolean useOpaquePlan");
+        int use = s.indexOf("int planCommands = opaquePlanCommands[layer];");
         int walk = s.indexOf("} else {", use);
         String body = s.substring(use, walk);
         assertTrue(body.contains("System.arraycopy(opaquePlan[layer], 0, packed, 0, planCommands * 4);"),
