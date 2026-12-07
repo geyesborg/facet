@@ -119,6 +119,21 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private boolean[] cacheCoplanar = new boolean[0];
     private int[] cacheSlots = new int[0];
     private int cacheCount;
+    // Per-layer emission lists (prodscan6, q-facet-v040-0694 candidates 2+3): for the
+    // SOLID and CUTOUT layers, the cache indices - in emission visit order (the opaque
+    // front-to-back order when valid, cache order otherwise) - of the sections whose
+    // range for that layer carries at least one quad. An opaque pass walks only its
+    // layer's list instead of the whole cache: a section with an empty range for the
+    // layer emitted nothing and advanced neither command cursor, so the packed
+    // command stream is byte-identical. Indexed by layer (SOLID/CUTOUT only); the
+    // translucent pass keeps its own sort order and never reads these.
+    private int[][] cacheLayerEmission = new int[2][];
+    private int[] cacheLayerEmissionCount = new int[2];
+    // Per-section face-culling visibility mask, computed once at cache build time
+    // (prodscan6): the mask is a pure function of (pose, section coords) and the pose
+    // is part of the cache key, so the build-time value equals the per-pass
+    // recomputation it replaces, bit for bit.
+    private byte[] cacheVisMask = new byte[0];
     private int[] packed = new int[0];
     // Front-to-back emission order for main opaque passes (MAIN_SOLID / MAIN_CUTOUT) on
     // the CPU visible-set path (default on integrated GPUs where GPU cull/Hi-Z is off):
@@ -252,6 +267,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean[] cacheCoplanar = new boolean[0];
         int[] cacheSlots = new int[0];
         int cacheCount;
+        int[][] cacheLayerEmission = new int[2][];
+        int[] cacheLayerEmissionCount = new int[2];
+        byte[] cacheVisMask = new byte[0];
         int[] opaqueOrder = new int[0];
         int[] opaqueOrderScratch = new int[0];
         double[] opaqueDistances = new double[0];
@@ -284,6 +302,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         s.cacheCoplanar = cacheCoplanar;
         s.cacheSlots = cacheSlots;
         s.cacheCount = cacheCount;
+        s.cacheLayerEmission = cacheLayerEmission;
+        s.cacheLayerEmissionCount = cacheLayerEmissionCount;
+        s.cacheVisMask = cacheVisMask;
         s.opaqueOrder = opaqueOrder;
         s.opaqueOrderScratch = opaqueOrderScratch;
         s.opaqueDistances = opaqueDistances;
@@ -311,6 +332,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         cacheCoplanar = s.cacheCoplanar;
         cacheSlots = s.cacheSlots;
         cacheCount = s.cacheCount;
+        cacheLayerEmission = s.cacheLayerEmission;
+        cacheLayerEmissionCount = s.cacheLayerEmissionCount;
+        cacheVisMask = s.cacheVisMask;
         opaqueOrder = s.opaqueOrder;
         opaqueOrderScratch = s.opaqueOrderScratch;
         opaqueDistances = s.opaqueDistances;
@@ -724,6 +748,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 cacheFaceCounts = Arrays.copyOf(cacheFaceCounts, capacity);
                 cacheCentroids = Arrays.copyOf(cacheCentroids, capacity);
                 cacheCoplanar = Arrays.copyOf(cacheCoplanar, capacity);
+                cacheVisMask = Arrays.copyOf(cacheVisMask, capacity);
                 packed = new int[capacity * 16];
             }
             int count = 0;
@@ -866,6 +891,36 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             } else {
                 opaqueOrderValid = false;
             }
+            // prodscan6: precompute the per-section face-culling mask and the
+            // per-layer emission lists while the build is already walking every
+            // entry. The mask depends only on (pose, section coords) - both fixed
+            // for this cache - so the emit walk reads it instead of recomputing it
+            // in both opaque passes. The lists are built in the emit walk's visit
+            // order (opaqueOrder when valid, cache order otherwise); an opaque
+            // pass on a cache built translucent-only never happens (the key check
+            // above rebuilds), so leaving the lists empty for such a build is safe.
+            for (int vi = 0; vi < count; vi++) {
+                cacheVisMask[vi] = (byte) faceVisMask(poseX, poseY, poseZ, cacheDescs[vi]);
+            }
+            cacheLayerEmissionCount[TerrainSectionStore.LAYER_SOLID] = 0;
+            cacheLayerEmissionCount[TerrainSectionStore.LAYER_CUTOUT] = 0;
+            if (!translucentOnly && count > 0) {
+                if (cacheLayerEmission[0] == null || cacheLayerEmission[0].length < count) {
+                    int capacity = Math.max(count, 16);
+                    cacheLayerEmission[0] = new int[capacity];
+                    cacheLayerEmission[1] = new int[capacity];
+                }
+                for (int v = 0; v < count; v++) {
+                    int ci = opaqueOrderValid ? opaqueOrder[v] : v;
+                    TerrainSectionStore.LayerRange[] ranges = cacheRanges[ci];
+                    for (int li = 0; li < 2; li++) {
+                        TerrainSectionStore.LayerRange r = ranges[li];
+                        if (r.axisQuadCount() + r.generalQuadCount() > 0) {
+                            cacheLayerEmission[li][cacheLayerEmissionCount[li]++] = ci;
+                        }
+                    }
+                }
+            }
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
@@ -922,7 +977,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int count = 0;
         int generalCount = 0;
         long quads = 0L;
-        int emissionCount = translucent ? sort.count : cacheCount;
+        // prodscan6: opaque passes walk only their layer's precomputed emission
+        // list (sections whose range for the layer is empty emitted nothing, so
+        // skipping them leaves the packed stream and both command cursors
+        // unchanged). The translucent pass keeps its sort order.
+        int[] layerEmission = translucent ? null : cacheLayerEmission[layer];
+        int emissionCount = translucent ? sort.count : cacheLayerEmissionCount[layer];
         // The axis streams of SOLID and CUTOUT render with back-face culling in
         // every program that draws them (the built-in axis records declare it for
         // all kinds, and the pack compiler applies the same terrain rule), so the
@@ -938,11 +998,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // Unclassified variants: those names never classify as a world section, so the
         // classification switch in begin/end would be pure per-section overhead.
         org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitWalk");
-        boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
             org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkFetch");
-            int i = translucent ? sort.order[e] : (useOpaqueOrder ? opaqueOrder[e] : e);
+            int i = translucent ? sort.order[e] : layerEmission[e];
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
             TerrainSectionStore.LayerRange range = cacheRanges[i][layer];
@@ -981,18 +1040,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (fc != null) {
                     org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkAxisCull");
                     int fcBase = layer * 6;
-                    int visMask = shadowFaceKeepMask;
-                    if (!kind.isShadow()) {
-                        double sx0 = desc.sectionX() * 16.0;
-                        double sy0 = desc.sectionY() * 16.0;
-                        double sz0 = desc.sectionZ() * 16.0;
-                        visMask = (pose.x() > sx0 ? 1 : 0)
-                                | (pose.x() < sx0 + 16.0 ? 2 : 0)
-                                | (pose.y() > sy0 ? 4 : 0)
-                                | (pose.y() < sy0 + 16.0 ? 8 : 0)
-                                | (pose.z() > sz0 ? 16 : 0)
-                                | (pose.z() < sz0 + 16.0 ? 32 : 0);
-                    }
+                    // prodscan6: the non-shadow mask was precomputed at cache
+                    // build time from this same pose and section (see faceVisMask);
+                    // the shadow pass keeps its light-side keep mask.
+                    int visMask = kind.isShadow() ? shadowFaceKeepMask : cacheVisMask[i];
                     int runStart = -1;
                     int runQuads = 0;
                     int cursor = baseQuad;
@@ -1435,6 +1486,24 @@ public final class TerrainDrawStage implements PackTerrainDriver {
      * integrated GPUs where GPU cull/Hi-Z is disabled.
      * Uses a single-pass O(N) 128-bucket counting sort instead of O(N log N) merge sort.
      */
+    /**
+     * The face-culling visibility mask for one section under one pose: bit f is set
+     * when face bucket f can face the camera. A pure function of (pose, section
+     * coords) - the exact expression the emit walk used to recompute per section in
+     * both opaque passes, now evaluated once per cache build (prodscan6).
+     */
+    private static int faceVisMask(double poseX, double poseY, double poseZ, SectionDesc desc) {
+        double sx0 = desc.sectionX() * 16.0;
+        double sy0 = desc.sectionY() * 16.0;
+        double sz0 = desc.sectionZ() * 16.0;
+        return (poseX > sx0 ? 1 : 0)
+                | (poseX < sx0 + 16.0 ? 2 : 0)
+                | (poseY > sy0 ? 4 : 0)
+                | (poseY < sy0 + 16.0 ? 8 : 0)
+                | (poseZ > sz0 ? 16 : 0)
+                | (poseZ < sz0 + 16.0 ? 32 : 0);
+    }
+
     private void buildOpaqueFrontToBackOrder(CameraPose pose, int count) {
         if (opaqueOrder.length < count) {
             int capacity = Math.max(count, Math.max(16, opaqueOrder.length * 2));
