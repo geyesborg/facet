@@ -1399,16 +1399,20 @@ public final class SectionMesher {
             if ((visibleMask & (1 << dir)) == 0) {
                 continue;
             }
-            int ni = i + WorldSectionSnapshot.offset(dir);
-            int neighbor = snapshot.stateAt(ni);
-            int lightIndex = (dir == TerrainDirs.UP && data.occludes(neighbor, TerrainDirs.DOWN))
-                    ? i : ni;
+            // Vanilla BlockFluidRenderer.renderFluid samples blockPosIn (own cell i) for the
+            // UP surface (both top and underside), blockPosIn.down() for DOWN, and blockpos
+            // (the horizontal neighbour) for the four sides, with flat per-face lightmap and
+            // no smooth corner AO. Sampling ni for an open UP face read the air cell above the
+            // water (sky=15) instead of the water cell itself (sky=12), brightening the water
+            // surface to ~2.1x vanilla when viewed from underwater (item 28 / leg727).
+            boolean upFace = dir == TerrainDirs.UP;
+            int lightIndex = upFace ? i : i + WorldSectionSnapshot.offset(dir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
             int lightWord = (sky * 17) | ((block * 17) << 8);
             int[] uvs = writeLiquidFace(bx, by, bz, dir, h00, h01, h11, h10);
             generalCornerFields(snapshot, data, lightIndex, dir, emission,
-                    generalPositions, bx, by, bz, false);
+                    generalPositions, bx, by, bz, upFace);
             int tex = data.faceTexture(state, dir);
             float midU = 0.0f;
             float midV = 0.0f;
