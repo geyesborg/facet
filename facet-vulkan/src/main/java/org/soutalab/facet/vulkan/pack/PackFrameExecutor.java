@@ -3138,9 +3138,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                         && (flip || !programReadsTarget(key, output));
                 attachments.transitionToAttachment(cmd, output, flip, discardPrev);
             }
-            targets = attachments.activeTargets(outputs, true, flipTargets);
-            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec,
-                    fullViewport, deadOutputs);
+            // C-1 (q-facet-v040-0510): reuse the targets built above instead of
+            // building them a second time. activeTargets consumes the armed
+            // clear state (clearArmed) as a side effect, so the old second
+            // build always downgraded an armed LOAD_OP_CLEAR to LOAD_OP_LOAD;
+            // reusing the first build restores the intended clear semantics.
             if (useReadOnlyDepthEarlyZ) {
                 ActiveRenderTargets.RenderTargetView roDepth = new ActiveRenderTargets.RenderTargetView(
                         attachments.readView("depthtex0"),
