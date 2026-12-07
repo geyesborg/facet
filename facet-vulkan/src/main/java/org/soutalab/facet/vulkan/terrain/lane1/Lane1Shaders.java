@@ -320,6 +320,7 @@ public final class Lane1Shaders {
             }
             void emitCommand(uint region, uint quadCount, uint firstQuad, uint slot) {
                 if (quadCount == 0u) return;
+                atomicAdd(counts[7], quadCount);
                 uint index = atomicAdd(counts[region], 1u);
                 // Both axis regions can emit three runs per section; the general
                 // regions have one slot per section. Region bases in regionStride

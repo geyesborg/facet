@@ -64,4 +64,68 @@ class ShadowVertexCensusTest {
         assertTrue(line.contains("gpuCullShadowDraws=1"), line);
         assertTrue(line.contains("shadowPerFrame=2"), line);
     }
+
+    @Test
+    void gpuShadowCullSampleTracksSectionsAndIndexed4xVertices() {
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 420L, 610L, 125_000L);
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 460L, 640L, 150_000L);
+
+        assertEquals(2L, ShadowVertexCensus.gpuShadowSamples());
+        assertEquals(1807L, ShadowVertexCensus.lastGpuShadowResidentSections());
+        assertEquals(460L, ShadowVertexCensus.lastGpuShadowSections());
+        assertEquals(880L, ShadowVertexCensus.gpuShadowSectionsTotal());
+        assertEquals(640L, ShadowVertexCensus.lastGpuShadowCommands());
+        assertEquals(150_000L, ShadowVertexCensus.lastGpuShadowQuads());
+        assertEquals(275_000L, ShadowVertexCensus.gpuShadowQuadsTotal());
+        assertEquals(600_000L, ShadowVertexCensus.lastGpuShadowVertices4x());
+        assertEquals(1_100_000L, ShadowVertexCensus.gpuShadowVertices4xTotal());
+        assertEquals(900_000L, ShadowVertexCensus.lastGpuShadowIndices6x());
+        assertEquals(4, ShadowVertexCensus.gpuShadowVerticesPerQuad());
+    }
+
+    @Test
+    void shadowPassLineCarriesS1AndS2VerdictKeys() {
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 412L, 580L, 100_000L);
+        ShadowVertexCensus.noteStagePass(true, 4, 250L);
+        ShadowVertexCensus.noteSinkDraw(true, 4, 1500L);
+        ShadowVertexCensus.noteGpuCullDraw(true);
+
+        String line = ShadowVertexCensus.formatShadowPassLine(301L);
+
+        assertTrue(line.startsWith("[Facet] FACET_SHADOW_PASS frame=301"), line);
+        assertTrue(line.contains("samples=1"), line);
+        assertTrue(line.contains("residentSections=1807"), line);
+        assertTrue(line.contains("shadowSections=412"), line);
+        assertTrue(line.contains("shadowSectionsMean=412"), line);
+        assertTrue(line.contains("shadowCommands=580"), line);
+        assertTrue(line.contains("shadowQuads=100000"), line);
+        assertTrue(line.contains("shadowVertices4x=400000"), line);
+        assertTrue(line.contains("shadowIndices6x=600000"), line);
+        assertTrue(line.contains("verticesPerQuad=4"), line);
+        assertTrue(line.contains("indexed=true"), line);
+        assertTrue(line.contains("cpuShadowQuads=250"), line);
+        assertTrue(line.contains("cpuShadowVertices4x=1000"), line);
+        assertTrue(line.contains("cpuShadowIndices6x=1500"), line);
+        assertTrue(line.contains("gpuCullShadowDraws=1"), line);
+    }
+
+    @Test
+    void shadowPassCadenceFiresUnconditionallyOnFirstSampleAndEvery300th() {
+        // Silent when no shadow pass has run (vanilla).
+        assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(1L));
+
+        // Fires on the very first GPU shadow sample.
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(2L));
+
+        // Suppressed until SHADOW_PASS_LOG_CADENCE more samples arrive.
+        for (int i = 0; i < ShadowVertexCensus.SHADOW_PASS_LOG_CADENCE - 1; i++) {
+            ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
+            assertEquals(false, ShadowVertexCensus.reportShadowPassIfDue(3L + i));
+        }
+
+        // Fires again on sample 301.
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 400L, 500L, 50_000L);
+        assertTrue(ShadowVertexCensus.reportShadowPassIfDue(400L));
+    }
 }
