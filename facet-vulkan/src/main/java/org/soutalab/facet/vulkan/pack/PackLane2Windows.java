@@ -906,6 +906,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                       org.soutalab.facet.core.shader.NonTerrainPackTarget target) {
         Lane2CaptureLedger ledger = session.ledger();
         Lane2CaptureLedger.SkipReason skip = tryDraw(input, programName, shadow, cmd, target);
+        // C-12 census (q-facet-v040-0606): one count per input consumed here - drawn inputs
+        // carry the window path's per-draw fixed cost, skipped inputs do not.
+        if (skip == null) {
+            org.soutalab.facet.vulkan.BackendCallCounters.noteLane2WindowDraw(shadow);
+        } else {
+            org.soutalab.facet.vulkan.BackendCallCounters.noteLane2WindowSkip();
+        }
         if (skip == null) {
             if (shadow) {
                 ledger.consumeDrawnShadow(input.id());
