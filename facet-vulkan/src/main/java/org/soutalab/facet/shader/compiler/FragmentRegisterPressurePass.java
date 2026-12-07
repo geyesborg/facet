@@ -41,6 +41,17 @@ public final class FragmentRegisterPressurePass {
     /** Minimum count of eligible read-only initialized globals required to activate the pass. */
     public static final int DEFAULT_MIN_RO_GLOBALS = 64;
 
+    /**
+     * Upper bound on transitive helper-inlining expansion weight for a single sunk global.
+     * Without this cap, chained read-only globals (e.g. Complementary {@code gbuffers_water}
+     * atmospheric/lighting DAGs where each global references 2-4 earlier globals) expand
+     * exponentially ($2^N$) during {@code shaderc -O} function inlining, spiking compile time
+     * past 30 s and native RSS past 5 GB (OOM exit 137). Leaving any node whose transitive
+     * weight would exceed this cap as a plain global breaks the DAG into bounded trees while
+     * still sinking leaf and shallow globals.
+     */
+    static final int MAX_EXPANSION_WEIGHT = 8;
+
     private static final int MIN_BRANCH_LOOP_BODY_LINES = 5;
     private static final String CFA_EXTENSION = "#extension GL_EXT_control_flow_attributes : enable";
     private static final String HELPER_PREFIX = "facet_rg_";
@@ -190,16 +201,28 @@ public final class FragmentRegisterPressurePass {
             return fragmentGlsl;
         }
 
-        // 4. Rewrite eligible read-only globals into 0-arg helper functions.
+        // 4. Rewrite eligible read-only globals into 0-arg helper functions, capping
+        //    transitive expansion weight to prevent exponential shaderc -O inlining blowup.
         String[] rewrittenLines = new String[lines.length];
         Map<String, String> activeReplacements = new HashMap<>();
+        Map<String, Integer> sunkWeights = new HashMap<>();
         for (int i = 0; i < lines.length; i++) {
             CandidateGlobal cand = eligibleByLine.get(i);
             if (cand != null) {
-                String expr = replaceIdentifiersInCode(cand.expr, activeReplacements);
-                rewrittenLines[i] = cand.fullType + " " + HELPER_PREFIX + cand.name
-                        + "() { return " + expr + "; }";
-                activeReplacements.put(cand.name, HELPER_PREFIX + cand.name + "()");
+                int weight = computeExpansionWeight(cand.expr, sunkWeights);
+                if (weight <= MAX_EXPANSION_WEIGHT) {
+                    String expr = replaceIdentifiersInCode(cand.expr, activeReplacements);
+                    rewrittenLines[i] = cand.fullType + " " + HELPER_PREFIX + cand.name
+                            + "() { return " + expr + "; }";
+                    activeReplacements.put(cand.name, HELPER_PREFIX + cand.name + "()");
+                    sunkWeights.put(cand.name, weight);
+                } else if (!activeReplacements.isEmpty()) {
+                    // Keep as a plain global to break exponential DAG fan-out; still rewrite
+                    // references to earlier sunk helpers in its initializer.
+                    rewrittenLines[i] = replaceIdentifiersPreservingComments(lines[i], activeReplacements);
+                } else {
+                    rewrittenLines[i] = lines[i];
+                }
             } else if (!activeReplacements.isEmpty()) {
                 rewrittenLines[i] = replaceIdentifiersPreservingComments(lines[i], activeReplacements);
             } else {
@@ -356,6 +379,28 @@ public final class FragmentRegisterPressurePass {
             }
         }
         return false;
+    }
+
+    private static int computeExpansionWeight(String expr, Map<String, Integer> sunkWeights) {
+        if (sunkWeights.isEmpty()) {
+            return 1;
+        }
+        int weight = 1;
+        Matcher m = IDENTIFIER.matcher(expr);
+        while (m.find()) {
+            int start = m.start();
+            if (start > 0 && expr.charAt(start - 1) == '.') {
+                continue;
+            }
+            Integer depWeight = sunkWeights.get(m.group());
+            if (depWeight != null) {
+                weight += depWeight;
+                if (weight > MAX_EXPANSION_WEIGHT) {
+                    return weight;
+                }
+            }
+        }
+        return weight;
     }
 
     private static boolean referencesAny(String expr, Set<String> names) {
