@@ -134,6 +134,32 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // is part of the cache key, so the build-time value equals the per-pass
     // recomputation it replaces, bit for bit.
     private byte[] cacheVisMask = new byte[0];
+    // Opaque emission plans (q-facet-v040-0705): the opaque version of the
+    // translucent in-section plans. At cache build time the whole opaque emit
+    // walk for both layers is run once into packed-command form (four ints per
+    // command, the layout emit() writes), already in final stream order - axis
+    // commands in emission order first, then the general commands in emission
+    // order, exactly the stream the old walk plus its compaction produced. An
+    // opaque pass then copies its layer's plan into the packed array instead
+    // of walking. Equivalence rests on the cache key: pose, shadow-ness,
+    // generation, gate, culling and shadow distance are all keyed, so any
+    // emit on this cache sees the build-time pose (the per-section masks and
+    // the shadow keep mask are pure functions of it), the build-time ranges
+    // and face counts (generation-keyed), and the build-time emission order.
+    // The one emit-time input outside the key, the faceBucketCulling flag, is
+    // recorded with the plan; a mismatch at emit time falls back to the walk.
+    // Per layer: plan commands, their quad total, and per emission entry the
+    // axis command range (sentinel-terminated starts) plus the plan index of
+    // the entry's general command (-1 for none), so the watched-section
+    // census can be replayed at emit time in the walk's exact order.
+    private int[][] opaquePlan = new int[2][];
+    private int[] opaquePlanCommands = new int[2];
+    private long[] opaquePlanQuads = new long[2];
+    private int[][] opaquePlanEntryAxisStart = new int[2][];
+    private int[][] opaquePlanEntryGeneral = new int[2][];
+    private boolean opaquePlanValid;
+    private boolean opaquePlanFaceBucketCulling;
+    private int[] opaquePlanScratch = new int[0];
     private int[] packed = new int[0];
     // Front-to-back emission order for main opaque passes (MAIN_SOLID / MAIN_CUTOUT) on
     // the CPU visible-set path (default on integrated GPUs where GPU cull/Hi-Z is off):
@@ -270,6 +296,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int[][] cacheLayerEmission = new int[2][];
         int[] cacheLayerEmissionCount = new int[2];
         byte[] cacheVisMask = new byte[0];
+        int[][] opaquePlan = new int[2][];
+        int[] opaquePlanCommands = new int[2];
+        long[] opaquePlanQuads = new long[2];
+        int[][] opaquePlanEntryAxisStart = new int[2][];
+        int[][] opaquePlanEntryGeneral = new int[2][];
+        boolean opaquePlanValid;
+        boolean opaquePlanFaceBucketCulling;
         int[] opaqueOrder = new int[0];
         int[] opaqueOrderScratch = new int[0];
         double[] opaqueDistances = new double[0];
@@ -305,6 +338,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         s.cacheLayerEmission = cacheLayerEmission;
         s.cacheLayerEmissionCount = cacheLayerEmissionCount;
         s.cacheVisMask = cacheVisMask;
+        s.opaquePlan = opaquePlan;
+        s.opaquePlanCommands = opaquePlanCommands;
+        s.opaquePlanQuads = opaquePlanQuads;
+        s.opaquePlanEntryAxisStart = opaquePlanEntryAxisStart;
+        s.opaquePlanEntryGeneral = opaquePlanEntryGeneral;
+        s.opaquePlanValid = opaquePlanValid;
+        s.opaquePlanFaceBucketCulling = opaquePlanFaceBucketCulling;
         s.opaqueOrder = opaqueOrder;
         s.opaqueOrderScratch = opaqueOrderScratch;
         s.opaqueDistances = opaqueDistances;
@@ -335,6 +375,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         cacheLayerEmission = s.cacheLayerEmission;
         cacheLayerEmissionCount = s.cacheLayerEmissionCount;
         cacheVisMask = s.cacheVisMask;
+        opaquePlan = s.opaquePlan;
+        opaquePlanCommands = s.opaquePlanCommands;
+        opaquePlanQuads = s.opaquePlanQuads;
+        opaquePlanEntryAxisStart = s.opaquePlanEntryAxisStart;
+        opaquePlanEntryGeneral = s.opaquePlanEntryGeneral;
+        opaquePlanValid = s.opaquePlanValid;
+        opaquePlanFaceBucketCulling = s.opaquePlanFaceBucketCulling;
         opaqueOrder = s.opaqueOrder;
         opaqueOrderScratch = s.opaqueOrderScratch;
         opaqueDistances = s.opaqueDistances;
@@ -921,6 +968,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                 }
             }
+            buildOpaquePlans(pose, shadowPass, translucentOnly);
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
@@ -1008,6 +1056,50 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // classification switch in begin/end would be pure per-section overhead.
         org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitWalk");
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
+        // q-facet-v040-0705: an opaque pass with a valid build-time plan
+        // copies it instead of walking. The plan already sits in final stream
+        // order, so the compaction below has nothing to move (generalCount
+        // stays 0). The watched census is replayed per entry - axis commands
+        // then the general command, the walk's order - from the plan records,
+        // which carry every field the census reads.
+        boolean useOpaquePlan = !translucent && opaquePlanValid
+                && faceBucketCulling == opaquePlanFaceBucketCulling;
+        if (useOpaquePlan) {
+            int planCommands = opaquePlanCommands[layer];
+            if (packed.length < planCommands * 4) {
+                packed = Arrays.copyOf(packed, planCommands * 4);
+            }
+            System.arraycopy(opaquePlan[layer], 0, packed, 0, planCommands * 4);
+            count = planCommands;
+            quads = opaquePlanQuads[layer];
+            if (anyWatched) {
+                int[] plan = opaquePlan[layer];
+                int[] axisStart = opaquePlanEntryAxisStart[layer];
+                int[] generalIdx = opaquePlanEntryGeneral[layer];
+                for (int e = 0; e < emissionCount; e++) {
+                    int i = layerEmission[e];
+                    SectionDesc desc = cacheDescs[i];
+                    if (!org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
+                            desc.sectionX(), desc.sectionY(), desc.sectionZ())) {
+                        continue;
+                    }
+                    int slot = cacheSlots[i];
+                    for (int c = axisStart[e]; c < axisStart[e + 1]; c++) {
+                        int base = c * 4;
+                        org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
+                                desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer,
+                                plan[base + 3], plan[base + 1], plan[base] / 6, slot, false);
+                    }
+                    int g = generalIdx[e];
+                    if (g >= 0) {
+                        int base = g * 4;
+                        org.soutalab.facet.vulkan.SectionQuadCensus.noteIssuedCommand(
+                                desc.sectionX(), desc.sectionY(), desc.sectionZ(), layer,
+                                plan[base + 3], plan[base + 1], plan[base] / 6, slot, false);
+                    }
+                }
+            }
+        } else {
         for (int e = 0; e < emissionCount; e++) {
             if (tdsBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkFetch");
             int i = translucent ? sort.order[e] : layerEmission[e];
@@ -1114,6 +1206,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 if (tdsBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkGeneral");
             }
         }
+        }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");
         if (generalCount > 0) {
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitCompact");
@@ -1217,6 +1310,111 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         packed[base + 1] = firstQuad;
         packed[base + 2] = slot;
         packed[base + 3] = stream;
+    }
+
+    /**
+     * Runs the opaque emit walk once per layer at cache build time and stores
+     * the result as that layer's emission plan (see the opaquePlan field
+     * comment for the equivalence argument). Mirrors the walk in the pass
+     * method statement for statement: same visit order (the layer emission
+     * lists), same face-run merging under the same masks (the shadow keep
+     * mask is a pure function of the build pose, which the cache key pins for
+     * every emit on this cache), and the general commands placed after all
+     * axis commands, which is where the walk's compaction moved them.
+     */
+    private void buildOpaquePlans(CameraPose pose, boolean shadowPass, boolean translucentOnly) {
+        opaquePlanValid = false;
+        if (translucentOnly) {
+            return;
+        }
+        opaquePlanFaceBucketCulling = faceBucketCulling;
+        boolean faceCullActive = pose != null && (shadowPass || faceBucketCulling);
+        int shadowFaceKeepMask = shadowPass && pose != null
+                ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        for (int li = 0; li < 2; li++) {
+            int emissionCount = cacheLayerEmissionCount[li];
+            int[] entries = cacheLayerEmission[li];
+            int[] axisStart = new int[emissionCount + 1];
+            int[] general = new int[emissionCount];
+            int cmds = 0;
+            long quads = 0L;
+            for (int e = 0; e < emissionCount; e++) {
+                axisStart[e] = cmds;
+                int i = entries[e];
+                SectionDesc desc = cacheDescs[i];
+                int slot = cacheSlots[i];
+                TerrainSectionStore.LayerRange range = cacheRanges[i][li];
+                if (range.axisQuadCount() > 0) {
+                    int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+                    int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
+                    if (fc != null) {
+                        int fcBase = li * 6;
+                        int visMask = shadowPass ? shadowFaceKeepMask : cacheVisMask[i];
+                        int runStart = -1;
+                        int runQuads = 0;
+                        int cursor = baseQuad;
+                        for (int f = 0; f < 6; f++) {
+                            int n = fc[fcBase + f];
+                            if (n > 0) {
+                                if ((visMask & (1 << f)) != 0) {
+                                    if (runStart < 0) {
+                                        runStart = cursor;
+                                    }
+                                    runQuads += n;
+                                } else if (runQuads > 0) {
+                                    cmds = planEmit(cmds, runQuads, runStart, slot, 0);
+                                    quads += runQuads;
+                                    runStart = -1;
+                                    runQuads = 0;
+                                }
+                                cursor += n;
+                            }
+                        }
+                        if (runQuads > 0) {
+                            cmds = planEmit(cmds, runQuads, runStart, slot, 0);
+                            quads += runQuads;
+                        }
+                    } else {
+                        cmds = planEmit(cmds, range.axisQuadCount(), baseQuad, slot, 0);
+                        quads += range.axisQuadCount();
+                    }
+                }
+            }
+            axisStart[emissionCount] = cmds;
+            for (int e = 0; e < emissionCount; e++) {
+                int i = entries[e];
+                TerrainSectionStore.LayerRange range = cacheRanges[i][li];
+                if (range.generalQuadCount() > 0) {
+                    SectionDesc desc = cacheDescs[i];
+                    int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
+                            + range.generalQuadOffset();
+                    general[e] = cmds;
+                    cmds = planEmit(cmds, range.generalQuadCount(), firstQuad, cacheSlots[i], 1);
+                    quads += range.generalQuadCount();
+                } else {
+                    general[e] = -1;
+                }
+            }
+            opaquePlan[li] = Arrays.copyOf(opaquePlanScratch, cmds * 4);
+            opaquePlanCommands[li] = cmds;
+            opaquePlanQuads[li] = quads;
+            opaquePlanEntryAxisStart[li] = axisStart;
+            opaquePlanEntryGeneral[li] = general;
+        }
+        opaquePlanValid = true;
+    }
+
+    private int planEmit(int index, int quadCount, int firstQuad, int slot, int stream) {
+        if (opaquePlanScratch.length < (index + 1) * 4) {
+            opaquePlanScratch = Arrays.copyOf(opaquePlanScratch,
+                    Math.max((index + 1) * 4, Math.max(16, opaquePlanScratch.length * 2)));
+        }
+        int base = index * 4;
+        opaquePlanScratch[base] = quadCount * 6;
+        opaquePlanScratch[base + 1] = firstQuad;
+        opaquePlanScratch[base + 2] = slot;
+        opaquePlanScratch[base + 3] = stream;
+        return index + 1;
     }
 
     private static boolean isTranslucent(TerrainPassKind kind) {
