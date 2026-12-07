@@ -911,6 +911,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             if (range.axisQuadCount() > 0) {
+                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkAxis");
                 int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
                 int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
                 if (fc != null) {
@@ -970,8 +971,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                     quads += range.axisQuadCount();
                 }
+                org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkAxis");
             }
             if (range.generalQuadCount() > 0) {
+                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkGeneral");
                 int index = groupStreams ? generalBase + generalCount++ : count++;
                 int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
                         + range.generalQuadOffset();
@@ -982,6 +985,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                             firstQuad, range.generalQuadCount(), slot, false);
                 }
                 quads += range.generalQuadCount();
+                org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkGeneral");
             }
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");
@@ -1010,6 +1014,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // maximal same-stream run group and the sink draws each group under
             // its own binding. Grouped kinds cost at most two binds; translucent
             // kinds keep their back-to-front section order, one bind per run group.
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkGroupDispatch");
             int start = 0;
             while (start < count) {
                 boolean general = packed[start * 4 + 3] != 0;
@@ -1021,6 +1026,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 drawSink.draw(cmd, kind, packed, start, end - start);
                 start = end;
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkGroupDispatch");
         }
         lastVisibleSections = cacheCount;
         lastDrawnQuads = quads;

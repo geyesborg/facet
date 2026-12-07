@@ -322,6 +322,25 @@ public final class FramePassTimings {
             // indirect/direct/run counts ride the existing Lane1SinkTrace notes.
             "tdsEmitWalk", "tdsEmitPlanCopy", "tdsEmitCompact",
             "tdsSinkStage", "tdsSinkBind", "tdsSinkIssue",
+            // q-facet-v040-0564 (PRODWALK-2026-12-07): the next level down, at the
+            // seams LEGTDS-2026-12-07 left unnamed. Walk side: LEGTDS showed the
+            // emit cost is almost entirely tdsEmitWalk, so the walk's two range
+            // branches are priced per section - tdsWalkAxis (the axis range,
+            // including the face-cull visMask and run building) and
+            // tdsWalkGeneral (the general range); the walk minus these two and
+            // tdsEmitPlanCopy is the loop skeleton (order, desc and range fetch).
+            // Sink side: LEGTDS left ~0.2 ms of tdsSinkDraw outside every named
+            // sub-bracket. That outside span has three real seams: the stage's
+            // per-run-group scan and program bind when a general variant exists
+            // (tdsSinkGroupDispatch, inclusive of the sink calls it makes), the
+            // sink's own prologue ahead of its run loop (command buffer / frame
+            // slot resolution, indirect cursor reset, sample-capture setup -
+            // tdsSinkPrologue), and the sink's per-run scan that accumulates
+            // largestIndexCount and the vertex sum ahead of tdsSinkBind
+            // (tdsSinkScan). All inclusive INSIDE names, report-only, members of
+            // no split - the same rule as their parents.
+            "tdsWalkAxis", "tdsWalkGeneral",
+            "tdsSinkGroupDispatch", "tdsSinkPrologue", "tdsSinkScan",
             // The gbuffers stage's own seams (same decomposition): the terrain
             // record above measured ~0 while the stage itself held the pack
             // frame's largest span, so the stage's remaining blocks are priced
