@@ -177,8 +177,8 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
-| `facet.vulkan.asyncPresent` | `System.getProperty` | [AsyncPresentSubmitter.java:51](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L51>) |
-| `facet.vulkan.asyncPresentWaitBoundMillis` | `Long.getLong` | [AsyncPresentSubmitter.java:75](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L75>) |
+| `facet.vulkan.asyncPresent` | `System.getProperty` | [AsyncPresentSubmitter.java:58](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L58>) |
+| `facet.vulkan.asyncPresentWaitBoundMillis` | `Long.getLong` | [AsyncPresentSubmitter.java:96](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L96>) |
 | `facet.vulkan.atlasReadback` | `System.getProperty` | [AtlasEstablishmentReadback.java:37](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AtlasEstablishmentReadback.java#L37>) |
 | `facet.vulkan.atlasWriteJournal` | `System.getProperty` | [AtlasWriteJournal.java:81](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AtlasWriteJournal.java#L81>) |
 | `facet.vulkan.bindless` | `System.getProperty` | [VulkanContext.java:6079](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L6079>) |
@@ -656,9 +656,9 @@
 | `FACET_PRESENT_PATCH` | [PresentSwapchain.java:895](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java#L895>) |
 | `FACET_PRESENT_SELECTION_REFUSED` | [VulkanContext.java:4675](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L4675>) |
 | `FACET_PRESENT_SLOW` | [PresentSwapchain.java:744](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java#L744>) |
-| `FACET_PRESENT_STALL` | [AsyncPresentSubmitter.java:338](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L338>) |
+| `FACET_PRESENT_STALL` | [AsyncPresentSubmitter.java:359](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L359>) |
 | `FACET_PRESENT_TIMING` | [VulkanSwapchain.java:1953](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanSwapchain.java#L1953>) |
-| `FACET_PRESENT_WAIT_SLOW` | [AsyncPresentSubmitter.java:354](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L354>) |
+| `FACET_PRESENT_WAIT_SLOW` | [AsyncPresentSubmitter.java:375](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/AsyncPresentSubmitter.java#L375>) |
 | `FACET_PREWARM_TEARDOWN` | [VulkanContext.java:4355](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L4355>) |
 | `FACET_PROBE_BORROW` | [HighlightProbe.java:166](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/HighlightProbe.java#L166>) |
 | `FACET_PROBE_DRAW` | [HighlightProbe.java:128](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/HighlightProbe.java#L128>) |
