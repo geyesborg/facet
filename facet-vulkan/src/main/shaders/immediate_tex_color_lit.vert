@@ -60,6 +60,12 @@ layout(location = 2) out float v_FogDistance;
 // have per draw).
 layout(location = 3) flat out vec4 v_FogColor;
 layout(location = 4) flat out vec4 v_FogParams;
+// The combine constant (the colour slots under a negative alpha reference), already attenuated by this
+// draw's light-map sample. Vanilla's combine INTERPOLATE sits on unit 1 and unit 2 modulates the whole
+// result with the light map, so the constant takes the light level as well; the push slots themselves
+// cannot be rewritten from this stage, so the attenuated value travels as a varying and the fragment
+// stage mixes with it instead of the raw slots.
+layout(location = 5) flat out vec3 v_CombineColour;
 
 /**
  * The fog coordinate in eye space, reconstructed without a model-view matrix.
@@ -115,6 +121,11 @@ void main() {
     // exceeds 1 on a face both lights reach (0.4 + 0.6 + 0.6 at most), and unclamped it drew the first-person arm
     // x1.16 brighter than Celeritas. The light map modulates after the clamp, as unit 1 does.
     v_Color = vec4(clamp(a_Color.rgb * groupColour.rgb * lit, 0.0, 1.0) * lightmap, a_Color.a * groupColour.a);
+    // Under a combine the colour slots hold the interpolate constant, not a glColor: attenuate it by the
+    // same light-map sample v_Color just took, so the fragment mix matches vanilla's unit order. Outside
+    // a combine the varying is never read and carries the raw slots.
+    v_CombineColour = vec3(facet.u_ColorR, facet.u_ColorG, facet.u_ColorB)
+            * (facet.u_AlphaRef < 0.0 ? lightmap : vec3(1.0));
     vec4 clip = facet.u_ProjectionMatrix * vec4(a_Position, 1.0);
     // A batch offered while the game had fog off carries selector 0, and then no distance is evaluated at all: the
     // GUI and every orthographic lit draw pay one integer test, not three dot products per vertex.

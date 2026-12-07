@@ -15,6 +15,10 @@ layout(location = 1) in vec4 v_Color;
 layout(location = 2) in float v_FogDistance;
 layout(location = 3) flat in vec4 v_FogColor;
 layout(location = 4) flat in vec4 v_FogParams;
+// The combine constant attenuated by the vertex stage's light-map sample (both vertex twins emit it).
+// The push slots below still carry the raw constant; mixing with them left the hurt flash at full
+// strength in darkness, because vanilla modulates the INTERPOLATE result with the light map on unit 2.
+layout(location = 5) flat in vec3 v_CombineColour;
 layout(location = 0) out vec4 fragColor;
 
 // The alpha test, at offset 128 of the push-constant block: Minecraft runs it through glAlphaFunc and cutout content
@@ -74,7 +78,7 @@ void main() {
         // immediate_position_tex.frag, and the measured consequence of its absence was the reference shifting the
         // zombie head (78.9,123.7,87.7) -> (117.3,105.0,79.4) and the creeper (74.1,140.8,87.4) -> (118.1,113.2,76.0)
         // while ours moved by at most 1.8 pixels.
-        colour.rgb = mix(colour.rgb, vec3(facet.u_ColorR, facet.u_ColorG, facet.u_ColorB), -facet.u_AlphaRef);
+        colour.rgb = mix(colour.rgb, v_CombineColour, -facet.u_AlphaRef);
     } else if (facet.u_AlphaRef > 0.0 && colour.a < facet.u_AlphaRef) {
         discard;
     }

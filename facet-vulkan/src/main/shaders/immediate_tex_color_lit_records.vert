@@ -47,6 +47,11 @@ layout(location = 1) out vec4 v_Color;
 layout(location = 2) out float v_FogDistance;
 layout(location = 3) flat out vec4 v_FogColor;
 layout(location = 4) flat out vec4 v_FogParams;
+// The combine constant (the record's AlphaColour.yzw under a negative alpha reference), already
+// attenuated by this draw's light-map sample - the same varying immediate_tex_color_lit.vert emits, so
+// the shared lit fragment mixes with the attenuated value on both supply forms. See that shader for why
+// the constant takes the light level (vanilla's unit-2 modulate covers the INTERPOLATE result).
+layout(location = 5) flat out vec3 v_CombineColour;
 
 /**
  * The same eye-space reconstruction as immediate_tex_color_lit.vert: this family's block carries the combined
@@ -96,6 +101,8 @@ void main() {
     // exceeds 1 on a face both lights reach (0.4 + 0.6 + 0.6 at most), and unclamped it drew the first-person arm
     // x1.16 brighter than Celeritas. The light map modulates after the clamp, as unit 1 does.
     v_Color = vec4(clamp(a_Color.rgb * groupColour.rgb * lit, 0.0, 1.0) * lightmap, a_Color.a * groupColour.a);
+    v_CombineColour = record.u_AlphaColour.yzw
+            * (record.u_AlphaColour.x < 0.0 ? lightmap : vec3(1.0));
     vec4 clip = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(clip, record);
     v_FogColor = record.u_FogColor;
