@@ -105,7 +105,16 @@ final class PackGpuVertexRepack implements AutoCloseable {
                             int entityId, int attrHash,
                             List<PackVertexRepack.Attribute> attributes,
                             float[] constColor, float[] constTex, float[] constLightmap,
-                            byte[] bytes) {
+                            byte[] bytes, boolean owned) {
+        DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
+                 int entityId, int attrHash,
+                 List<PackVertexRepack.Attribute> attributes,
+                 float[] constColor, float[] constTex, float[] constLightmap,
+                 byte[] bytes) {
+            this(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+                    attributes, constColor, constTex, constLightmap, bytes, false);
+        }
+
         @Override
         public int hashCode() {
             return fastHash;
@@ -132,15 +141,19 @@ final class PackGpuVertexRepack implements AutoCloseable {
          * Deep copy for cross-frame retention: the capture arrays belong to the sealed
          * session and may be recycled after the frame, so a retained key must own its
          * bytes, constant arrays and attribute list (same rule as
-         * {@code PackRepackCache.CacheKey.copyForPersistence}).
+         * {@code PackRepackCache.CacheKey.copyForPersistence}). Keys already marked
+         * {@code owned} are returned as-is without re-cloning.
          */
         DedupKey copyForRetention() {
+            if (owned) {
+                return this;
+            }
             return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
                     List.copyOf(attributes),
                     constColor != null ? constColor.clone() : null,
                     constTex != null ? constTex.clone() : null,
                     constLightmap != null ? constLightmap.clone() : null,
-                    bytes.clone());
+                    bytes.clone(), true);
         }
     }
 
@@ -160,9 +173,13 @@ final class PackGpuVertexRepack implements AutoCloseable {
      * can never alias stale geometry.
      */
     static final class CrossFrameCache {
-        private Map<DedupKey, PreparedDraw> retained = Map.of();
+        record RetainedEntry(DedupKey ownedKey, PreparedDraw draw) {
+        }
+
+        private Map<DedupKey, RetainedEntry> retained = Map.of();
         private long retainedBuffer;
         private long retainedHighWater;
+        private long retentionClones;
 
         /** Start offset for new writes this generation; 0 when retention is unusable. */
         long beginOffset(long bufferHandle, long capacityBytes) {
@@ -174,11 +191,16 @@ final class PackGpuVertexRepack implements AutoCloseable {
             return retainedHighWater;
         }
 
-        PreparedDraw lookup(DedupKey key, long bufferHandle) {
+        RetainedEntry lookupEntry(DedupKey key, long bufferHandle) {
             if (bufferHandle != retainedBuffer) {
                 return null;
             }
             return retained.get(key);
+        }
+
+        PreparedDraw lookup(DedupKey key, long bufferHandle) {
+            RetainedEntry entry = lookupEntry(key, bufferHandle);
+            return entry != null ? entry.draw() : null;
         }
 
         /** Replaces the retained generation with this frame's deduplicated spans. */
@@ -188,10 +210,38 @@ final class PackGpuVertexRepack implements AutoCloseable {
                 invalidate();
                 return;
             }
-            Map<DedupKey, PreparedDraw> next = new HashMap<>(frameEntries.size() * 2);
+            if (bufferHandle == retainedBuffer && endOffset == retainedHighWater
+                    && frameEntries.size() == retained.size()) {
+                boolean unchanged = true;
+                for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
+                    RetainedEntry existing = retained.get(e.getKey());
+                    if (existing == null || !existing.draw().equals(e.getValue())) {
+                        unchanged = false;
+                        break;
+                    }
+                }
+                if (unchanged) {
+                    return;
+                }
+            }
+            Map<DedupKey, RetainedEntry> next = new HashMap<>(frameEntries.size() * 2);
             for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
                 if (e.getValue().buffer() == bufferHandle) {
-                    next.put(e.getKey().copyForRetention(), e.getValue());
+                    DedupKey rawKey = e.getKey();
+                    DedupKey ownedKey;
+                    if (rawKey.owned()) {
+                        ownedKey = rawKey;
+                    } else {
+                        RetainedEntry existing = (bufferHandle == retainedBuffer)
+                                ? retained.get(rawKey) : null;
+                        if (existing != null) {
+                            ownedKey = existing.ownedKey();
+                        } else {
+                            ownedKey = rawKey.copyForRetention();
+                            retentionClones++;
+                        }
+                    }
+                    next.put(ownedKey, new RetainedEntry(ownedKey, e.getValue()));
                 }
             }
             if (next.isEmpty()) {
@@ -215,6 +265,10 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
         int retainedEntries() {
             return retained.size();
+        }
+
+        long retentionClones() {
+            return retentionClones;
         }
     }
 
@@ -248,8 +302,41 @@ final class PackGpuVertexRepack implements AutoCloseable {
     // Per-frame lookup: (inputId -> PreparedDraw) for main & shadow program names.
     // Most inputs use one program name; key by (inputId, programName) via nested map or compound key.
     private final Map<Long, PreparedDraw> preparedMain = new HashMap<>(64);
+    private static final class PendingJob {
+        long inputId;
+        boolean shadow;
+        Lane2CaptureSession.Payload payload;
+        List<PackVertexRepack.Attribute> attrs;
+        DedupKey key;
+        int expanded;
+        int outStrideBytes;
+        long rawOffset;
+        long outRelOffset;
+        PreparedDraw prepared;
+
+        void clear() {
+            payload = null;
+            attrs = null;
+            key = null;
+            prepared = null;
+        }
+    }
+
+    private static final class PendingDup {
+        long inputId;
+        boolean shadow;
+        int jobIndex;
+    }
+
     private final Map<Long, PreparedDraw> preparedShadow = new HashMap<>(64);
     private final Map<DedupKey, PreparedDraw> frameDedup = new HashMap<>(64);
+    private final Map<DedupKey, Integer> pendingByKey = new HashMap<>(64);
+    private final List<PendingJob> pendingPool = new ArrayList<>(64);
+    private final List<PendingDup> pendingDupPool = new ArrayList<>(32);
+    private int pendingCount;
+    private int pendingDupCount;
+    private long pendingNeedRaw;
+    private long pendingNeedOut;
     private final int[] jobExpandedCounts = new int[4096];
 
     // Telemetry
@@ -443,6 +530,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         preparedMain.clear();
         preparedShadow.clear();
         frameDedup.clear();
+        clearPendingScratch();
         retired.removeIf(r -> {
             if (frameSerial - r.retiredAtFrame() > framesInFlight) {
                 r.buffer().close();
@@ -484,64 +572,65 @@ final class PackGpuVertexRepack implements AutoCloseable {
             return;
         }
 
-        // Pass 1: collect eligible draws & compute exact byte requirements.
-        long totalRawBytes = 0L;
-        long totalOutBytes = 0L;
-        int jobCount = 0;
-
-        // Temporary per-frame plan lists (avoid allocating objects per draw where possible)
         int slotIndex = Math.floorMod(slot, framesInFlight);
         SlotResources sr = slots[slotIndex];
+        long initialOutBufHandle = sr.outBuffer.bufferHandle();
+        long reuseBase = sr.crossFrame.beginOffset(initialOutBufHandle, sr.outBuffer.sizeBytes());
+        activeCrossFrame = sr.crossFrame;
+        crossFrameHitsThisFrame = 0L;
+        boolean sawEligible = false;
 
-        // First measure total required buffer capacities so we can grow before writing.
-        // We track unique jobs using frameDedup in a second pass after ensuring capacity.
+        // Single pass: resolve eligibility, intra-frame dedup, and cross-frame hits once,
+        // and queue only true misses so buffer capacity is sized to actual miss bytes
+        // rather than pre-dedup worst-case totals.
         for (int i = 0; i < inputs.size(); i++) {
             Lane2CaptureLedger.Input input = inputs.get(i);
             Lane2CaptureSession.Payload payload = session.payload(input.id());
-            if (payload == null || payload.vertices() == null) {
-                continue;
-            }
-            int vCount = payload.vertexCount();
-            if (vCount <= 0) {
+            if (payload == null || payload.vertices() == null || payload.vertexCount() <= 0) {
                 continue;
             }
             if (!input.shadowOnly() && input.programName() != null) {
                 List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.programName());
                 if (isEligible(payload, attrs)) {
-                    totalRawBytes += align4(payload.vertices().length);
-                    totalOutBytes += align16(PackVertexRepack.expandedByteSize(
-                            payload.drawMode(), vCount, attrs));
-                    jobCount++;
+                    sawEligible = true;
+                    classifyDraw(input.id(), false, payload, attrs, initialOutBufHandle);
                 }
             }
             if (includeShadow && (input.castsShadow() || input.shadowOnly())
                     && input.shadowProgramName() != null) {
                 List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.shadowProgramName());
                 if (isEligible(payload, attrs)) {
-                    totalRawBytes += align4(payload.vertices().length);
-                    totalOutBytes += align16(PackVertexRepack.expandedByteSize(
-                            payload.drawMode(), vCount, attrs));
-                    jobCount++;
+                    sawEligible = true;
+                    classifyDraw(input.id(), true, payload, attrs, initialOutBufHandle);
                 }
             }
         }
-        if (jobCount == 0) {
+        if (!sawEligible) {
             sr.crossFrame.invalidate();
+            activeCrossFrame = null;
             return;
         }
 
-        // Cross-frame reuse (q-0447): retained spans of this slot's previous generation
-        // stay live in the output buffer; new jobs append after the retained region.
-        // Capacity must cover retained + this frame's worst case; a growth reallocation
-        // invalidates retention inside ensureSlotCapacity, so re-read the base after it.
-        long reuseBase = sr.crossFrame.beginOffset(
-                sr.outBuffer.bufferHandle(), sr.outBuffer.sizeBytes());
-        ensureSlotCapacity(sr, slotIndex, frameId, totalRawBytes, jobCount,
-                reuseBase + totalOutBytes);
-        reuseBase = sr.crossFrame.beginOffset(
-                sr.outBuffer.bufferHandle(), sr.outBuffer.sizeBytes());
-        activeCrossFrame = sr.crossFrame;
-        crossFrameHitsThisFrame = 0L;
+        int actualJobs = pendingCount;
+        if (actualJobs == 0) {
+            // Every prepared draw was a cross-frame hit: skip capacity checks, descriptor
+            // updates, raw uploads, compute dispatches, and barriers completely.
+            sr.crossFrame.commitGeneration(frameDedup, reuseBase, initialOutBufHandle,
+                    sr.outBuffer.sizeBytes());
+            activeCrossFrame = null;
+            return;
+        }
+
+        // If no draw this frame reads [0, reuseBase), reclaim the output buffer from 0
+        // instead of appending past stale retained spans and risking unnecessary growth.
+        if (crossFrameHitsThisFrame == 0L && reuseBase > 0L) {
+            sr.crossFrame.invalidate();
+            reuseBase = 0L;
+        }
+        long requiredOutBytes = requiredOutBytes(reuseBase, pendingNeedOut, crossFrameHitsThisFrame);
+        ensureSlotCapacity(sr, slotIndex, frameId, pendingNeedRaw, actualJobs, requiredOutBytes);
+        long outBufHandle = sr.outBuffer.bufferHandle();
+        long finalReuseBase = (outBufHandle == initialOutBufHandle) ? reuseBase : 0L;
         if (sr.descriptorDirty) {
             long t0 = growthLogEnabled ? System.nanoTime() : 0L;
             updateSlotDescriptors(sr);
@@ -554,58 +643,37 @@ final class PackGpuVertexRepack implements AutoCloseable {
             }
         }
 
-        // Pass 2: deduplicate, copy raw bytes, write RepackJob structs.
+        // Stage only miss jobs into the slot buffers.
         MemorySegment rawSeg = sr.rawBuffer.mapped();
         MemorySegment jobSeg = sr.jobBuffer.mapped();
-        long outBufHandle = sr.outBuffer.bufferHandle();
-
-        long rawCursor = 0L;
-        long outCursor = reuseBase;
-        int actualJobs = 0;
-
-        for (int i = 0; i < inputs.size(); i++) {
-            Lane2CaptureLedger.Input input = inputs.get(i);
-            Lane2CaptureSession.Payload payload = session.payload(input.id());
-            if (payload == null || payload.vertices() == null) {
-                continue;
-            }
-            if (!input.shadowOnly() && input.programName() != null) {
-                List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.programName());
-                if (isEligible(payload, attrs) && actualJobs < jobExpandedCounts.length) {
-                    long[] cursors = enqueueOrDedup(input.id(), false, payload, attrs,
-                            rawSeg, jobSeg, outBufHandle, rawCursor, outCursor, actualJobs);
-                    rawCursor = cursors[0];
-                    outCursor = cursors[1];
-                    actualJobs = (int) cursors[2];
-                }
-            }
-            if (includeShadow && (input.castsShadow() || input.shadowOnly())
-                    && input.shadowProgramName() != null) {
-                List<PackVertexRepack.Attribute> attrs = attributeLookup.apply(input.shadowProgramName());
-                if (isEligible(payload, attrs) && actualJobs < jobExpandedCounts.length) {
-                    long[] cursors = enqueueOrDedup(input.id(), true, payload, attrs,
-                            rawSeg, jobSeg, outBufHandle, rawCursor, outCursor, actualJobs);
-                    rawCursor = cursors[0];
-                    outCursor = cursors[1];
-                    actualJobs = (int) cursors[2];
-                }
-            }
+        for (int j = 0; j < actualJobs; j++) {
+            PendingJob pj = pendingPool.get(j);
+            byte[] bytes = pj.payload.vertices();
+            long dstOffset = finalReuseBase + pj.outRelOffset;
+            MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, rawSeg, pj.rawOffset, bytes.length);
+            writeJob(jobSeg, (long) j * JOB_STRIDE_BYTES,
+                    (int) (pj.rawOffset >>> 2), (int) (dstOffset >>> 2),
+                    pj.payload.vertexCount(), pj.expanded, pj.payload.formatId(),
+                    pj.payload.drawMode(), pj.payload.entityId(), pj.outStrideBytes >>> 2,
+                    pj.attrs, pj.payload.constants());
+            jobExpandedCounts[j] = pj.expanded;
+            PreparedDraw prepared = new PreparedDraw(outBufHandle, dstOffset, pj.expanded);
+            pj.prepared = prepared;
+            frameDedup.put(pj.key, prepared);
+            putPrepared(pj.inputId, pj.shadow, prepared);
+        }
+        for (int d = 0; d < pendingDupCount; d++) {
+            PendingDup dup = pendingDupPool.get(d);
+            putPrepared(dup.inputId, dup.shadow, pendingPool.get(dup.jobIndex).prepared);
         }
 
-        // Retain this generation (reused + newly dispatched spans) for the next use of
-        // this slot. preparedMain/preparedShadow may also hold reused spans, so the
-        // frame is only empty when neither tier produced anything.
+        long outCursor = finalReuseBase + pendingNeedOut;
         sr.crossFrame.commitGeneration(frameDedup, outCursor, outBufHandle,
                 sr.outBuffer.sizeBytes());
         activeCrossFrame = null;
-        if (actualJobs == 0) {
-            // Every prepared draw was a cross-frame hit: the retained output is already
-            // written and fenced by the framesInFlight slot rotation, so no dispatch
-            // and no barrier are needed this frame.
-            return;
-        }
+        clearPendingScratch();
 
-        // Pass 3: record compute dispatches + single barrier2.
+        // Record compute dispatches + single barrier2.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout,
@@ -641,14 +709,51 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
     }
 
-    private final long[] cursorScratch = new long[3];
+    /** Computes required output buffer bytes for miss jobs after cross-frame resolution. */
+    static long requiredOutBytes(long reuseBase, long missOutBytes, long crossFrameHits) {
+        if (missOutBytes <= 0L) {
+            return 0L;
+        }
+        return crossFrameHits > 0L ? reuseBase + missOutBytes : missOutBytes;
+    }
 
-    private long[] enqueueOrDedup(long inputId, boolean shadow,
-                                  Lane2CaptureSession.Payload payload,
-                                  List<PackVertexRepack.Attribute> attrs,
-                                  MemorySegment rawSeg, MemorySegment jobSeg,
-                                  long outBufHandle,
-                                  long rawCursor, long outCursor, int actualJobs) {
+    private void putPrepared(long inputId, boolean shadow, PreparedDraw draw) {
+        if (shadow) {
+            preparedShadow.put(inputId, draw);
+        } else {
+            preparedMain.put(inputId, draw);
+        }
+    }
+
+    private void clearPendingScratch() {
+        for (int i = 0; i < pendingCount; i++) {
+            pendingPool.get(i).clear();
+        }
+        pendingCount = 0;
+        pendingDupCount = 0;
+        pendingNeedRaw = 0L;
+        pendingNeedOut = 0L;
+        pendingByKey.clear();
+    }
+
+    private PendingJob borrowPendingJob(int index) {
+        while (pendingPool.size() <= index) {
+            pendingPool.add(new PendingJob());
+        }
+        return pendingPool.get(index);
+    }
+
+    private PendingDup borrowPendingDup(int index) {
+        while (pendingDupPool.size() <= index) {
+            pendingDupPool.add(new PendingDup());
+        }
+        return pendingDupPool.get(index);
+    }
+
+    private void classifyDraw(long inputId, boolean shadow,
+                              Lane2CaptureSession.Payload payload,
+                              List<PackVertexRepack.Attribute> attrs,
+                              long initialOutBufHandle) {
         byte[] bytes = payload.vertices();
         PackVertexRepack.DrawConstants c = payload.constants();
         float[] cc = c != null ? c.color() : null;
@@ -659,60 +764,59 @@ final class PackGpuVertexRepack implements AutoCloseable {
                 payload.entityId(), cc, ct, cl, attrHash);
         DedupKey key = new DedupKey(fastHash, bytes.length, payload.formatId(),
                 payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
-        PreparedDraw existing = frameDedup.get(key);
-        if (existing == null && activeCrossFrame != null) {
-            PreparedDraw retained = activeCrossFrame.lookup(key, outBufHandle);
-            if (retained != null) {
-                existing = retained;
-                frameDedup.put(key, retained);
-                crossFrameReusedDraws++;
-                crossFrameReusedVertices += retained.expandedVertexCount();
-                crossFrameHitsThisFrame++;
-            }
-        }
-        if (existing != null) {
-            if (shadow) {
-                preparedShadow.put(inputId, existing);
-            } else {
-                preparedMain.put(inputId, existing);
-            }
-            deduplicatedDraws++;
-            cursorScratch[0] = rawCursor;
-            cursorScratch[1] = outCursor;
-            cursorScratch[2] = actualJobs;
-            return cursorScratch;
-        }
 
+        PreparedDraw existing = frameDedup.get(key);
+        if (existing != null) {
+            putPrepared(inputId, shadow, existing);
+            deduplicatedDraws++;
+            return;
+        }
+        Integer pendingIdx = pendingByKey.get(key);
+        if (pendingIdx != null) {
+            PendingDup dup = borrowPendingDup(pendingDupCount++);
+            dup.inputId = inputId;
+            dup.shadow = shadow;
+            dup.jobIndex = pendingIdx;
+            deduplicatedDraws++;
+            return;
+        }
+        if (activeCrossFrame != null) {
+            CrossFrameCache.RetainedEntry retained =
+                    activeCrossFrame.lookupEntry(key, initialOutBufHandle);
+            if (retained != null) {
+                frameDedup.put(retained.ownedKey(), retained.draw());
+                putPrepared(inputId, shadow, retained.draw());
+                crossFrameReusedDraws++;
+                crossFrameReusedVertices += retained.draw().expandedVertexCount();
+                crossFrameHitsThisFrame++;
+                deduplicatedDraws++;
+                return;
+            }
+        }
+        if (pendingCount >= jobExpandedCounts.length) {
+            return;
+        }
         int vCount = payload.vertexCount();
         int expanded = PackVertexRepack.topologyVertexCount(payload.drawMode(), vCount);
         int outStrideBytes = PackVertexRepack.expandedStrideBytes(attrs);
         long outByteSize = (long) outStrideBytes * expanded;
 
-        long srcOffset = rawCursor;
-        MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, rawSeg, srcOffset, bytes.length);
-        rawCursor += align4(bytes.length);
+        int jobIndex = pendingCount++;
+        PendingJob pj = borrowPendingJob(jobIndex);
+        pj.inputId = inputId;
+        pj.shadow = shadow;
+        pj.payload = payload;
+        pj.attrs = attrs;
+        pj.key = key;
+        pj.expanded = expanded;
+        pj.outStrideBytes = outStrideBytes;
+        pj.rawOffset = pendingNeedRaw;
+        pj.outRelOffset = pendingNeedOut;
+        pj.prepared = null;
 
-        long dstOffset = outCursor;
-        outCursor += align16(outByteSize);
-
-        writeJob(jobSeg, (long) actualJobs * JOB_STRIDE_BYTES,
-                (int) (srcOffset >>> 2), (int) (dstOffset >>> 2),
-                vCount, expanded, payload.formatId(), payload.drawMode(),
-                payload.entityId(), outStrideBytes >>> 2, attrs, c);
-
-        jobExpandedCounts[actualJobs] = expanded;
-        PreparedDraw prepared = new PreparedDraw(outBufHandle, dstOffset, expanded);
-        frameDedup.put(key, prepared);
-        if (shadow) {
-            preparedShadow.put(inputId, prepared);
-        } else {
-            preparedMain.put(inputId, prepared);
-        }
-
-        cursorScratch[0] = rawCursor;
-        cursorScratch[1] = outCursor;
-        cursorScratch[2] = actualJobs + 1;
-        return cursorScratch;
+        pendingByKey.put(key, jobIndex);
+        pendingNeedRaw += align4(bytes.length);
+        pendingNeedOut += align16(outByteSize);
     }
 
     /**
