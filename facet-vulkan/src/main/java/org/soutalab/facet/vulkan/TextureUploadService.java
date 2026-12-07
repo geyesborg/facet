@@ -1,30 +1,37 @@
 package org.soutalab.facet.vulkan;
 
 /**
- * The texture upload service: one shared staging pool and one batch transfer queue for every
- * texture upload, replacing the per-texture staging buffers and per-texture submit-and-drain
- * uploads {@code VulkanGlTexture} performs today (design OVERHAUL-S3-REMAINDER-2026-11-26
- * &sect;3.2). The read-back direction is not this class's business: the existing
+ * The texture upload service: one shared staging pool and one batch transfer queue for the
+ * texture uploads {@code VulkanGlTexture} routes here - its verbatim whole-image and
+ * single-level uploads - replacing the per-texture staging buffers and per-texture
+ * submit-and-drain uploads those uploads used before (design OVERHAUL-S3-REMAINDER-2026-11-26
+ * &sect;3.2). Uploads the service cannot take verbatim (a write-time transform armed, or one
+ * upload larger than the pool) keep the per-texture path. The read-back direction is not this
+ * class's business: the existing
  * {@code TextureCopyService} keeps {@code glCopyTexImage} copies, and the plan's M11 wording
  * naming that class for the upload side is disposed of in the design record - the upload side
  * lives here so the two directions never share one owner.
  * <p>
- * <b>State of this class.</b> This is the landing-A skeleton: the queue, the flush policy and
- * the counters are complete and unit-tested, but nothing calls the service yet. The remaining
- * landing-A work is wiring, and it is deliberately not faked here:
+ * <b>Wiring.</b> {@code VulkanContext} owns the service: it creates it lazily with a dedicated
+ * 128 MiB staging buffer bound into the context's host-visible slab pool ({@link
+ * TextureStagingPool} speaks only in offsets, so the binding does not change this class), and
+ * supplies the {@link BatchSubmitter} - write each request's bytes into the slice the batch
+ * resolved for it, record the batch's layout transitions, buffer-to-image copies and mip
+ * generation into one command buffer, and hand it to the context's deferred-submit mechanism,
+ * returning the frame timeline value the batch completes at - and the {@link DeferralGate},
+ * the context's upload budget ledger. The context drives {@link #flush(long, BatchSubmitter,
+ * DeferralGate)} at the texture call sites and from the deferred poll's tail, and wait-drives
+ * the queue dry at the synchronous seats (the enqueue entry itself when a request stays
+ * queued, image destroy/recreate, the patch paths).
  * <ul>
- *   <li>{@code VulkanContext} becomes the owner and supplies the {@link BatchSubmitter}: record
- *   the batch's layout transitions and buffer-to-image copies into one command buffer and hand
- *   it to the context's deferred-submit mechanism, returning the frame timeline value the batch
- *   completes at. The submitter also performs the actual staging writes (each request names a
- *   native source address; the bytes are copied into the slice the batch resolved for it).</li>
- *   <li>The staging backing is the context's host-visible slab pool once the S34 tree lands;
- *   {@link TextureStagingPool} speaks only in offsets, so the binding does not change this
- *   class.</li>
- *   <li>{@code VulkanGlTexture}'s full-level upload path switches to {@link #enqueue}; its patch
- *   path and its per-texture staging fields follow in landings B and C.</li>
- *   <li>The three counters below are spliced into {@code BackendDiagnostics} and
- *   {@code docs/instruments.md} is regenerated in the same diff that wires the owner.</li>
+ *   <li>{@code VulkanGlTexture} enqueues its whole-image (level 0, with mip regeneration) and
+ *   single-level uploads through {@link #enqueue}, as {@link Urgency#DEFERRABLE}, when no
+ *   write-time transform is armed and the upload fits the pool.</li>
+ *   <li>The three counters below are read by {@code BackendDiagnostics}' texture upload
+ *   summary, which prints unconditionally.</li>
+ *   <li>Every production enqueue today is {@link Urgency#DEFERRABLE}: the {@link
+ *   Urgency#IMMEDIATE} class is implemented in the flush policy below and in the owner's
+ *   blocked-flush driver, but no caller enqueues it yet.</li>
  * </ul>
  * <b>Flush policy.</b> {@link #flush(long, BatchSubmitter)} drains the queue in strict FIFO
  * order into as many batches as the pool's reusable space requires. Order is never rearranged:

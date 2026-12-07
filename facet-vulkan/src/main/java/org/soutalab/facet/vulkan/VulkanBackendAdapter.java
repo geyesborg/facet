@@ -2309,6 +2309,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     public void facet$frameBoundary() {
+        // Item 20: the atlas backlog's pre-join ride. The frame boundary is the one seat every
+        // presented frame reaches - menu frames included - before its render pass starts, so the
+        // budgeted establishment drain advances here while the player is still on the title or join
+        // loading screen. The ride is self-gating (see CopyReadSide.preEstablishAtlasMirror): once
+        // the mirror is published this is a field read, and no in-world frame pays for it.
+        this.copyReadSide.preEstablishAtlasMirror();
         this.funnel.facet$frameBoundary();
     }
 

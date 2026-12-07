@@ -5522,8 +5522,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * announcement-then-capture order the invalidation path already uses, applied to the one supply that had no arm
      * for it. Without it the mirror is left content-less (round 8's honest state) while the pixels for it were already
      * in this process; the terrain pass then skips a frame it could have drawn.
+     * <p>
+     * The readback runs budgeted (item 20): a level-0 backlog left by an over-budget stitch drains over
+     * several calls, and this method answers whether the supply is complete. A false answer is not a
+     * failure - the mirror simply is not established yet, the registry is not marked, and the caller
+     * keeps the field unpublished and asks again next frame. The announcement arms are whole surfaces
+     * and always answer complete.
+     *
+     * @return whether the mirror holds the texture's full supply after this call
      */
-    void facet$establishAtlasImage(int glTextureId, VulkanGlTexture image, String what) {
+    boolean facet$establishAtlasImage(int glTextureId, VulkanGlTexture image, String what) {
         if (this.textureRegistry != null && this.textureRegistry.canSkipReadback(glTextureId)
                 && !VulkanTextureRegistry.captureStore().textureHasPendingPatches(glTextureId, 0)) {
             // Pending backlog patches are real un-applied writes: skipping the re-read while they wait would
@@ -5532,10 +5540,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.textureStats.noteDirectMirrorFromAnnouncement();
             this.readbackSkippedAfterAnnouncement++;
             facet$noteDirectSupply(what, glTextureId, image, "announcement-skip");
-            return;
+            return true;
         }
+        boolean supplied;
         try {
-            image.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
+            supplied = image.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D, true);
         } catch (RuntimeException | LinkageError readbackFailure) {
             // The capture cannot answer for this name (no whole surface and no patch backlog in the stub - the
             // over-budget atlas of a large pack is the shape that was measured). An announcement is a whole surface by
@@ -5549,15 +5558,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             this.textureStats.noteDirectMirrorFromAnnouncement();
             facet$noteDirectSupply(what, glTextureId, image, "announced-fallback");
-            return;
+            return true;
         }
-        if (this.textureRegistry != null) {
+        if (supplied && this.textureRegistry != null) {
+            // Only a completed supply earns the mark: a mirror still draining its backlog is not fully
+            // initialized, and marking it here would let the descriptor decision treat a fraction of
+            // the atlas as the whole (the announced-fraction failure the skip guard above exists for).
             this.textureRegistry.markFullyInitialized(glTextureId);
         }
         // Which of the two paths the atlas actually took, and what the mirror holds afterwards: the 268-mod E2E pack
         // reports atlasFull=false while its atlas descriptor shows 8192x8192 writes, and the supply arms above are
         // the only candidates. One bounded line per path answers it instead of another round of reading.
         facet$noteDirectSupply(what, glTextureId, image, "readback");
+        return supplied;
     }
 
 
@@ -7589,6 +7602,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    /** True while the HUD-cache override is suspended because a mod's own (non-main) FBO is bound. */
+    boolean hudCacheOverrideSuspendedOffMain;
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
             new org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass();
     private HudCacheCompositePass hudCacheCompositePass;
@@ -7603,7 +7618,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             flushPendingBeforeGlDraw();
         }
         this.hudCacheRedirectActive = active;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+    }
+
+    /**
+     * Non-main FBO protection for the HUD-cache override (ruling 2026-12-07, finding 1): while
+     * the back-face redirect is active, a bind to a mod's own framebuffer suspends
+     * {@code GLSMConfig.hudCacheOverride} (setHudCacheOverride reissues the blend func), and a
+     * bind back to the main framebuffer resumes it. With the redirect inactive this is a single
+     * field read per bind - zero cost when {@code useHudCache} is off.
+     */
+    void facet$syncHudCacheOverrideForBind(boolean isMain) {
+        if (!this.hudCacheRedirectActive) {
+            return;
+        }
+        boolean effective = org.soutalab.facet.glcompat.GLSMBlend.hudCacheOverrideEffective(true, isMain);
+        if (effective && this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = false;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(true);
+        } else if (!effective && !this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = true;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        }
     }
 
     @Override
@@ -7688,6 +7725,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$destroyHudCacheComposite() {
         this.hudCacheRedirectActive = false;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
         if (this.hudCacheCompositePass != null) {
             this.hudCacheCompositePass.destroyIdle();
@@ -8649,6 +8687,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     public void bindFramebuffer(long targetIdentity, boolean isMain) {
+        facet$syncHudCacheOverrideForBind(isMain);
         this.framebufferIdentityIsMain.put(targetIdentity, isMain);
         // The stub classifies a clear by this decision, not by the raw GL name: the game's main render target is not
         // necessarily the default framebuffer, so name-based classification dropped the frame's own clears.
@@ -19244,6 +19283,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean boxPreProbeDone;
 
 
+    /**
+     * Cap for {@code FACET_MENU_GROUP}, the menu-phase group texture census. Sized to
+     * outlast the loading phase: in the 2026-12-07 FTB session the previous cap of 24 was
+     * consumed entirely by frame-0 loading groups, so no menu-phase line - the phase the
+     * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
+     * per-tag limit to this same value; the pair is the bound, and raising one without
+     * the other re-creates the cut.
+     */
+    static final int MENU_GROUP_CENSUS_LIMIT = 512;
+
+
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
 
@@ -22216,7 +22266,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < 24 && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId

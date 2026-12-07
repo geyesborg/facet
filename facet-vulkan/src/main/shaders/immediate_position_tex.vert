@@ -16,6 +16,9 @@ layout(push_constant) uniform PushConstants {
     // (ItemRenderer.renderWaterOverlayTexture, color(f,f,f,0.5) with SRC_ALPHA/ONE_MINUS_SRC_ALPHA) drew as an opaque
     // quad over the whole frame under GL-less. The third column was u_TexPad and nothing read it.
     layout(offset = 96) float u_ColorA;
+    // 104: the alpha reference a combine marker at 112 displaced; declared here so both stages describe the same
+    // block - the fragment stage reads it.
+    layout(offset = 104) float u_CombineAlphaRef;
     layout(offset = 112) float u_AlphaRef;
     layout(offset = 116) float u_ColorR;
     layout(offset = 120) float u_ColorG;

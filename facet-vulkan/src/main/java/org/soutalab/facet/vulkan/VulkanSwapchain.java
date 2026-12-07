@@ -50,14 +50,51 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class VulkanSwapchain {
     /** Startup constants: create() runs once per window, but the properties cannot change mid-run. */
     /**
-     * Transfer-only swapchain image usage (issue #422 (a)) is never requested. It was the composite
-     * fallback path's shape, in effect only while direct present could be opted out of; direct
-     * present is the only present form (stage 8 removed the opt-out, and with it the transfer-only
-     * property's only reader), and it renders into the swapchain image, which requires
-     * colour-attachment usage. The selection function keeps the parameter: its contract still
-     * covers the transfer-only shape.
+     * The system property that overrides the transfer-only present decision:
+     * {@code facet.vulkan.presentTransferOnly} - {@code "true"} forces the transfer-only shape on
+     * any driver, {@code "false"} forbids it on any driver, and anything else (including unset)
+     * leaves the decision to {@link #presentTransferOnlyFor(String, int)}'s automatic rule. Read
+     * at swapchain creation, not class load: the automatic rule needs the live device's driver,
+     * which does not exist yet when this class is initialised.
      */
-    private static final boolean PRESENT_TRANSFER_ONLY = false;
+    static final String PRESENT_TRANSFER_ONLY_PROPERTY = "facet.vulkan.presentTransferOnly";
+
+    /**
+     * {@return whether this swapchain generation should be created with transfer-only image
+     * usage} - the issue #422 (a) remainder, restored in the current architecture's shape.
+     * <p>
+     * In the 0.3 line the transfer-only shape was the global default, because that line's only
+     * present form wrote swapchain images by blit and clear, never as colour attachments, so
+     * requesting {@code COLOR_ATTACHMENT} bought displayable DCC compression metadata on RDNA3
+     * proprietary drivers for nothing and the {@code UNDEFINED -> TRANSFER_DST} presents collided
+     * with it. The current line's default present form is the direct present, which renders
+     * straight into the swapchain image and therefore requires colour-attachment usage - so the
+     * 0.3 global default cannot be restored as-is without deleting the direct present on every
+     * driver, including the RADV and Intel drivers the 0.3 legs themselves measured clean. The
+     * automatic rule is therefore scoped to the seat the finding names: the AMD proprietary
+     * driver ({@code VK_DRIVER_ID_AMD_PROPRIETARY_KHR}, the RDNA3 DCC seat). On that driver the
+     * generation is created transfer-only, no views are created for it
+     * ({@link #imageViewsWanted(int)}), the borrow gate refuses to lend its images as render
+     * targets ({@code PresentSwapchain}'s transfer-only bypass), and every frame takes the
+     * composed blit present - the 0.3 present shape, on exactly the driver that needs it. An
+     * unidentified driver ({@code driverId < 0}, queried before the device contract ran) keeps
+     * the direct shape: the seat is a named driver, not a guess.
+     */
+    static boolean presentTransferOnlyFor(String propertyValue, int driverId) {
+        if ("true".equalsIgnoreCase(propertyValue)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(propertyValue)) {
+            return false;
+        }
+        return driverId == org.lwjgl.vulkan.KHRDriverProperties.VK_DRIVER_ID_AMD_PROPRIETARY_KHR;
+    }
+
+    /** As {@link #presentTransferOnlyFor(String, int)}, for the live device and property. */
+    private static boolean presentTransferOnly() {
+        return presentTransferOnlyFor(System.getProperty(PRESENT_TRANSFER_ONLY_PROPERTY),
+                VulkanContext.driverId());
+    }
     private static final boolean ASSUME_NO_PRESENT_SUPPORT =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.assumeNoPresentSupport");
     private final VulkanContext context;
@@ -3867,10 +3904,14 @@ public final class VulkanSwapchain {
             // is the same detection instance creation used to enable VK_KHR_android_surface.
             surfaceOfferValues.androidSurface = VulkanContext.androidRuntime();
             surfaceOfferValues.formats = offeredFormats;
-            // The last argument is directPresent: direct present is the only present form (stage 8).
+            // The transfer-only argument is the live #422 (a) decision (see presentTransferOnlyFor):
+            // false on every driver but the AMD proprietary one, where the generation is created
+            // transfer-only and the composed present serves it. The last argument is
+            // preferFrameFormat: a direct-present generation in the frame's own format is the
+            // only one whose images the frame may borrow as its render target.
             SwapchainCreateArguments.Result choice =
                     SwapchainCreateArguments.select(surfaceOfferValues, requestedWidth, requestedHeight,
-                            desiredImageCount(), PRESENT_TRANSFER_ONLY, true);
+                            desiredImageCount(), presentTransferOnly(), true);
             if (choice.refusal != null) {
                 // The one classification the caller acts on: a pinned 0x0 extent is a wait, carried on the
                 // outcome rather than in the reason text, so the creation escalation never has to re-read

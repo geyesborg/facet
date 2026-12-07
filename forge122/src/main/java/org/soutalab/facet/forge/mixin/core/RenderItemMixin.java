@@ -292,6 +292,25 @@ public abstract class RenderItemMixin {
     }
 
     /**
+     * Records an empty answer - the model answered no quads on any face for this draw - and returns the
+     * {@code null} both build branches answer with. An empty answer is a property of the stack that was
+     * drawn, not of the model (a shared model whose quads follow the stack it last saw answers empty for
+     * one stack and full for the next), so the caller leaves the key uncached and does not demote it:
+     * the next draw asks the model again, through the original code.
+     *
+     * @return always {@code null}, so a call site can {@code return} it directly
+     */
+    private Plan facet$emptyAnswer(IBakedModel model, int color) {
+        this.facet$planWasEmpty = true;
+        if (this.facet$itemMeshEmpty < 16) {
+            this.facet$itemMeshEmpty++;
+            System.out.println("[Facet] FACET_ITEM_MESH_EMPTY colour=0x" + Integer.toHexString(color)
+                    + " model=" + model + " (no quads on any face: not cached, the next draw asks again)");
+        }
+        return null;
+    }
+
+    /**
      * Builds the plan by emitting the first draw through the exact code the original would have run - the vanilla
      * loop when emissive items are off, a faithful copy of {@code ForgeHooksClient.renderLitItem}'s segmentation
      * when they are on - while emitting into a scratch builder per segment so the bytes can be stored.
@@ -321,6 +340,14 @@ public abstract class RenderItemMixin {
             scratch.finishDrawing();
             int[] data = facet$bytes(scratch);
             FACET_UPLOADER.draw(scratch);
+            if (data.length == 0) {
+                // No quads on any face: the same empty answer the emissive branch below refuses to
+                // cache. Caching it here made one stack's empty answer "this model draws nothing"
+                // for every later draw of the model - the CreativeCore shape, whose quads are a
+                // function of the stack it last saw - and the probe cannot clear it, because the
+                // probe reads the same stack-less answer the build did.
+                return facet$emptyAnswer(model, color);
+            }
             return new Plan(new Segment[] {
                     new Segment(data, false, 0, 0, false, false) }, false, probeFirst, probeLast, probeCounts);
         }
@@ -330,13 +357,7 @@ public abstract class RenderItemMixin {
         }
         allquads.addAll(model.getQuads((IBlockState) null, (EnumFacing) null, 0L));
         if (allquads.isEmpty()) {
-            this.facet$planWasEmpty = true;
-            if (this.facet$itemMeshEmpty < 16) {
-                this.facet$itemMeshEmpty++;
-                System.out.println("[Facet] FACET_ITEM_MESH_EMPTY colour=0x" + Integer.toHexString(color)
-                        + " model=" + model + " (no quads on any face: not cached, the next draw asks again)");
-            }
-            return null;
+            return facet$emptyAnswer(model, color);
         }
         VertexFormat itemFormat = DefaultVertexFormats.ITEM;
         for (BakedQuad quad : allquads) {

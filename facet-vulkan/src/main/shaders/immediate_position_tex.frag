@@ -33,6 +33,9 @@ layout(push_constant) uniform PushConstants {
     // 96: the current colour's alpha, already in v_Color.a from the vertex stage. Declared so both stages describe the
     // same block; this stage reads the interpolated value, not the slot.
     layout(offset = 96) float u_ColorA;
+    // 104: the alpha reference a combine marker at 112 displaced (the writer puts it here, in the third dead
+    // column's z, whenever it writes a negative reference at 112; 0 for a non-combine group).
+    layout(offset = 104) float u_CombineAlphaRef;
     layout(offset = 112) float u_AlphaRef;
     layout(offset = 116) float u_ColorR;
     layout(offset = 120) float u_ColorG;
@@ -68,6 +71,13 @@ float facetFogAmount(float distance) {
 void main() {
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color;
     if (facet.u_AlphaRef < 0.0) {
+        // The alpha test still applies under the combine: GL's COMBINE_ALPHA takes the texture's alpha and the test
+        // runs on it. Without this the transparent overlay boxes of a hurt mob (a skeleton's headwear) were drawn as
+        // solid tinted boxes. The reference the combine displaced from 112 travels at 104, and the test is the
+        // GREATER form the combine path has always used (0.3 574a5f0f2; the same branch in immediate_tex_color.frag).
+        if (facet.u_CombineAlphaRef > 0.0 && colour.a <= facet.u_CombineAlphaRef) {
+            discard;
+        }
         // The GL_COMBINE interpolate the fixed pipeline applied for the hurt flash and the team outline: the constant
         // sits in the colour slots and its alpha is the mix factor. Alpha comes through unchanged - the combine setup
         // leaves it on unit 0's result.

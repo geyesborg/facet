@@ -20,6 +20,16 @@ public interface TerrainPackProgramSet extends AutoCloseable {
     Optional<TerrainStageProgram> programFor(TerrainPassKind kind);
 
     /**
+     * The program for a pass kind, or null when the pack does not define that pass:
+     * the allocation-free form of {@link #programFor(TerrainPassKind)} for per-frame
+     * call sites. The default derives it from {@code programFor}; program sets with a
+     * direct map override it.
+     */
+    default TerrainStageProgram programOrNull(TerrainPassKind kind) {
+        return programFor(kind).orElse(null);
+    }
+
+    /**
      * The program serving the kind's general quad stream, when it differs from
      * {@link #programFor(TerrainPassKind)}: under the Method A vertex-pulling ABI the axis
      * and general streams unpack through different fetch code, so a pack kind is a pair of
