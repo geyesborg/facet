@@ -1415,9 +1415,10 @@ final class PackAttachments implements AutoCloseable {
 
     /**
      * Generates the mip chain of one written image by successive blits. On
-     * entry the image sits in its tracked layout; on exit every level is in
-     * TRANSFER_SRC and the tracked layout says so, leaving the caller's
-     * transition to carry the whole chain to its sampled layout.
+     * entry the image sits in its tracked layout; the entry transitions are
+     * batched into a single barrier flush, and on exit every level has been
+     * retired directly to SHADER_READ_ONLY_OPTIMAL with the tracked layout
+     * saying so, so the caller's sampled transition elides.
      */
     private void generateMipmaps(VkCommandBuffer cmd, Target target, TargetImage image) {
         if (target.spdMipEligible && image.spdPassSets != null) {

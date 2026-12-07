@@ -72,7 +72,7 @@ final class RenderPerfAuditFix1205ContractTest {
     }
 
     @Test
-    void packAttachmentsBlitMipmapFlushesBeforeWholeChainTransition() throws Exception {
+    void packAttachmentsBlitMipmapBatchesEntryBarrierAndRetiresToShaderRead() throws Exception {
         String src = Files.readString(Path.of(
                 "src/main/java/org/soutalab/facet/vulkan/pack/PackAttachments.java"))
                 .replace("\r\n", "\n");
@@ -80,8 +80,16 @@ final class RenderPerfAuditFix1205ContractTest {
         int spdIdx = src.indexOf("private void generateMipmapsSpd(");
         assertTrue(genIdx > 0 && spdIdx > genIdx);
         String body = src.substring(genIdx, spdIdx);
-        assertTrue(body.contains("flushBarriers(cmd);\n        image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;"),
-                "generateMipmaps must flush the last mip's TRANSFER_DST->TRANSFER_SRC barrier before returning");
+        assertTrue(body.contains("barrierLevels(cmd, target, image, 1, target.mipLevels - 1,"),
+                "generateMipmaps must batch the destination levels into a single entry barrier");
+        int flushIdx = body.indexOf("flushBarriers(cmd);");
+        int blitIdx = body.indexOf("vkCmdBlitImage(cmd,");
+        assertTrue(flushIdx > 0 && blitIdx > flushIdx,
+                "generateMipmaps must flush the batched entry barrier before the first blit");
+        int layoutIdx = body.lastIndexOf("image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;");
+        int lastFlushIdx = body.lastIndexOf("flushBarriers(cmd);");
+        assertTrue(layoutIdx > 0 && lastFlushIdx > 0 && layoutIdx > lastFlushIdx,
+                "generateMipmaps must flush the last level's barrier before returning in SHADER_READ_ONLY");
     }
 
     @Test

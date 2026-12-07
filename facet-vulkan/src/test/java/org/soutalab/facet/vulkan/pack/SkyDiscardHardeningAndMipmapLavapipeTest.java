@@ -133,7 +133,13 @@ class SkyDiscardHardeningAndMipmapLavapipeTest {
             VkInstanceCreateInfo instInfo = VkInstanceCreateInfo.calloc(stack).sType$Default()
                     .pApplicationInfo(appInfo);
             PointerBuffer pInst = stack.mallocPointer(1);
-            int res = vkCreateInstance(instInfo, null, pInst);
+            int res;
+            try {
+                res = vkCreateInstance(instInfo, null, pInst);
+            } catch (Throwable t) {
+                Assumptions.assumeTrue(false, "Vulkan loader unavailable: " + t.getMessage());
+                return;
+            }
             Assumptions.assumeTrue(res == VK_SUCCESS, "vkCreateInstance failed: " + res);
             instance = new VkInstance(pInst.get(0), instInfo);
 
