@@ -53,6 +53,7 @@ import static org.lwjgl.vulkan.VK13.*;
 final class PackMipSpd implements AutoCloseable {
 
     static final int MIPS_PER_PASS = 4;
+    static final int FLAG_USE_BILINEAR = 1 << 8;
     private static final int PUSH_BYTES = 3 * Integer.BYTES;
 
     private final VulkanContext context;
@@ -64,6 +65,7 @@ final class PackMipSpd implements AutoCloseable {
     private int descriptorPoolUsed;
     private final List<Long> retiredPools = new ArrayList<>();
     private final Map<Integer, Long> pipelinesByFormat = new HashMap<>();
+    private final Map<Integer, Boolean> linearFilterByFormat = new HashMap<>();
 
     PackMipSpd(VulkanContext context) {
         this.context = context;
@@ -122,7 +124,7 @@ final class PackMipSpd implements AutoCloseable {
                 + "layout(push_constant) uniform PackMipSpdPush {\n"
                 + "    int srcWidth;\n"
                 + "    int srcHeight;\n"
-                + "    int mipCount;\n"
+                + "    int mipCountAndFlags;\n"
                 + "} pc;\n"
                 + "shared vec4 s_c[16][16];\n"
                 + "void main() {\n"
@@ -130,22 +132,32 @@ final class PackMipSpd implements AutoCloseable {
                 + "    ivec2 p1 = ivec2(gl_GlobalInvocationID.xy);\n"
                 + "    int w1 = max(1, pc.srcWidth >> 1);\n"
                 + "    int h1 = max(1, pc.srcHeight >> 1);\n"
+                + "    int mipCount = pc.mipCountAndFlags & 0xFF;\n"
+                + "    bool useBilinear = (pc.mipCountAndFlags & 256) != 0\n"
+                + "            && ((pc.srcWidth | pc.srcHeight) & 1) == 0\n"
+                + "            && pc.srcWidth >= 2 && pc.srcHeight >= 2;\n"
                 + "    vec4 v1 = vec4(0.0);\n"
                 + "    if (p1.x < w1 && p1.y < h1) {\n"
-                + "        ivec2 maxSrc = ivec2(pc.srcWidth - 1, pc.srcHeight - 1);\n"
-                + "        ivec2 b = p1 * 2;\n"
-                + "        vec4 c00 = texelFetch(uSrc, min(b, maxSrc), 0);\n"
-                + "        vec4 c10 = texelFetch(uSrc, min(b + ivec2(1, 0), maxSrc), 0);\n"
-                + "        vec4 c01 = texelFetch(uSrc, min(b + ivec2(0, 1), maxSrc), 0);\n"
-                + "        vec4 c11 = texelFetch(uSrc, min(b + ivec2(1, 1), maxSrc), 0);\n"
-                + "        v1 = (c00 + c10 + c01 + c11) * 0.25;\n"
+                + "        if (useBilinear) {\n"
+                + "            vec2 uv = (vec2(p1) * 2.0 + 1.0) / vec2(pc.srcWidth, pc.srcHeight);\n"
+                + "            v1 = textureLod(uSrc, uv, 0.0);\n"
+                + "        } else {\n"
+                + "            ivec2 maxSrc = ivec2(pc.srcWidth - 1, pc.srcHeight - 1);\n"
+                + "            ivec2 b = p1 * 2;\n"
+                + "            vec4 c00 = texelFetch(uSrc, min(b, maxSrc), 0);\n"
+                + "            vec4 c10 = texelFetch(uSrc, min(b + ivec2(1, 0), maxSrc), 0);\n"
+                + "            vec4 c01 = texelFetch(uSrc, min(b + ivec2(0, 1), maxSrc), 0);\n"
+                + "            vec4 c11 = texelFetch(uSrc, min(b + ivec2(1, 1), maxSrc), 0);\n"
+                + "            v1 = (c00 + c10 + c01 + c11) * 0.25;\n"
+                + "        }\n"
                 + "        imageStore(uDst0, p1, v1);\n"
                 + "    }\n"
+                + "    if (mipCount <= 1) return;\n"
                 + "    s_c[lid.y][lid.x] = v1;\n"
                 + "    barrier();\n"
                 + "    int w2 = max(1, w1 >> 1);\n"
                 + "    int h2 = max(1, h1 >> 1);\n"
-                + "    if (pc.mipCount > 1 && (lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {\n"
+                + "    if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {\n"
                 + "        ivec2 p2 = p1 >> 1;\n"
                 + "        uint ox = (p1.x + 1 < w1) ? 1u : 0u;\n"
                 + "        uint oy = (p1.y + 1 < h1) ? 1u : 0u;\n"
@@ -156,10 +168,11 @@ final class PackMipSpd implements AutoCloseable {
                 + "        }\n"
                 + "        s_c[lid.y][lid.x] = v2;\n"
                 + "    }\n"
+                + "    if (mipCount <= 2) return;\n"
                 + "    barrier();\n"
                 + "    int w3 = max(1, w2 >> 1);\n"
                 + "    int h3 = max(1, h2 >> 1);\n"
-                + "    if (pc.mipCount > 2 && (lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {\n"
+                + "    if ((lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {\n"
                 + "        ivec2 p3 = p1 >> 2;\n"
                 + "        uint ox = ((p1.x >> 1) + 1 < w2) ? 2u : 0u;\n"
                 + "        uint oy = ((p1.y >> 1) + 1 < h2) ? 2u : 0u;\n"
@@ -170,10 +183,11 @@ final class PackMipSpd implements AutoCloseable {
                 + "        }\n"
                 + "        s_c[lid.y][lid.x] = v3;\n"
                 + "    }\n"
+                + "    if (mipCount <= 3) return;\n"
                 + "    barrier();\n"
                 + "    int w4 = max(1, w3 >> 1);\n"
                 + "    int h4 = max(1, h3 >> 1);\n"
-                + "    if (pc.mipCount > 3 && (lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {\n"
+                + "    if ((lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {\n"
                 + "        ivec2 p4 = p1 >> 3;\n"
                 + "        uint ox = ((p1.x >> 2) + 1 < w3) ? 4u : 0u;\n"
                 + "        uint oy = ((p1.y >> 2) + 1 < h3) ? 4u : 0u;\n"
@@ -251,17 +265,41 @@ final class PackMipSpd implements AutoCloseable {
     /** Records one SPD compute pass (up to 4 mip levels). */
     void recordPass(VkCommandBuffer cmd, int vkFormat, long descriptorSet,
                     int srcWidth, int srcHeight, int mipCount) {
+        recordPass(cmd, vkFormat, descriptorSet, srcWidth, srcHeight, mipCount, true);
+    }
+
+    /** Records one SPD compute pass, optionally skipping redundant pipeline rebinds in a chain. */
+    void recordPass(VkCommandBuffer cmd, int vkFormat, long descriptorSet,
+                    int srcWidth, int srcHeight, int mipCount, boolean bindPipeline) {
         long pipeline = pipelineForFormat(vkFormat);
         int w1 = Math.max(1, srcWidth >> 1);
         int h1 = Math.max(1, srcHeight >> 1);
+        int packedMipCount = mipCount | (supportsLinearFilter(vkFormat) ? FLAG_USE_BILINEAR : 0);
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            if (bindPipeline) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            }
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout,
                     0, stack.longs(descriptorSet), null);
-            IntBuffer pc = stack.ints(srcWidth, srcHeight, mipCount);
+            IntBuffer pc = stack.ints(srcWidth, srcHeight, packedMipCount);
             vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pc);
             vkCmdDispatch(cmd, (w1 + 15) / 16, (h1 + 15) / 16, 1);
         }
+    }
+
+    private boolean supportsLinearFilter(int vkFormat) {
+        Boolean cached = linearFilterByFormat.get(vkFormat);
+        if (cached != null) {
+            return cached;
+        }
+        boolean supported;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkFormatProperties props = VkFormatProperties.calloc(stack);
+            vkGetPhysicalDeviceFormatProperties(context.physicalDevice(), vkFormat, props);
+            supported = (props.optimalTilingFeatures() & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0;
+        }
+        linearFilterByFormat.put(vkFormat, supported);
+        return supported;
     }
 
     /** Resets the static descriptor pools when {@link PackAttachments} destroys and rebuilds target images. */
@@ -325,8 +363,8 @@ final class PackMipSpd implements AutoCloseable {
 
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-                    .magFilter(VK_FILTER_NEAREST)
-                    .minFilter(VK_FILTER_NEAREST)
+                    .magFilter(VK_FILTER_LINEAR)
+                    .minFilter(VK_FILTER_LINEAR)
                     .mipmapMode(VK_SAMPLER_MIPMAP_MODE_NEAREST)
                     .addressModeU(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
                     .addressModeV(VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE)
