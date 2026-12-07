@@ -607,6 +607,24 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return hasLivePresentBorrow() ? this.presentBorrow.image() : this.colorImage;
     }
 
+    /**
+     * {@return the owned colour image, regardless of any live present borrow}: the image
+     * {@link #colorImage()} answers only while no borrow is live. Readback seats that compare
+     * against {@link #colorImage()} need the two apart - the accessor's answer changes with the
+     * borrow state, so a serve that prints only the accessor cannot say which image it read
+     * (the black-F2 seat: the serve read the owned image while the frame's passes had attached
+     * the borrowed one).
+     */
+    public long facet$ownedColorImage() {
+        checkAlive();
+        return this.colorImage;
+    }
+
+    /** {@return the borrowed swapchain image while a present borrow is live, or 0 when none is}. */
+    public long facet$borrowedColorImage() {
+        return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
+    }
+
     /** {@return the VkFormat this target's frame colour image is allocated in}. */
     public int colorFormat() {
         return this.colorFormat;

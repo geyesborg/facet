@@ -1380,6 +1380,25 @@ public final class TextureCopyService {
             noteGetTexImageRefusal("no-image", textureName, level, format, type);
             return false;
         }
+        // The serve's selection facts, captured at selection time and printed on the serve line
+        // below (permanent instrument, play-report item 1): frameTarget().colorImage() is a
+        // state-dependent accessor - it answers the borrowed swapchain image while a present
+        // borrow is live and the owned image otherwise - so a serve line that prints only the
+        // texture name cannot say which image was read, nor whether it is the image the frame's
+        // passes attached. The 22:36 session's black screenshot measured exactly that gap: the
+        // serve succeeded on an image the pass had not attached. These fields keep every future
+        // serve classifiable from its own line: borrowLive, the selected image, the owned and
+        // borrowed images apart, and the pass-attached image.
+        boolean serveMainFrame = identity == 0L || identity == this.host.mainTargetIdentity();
+        boolean serveBorrowLive = false;
+        long serveOwnedImage = 0L;
+        long serveBorrowedImage = 0L;
+        if (this.host.frameTarget() instanceof GllessFrameTarget serveTarget) {
+            serveBorrowLive = serveTarget.hasLivePresentBorrow();
+            serveOwnedImage = serveTarget.facet$ownedColorImage();
+            serveBorrowedImage = serveTarget.facet$borrowedColorImage();
+        }
+        long servePassAttached = this.host.passAttachedColorImage();
         if (this.host.hasPendingImmediateWork()) {
             this.host.flushPendingBeforeGlDraw();
         }
@@ -1439,7 +1458,17 @@ public final class TextureCopyService {
             this.getTexImageServes++;
             System.out.println("[Facet] FACET_GET_TEX_IMAGE texture=" + textureName + " " + width + "x" + height
                     + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type)
-                    + (capacity == Long.MAX_VALUE ? "" : " into a pack buffer"));
+                    + (capacity == Long.MAX_VALUE ? "" : " into a pack buffer")
+                    + (serveMainFrame
+                            ? " mainFrame=1 borrowLive=" + serveBorrowLive
+                                    + " selected=0x" + Long.toHexString(image)
+                                    + " owned=0x" + Long.toHexString(serveOwnedImage)
+                                    + " borrowed=0x" + Long.toHexString(serveBorrowedImage)
+                                    + " passAttached=0x" + Long.toHexString(servePassAttached)
+                                    + " selectedIsPassAttached=" + (image == servePassAttached)
+                                    + " selectedIsOwned=" + (serveOwnedImage != 0L && image == serveOwnedImage)
+                                    + " selectedIsBorrowed=" + (serveBorrowedImage != 0L && image == serveBorrowedImage)
+                            : " mainFrame=0"));
         }
         return true;
     }
@@ -1841,7 +1870,13 @@ public final class TextureCopyService {
                     + " chainPair=0x" + Long.toHexString(this.host.offTargetTarget() == null ? 0L
                             : this.host.offTargetTarget().chainPairColorImage(this.host.currentRenderTarget()))
                     + " frameImage=0x" + Long.toHexString(this.host.frameTarget() == null ? 0L
-                            : this.host.frameTarget().colorImage()));
+                            : this.host.frameTarget().colorImage())
+                    + (this.host.frameTarget() instanceof GllessFrameTarget copyTarget
+                            ? " borrowLive=" + copyTarget.hasLivePresentBorrow()
+                                    + " owned=0x" + Long.toHexString(copyTarget.facet$ownedColorImage())
+                                    + " borrowed=0x" + Long.toHexString(copyTarget.facet$borrowedColorImage())
+                                    + " readIsPassAttached=" + (image == this.host.passAttachedColorImage())
+                            : ""));
         }
         long buffer = org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
         long memory = org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
