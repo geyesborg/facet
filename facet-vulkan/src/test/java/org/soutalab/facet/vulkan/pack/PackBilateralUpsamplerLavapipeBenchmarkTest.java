@@ -215,7 +215,13 @@ class PackBilateralUpsamplerLavapipeBenchmarkTest {
             VkInstanceCreateInfo ici = VkInstanceCreateInfo.calloc(stack)
                     .sType$Default().pApplicationInfo(appInfo);
             PointerBuffer pInst = stack.mallocPointer(1);
-            int res = vkCreateInstance(ici, null, pInst);
+            int res;
+            try {
+                res = vkCreateInstance(ici, null, pInst);
+            } catch (Throwable t) {
+                Assumptions.assumeTrue(false, "Vulkan loader unavailable: " + t.getMessage());
+                return;
+            }
             Assumptions.assumeTrue(res == VK_SUCCESS, "Vulkan unavailable: " + res);
             instance = new VkInstance(pInst.get(0), ici);
 
