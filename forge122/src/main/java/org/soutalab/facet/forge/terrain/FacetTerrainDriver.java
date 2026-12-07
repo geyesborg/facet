@@ -584,6 +584,11 @@ public final class FacetTerrainDriver {
      * the whole-column arrivals whose neighbour fan-out W1-1 held back, {@code vanishRequeued}
      * carries the vanish fan-out's share out of {@code dirtyAddedByDiff}, and
      * {@code dirtyPurged} counts the never-built ghost entries W1-3 swept from the queue.
+     * The q-facet-v040-0578 additions close the residency ledger: {@code vanishRemoved}
+     * counts the resident sections the diff's vanish walk unloaded in the window, and
+     * {@code presentLast} / {@code loadedColumnsLast} carry the diff's closing set sizes,
+     * so a rising resident set can be split into loaded-set growth versus release-side
+     * silence on the same line as {@code uploads}.
      */
     static final class SetupStats {
         private long frames;
@@ -601,7 +606,10 @@ public final class FacetTerrainDriver {
         private long markAreaSuppressed;
         private long dirtyAddedByDiff;
         private long vanishRequeued;
+        private long vanishRemoved;
         private long dirtyPurged;
+        private int presentLast = -1;
+        private int loadedColumnsLast = -1;
         private long dirtyAddedBySweep;
         private long buildFailuresExceptional;
         private long buildFailuresCancelled;
@@ -648,6 +656,23 @@ public final class FacetTerrainDriver {
             dirtyPurged += purged;
         }
 
+        /**
+         * Resident sections the diff's vanish walk actually unloaded from the store
+         * (q-facet-v040-0578): the release side of the residency ledger, which no
+         * window used to count - a rising resident set could not be split into
+         * "the loaded set itself is still growing" versus "vanish removals are not
+         * firing" from the setup line alone.
+         */
+        void noteVanishRemoved(int removed) {
+            vanishRemoved += removed;
+        }
+
+        /** The diff's closing set sizes, kept as gauges (last diff of the window). */
+        void noteDiffSets(int presentSize, int loadedColumns) {
+            presentLast = presentSize;
+            loadedColumnsLast = loadedColumns;
+        }
+
         void noteDirtyAddedBySweep(int added) {
             dirtyAddedBySweep += added;
         }
@@ -684,6 +709,9 @@ public final class FacetTerrainDriver {
                     + " markAreaSuppressed=" + markAreaSuppressed
                     + " dirtyAddedByDiff=" + dirtyAddedByDiff
                     + " vanishRequeued=" + vanishRequeued
+                    + " vanishRemoved=" + vanishRemoved
+                    + " presentLast=" + presentLast
+                    + " loadedColumnsLast=" + loadedColumnsLast
                     + " dirtyPurged=" + dirtyPurged
                     + " dirtyAddedBySweep=" + dirtyAddedBySweep
                     + " buildFailures=" + (buildFailuresExceptional + buildFailuresCancelled)
@@ -707,6 +735,7 @@ public final class FacetTerrainDriver {
             markAreaSuppressed = 0L;
             dirtyAddedByDiff = 0L;
             vanishRequeued = 0L;
+            vanishRemoved = 0L;
             dirtyPurged = 0L;
             dirtyAddedBySweep = 0L;
             buildFailuresExceptional = 0L;
@@ -1425,11 +1454,13 @@ public final class FacetTerrainDriver {
         // matched resident was counted above, so matchedResident == resident.size() proves
         // zero resident sections vanished and skips the full resident walk.
         int requeuedByVanish = 0;
+        int removedByVanish = 0;
         if (matchedResident < resident.size()) {
             LongIterator residentIt = resident.iterator();
             while (residentIt.hasNext()) {
                 long k = residentIt.nextLong();
                 if (!present.contains(k)) {
+                    removedByVanish++;
                     if (backend != null) {
                         backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
                     }
@@ -1478,6 +1509,10 @@ public final class FacetTerrainDriver {
             if (requeuedByVanish > 0) {
                 setupStats.noteVanishRequeued(requeuedByVanish);
             }
+            if (removedByVanish > 0) {
+                setupStats.noteVanishRemoved(removedByVanish);
+            }
+            setupStats.noteDiffSets(present.size(), loadedChunkColumns.size());
             if (purgedGhosts > 0) {
                 setupStats.noteDirtyPurged(purgedGhosts);
             }
