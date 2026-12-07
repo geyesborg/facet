@@ -12,9 +12,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.lwjgl.vulkan.KHRSwapchain.VK_ERROR_OUT_OF_DATE_KHR;
 import static org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR;
+import static org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST;
 import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AsyncPresentSubmitterTest {
@@ -159,6 +161,159 @@ class AsyncPresentSubmitterTest {
             assertEquals(1, finished.get());
             releaser.join(2000);
         } finally {
+            submitter.close();
+        }
+    }
+
+    @Test
+    void awaitIdleReleasesWithStallReportWhenWorkerWedges() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> {
+                    entered.countDown();
+                    try {
+                        release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return null;
+                },
+                (borrowed, renderFinished) -> VK_SUCCESS,
+                (batch, entries) -> {},
+                borrowed -> null);
+        try {
+            submitter.setWaitBoundMillis(200L);
+            submitter.enqueue("b1", submitter.borrowEntriesList(), 1L, dummyBorrow(), 1L);
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            long started = System.nanoTime();
+            submitter.awaitIdle();
+            long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(waitedMillis < 5_000L,
+                    "awaitIdle must release at the stall bound, waited " + waitedMillis + " ms");
+            assertEquals(1L, submitter.stalls());
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (submitter.workerCompleted() < 1L && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1L, submitter.workerCompleted());
+        } finally {
+            release.countDown();
+            submitter.close();
+        }
+    }
+
+    @Test
+    void enqueueThrowsWithStallReportWhenBackpressureWedges() throws Exception {
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> {
+                    entered.countDown();
+                    try {
+                        release.await(10, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return null;
+                },
+                (borrowed, renderFinished) -> VK_SUCCESS,
+                (batch, entries) -> {},
+                borrowed -> null);
+        try {
+            submitter.setWaitBoundMillis(200L);
+            // Fill every in-flight slot (MAX_IN_FLIGHT = 3); the worker wedges inside the
+            // first job's submit, so no slot ever frees for the fourth enqueue.
+            for (int i = 1; i <= 3; i++) {
+                submitter.enqueue("b" + i, submitter.borrowEntriesList(), 1L, dummyBorrow(), i);
+            }
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> submitter.enqueue("b4", submitter.borrowEntriesList(), 1L, dummyBorrow(), 4L));
+            assertTrue(thrown.getMessage().contains("stall"), thrown.getMessage());
+            assertEquals(3L, submitter.asyncEnqueues());
+            assertTrue(submitter.stalls() >= 1L);
+            release.countDown();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (submitter.workerCompleted() < 3L && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(3L, submitter.workerCompleted());
+        } finally {
+            release.countDown();
+            submitter.close();
+        }
+    }
+
+    @Test
+    void slowWaitIsNamedWhileStillWaiting() {
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> {
+                    try {
+                        Thread.sleep(600);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return null;
+                },
+                (borrowed, renderFinished) -> VK_SUCCESS,
+                (batch, entries) -> {},
+                borrowed -> null);
+        try {
+            submitter.setWaitBoundMillis(10_000L);
+            submitter.enqueue("b1", submitter.borrowEntriesList(), 1L, dummyBorrow(), 1L);
+            submitter.awaitIdle();
+            assertEquals(1L, submitter.workerCompleted());
+            assertTrue(submitter.slowWaits() >= 1L,
+                    "a 600 ms wait must be named once past the 200 ms slow threshold");
+            assertEquals(0L, submitter.stalls());
+        } finally {
+            submitter.close();
+        }
+    }
+
+    @Test
+    void waitsFailFastAfterDeviceLostVerdict() throws Exception {
+        CountDownLatch release = new CountDownLatch(1);
+        AtomicInteger b2Finished = new AtomicInteger();
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> {
+                    if ("b2".equals(batch)) {
+                        try {
+                            release.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        b2Finished.incrementAndGet();
+                    }
+                    return null;
+                },
+                (borrowed, renderFinished) -> VK_ERROR_DEVICE_LOST,
+                (batch, entries) -> {},
+                borrowed -> null);
+        try {
+            submitter.setWaitBoundMillis(10_000L);
+            submitter.enqueue("b1", submitter.borrowEntriesList(), 1L, dummyBorrow(), 1L);
+            submitter.enqueue("b2", submitter.borrowEntriesList(), 1L, null, 2L);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (submitter.workerCompleted() < 1L && System.nanoTime() < deadline) {
+                Thread.sleep(10);
+            }
+            assertEquals(1L, submitter.workerCompleted());
+            // b1's verdict latched the device loss. awaitIdle must fail fast even though
+            // b2 is still in flight, and a fresh enqueue must refuse immediately.
+            long started = System.nanoTime();
+            submitter.awaitIdle();
+            long awaitMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            assertTrue(awaitMillis < 2_000L,
+                    "awaitIdle must fail fast after device loss, waited " + awaitMillis + " ms");
+            assertEquals(0, b2Finished.get());
+            IllegalStateException thrown = assertThrows(IllegalStateException.class,
+                    () -> submitter.enqueue("b3", submitter.borrowEntriesList(), 1L, dummyBorrow(), 3L));
+            assertTrue(thrown.getMessage().contains("device-lost"), thrown.getMessage());
+        } finally {
+            release.countDown();
             submitter.close();
         }
     }
