@@ -1173,6 +1173,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private void sinkDraw(VulkanCommandStream stream, TerrainPassKind kind,
                           int[] packed, int offset, int commandCount) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkPrologue");
         // ShadowVertexCensus sink seat (S-2): every command in the packed range
         // is issued by the loop below, through the indirect staging or the
         // direct fallback alike, so the range's indexCount sum is the vertex
@@ -1222,7 +1223,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long vertexSum = 0L;
         int index = offset;
         int limit = offset + commandCount;
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkPrologue");
         while (index < limit) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkScan");
             boolean general = packed[index * 4 + 3] != 0;
             int largestIndexCount = packed[index * 4];
             vertexSum += largestIndexCount;
@@ -1233,6 +1236,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 vertexSum += indexCount;
                 end++;
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkScan");
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkBind");
             if (shell != null) {
                 shell.bindTerrainProgram(general
