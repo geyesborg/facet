@@ -71,7 +71,8 @@ public final class LodCullStage {
     /**
      * Frustum-culls {@code descs[0..tileCount)} against {@code frustum} (in camera-relative space)
      * and sorts translucent tiles coarse back-to-front by center distance squared (L4-3).
-     * Skips L1 tiles with {@code nearOverlapMask16 == 0xFFFF} (Option A default).
+     * Skips tiles with {@code nearOverlapMask16 == 0xFFFF} (Option A default): L1 tiles
+     * fully covered by Lane 1, and L2/L3 tiles fully covered by the inner LOD ring.
      */
     public static void cull(
             LodTileDesc[] descs,
@@ -110,8 +111,12 @@ public final class LodCullStage {
             if (d == null || !d.active()) {
                 continue;
             }
-            // Skip L1 tiles whose all 16 sub-chunks are already covered by Lane 1 (Option A only)
-            if (skipFullNearOverlap && d.lodLevel() == 1 && d.nearOverlapMask16() == 0xFFFF) {
+            // Skip tiles whose all 16 sub-chunks are already covered by a finer level
+            // (Option A only): for L1 the mask is Lane 1 residency, for L2/L3 it is the
+            // inner LOD ring's actual coverage (inner-coverage mask, q-facet-v040-0598).
+            // A fully covered tile would discard every fragment anyway; skipping it here
+            // only saves the vertex work.
+            if (skipFullNearOverlap && d.nearOverlapMask16() == 0xFFFF) {
                 continue;
             }
 

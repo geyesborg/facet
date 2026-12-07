@@ -2442,11 +2442,57 @@ public final class VulkanTextureRegistry {
                 + (filled == null ? "" : " obj=" + Integer.toHexString(System.identityHashCode(filled.texture))
                         + " full=" + filled.texture.hasFullContent())
                 + " glLess=true"
-                + (watched == null ? "" : " watch=" + watched.spec()));
+                + (watched == null ? "" : " watch=" + watched.spec())
+                // Item 9 (q-facet-v040-0711): a watched fill also carries the two readouts three legs
+                // could not get - the source's full level-0 pixels (not just the opaque summary) and
+                // the mirror's effective sampler state (the rebuild-only SAMPLER_FILTER line never
+                // fires for a texture whose parameters never change). Watched fills only, and the
+                // pixel dump is bounded, so an unaimed census pays nothing for either.
+                + (watched == null ? "" : " pixels=" + watchedPixelsHex(rgba, width, height))
+                + (watched == null || filled == null ? "" : " sampler=" + filled.texture.samplerAttribution()));
     }
 
     private static int countFor(it.unimi.dsi.fastutil.ints.Int2IntMap counts, int id) {
         return counts.get(id);
+    }
+
+    /** The most texels a watched fill dumps in full; the overlay mirror is 16x16=256. */
+    private static final int WATCHED_PIXEL_DUMP_LIMIT = 1024;
+
+    /**
+     * {@return every level-0 texel of a watched fill as comma-separated AARRGGBB hex} (the same word
+     * order {@link #contentOf} prints for {@code firstOpaque}), or a reason token when the fill carries
+     * no pixels or is over the dump bound. Item 9's remaining question - whether the mirror's pixels are
+     * the game's underwater.png or something else - needs the whole 16x16, not a summary: the summary's
+     * first opaque texel already disagreed with the original's first pixel without separating
+     * "different image" from "same image, different first texel".
+     */
+    static String watchedPixelsHex(java.nio.ByteBuffer rgba, int width, int height) {
+        if (rgba == null || width <= 0 || height <= 0) {
+            return "not-carried";
+        }
+        long declared = (long) width * (long) height;
+        long available = rgba.remaining() / 4L;
+        long texels = Math.min(declared, available);
+        if (texels <= 0) {
+            return "empty-buffer";
+        }
+        if (texels > WATCHED_PIXEL_DUMP_LIMIT) {
+            return "over-dump-limit(" + texels + ">" + WATCHED_PIXEL_DUMP_LIMIT + ")";
+        }
+        int base = rgba.position();
+        long address = org.lwjgl.system.MemoryUtil.memAddress(rgba) - rgba.position() + base;
+        StringBuilder out = new StringBuilder((int) texels * 9);
+        for (long texel = 0; texel < texels; texel++) {
+            int word = org.lwjgl.system.MemoryUtil.memGetInt(address + texel * 4L);
+            int alpha = word >>> 24;
+            int argb = (alpha << 24) | ((word & 0xFF) << 16) | (word & 0xFF00) | ((word >>> 16) & 0xFF);
+            if (texel > 0) {
+                out.append(',');
+            }
+            out.append(String.format("%08x", Integer.valueOf(argb)));
+        }
+        return out.toString();
     }
 
     /** A log bound read from a property: values below 1 fall back to the bound's own default. */

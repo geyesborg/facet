@@ -10,7 +10,10 @@ package org.soutalab.facet.vulkan.terrain.lane4;
  *       vanilla atmospheric fog.</li>
  *   <li>{@link #LOD_FRAGMENT_PACK}: Pack-ON Tier 1 post-deferred compose fragment shader with
  *       {@code depthtex1 < 0.999999} near-scene protection, pack sun-direction shading, 3D
- *       micro-noise, and sky-color alpha fog blend into {@code colortex0}.</li>
+ *       micro-noise, and sky-color alpha fog blend into {@code colortex0}. Coarse levels
+ *       additionally discard sub-chunks covered by the inner LOD ring (inner-coverage mask,
+ *       q-facet-v040-0598), which {@code depthtex1} cannot resolve because the inner LOD
+ *       level is drawn in the same compose pass.</li>
  * </ul>
  */
 public final class Lane4Shaders {
@@ -200,8 +203,14 @@ public final class Lane4Shaders {
             """;
 
     private static final String LOD_FRAGMENT_VANILLA_OVERLAP_DISCARD = """
-                // Discard L1 fragments whose sub-chunk is resident in Lane 1 (§3.1)
-                if (lodLevel == 1u && ((overlapMask >> subChunkBit) & 1u) != 0u) {
+                // Discard fragments whose sub-chunk is covered by a finer level (§3.1):
+                // for L1 the mask marks sub-chunks resident in Lane 1; for L2/L3 it marks
+                // sub-chunks inside the inner LOD ring's actual coverage (inner-coverage
+                // mask, q-facet-v040-0598). Without the coarse-level half, the band of
+                // coarse tiles between the scheduling inner-hole exclusion radius and the
+                // inner ring's real coverage is drawn coplanar with the inner level and
+                // z-fights into a black band — no depth bias separates the two surfaces.
+                if (((overlapMask >> subChunkBit) & 1u) != 0u) {
                     discard;
                 }
 
@@ -285,6 +294,19 @@ public final class Lane4Shaders {
                 vec2 screenUv = gl_FragCoord.xy / vec2(max(1.0, pc.fogParams.w), max(1.0, pc.sunAndViewport.w));
                 float nearDepth = texture(depthtex1, screenUv).r;
                 if (nearDepth < 0.999999) {
+                    discard;
+                }
+
+                // Inner-hole discard for coarse levels only (q-facet-v040-0598):
+                // depthtex1 protects against the near scene (Lane 1), but L1 LOD tiles
+                // are drawn in this same compose pass, so nothing else stops an L2/L3
+                // fragment that overlaps the L1 ring's actual coverage from z-fighting
+                // its finer counterpart. L1 itself must NOT discard on its mask here —
+                // that mask is Lane 1 residency, already handled by depthtex1 above.
+                uint subChunkBit = vOverlapInfo & 15u;
+                uint innerOverlapMask = (vOverlapInfo >> 4u) & 65535u;
+                uint lodLevel = (vOverlapInfo >> 20u) & 7u;
+                if (lodLevel >= 2u && ((innerOverlapMask >> subChunkBit) & 1u) != 0u) {
                     discard;
                 }
 

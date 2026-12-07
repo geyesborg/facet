@@ -3132,6 +3132,25 @@ public final class VulkanGlTexture {
     }
 
     /**
+     * {@return this mirror's effective sampler state as one diagnostic token} (item 9 / q-facet-v040-0711).
+     * <p>
+     * The {@code FACET_SAMPLER_FILTER} line prints only when a sampler is rebuilt, so a texture whose
+     * parameters never change after creation - the underwater overlay's 16x16 mirror is the measured
+     * case - never gets a line at all, and its magnification filter stayed unattributable across three
+     * legs (leg688/695/709s). This reads the fields the sampler is actually built from, so a fill-time
+     * readout (the watched {@code FACET_MIRROR_SOURCE} line) can carry the attribution regardless of
+     * whether a rebuild ever happened.
+     */
+    public String samplerAttribution() {
+        return "mag=" + (this.nearestFilter ? "NEAREST" : "LINEAR")
+                + " min=" + (this.nearestMinFilter ? "NEAREST" : "LINEAR")
+                + " mipmap=" + (this.mipmapNearest ? "NEAREST" : "LINEAR")
+                + " wrap=" + (this.wrapRepeatU ? "REPEAT" : "CLAMP") + "/" + (this.wrapRepeatV ? "REPEAT" : "CLAMP")
+                + " maxLod=" + this.samplerMaxLod
+                + " aniso=" + this.samplerAnisotropy;
+    }
+
+    /**
      * The anisotropy pair this texture's sampler is built with: the recorded request
      * resolved against the device that owns the sampler (BH-32, see {@link SamplerAnisotropy}).
      */
