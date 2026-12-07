@@ -45,10 +45,10 @@ class GeneralShaderShadeContractTest {
     void shadeComesFromTheRecordWord() {
         String shader = Lane1Shaders.GENERAL_VERTEX;
         assertTrue(shader.contains(
-                        "int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);"),
-                "the shade is read from record word 20, the baked shade word");
-        assertTrue(shader.contains("float shade = float(shadeWord & 255) / 255.0;"),
-                "the shade word's low byte decodes over 255");
+                        "vec2 shadeAlpha = unpackUnorm4x8(floatBitsToUint(generalWords[wordBase + 20u])).xy;"),
+                "the shade and alpha are unpacked from record word 20 via unpackUnorm4x8");
+        assertTrue(shader.contains("float shade = shadeAlpha.x;"),
+                "the shade word's low byte decodes over 255 via unpackUnorm4x8.x");
         assertTrue(shader.contains("fragColor = vec4(tint * aoFactor * shade, alpha);"),
                 "the shade multiplies the tint into fragColor, beside the corner AO factor");
     }

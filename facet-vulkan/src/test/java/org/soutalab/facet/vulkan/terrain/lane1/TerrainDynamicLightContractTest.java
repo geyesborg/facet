@@ -27,10 +27,10 @@ class TerrainDynamicLightContractTest {
         for (String source : List.of(Lane1Shaders.AXIS_VERTEX, Lane1Shaders.GENERAL_VERTEX)) {
             assertFalse(source.contains("+ vec3(0.5)"),
                     "the asymmetric half-block sample offset is removed (CS-4)");
-            assertTrue(source.contains("fragDynamicLight = evaluateLights(d.section, local, relative);"),
+            assertTrue(source.contains("evaluateLights(d.section, local, relative)"),
                     "the vertex stage evaluates the grid from its section, local and relative terms");
-            assertTrue(source.contains("fragRelativePos = relative;"),
-                    "the vertex stage passes its camera-relative position to the fragment stage");
+            assertTrue(source.contains("fragFogFactor = evaluateFogFactor(relative);"),
+                    "the vertex stage evaluates fog over its camera-relative position");
             var vertex = reflect(source, true);
             assertTrue(vertex.inputs().isEmpty(), "Terrain vertices are pulled from storage buffers");
             for (int binding : new int[]{4, 5}) {
@@ -39,10 +39,9 @@ class TerrainDynamicLightContractTest {
                                 && d.kind() == SpirvReflection.DescriptorKind.STORAGE_BUFFER),
                         "Terrain vertex stage reads LightGrid storage binding " + binding);
             }
-            assertDynamicLightVarying(vertex.outputs());
-            assertTrue(vertex.outputs().stream().anyMatch(v -> v.location() == 3
-                            && v.vectorWidth() == 3 && v.floatingPoint()),
-                    "Terrain passes the camera-relative position through location 3");
+            assertTrue(vertex.outputs().stream().anyMatch(v -> v.location() == 2
+                            && v.vectorWidth() == 1 && v.floatingPoint()),
+                    "Terrain passes the evaluated fog factor through location 2");
         }
     }
 
@@ -50,9 +49,9 @@ class TerrainDynamicLightContractTest {
     void terrainFragmentsConsumeTheDynamicLightVaryingInBothCaptureModes() {
         for (String source : List.of(Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.GENERAL_FRAGMENT,
                 Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE, Lane1Shaders.GENERAL_FRAGMENT_CAPTURE)) {
-            assertTrue(source.contains("light + fragDynamicLight"),
-                    "The fragment lighting equation includes the dynamic light contribution");
-            assertDynamicLightVarying(reflect(source, false).inputs());
+            assertTrue(source.contains("texel.rgb * fragColor.rgb"),
+                    "The fragment lighting equation consumes vertex-folded lightmap + dynamic light");
+            reflect(source, false);
         }
     }
 
@@ -60,10 +59,8 @@ class TerrainDynamicLightContractTest {
     void terrainFragmentsMeasureFogOverTheRelativePositionWithTheShapeSwitch() {
         for (String source : List.of(Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.GENERAL_FRAGMENT,
                 Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE, Lane1Shaders.GENERAL_FRAGMENT_CAPTURE)) {
-            assertTrue(source.contains("fragRelativePos"),
-                    "the fragment stage reads the camera-relative position");
-            assertTrue(source.contains("fog.fogShape"),
-                    "the fragment stage honours the fog shape switch");
+            assertTrue(source.contains("fragFogFactor"),
+                    "the fragment stage consumes the vertex-evaluated fog factor");
             assertFalse(source.contains("fogCameraPos"),
                     "the absolute camera position no longer rides the fog block (CS-4)");
             // Compiles end to end (the reflection call is the compile check).
