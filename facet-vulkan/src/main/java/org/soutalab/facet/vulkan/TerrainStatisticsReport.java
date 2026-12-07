@@ -26,9 +26,12 @@ import static org.lwjgl.vulkan.VK10.VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_IN
  *
  * <p>This class owns the instrument's shape the way {@link GpuPassTimingReport} owns the pass timings':
  * the statistic selection, the result layout, the derived ratios and both printed forms. The backend keeps
- * no format knowledge of its own. Collection is opt-in
- * ({@code -Dfacet.vulkan.terrainStatistics=true}, default off): with the switch off no query is begun or
- * ended, so the shipping path records exactly what it recorded before. Two diagnostic switches sit beside
+ * no format knowledge of its own. Collection is permanent (S-2 measured readout,
+ * q-facet-shadow-0080): the instrument collects by default so formal G4 legs read the GPU's own
+ * counts without arming a switch, and the existing probe token
+ * ({@code facet.vulkan.terrainStatistics=false} inside {@code -Dfacet.debug.probes}) is the opt-out -
+ * with it (or {@link #forceDisabled()}) no query is begun or ended. No new {@code -D} flag is added.
+ * Two diagnostic switches sit beside
  * it: {@code -Dfacet.vulkan.forceNoTerrainStatistics=true} refuses the pool itself (the device-without-the
  * feature path, measurable on hardware that has it), and
  * {@code -Dfacet.vulkan.forceNoTerrainCulling=true} turns the batch assembler's camera-facing bucket
@@ -81,7 +84,7 @@ public final class TerrainStatisticsReport {
     /** How often the window line is printed, in frames. */
     private static final int EVERY_FRAME = 200;
 
-    private static final boolean ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.terrainStatistics");
+    private static final boolean ENABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.terrainStatistics", true);
     private static final boolean FORCE_DISABLED = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.forceNoTerrainStatistics");
     private static final boolean FORCE_NO_CULLING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.forceNoTerrainCulling");
 
@@ -90,7 +93,7 @@ public final class TerrainStatisticsReport {
 
     /** {@return whether the instrument collects}, which is also when its queries are recorded. */
     public static boolean enabled() {
-        return ENABLED;
+        return ENABLED && !FORCE_DISABLED;
     }
 
     /** {@return whether the pool itself is refused} - the no-feature device path, on hardware that has it. */
@@ -109,7 +112,7 @@ public final class TerrainStatisticsReport {
 
     /** {@return whether a window line is due at this frame}. */
     public static boolean windowDue(long frameId) {
-        return ENABLED && frameId > 0L && frameId % EVERY_FRAME == 0L;
+        return enabled() && frameId > 0L && frameId % EVERY_FRAME == 0L;
     }
 
     /**

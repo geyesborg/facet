@@ -357,7 +357,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final int[][] pendingSpanStarts;
     private final int[][] pendingSpanEnds;
     private final int[] pendingSpanCounts;
-    // Opt-in (-Dfacet.vulkan.terrainStatistics=true) pipeline statistics pool: 2 queries/slot (0=shadow, 1=gbuffers).
+    // Permanent pipeline statistics pool (collects by default, q-facet-shadow-0080): 2 queries/slot (0=shadow, 1=gbuffers).
     private static final int PACK_STATS_QUERIES_PER_SLOT = 2;
     private long pipelineStatsPool;
     private final boolean[] statsShadowRecorded;
@@ -5404,7 +5404,12 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private void createTimestampPool() {
-        if (!GpuPassTimingReport.enabled()) {
+        // The pipeline-statistics pool is NOT nested under the pass-timing gate any more
+        // (q-facet-shadow-0080): terrain statistics collect permanently, so the pack shadow
+        // pass's measured IA/VS counts must exist even on legs that never armed gpuPassTimings.
+        boolean timingsEnabled = GpuPassTimingReport.enabled();
+        boolean statsEnabled = org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled();
+        if (!timingsEnabled && !statsEnabled) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
@@ -5422,7 +5427,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     ? Integer.toUnsignedLong(families.get(family).timestampValidBits()) : 0L;
             timestampMask = org.soutalab.facet.vulkan.FrameCoordinator.timestampMaskForBits(validBits);
             java.nio.LongBuffer handle = stack.mallocLong(1);
-            if (timestampMask != 0L && timestampPeriodNanos > 0.0) {
+            if (timingsEnabled && timestampMask != 0L && timestampPeriodNanos > 0.0) {
                 org.lwjgl.vulkan.VkQueryPoolCreateInfo poolInfo =
                         org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
                                 .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
@@ -5432,7 +5437,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     timestampPool = handle.get(0);
                 }
             }
-            if (org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled()
+            if (statsEnabled
                     && context.pipelineStatisticsQuerySupported()) {
                 org.lwjgl.vulkan.VkQueryPoolCreateInfo statsInfo =
                         org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
@@ -5637,6 +5642,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                     for (int i = 0; i < lastShadowStats.length; i++) {
                         lastShadowStats[i] = buf.get(i);
                     }
+                    // Measured (not derived) shadow-pass counts for FACET_SHADOW_PASS (q-facet-shadow-0080).
+                    org.soutalab.facet.vulkan.terrain.lane1.ShadowVertexCensus.noteMeasuredShadowPipelineStats(
+                            lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                            lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_PRIMITIVES],
+                            lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS]);
                 }
             }
             if (statsGbufRecorded[slot]) {
