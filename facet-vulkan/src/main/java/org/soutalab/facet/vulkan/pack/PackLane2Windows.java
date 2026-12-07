@@ -57,6 +57,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private static final int OFF_RENDER_STAGE = PackDrawData.offsetOf("renderStage");
     private static final int OFF_CURRENT_RENDERED_ITEM_ID =
             PackDrawData.offsetOf("currentRenderedItemId");
+    private static final int OFF_ENTITY_COLOR = PackDrawData.offsetOf("entityColor");
 
     private final Lane2CaptureSession session;
     private PackFrameExecutor executor;
@@ -1139,6 +1140,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                     color.length > 1 ? color[1] : 1.0f,
                     color.length > 2 ? color[2] : 1.0f,
                     color.length > 3 ? color[3] : 1.0f);
+        }
+        // The draw's entity overlay (the hurt flash / team colour the capture
+        // seat read off the texture environment), into the record's
+        // entityColor field - the per-draw seat Iris's uniform of the same
+        // name is redirected at on this route. A draw that captured no
+        // overlay keeps the record's start value: the frame block's, which
+        // no feeder writes, so it reads as (0,0,0,0) - no overlay.
+        float[] overlay = payload.constants() != null ? payload.constants().overlay() : null;
+        if (overlay != null && overlay.length > 0) {
+            writeVec4(record, OFF_ENTITY_COLOR,
+                    overlay[0],
+                    overlay.length > 1 ? overlay[1] : 0.0f,
+                    overlay.length > 2 ? overlay[2] : 0.0f,
+                    overlay.length > 3 ? overlay[3] : 0.0f);
         }
         // The captured model view is used as-is unless a shadow rebase
         // composes over it: multiply writes all 16 elements of its out

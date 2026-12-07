@@ -8,7 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 /**
- * The draw record's shape (pack conversion audit P0-4): the eight per-draw
+ * The draw record's shape (pack conversion audit P0-4): the nine per-draw
  * fields at their std430 offsets, the seats the lowering and the executor
  * share, and the header that redirects every field reference at the draw's
  * own record. The layout is computed in {@link PackDrawData}, so the test
@@ -17,8 +17,8 @@ import org.junit.jupiter.api.Test;
 class PackDrawDataTest {
 
     @Test
-    void theRecordCarriesTheEightPerDrawFieldsAtStd430Offsets() {
-        assertEquals(8, PackDrawData.FIELDS.size());
+    void theRecordCarriesTheNinePerDrawFieldsAtStd430Offsets() {
+        assertEquals(9, PackDrawData.FIELDS.size());
         String[][] expected = {
                 {"iris_ModelViewMatrix", "mv", "mat4", "0", "64"},
                 {"iris_ModelViewMatrixInverse", "mvInverse", "mat4", "64", "64"},
@@ -28,6 +28,7 @@ class PackDrawDataTest {
                 {"iris_ColorModulator", "colorModulator", "vec4", "304", "16"},
                 {"renderStage", "renderStage", "int", "320", "4"},
                 {"currentRenderedItemId", "renderedItemId", "int", "324", "4"},
+                {"entityColor", "overlay", "vec4", "336", "16"},
         };
         for (int i = 0; i < expected.length; i++) {
             PackDrawData.Field field = PackDrawData.FIELDS.get(i);
@@ -43,8 +44,9 @@ class PackDrawDataTest {
             assertTrue(PackDrawData.isDrawField(field.planName()),
                     field.planName() + " is not a draw field");
         }
-        // 328 used bytes rounded up to the record's 16-byte alignment.
-        assertEquals(336, PackDrawData.STRIDE_BYTES);
+        // The int pair ends at 328; the overlay's vec4 alignment seats it at
+        // 336 and the 352 used bytes are the record's stride as they stand.
+        assertEquals(352, PackDrawData.STRIDE_BYTES);
         assertEquals(47, PackDrawData.BINDING);
         assertEquals(8, PackDrawData.PUSH_OFFSET_BYTES);
     }

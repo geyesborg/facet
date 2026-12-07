@@ -11799,7 +11799,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 new float[]{this.immediateState.colorRed(), this.immediateState.colorGreen(),
                         this.immediateState.colorBlue(), this.immediateState.colorAlpha()},
                 new float[]{0.0f, 0.0f},
-                lightmap);
+                lightmap,
+                // The texture-environment combine constant in effect for this
+                // draw (the hurt flash / team colour), the same read the model
+                // seat makes: the window seat patches it into the draw record's
+                // entityColor field. Null when no combine is in effect.
+                NativeTextureEnvironment.current().combinedColor());
         session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
                 boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
