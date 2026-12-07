@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -72,7 +73,6 @@ public final class LightGridBuilder {
                     + " (need " + CLUSTER_MASK_BYTES + ")");
         }
         ubo.fill((byte) 0);
-        masks.fill((byte) 0);
         int originX = sectionFloor(centerX) - (CLUSTER_X / 2) * CELL_BLOCKS;
         int originY = sectionFloor(centerY) - (CLUSTER_Y / 2) * CELL_BLOCKS;
         int originZ = sectionFloor(centerZ) - (CLUSTER_Z / 2) * CELL_BLOCKS;
@@ -83,6 +83,9 @@ public final class LightGridBuilder {
         // form paid a Stream pipeline, a fresh list and a score (with its square root) per
         // comparison on every frame's build.
         Scratch scratch = SCRATCH.get();
+        long[] maskWords = scratch.maskWords;
+        float[] uboWords = scratch.uboWords;
+        Arrays.fill(maskWords, 0L);
         int count = lights.size();
         scratch.ensureCapacity(count);
         PointLight[] ranked = scratch.ranked;
@@ -106,6 +109,7 @@ public final class LightGridBuilder {
             // A light occupies exactly one bit; cluster membership is recorded per cluster below by
             // setting this light's bit in every cluster it reaches. The bit index is the slot.
             int slot = placed;
+            long slotBit = 1L << slot;
             // Only clusters the sphere's reach overlaps can intersect it, so the scan clamps
             // to that window instead of walking all 2,048 clusters per light. The window is
             // widened by one cell on each side, which keeps the boundary cells whose face
@@ -120,17 +124,15 @@ public final class LightGridBuilder {
             int cz1 = cellHigh(light.z() + radius, originZ, CLUSTER_Z);
             boolean reaches = false;
             for (int cy = cy0; cy <= cy1; cy++) {
+                double cellMinY = originY + cy * CELL_BLOCKS;
+                int yBase = cy * CLUSTER_Z;
                 for (int cz = cz0; cz <= cz1; cz++) {
+                    double cellMinZ = originZ + cz * CELL_BLOCKS;
+                    int yzBase = (yBase + cz) * CLUSTER_X;
                     for (int cx = cx0; cx <= cx1; cx++) {
                         double cellMinX = originX + cx * CELL_BLOCKS;
-                        double cellMinY = originY + cy * CELL_BLOCKS;
-                        double cellMinZ = originZ + cz * CELL_BLOCKS;
                         if (sphereIntersectsCell(light, cellMinX, cellMinY, cellMinZ)) {
-                            int cluster = (cy * CLUSTER_Z + cz) * CLUSTER_X + cx;
-                            long existing = masks.get(ValueLayout.JAVA_LONG,
-                                    (long) cluster * 8L);
-                            masks.set(ValueLayout.JAVA_LONG, (long) cluster * 8L,
-                                    existing | (1L << slot));
+                            maskWords[yzBase + cx] |= slotBit;
                             reaches = true;
                         }
                     }
@@ -139,7 +141,7 @@ public final class LightGridBuilder {
             if (!reaches) {
                 continue;
             }
-            long base = (long) slot * LIGHT_RECORD_BYTES;
+            int base = slot * 8;
             // The UBO position is camera-relative (CS-4): the subtraction
             // runs in double over the build centre, so the stored float32
             // keeps sub-block precision at any world coordinate - an
@@ -148,15 +150,19 @@ public final class LightGridBuilder {
             // vertex stage positions camera-relatively. The shader's
             // relative position is relative to the same centre (the frame
             // origin the caller's pose carries), so distances stay exact.
-            ubo.set(ValueLayout.JAVA_FLOAT, base, (float) (light.x() - centerX));
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 4L, (float) (light.y() - centerY));
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 8L, (float) (light.z() - centerZ));
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 12L, light.radius());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 16L, light.red());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 20L, light.green());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 24L, light.blue());
-            ubo.set(ValueLayout.JAVA_FLOAT, base + 28L, light.intensity());
+            uboWords[base] = (float) (light.x() - centerX);
+            uboWords[base + 1] = (float) (light.y() - centerY);
+            uboWords[base + 2] = (float) (light.z() - centerZ);
+            uboWords[base + 3] = light.radius();
+            uboWords[base + 4] = light.red();
+            uboWords[base + 5] = light.green();
+            uboWords[base + 6] = light.blue();
+            uboWords[base + 7] = light.intensity();
             placed++;
+        }
+        MemorySegment.copy(maskWords, 0, masks, ValueLayout.JAVA_LONG, 0L, CLUSTER_COUNT);
+        if (placed > 0) {
+            MemorySegment.copy(uboWords, 0, ubo, ValueLayout.JAVA_FLOAT, 0L, placed * 8);
         }
         return new Result(placed, originX, originY, originZ);
     }
@@ -167,6 +173,8 @@ public final class LightGridBuilder {
         PointLight[] auxRanked = new PointLight[64];
         float[] scores = new float[64];
         float[] auxScores = new float[64];
+        final long[] maskWords = new long[CLUSTER_COUNT];
+        final float[] uboWords = new float[MAX_LIGHTS * 8];
 
         void ensureCapacity(int count) {
             if (ranked.length < count) {

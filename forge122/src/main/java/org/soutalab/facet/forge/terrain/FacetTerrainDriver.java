@@ -274,6 +274,12 @@ public final class FacetTerrainDriver {
     /** Sections whose upload the store refused, with the frame at which a retry is due. */
     private final Long2LongOpenHashMap starvedUntil = new Long2LongOpenHashMap();
 
+    /** Per-section block-entity bucket holding the section frustum box and its tile entities. */
+    private static final class TileEntitySectionBucket {
+        net.minecraft.util.math.AxisAlignedBB box;
+        final ArrayList<TileEntity> entities = new ArrayList<>();
+    }
+
     /**
      * The block-entity index the per-tick diff maintains for {@link #renderBlockEntities}:
      * tile entities that have a renderer, grouped by the section their render box is
@@ -283,10 +289,10 @@ public final class FacetTerrainDriver {
      * {@link #unsectionedTileEntities} and are always tested individually, exactly as the
      * old full walk tested everything.
      */
-    private final Map<Long, List<TileEntity>> tileEntitiesBySection = new HashMap<>();
-    /** The frustum box of each indexed section, built with the index (never per frame). */
-    private final Map<Long, net.minecraft.util.math.AxisAlignedBB> tileEntitySectionBoxes =
-            new HashMap<>();
+    private final Long2ObjectOpenHashMap<TileEntitySectionBucket> tileEntitiesBySection =
+            new Long2ObjectOpenHashMap<>();
+    /** Reusable bucket pool to avoid per-rebuild ArrayList/bucket allocations. */
+    private final ArrayList<TileEntitySectionBucket> tileEntityBucketPool = new ArrayList<>();
     /** Tile entities the section index cannot early-out (see {@link #tileEntitiesBySection}). */
     private final List<TileEntity> unsectionedTileEntities = new ArrayList<>();
     /**
@@ -772,7 +778,7 @@ public final class FacetTerrainDriver {
         present.clear();
         loadedChunkColumns.clear();
         tileEntitiesBySection.clear();
-        tileEntitySectionBoxes.clear();
+        tileEntityBucketPool.clear();
         unsectionedTileEntities.clear();
         mainDrivenBlockEntities.clear();
         mainDrivenEntities.clear();
@@ -1573,10 +1579,12 @@ public final class FacetTerrainDriver {
      */
     private void resetTileEntityIndex(boolean built) {
         if (!tileEntitiesBySection.isEmpty()) {
+            for (TileEntitySectionBucket bucket : tileEntitiesBySection.values()) {
+                bucket.entities.clear();
+                bucket.box = null;
+                tileEntityBucketPool.add(bucket);
+            }
             tileEntitiesBySection.clear();
-        }
-        if (!tileEntitySectionBoxes.isEmpty()) {
-            tileEntitySectionBoxes.clear();
         }
         if (!unsectionedTileEntities.isEmpty()) {
             unsectionedTileEntities.clear();
@@ -1609,13 +1617,18 @@ public final class FacetTerrainDriver {
                 }
                 if (renderBoxContainedInSection(box, sx, sy, sz)) {
                     long k = key(sx, sy, sz);
-                    tileEntitiesBySection
-                            .computeIfAbsent(k, absent -> new ArrayList<>())
-                            .add(te);
-                    tileEntitySectionBoxes.computeIfAbsent(k, absent ->
-                            new net.minecraft.util.math.AxisAlignedBB(
-                                    sx * 16.0, sy * 16.0, sz * 16.0,
-                                    sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0));
+                    TileEntitySectionBucket bucket = tileEntitiesBySection.get(k);
+                    if (bucket == null) {
+                        int poolSize = tileEntityBucketPool.size();
+                        bucket = poolSize > 0
+                                ? tileEntityBucketPool.remove(poolSize - 1)
+                                : new TileEntitySectionBucket();
+                        bucket.box = new net.minecraft.util.math.AxisAlignedBB(
+                                sx * 16.0, sy * 16.0, sz * 16.0,
+                                sx * 16.0 + 16.0, sy * 16.0 + 16.0, sz * 16.0 + 16.0);
+                        tileEntitiesBySection.put(k, bucket);
+                    }
+                    bucket.entities.add(te);
                     sectioned = true;
                 }
             }
@@ -2655,10 +2668,8 @@ public final class FacetTerrainDriver {
         float[] modelView = this.drawModelViewScratch;
         java.nio.FloatBuffer projBuf = ActiveRenderInfoAccessor.getProjectionMatrix();
         java.nio.FloatBuffer mvBuf = ActiveRenderInfoAccessor.getModelViewMatrix();
-        for (int i = 0; i < 16; i++) {
-            projection[i] = projBuf.get(i);
-            modelView[i] = mvBuf.get(i);
-        }
+        projBuf.get(0, projection, 0, 16);
+        mvBuf.get(0, modelView, 0, 16);
         // Vanilla's ActiveRenderInfo.MODELVIEW (built by EntityRenderer.orientCamera)
         // carries NO world translation - only local terms (the 0.05 nudge, pitch/yaw
         // rotations, the -eyeHeight drop and any third-person boom). viewpointFromModelView
@@ -2725,10 +2736,13 @@ public final class FacetTerrainDriver {
             });
         } else {
             FacetBackend backend = FacetBackends.current();
-            for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
-                long sectionKey = entry.getKey();
-                if (camera != null && !camera.isBoundingBoxInFrustum(
-                        tileEntitySectionBoxes.get(sectionKey))) {
+            ObjectIterator<Long2ObjectMap.Entry<TileEntitySectionBucket>> it =
+                    tileEntitiesBySection.long2ObjectEntrySet().fastIterator();
+            while (it.hasNext()) {
+                Long2ObjectMap.Entry<TileEntitySectionBucket> entry = it.next();
+                long sectionKey = entry.getLongKey();
+                TileEntitySectionBucket bucket = entry.getValue();
+                if (camera != null && !camera.isBoundingBoxInFrustum(bucket.box)) {
                     continue;
                 }
                 // Everything Culling Step 2: skip the entire section's block entities when
@@ -2737,7 +2751,9 @@ public final class FacetTerrainDriver {
                         keyX(sectionKey), keyY(sectionKey), keyZ(sectionKey))) {
                     continue;
                 }
-                for (TileEntity te : entry.getValue()) {
+                ArrayList<TileEntity> bucketEntities = bucket.entities;
+                for (int i = 0, n = bucketEntities.size(); i < n; i++) {
+                    TileEntity te = bucketEntities.get(i);
                     if (!te.shouldRenderInPass(pass)) {
                         continue;
                     }
@@ -2909,13 +2925,11 @@ public final class FacetTerrainDriver {
         if (!tileEntityIndexCurrent()) {
             sweep.considerWalked(world.loadedTileEntityList);
         } else {
-            for (Map.Entry<Long, List<TileEntity>> entry : tileEntitiesBySection.entrySet()) {
-                net.minecraft.util.math.AxisAlignedBB sectionBox =
-                        tileEntitySectionBoxes.get(entry.getKey());
-                if (sectionBox != null && !shadowCamera.isBoundingBoxInFrustum(sectionBox)) {
+            for (TileEntitySectionBucket bucket : tileEntitiesBySection.values()) {
+                if (bucket.box != null && !shadowCamera.isBoundingBoxInFrustum(bucket.box)) {
                     continue;
                 }
-                sweep.considerIndexed(entry.getValue());
+                sweep.considerIndexed(bucket.entities);
             }
             sweep.considerIndexed(unsectionedTileEntities);
         }

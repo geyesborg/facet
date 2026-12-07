@@ -174,16 +174,20 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private boolean bucketsBuilt;
 
     // Frame-scoped cross-pass (Shadow -> Main) staged vertex cache keyed by (input.id() - 1).
-    private static final int INITIAL_STAGED_CACHE_CAPACITY = 1024;
-    private int[] stagedCacheGen = new int[INITIAL_STAGED_CACHE_CAPACITY];
-    @SuppressWarnings("unchecked")
-    private List<PackVertexRepack.Attribute>[] stagedCacheAttributes =
-            new List[INITIAL_STAGED_CACHE_CAPACITY];
-    private long[] stagedCacheBuffer = new long[INITIAL_STAGED_CACHE_CAPACITY];
-    private long[] stagedCacheOffset = new long[INITIAL_STAGED_CACHE_CAPACITY];
-    private int[] stagedCacheVertexCount = new int[INITIAL_STAGED_CACHE_CAPACITY];
+    // Allocated lazily on first write so frames without cross-pass caching pay zero array allocation.
+    private static final int INITIAL_STAGED_CACHE_CAPACITY = 128;
+    private int[] stagedCacheGen;
+    private List<PackVertexRepack.Attribute>[] stagedCacheAttributes;
+    private long[] stagedCacheBuffer;
+    private long[] stagedCacheOffset;
+    private int[] stagedCacheVertexCount;
     private int stagedCacheGeneration = 1;
     private int stagedCacheHighWater;
+
+    // Reusable 1-element direct buffers for vkCmdBindVertexBuffers to avoid per-draw
+    // MemoryStack.longs() LongBuffer wrapper allocations.
+    private final java.nio.LongBuffer vboRefBuf = org.lwjgl.BufferUtils.createLongBuffer(1);
+    private final java.nio.LongBuffer vboOffsetBuf = org.lwjgl.BufferUtils.createLongBuffer(1);
 
     private static boolean mat4Equals(float[] a, float[] b) {
         for (int i = 0; i < 16; i++) {
@@ -355,12 +359,27 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         stagedCacheGeneration++;
         if (stagedCacheGeneration == 0) {
-            Arrays.fill(stagedCacheGen, 0);
+            if (stagedCacheGen != null) {
+                Arrays.fill(stagedCacheGen, 0);
+            }
             stagedCacheGeneration = 1;
         }
     }
 
+    @SuppressWarnings("unchecked")
     private void ensureStagedCacheCapacity(int required) {
+        if (stagedCacheGen == null) {
+            int cap = INITIAL_STAGED_CACHE_CAPACITY;
+            while (cap < required) {
+                cap <<= 1;
+            }
+            stagedCacheGen = new int[cap];
+            stagedCacheAttributes = new List[cap];
+            stagedCacheBuffer = new long[cap];
+            stagedCacheOffset = new long[cap];
+            stagedCacheVertexCount = new int[cap];
+            return;
+        }
         if (required <= stagedCacheGen.length) {
             return;
         }
@@ -393,7 +412,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     int findCachedStagedVertexIndex(long inputId, List<PackVertexRepack.Attribute> attributes) {
         int idx = (int) (inputId - 1L);
-        if (idx < 0 || idx >= stagedCacheGen.length
+        if (stagedCacheGen == null || idx < 0 || idx >= stagedCacheGen.length
                 || stagedCacheGen[idx] != stagedCacheGeneration) {
             return -1;
         }
@@ -1080,8 +1099,9 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             // before a single vertex is converted, so the draw's bytes are
             // converted exactly once, in place - no intermediate array, no
             // staging copy behind it.
+            int payloadVertexCount = payload.vertexCount();
             long byteSize = PackVertexRepack.expandedByteSize(
-                    payload.drawMode(), payload.vertexCount(), attributes);
+                    payload.drawMode(), payloadVertexCount, attributes);
             if (byteSize < 0L) {
                 return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
             }
@@ -1092,7 +1112,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
             vertexCount = PackVertexRepack.repackExpandedInto(
-                    payload.vertices(), payload.formatId(), payload.vertexCount(),
+                    payload.vertices(), payload.formatId(), payloadVertexCount,
                     payload.drawMode(), attributes, payload.entityId(), payload.constants(),
                     staged.segment(), 0L);
             if (vertexCount <= 0) {
@@ -1129,8 +1149,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 diffHeight = height;
             }
             if (vb != diffVertexBuffer || off != diffVertexOffset) {
+                vboRefBuf.put(0, vb);
+                vboOffsetBuf.put(0, off);
                 org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
-                        stack.longs(vb), stack.longs(off));
+                        vboRefBuf, vboOffsetBuf);
                 diffVertexBuffer = vb;
                 diffVertexOffset = off;
             }

@@ -18,11 +18,14 @@ import java.lang.foreign.MemorySegment;
  */
 final class PackUniformBuffer implements AutoCloseable {
 
+    private static final int SLICE_COUNT = PackStageSlice.values().length;
+
     private final PackGpuBuffer buffer;
     private final int blockSizeBytes;
     private final int slots;
     private final long sliceStride;
     private final long slotStride;
+    private final MemorySegment[] stageSegments;
 
     PackUniformBuffer(org.lwjgl.vulkan.VkPhysicalDevice physicalDevice,
                       org.lwjgl.vulkan.VkDevice device,
@@ -32,9 +35,17 @@ final class PackUniformBuffer implements AutoCloseable {
         // UBO ranges are bound per slice; keep slices 256-byte aligned for drivers that
         // require aligned dynamic offsets even though this executor binds with a plain offset.
         this.sliceStride = align(blockSizeBytes, 256L);
-        this.slotStride = sliceStride * PackStageSlice.values().length;
+        this.slotStride = sliceStride * SLICE_COUNT;
         this.buffer = new PackGpuBuffer(physicalDevice, device,
                 slotStride * slots, PackGpuBuffer.USAGE_UNIFORM);
+        this.stageSegments = new MemorySegment[slots * SLICE_COUNT];
+        for (int s = 0; s < slots; s++) {
+            long slotBase = slotStride * s;
+            for (int sl = 0; sl < SLICE_COUNT; sl++) {
+                this.stageSegments[s * SLICE_COUNT + sl] =
+                        buffer.slice(slotBase + sliceStride * sl, blockSizeBytes);
+            }
+        }
     }
 
     private static long align(long value, long alignment) {
@@ -43,8 +54,7 @@ final class PackUniformBuffer implements AutoCloseable {
 
     /** The byte offset of one stage slice inside the buffer, wrapping the slot ring. */
     static long stageOffsetOf(int slot, PackStageSlice slice, int slots, long sliceStride) {
-        long slotBase = sliceStride * PackStageSlice.values().length
-                * Math.floorMod(slot, slots);
+        long slotBase = sliceStride * SLICE_COUNT * Math.floorMod(slot, slots);
         return slotBase + sliceStride * slice.ordinal();
     }
 
@@ -63,7 +73,7 @@ final class PackUniformBuffer implements AutoCloseable {
 
     /** The writable UBO view of one stage slice of one frame slot, sized to the plan block. */
     MemorySegment stageSegment(int slot, PackStageSlice slice) {
-        return buffer.slice(stageOffset(slot, slice), blockSizeBytes);
+        return stageSegments[Math.floorMod(slot, slots) * SLICE_COUNT + slice.ordinal()];
     }
 
     long slotOffset(int slot) {

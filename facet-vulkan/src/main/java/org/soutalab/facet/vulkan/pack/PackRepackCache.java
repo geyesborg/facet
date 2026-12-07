@@ -3,6 +3,7 @@
  */
 package org.soutalab.facet.vulkan.pack;
 
+import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -220,11 +221,13 @@ final class PackRepackCache implements AutoCloseable {
         final PackGpuBuffer buffer;
         final int vertexCount;
         final long byteSize;
+        final Hit hit;
 
         PersistentEntry(PackGpuBuffer buffer, int vertexCount, long byteSize) {
             this.buffer = buffer;
             this.vertexCount = vertexCount;
             this.byteSize = byteSize;
+            this.hit = new Hit(buffer.bufferHandle(), 0L, vertexCount, true);
         }
     }
 
@@ -256,8 +259,8 @@ final class PackRepackCache implements AutoCloseable {
     // Two-hit cross-frame admission filter: only hashes observed on the immediately preceding
     // frame are promoted to persistent GPU buffers, preventing per-frame allocations on
     // dynamic streams (such as moving clouds).
-    private java.util.HashSet<Integer> prevFrameHashes = new java.util.HashSet<>(64);
-    private java.util.HashSet<Integer> currFrameHashes = new java.util.HashSet<>(64);
+    private IntOpenHashSet prevFrameHashes = new IntOpenHashSet(64);
+    private IntOpenHashSet currFrameHashes = new IntOpenHashSet(64);
 
     private long persistentBytes;
     private long frameSerial;
@@ -299,7 +302,7 @@ final class PackRepackCache implements AutoCloseable {
     void beginFrame() {
         frameSerial++;
         intraFrame.clear();
-        java.util.HashSet<Integer> tmp = prevFrameHashes;
+        IntOpenHashSet tmp = prevFrameHashes;
         prevFrameHashes = currFrameHashes;
         tmp.clear();
         currFrameHashes = tmp;
@@ -348,9 +351,8 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(probeKey);
             if (entry != null) {
                 persistentHits++;
-                Hit hit = new Hit(entry.buffer.bufferHandle(), 0L, entry.vertexCount, true);
-                intraFrame.put(probeKey.snapshot(), hit);
-                return hit;
+                intraFrame.put(probeKey.snapshot(), entry.hit);
+                return entry.hit;
             }
         }
         misses++;
@@ -371,9 +373,8 @@ final class PackRepackCache implements AutoCloseable {
             PersistentEntry entry = persistent.get(key);
             if (entry != null) {
                 persistentHits++;
-                Hit hit = new Hit(entry.buffer.bufferHandle(), 0L, entry.vertexCount, true);
-                intraFrame.put(key, hit);
-                return hit;
+                intraFrame.put(key, entry.hit);
+                return entry.hit;
             }
         }
         misses++;
@@ -440,9 +441,8 @@ final class PackRepackCache implements AutoCloseable {
             retired.add(new RetiredBuffer(prev.buffer, frameSerial));
         }
         persistentBytes += byteSize;
-        Hit hit = new Hit(gpuBuffer.bufferHandle(), 0L, expandedVertexCount, true);
-        intraFrame.put(ownedKey, hit);
-        return hit;
+        intraFrame.put(ownedKey, entry.hit);
+        return entry.hit;
     }
 
     /**
