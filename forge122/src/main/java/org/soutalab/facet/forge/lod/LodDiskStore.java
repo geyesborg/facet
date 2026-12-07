@@ -39,7 +39,7 @@ public final class LodDiskStore {
     public static final int HEADER_ENTRIES = REGION_CHUNKS * REGION_CHUNKS; // 1024
     public static final int HEADER_BYTES = HEADER_ENTRIES * 8;              // 8192 (exact 8 KiB)
     private static final int PAYLOAD_MAGIC_V1 = 0x464C4F44; // "FLOD" (pre-palette-snapshot; ignored)
-    private static final int PAYLOAD_MAGIC = 0x464C4F45;    // "FLOE" (v2: palette snapshot + grid)
+    private static final int PAYLOAD_MAGIC = 0x464C4F46;    // "FLOF" (v3: grids baked with above-cell light compensation; v2 entries are ignored and re-decoded)
 
     private final Path baseDir;
     private final ConcurrentHashMap<Long, Object> regionLocks = new ConcurrentHashMap<>();
