@@ -37,9 +37,30 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
  */
 final class AsyncPresentSubmitter<B, E> {
 
-    /** Opt-out switch ({@code -Dfacet.vulkan.asyncPresent=false}); enabled by default. */
-    static final boolean ENABLED = !"false".equalsIgnoreCase(
-            System.getProperty("facet.vulkan.asyncPresent"));
+    /**
+     * Opt-out switch ({@code -Dfacet.vulkan.asyncPresent=false}); enabled by default, except on a
+     * hardware profile {@link HardwareProfileGates} records against this feature - there the default
+     * is the single-threaded present until the driver is validated, and only a deliberate property
+     * opt-in (either way) overrides the gate.
+     */
+    static final boolean ENABLED = asyncPresentEnabled();
+
+    private static boolean asyncPresentEnabled() {
+        String property = System.getProperty("facet.vulkan.asyncPresent");
+        if (property != null) {
+            return !"false".equalsIgnoreCase(property);
+        }
+        return asyncPresentDefaultForOs(System.getProperty("os.name", ""));
+    }
+
+    /**
+     * {@return the async presenter's default on an OS with no property set}: off where a recorded
+     * hardware profile gates it (Windows - see {@link HardwareProfileGates}), on elsewhere. String-in
+     * so the gate's contract stays testable, in the shape of {@code VulkanContext.isMacintosh}.
+     */
+    static boolean asyncPresentDefaultForOs(String osName) {
+        return !HardwareProfileGates.gated(HardwareProfileGates.GatedFeature.ASYNC_PRESENT, osName, null);
+    }
 
     /**
      * Maximum number of jobs allowed in flight (queued + currently executing on the worker)
