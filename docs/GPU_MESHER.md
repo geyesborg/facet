@@ -795,6 +795,37 @@ compute thread (the byte readback round trip) and the client-thread
 upload write. After this, remaining costs are input packing (~0.45 ms)
 and the latency-bound multi-pass dispatch structure itself.
 
+### Direct arena output implemented (2026-12-05, verified live)
+
+The staging variant above is implemented behind use+async:
+
+- The output-copy encoder additionally copies each opaque layer (0-2) into
+  its own per-section device-local staging buffer — per-layer because
+  uploads are independently cancellable and consumption is single-owner.
+  Layer 3 keeps the full CPU path (the translucent resort reads builder
+  bytes host-side).
+- Async injection registers opaque-layer copies per glBuffer (obtained
+  from renderChunk.getVertexBufferByLayer) instead of materializing
+  builder bytes. Vanilla always reaches bufferData even for empty
+  builders, so JavaTerrain.uploaded consumes the registration right there
+  as a buffer-to-buffer arena copy (TerrainPipeline.uploadGpu, one-off
+  encoder submit per layer). Staging releases are reference-exact:
+  consumed at upload, released in sync/validation paths and on
+  aborted-compile builder cleanup.
+- Dispatch-time ineligibility (resident-store facts the shader cannot
+  reproduce) can surface only at batch time, where async has no worker to
+  fall back to. Injection now marks the section CPU-only permanently and
+  schedules a recompile instead of throwing into the upload pipeline.
+
+Verified live in the modded test world: 2621/2624 sections dispatchable,
+zero injection failures, terrain renders correctly through the GPU-direct
+path. Worker cost per compile: resolve 0.224 + pack 0.471 + dispatch 0.005
++ write 0.000 ms — the write stage is now free for opaque layers. The CPU
+readback of the bytes themselves still happens (validation, layer 3 and
+the resort contract); removing it for layers 0-2 is the remaining
+follow-up, after which the compute thread drops the megabyte round trip
+entirely for opaque-only sections.
+
 ### Remaining gaps before production-quality GPU meshing
 
 - The capture is now fully covered, but it is still only one modded test
