@@ -2609,7 +2609,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
 
         @Override
         public boolean readBuffer(long bufferId, long offsetBytes, MemorySegment destination) {
-            BackendCallCounters.noteLane3SinkCall();
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
             flushPendingCompute();
             BufferRec rec = VulkanDirectGlSink.this.buffers.get(bufferId);
             if (rec == null || destination == null || rec.buffer.mappedAddress() == 0L) {
