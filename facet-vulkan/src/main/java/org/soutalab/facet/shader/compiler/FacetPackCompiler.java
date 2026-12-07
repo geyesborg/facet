@@ -260,9 +260,11 @@ public final class FacetPackCompiler {
      * the serial form; the one caller-thread compile inside compileLowered
      * (the optional depth-prepass vertex) already swallows refusals into its
      * documented fallback. Probe {@code facet.pack.programParallel=false}
-     * restores the serial form. The fullscreen/compute phases are NOT
-     * parallelized: buildOrderedPasses composes passes sequentially over the
-     * active* patch caches and shared compute maps.
+     * restores the serial form. Fullscreen and compute programs in
+     * {@code buildOrderedPasses} are likewise pre-compiled concurrently on this
+     * pool and merged sequentially in pass order so barrier tracking, state
+     * variant registration, and failure ordering stay identical to the serial
+     * form.
      */
     private static final java.util.concurrent.ExecutorService PROGRAM_COMPILE_POOL =
             java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
@@ -283,6 +285,11 @@ public final class FacetPackCompiler {
                                    PackSpirvCompiler.CompiledProgram compiled) {
     }
 
+    /** One compute program's compile outcome, merged in pass order. */
+    private record ComputeCompileOutcome(PackSpirvCompiler.CompiledProgram compiled,
+                                         RuntimeException failure) {
+    }
+
     /**
      * State-variant registry of the compile in flight (q-facet-v040-0487):
      * non-null only while a {@code compile} call runs with probe
@@ -295,6 +302,9 @@ public final class FacetPackCompiler {
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
     private Map<ComputeSource, String> activeComputePatches;
+    /** Pre-compiled fullscreen/compute futures scoped to one buildOrderedPasses call. */
+    private Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> activePrecompiledFullscreen;
+    private Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> activePrecompiledCompute;
     /** Target names with mipLevels == 1 (mipmapEnabled == false) for explicit-LOD-0 rewriting. */
     private Set<String> activeSingleMipTargets;
 
@@ -1639,6 +1649,13 @@ public final class FacetPackCompiler {
             PackUniformLayout uniformLayout,
             EnablementFilter enablement,
             Set<String> translucentCatalogNames) {
+        boolean programParallel = org.soutalab.facet.core.FacetDebugFlags
+                .probeBool("facet.pack.programParallel", true);
+        if (programParallel) {
+            precompileOrderedPassPrograms(programSet, directives, hasShadowPass, caps,
+                    uniformLayout, enablement);
+        }
+        try {
         List<OrderedPass> passes = new ArrayList<>();
         BarrierTracker barriers = new BarrierTracker();
 
@@ -2048,6 +2065,153 @@ public final class FacetPackCompiler {
                 renderTargetNames, uniformLayout, enablement, barriers);
 
         return passes;
+        } finally {
+            activePrecompiledFullscreen = null;
+            activePrecompiledCompute = null;
+        }
+    }
+
+    private void precompileOrderedPassPrograms(
+            ProgramSet programSet,
+            PackDirectives directives,
+            boolean hasShadowPass,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            EnablementFilter enablement) {
+        Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> fsFutures =
+                new java.util.IdentityHashMap<>();
+        Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> csFutures =
+                new java.util.IdentityHashMap<>();
+        submitFullscreenArray(fsFutures, programSet.getBegin(), directives, caps, uniformLayout,
+                TextureStage.BEGIN, enablement, false);
+        if (directives.isPrepareBeforeShadow()) {
+            submitFullscreenArray(fsFutures, programSet.getPrepare(), directives, caps, uniformLayout,
+                    TextureStage.PREPARE, enablement, false);
+        }
+        submitFullscreenArray(fsFutures, programSet.getShadowComposite(), directives, caps, uniformLayout,
+                TextureStage.SHADOWCOMP, enablement, false);
+        if (!directives.isPrepareBeforeShadow()) {
+            submitFullscreenArray(fsFutures, programSet.getPrepare(), directives, caps, uniformLayout,
+                    TextureStage.PREPARE, enablement, false);
+        }
+        submitFullscreenArray(fsFutures, programSet.getDeferred(), directives, caps, uniformLayout,
+                TextureStage.DEFERRED, enablement, false);
+        submitFullscreenArray(fsFutures, programSet.getComposite(), directives, caps, uniformLayout,
+                TextureStage.COMPOSITE_AND_FINAL, enablement, false);
+        programSet.getCompositeFinal().ifPresent(src -> submitFullscreenOne(
+                fsFutures, src, directives, caps, uniformLayout,
+                TextureStage.COMPOSITE_AND_FINAL, enablement, true));
+
+        submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getSetup()},
+                PackExecutionPlan.OrderedPass.ComputeStage.SETUP, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, programSet.getBeginCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives, uniformLayout, enablement);
+        if (directives.isPrepareBeforeShadow()) {
+            submitComputeGroups(csFutures, programSet.getPrepareCompute(),
+                    PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives, uniformLayout, enablement);
+        }
+        if (hasShadowPass) {
+            submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getShadowCompute()},
+                    PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives, uniformLayout, enablement);
+        }
+        submitComputeGroups(csFutures, programSet.getShadowCompCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives, uniformLayout, enablement);
+        if (!directives.isPrepareBeforeShadow()) {
+            submitComputeGroups(csFutures, programSet.getPrepareCompute(),
+                    PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives, uniformLayout, enablement);
+        }
+        submitComputeGroups(csFutures, programSet.getDeferredCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, programSet.getCompositeCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getFinalCompute()},
+                PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives, uniformLayout, enablement);
+
+        activePrecompiledFullscreen = fsFutures;
+        activePrecompiledCompute = csFutures;
+    }
+
+    private void submitFullscreenArray(
+            Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> futures,
+            ProgramSource[] sources,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
+        if (sources == null) {
+            return;
+        }
+        for (ProgramSource src : sources) {
+            submitFullscreenOne(futures, src, directives, caps, uniformLayout, stage, enablement, finalPass);
+        }
+    }
+
+    private void submitFullscreenOne(
+            Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> futures,
+            ProgramSource src,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
+        if (src == null || futures.containsKey(src)) {
+            return;
+        }
+        Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
+                ? Optional.ofNullable(activeFullscreenPatches.get(src))
+                : patchFullscreenSource(src, directives, caps, stage, enablement);
+        if (patchedOpt.isEmpty()) {
+            return;
+        }
+        PatchedSources patched = patchedOpt.get();
+        futures.put(src, PROGRAM_COMPILE_POOL.submit(() ->
+                Optional.of(compilePatchedFullscreenProgram(
+                        src.getName(), patched, caps, uniformLayout, stage, finalPass))));
+    }
+
+    private void submitComputeGroups(
+            Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> futures,
+            ComputeSource[][] groups,
+            PackExecutionPlan.OrderedPass.ComputeStage stage,
+            PackDirectives directives,
+            PackUniformLayout uniformLayout,
+            EnablementFilter enablement) {
+        if (groups == null) {
+            return;
+        }
+        for (ComputeSource[] group : groups) {
+            if (group == null) {
+                continue;
+            }
+            for (ComputeSource cs : group) {
+                if (cs == null || !cs.isValid() || enablement.disabled(cs.getName())
+                        || futures.containsKey(cs)) {
+                    continue;
+                }
+                String src = cs.getSource().orElse(null);
+                if (src == null) {
+                    continue;
+                }
+                String patched = activeComputePatches != null
+                        ? activeComputePatches.get(cs)
+                        : TransformPatcher.patchCompute(
+                                cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
+                if (patched == null) {
+                    continue;
+                }
+                futures.put(cs, PROGRAM_COMPILE_POOL.submit(() -> {
+                    try {
+                        return new ComputeCompileOutcome(
+                                spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout), null);
+                    } catch (RuntimeException failure) {
+                        return new ComputeCompileOutcome(null, failure);
+                    }
+                }));
+            }
+        }
     }
 
     /** The prepare passes, each followed by its own compute companions. */
@@ -2201,22 +2365,35 @@ public final class FacetPackCompiler {
                 if (src == null) {
                     continue;
                 }
-                String patched = activeComputePatches != null
-                        ? activeComputePatches.get(cs)
-                        : TransformPatcher.patchCompute(
-                                cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
                 PackSpirvCompiler.CompiledProgram compiled = null;
-                if (patched != null) {
-                    try {
-                        compiled = spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout);
-                    } catch (RuntimeException failure) {
-                        // One refused compute program must not take the whole
-                        // pack compile with it: the pass simply never enters
-                        // the plan, the same end state the executor's own
-                        // skip path produces for a missing module.
+                java.util.concurrent.Future<ComputeCompileOutcome> precompiledCs =
+                        activePrecompiledCompute != null ? activePrecompiledCompute.get(cs) : null;
+                if (precompiledCs != null) {
+                    ComputeCompileOutcome outcome = awaitProgram(precompiledCs);
+                    if (outcome.failure() != null) {
                         ShaderLogger.LOGGER.warn(
                                 "Compute program {} failed to compile and is skipped: {}",
-                                cs.getName(), failure.getMessage());
+                                cs.getName(), outcome.failure().getMessage());
+                    } else {
+                        compiled = outcome.compiled();
+                    }
+                } else {
+                    String patched = activeComputePatches != null
+                            ? activeComputePatches.get(cs)
+                            : TransformPatcher.patchCompute(
+                                    cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
+                    if (patched != null) {
+                        try {
+                            compiled = spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout);
+                        } catch (RuntimeException failure) {
+                            // One refused compute program must not take the whole
+                            // pack compile with it: the pass simply never enters
+                            // the plan, the same end state the executor's own
+                            // skip path produces for a missing module.
+                            ShaderLogger.LOGGER.warn(
+                                    "Compute program {} failed to compile and is skipped: {}",
+                                    cs.getName(), failure.getMessage());
+                        }
                     }
                 }
                 if (compiled == null) {
@@ -2963,31 +3140,48 @@ public final class FacetPackCompiler {
             TextureStage stage,
             EnablementFilter enablement,
             boolean finalPass) {
-        Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
-                ? Optional.ofNullable(activeFullscreenPatches.get(src))
-                : patchFullscreenSource(src, directives, caps, stage, enablement);
-        return patchedOpt.map(patched -> {
-            PackSpirvCompiler.CompiledProgram compiled = applyExplicitLodZero(trimToLimits(src.getName(),
-                    finalPass
-                            ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
-                                    patched.fragment(), patched.geometry(), uniformLayout)
-                            : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
-                                    patched.geometry(), uniformLayout),
-                    caps));
-            if (stage == TextureStage.DEFERRED || stage == TextureStage.COMPOSITE_AND_FINAL) {
-                SpirvModuleBundle optimized = SpirvRadvFp16Pass.applyToFullscreenPass(
-                        compiled.spirv(), compiled.namedBindings(), caps);
-                if (optimized != compiled.spirv()) {
-                    String loweredFrag = compiled.stateVariantLoweredFragment();
-                    compiled = new PackSpirvCompiler.CompiledProgram(
-                            optimized, compiled.bindings(), compiled.namedBindings(),
-                            compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
-                            loweredFrag != null ? optimized.fragmentWords() : null, loweredFrag);
-                }
+        java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>> precompiled =
+                activePrecompiledFullscreen != null ? activePrecompiledFullscreen.get(src) : null;
+        Optional<PackSpirvCompiler.CompiledProgram> result;
+        if (precompiled != null) {
+            result = awaitProgram(precompiled);
+        } else {
+            Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
+                    ? Optional.ofNullable(activeFullscreenPatches.get(src))
+                    : patchFullscreenSource(src, directives, caps, stage, enablement);
+            result = patchedOpt.map(patched -> compilePatchedFullscreenProgram(
+                    src.getName(), patched, caps, uniformLayout, stage, finalPass));
+        }
+        result.ifPresent(compiled -> registerStateVariant("pass:" + src.getName(), compiled));
+        return result;
+    }
+
+    private PackSpirvCompiler.CompiledProgram compilePatchedFullscreenProgram(
+            String programName,
+            PatchedSources patched,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            boolean finalPass) {
+        PackSpirvCompiler.CompiledProgram compiled = applyExplicitLodZero(trimToLimits(programName,
+                finalPass
+                        ? spirvCompiler.compileGraphicsFinalPass(programName, patched.vertex(),
+                                patched.fragment(), patched.geometry(), uniformLayout)
+                        : spirvCompiler.compileGraphics(programName, patched.vertex(), patched.fragment(),
+                                patched.geometry(), uniformLayout),
+                caps));
+        if (stage == TextureStage.DEFERRED || stage == TextureStage.COMPOSITE_AND_FINAL) {
+            SpirvModuleBundle optimized = SpirvRadvFp16Pass.applyToFullscreenPass(
+                    compiled.spirv(), compiled.namedBindings(), caps);
+            if (optimized != compiled.spirv()) {
+                String loweredFrag = compiled.stateVariantLoweredFragment();
+                return new PackSpirvCompiler.CompiledProgram(
+                        optimized, compiled.bindings(), compiled.namedBindings(),
+                        compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
+                        loweredFrag != null ? optimized.fragmentWords() : null, loweredFrag);
             }
-            registerStateVariant("pass:" + src.getName(), compiled);
-            return compiled;
-        });
+        }
+        return compiled;
     }
 
     /**
