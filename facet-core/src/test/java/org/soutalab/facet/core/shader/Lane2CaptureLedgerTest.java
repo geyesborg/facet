@@ -143,12 +143,12 @@ class Lane2CaptureLedgerTest {
         Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
         ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
         var counters = ledger.counters();
-        assertEquals(1L, counters.byKind().get(Lane2CaptureLedger.InputKind.ENTITY));
-        assertEquals(1L, counters.byProgram().get("gbuffers_entities"));
+        assertEquals(1L, counters.capturedByKind().get(Lane2CaptureLedger.InputKind.ENTITY));
+        assertEquals(1L, counters.capturedByProgram().get("gbuffers_entities"));
         assertThrows(UnsupportedOperationException.class,
-                () -> counters.byKind().put(Lane2CaptureLedger.InputKind.SKY, 1L));
+                () -> counters.capturedByKind().put(Lane2CaptureLedger.InputKind.SKY, 1L));
         assertThrows(UnsupportedOperationException.class,
-                () -> counters.byProgram().put("x", 1L));
+                () -> counters.capturedByProgram().put("x", 1L));
     }
 
     @Test
