@@ -1461,6 +1461,17 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         opaquePlanCommands[li] = cmds;
         opaquePlanQuads[li] = quads;
+        if (opaquePlan[li] == null) {
+            // q-facet-v040-0741: a layer whose emission produced no commands
+            // at all (every entry's axis faces culled by the vis/keep mask
+            // and no general quads) never reaches planEmit, so its buffer was
+            // never allocated. The use site copies opaquePlan[layer]
+            // unconditionally and System.arraycopy throws NPE on a null
+            // source even at length 0, so guarantee the invariant here:
+            // built implies non-null. planEmit grows the empty buffer on
+            // demand, so the capacity-reuse shape is unchanged.
+            opaquePlan[li] = new int[0];
+        }
         opaquePlanBuilt[li] = true;
     }
 

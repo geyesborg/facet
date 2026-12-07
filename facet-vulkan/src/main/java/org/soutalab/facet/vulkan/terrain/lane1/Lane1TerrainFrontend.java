@@ -1193,7 +1193,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private void sinkDraw(VulkanCommandStream stream, TerrainPassKind kind,
                           int[] packed, int offset, int commandCount) {
-        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkPrologue");
+        boolean sinkBrackets = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+        if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkPrologue");
         // ShadowVertexCensus sink seat (S-2): every command in the packed range
         // is issued by the loop below, through the indirect staging or the
         // direct fallback alike, so the range's indexCount sum is the vertex
@@ -1243,9 +1245,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long vertexSum = 0L;
         int index = offset;
         int limit = offset + commandCount;
-        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkPrologue");
+        if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrologue");
         while (index < limit) {
-            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkScan");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkScan");
             boolean general = packed[index * 4 + 3] != 0;
             int largestIndexCount = packed[index * 4];
             vertexSum += largestIndexCount;
@@ -1256,8 +1258,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 vertexSum += indexCount;
                 end++;
             }
-            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkScan");
-            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkBind");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkScan");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkBind");
             if (shell != null) {
                 shell.bindTerrainProgram(general
                         ? generalPrograms[kind.ordinal()] : axisPrograms[kind.ordinal()]);
@@ -1265,20 +1267,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             Lane1QuadIndices indices = general ? generalIndices : axisIndices;
             indices.ensureCapacity(largestIndexCount / 6);
             indices.bind(cmd);
-            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkBind");
-            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkPrep");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkBind");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkPrep");
             int maxDrawCount = context.maxDrawIndirectCount();
             int base = indirectCursor[slot];
             int count = useIndirect && maxDrawCount != 0
                     ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
-            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkPrep");
+            if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrep");
             if (count > 0) {
                 int wordsNeeded = count * 5;
                 if (indirectStageScratch.length < wordsNeeded) {
                     indirectStageScratch = new int[Math.max(wordsNeeded, indirectStageScratch.length * 2)];
                 }
                 int[] scratch = indirectStageScratch;
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkStage");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
                 for (int i = 0; i < count; i++) {
                     int command = (index + i) * 4;
                     int dst = i * 5;
@@ -1297,14 +1299,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 MemorySegment.copy(scratch, 0, segment, ValueLayout.JAVA_INT,
                         (long) base * COMMAND_STRIDE, wordsNeeded);
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkStage");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
                     stagedTotal += count;
                     stagedMismatches += readBackStagedRun(segment, base, count, packed, index,
                             general, kind, watchedBySlot);
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkIssue");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
                 for (int submitted = 0; submitted < count;) {
                     int batch = indirectBatchSize(count - submitted, maxDrawCount);
                     VK10.vkCmdDrawIndexedIndirect(cmd, indirectBuffers[slot].buffer(),
@@ -1314,7 +1316,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         traceDrawIndirectCalls++;
                     }
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkIssue");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 indirectCursor[slot] = base + count;
                 index += count;
                 if (sinkTrace) {
@@ -1328,13 +1330,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     anyDirect = true;
                     directTotal += directCount;
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkIssue");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkIssue");
                 for (int i = index; i < end; i++) {
                     int command = i * 4;
                     VK10.vkCmdDrawIndexed(cmd, packed[command], 1, 0, packed[command + 1] * 4,
                             packed[command + 2]);
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkIssue");
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkIssue");
                 if (sinkTrace) {
                     traceDirectRuns++;
                     traceDirectCommands += directCount;
@@ -1343,7 +1345,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             index = end;
         }
-        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkEpilogue");
+        if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkEpilogue");
         if (commandCount > 0) {
             ShadowVertexCensus.noteSinkDraw(kind.isShadow(), commandCount, vertexSum);
         }
@@ -1358,7 +1360,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     + " staged=" + stagedTotal + " mismatches=" + stagedMismatches
                     + " direct=" + directTotal + " kind=" + kind);
         }
-        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkEpilogue");
+        if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkEpilogue");
     }
 
     /**

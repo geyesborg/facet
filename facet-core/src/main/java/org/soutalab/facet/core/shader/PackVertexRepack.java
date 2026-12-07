@@ -399,70 +399,109 @@ public final class PackVertexRepack {
      * {@code outcome} is non-null it receives the filled-attribute mask and
      * the unknown-attribute count the array form reports in its result.
      */
+    private static final class AttributePlan {
+        final Semantic[] semantics;
+        final int[] fieldOffsets;
+        final int[] components;
+        final Scalar[] scalars;
+        final int stride;
+        final int unknownCount;
+        final boolean hasMid;
+
+        AttributePlan(List<Attribute> attributes) {
+            int n = attributes.size();
+            this.semantics = new Semantic[n];
+            this.fieldOffsets = new int[n];
+            this.components = new int[n];
+            this.scalars = new Scalar[n];
+            int offset = 0;
+            int unknown = 0;
+            boolean mid = false;
+            for (int i = 0; i < n; i++) {
+                Attribute attr = attributes.get(i);
+                Semantic sem = semanticOf(attr);
+                int comps = Math.max(1, Math.min(attr.components(), 4));
+                this.semantics[i] = sem;
+                this.fieldOffsets[i] = offset;
+                this.components[i] = comps;
+                this.scalars[i] = attr.scalar();
+                offset += comps * 4;
+                if (sem == Semantic.UNKNOWN) {
+                    unknown++;
+                } else if (sem == Semantic.MID_TEXCOORD) {
+                    mid = true;
+                }
+            }
+            this.stride = offset;
+            this.unknownCount = unknown;
+            this.hasMid = mid;
+        }
+    }
+
+    private static final ThreadLocal<RepackWork> THREAD_WORK = ThreadLocal.withInitial(RepackWork::new);
+
+    private static AttributePlan planFor(RepackWork work, List<Attribute> attributes) {
+        AttributePlan plan = work.planCache.get(attributes);
+        if (plan == null) {
+            if (work.planCache.size() >= 64) {
+                work.planCache.clear();
+            }
+            plan = new AttributePlan(attributes);
+            work.planCache.put(attributes, plan);
+        }
+        return plan;
+    }
+
     private static void fillExpanded(ByteBuffer in, ByteBuffer out,
                                      GlVertexLayout.Layout layout, int expanded,
                                      List<Attribute> attributes, int entityId,
                                      DrawConstants constants, int drawMode,
                                      int vertexCount, long[] outcome) {
-        long filledMask = 0L;
-        int unknown = 0;
-        Semantic[] semantics = new Semantic[attributes.size()];
-        for (int i = 0; i < attributes.size(); i++) {
-            semantics[i] = semanticOf(attributes.get(i));
-            if (semantics[i] == Semantic.UNKNOWN) {
-                unknown++;
-            } else if (sourceAvailable(semantics[i], layout, constants)) {
-                filledMask |= (1L << i);
+        RepackWork work = THREAD_WORK.get();
+        AttributePlan plan = planFor(work, attributes);
+        Semantic[] semantics = plan.semantics;
+        int attrCount = semantics.length;
+        if (outcome != null) {
+            long filledMask = 0L;
+            for (int i = 0; i < attrCount; i++) {
+                if (semantics[i] != Semantic.UNKNOWN && sourceAvailable(semantics[i], layout, constants)) {
+                    filledMask |= (1L << i);
+                }
             }
+            outcome[0] = filledMask;
+            outcome[1] = plan.unknownCount;
         }
         // Per-call caches for the two semantics whose value repeats across expanded
         // vertices (earlyS7 rank 7): a quad's MID_TEXCOORD centroid is one value for
         // all six expanded vertices of the quad, and a TANGENT's triangle frame (raw
         // T/B and geometric normal) is one value for the whole triangle - only the
         // orthogonalisation against each vertex's own smooth normal stays per vertex.
-        RepackWork work = new RepackWork();
-        boolean hasMid = false;
-        for (Semantic semantic : semantics) {
-            hasMid |= semantic == Semantic.MID_TEXCOORD;
+        boolean useMidCache = plan.hasMid && drawMode == GL_QUADS && vertexCount % 4 == 0 && vertexCount > 0;
+        if (useMidCache) {
+            int quads = vertexCount / 4;
+            work.ensureMidCache(quads);
+        } else {
+            work.activeMidQuads = 0;
         }
-        if (hasMid && drawMode == GL_QUADS && vertexCount % 4 == 0 && vertexCount > 0) {
-            work.midCentroids = new float[(vertexCount / 4) * 2];
-            work.midFilled = new boolean[vertexCount / 4];
-        }
-        float[] scratch = new float[4];
-        // Attribute-major fill (RX BSL CPU-other decomposition, 2026-12-06):
-        // the window replay's per-vertex repack measured as the pack frame's
-        // largest CPU seat (l2Repack p50 4.5 ms of a 6.8 ms packFinish on the
-        // RX BSL leg), and the vertex-major form paid the semantic dispatch,
-        // the scalar switch and the sequential-write bookkeeping once per
-        // vertex per attribute. The fill now walks one attribute over all
-        // expanded vertices before moving to the next: every byte lands at
-        // the same offset the vertex-major form wrote (the field's offset
-        // inside the vertex stride), the reads are the same reads in the
-        // same per-attribute vertex order, and the two cross-vertex caches
-        // (MID_TEXCOORD centroids, TANGENT frames) are pure functions of the
-        // source quad / triangle, so the reordering changes no output byte.
-        int stride = expandedStrideBytes(attributes);
+        float[] scratch = work.scratch;
+        int stride = plan.stride;
         int outBase = out.position();
-        int[] fieldOffsets = new int[attributes.size()];
-        int fieldOffset = 0;
-        for (int i = 0; i < attributes.size(); i++) {
-            fieldOffsets[i] = fieldOffset;
-            fieldOffset += Math.max(1, Math.min(attributes.get(i).components(), 4)) * 4;
-        }
+        int[] fieldOffsets = plan.fieldOffsets;
+        int[] attrComponents = plan.components;
+        Scalar[] attrScalars = plan.scalars;
         // The fast paths read the source through its backing array (both
         // repack entries wrap the captured byte[] directly); a buffer with
         // no array keeps the generic loop below for every attribute.
         byte[] src = in.hasArray() ? in.array() : null;
         int srcOffset = in.arrayOffset();
-        for (int i = 0; i < attributes.size(); i++) {
-            Attribute attribute = attributes.get(i);
-            int components = Math.max(1, Math.min(attribute.components(), 4));
+        for (int i = 0; i < attrCount; i++) {
+            int components = attrComponents[i];
+            Scalar scalar = attrScalars[i];
             Semantic semantic = semantics[i];
             int fieldBase = outBase + fieldOffsets[i];
             // ENTITY_ID as an unsigned int must carry the id bit-exact, not rounded
             // through a float (ids above 2^24 would lose bits); write it directly.
-            if (semantic == Semantic.ENTITY_ID && attribute.scalar() != Scalar.FLOAT) {
+            if (semantic == Semantic.ENTITY_ID && scalar != Scalar.FLOAT) {
                 for (int v = 0; v < expanded; v++) {
                     int p = fieldBase + v * stride;
                     out.putInt(p, entityId);
@@ -473,7 +512,7 @@ public final class PackVertexRepack {
                 continue;
             }
             if (src != null && fillAttributeFast(src, srcOffset, layout, expanded,
-                    drawMode, vertexCount, semantic, attribute.scalar(), components,
+                    drawMode, vertexCount, semantic, scalar, components,
                     entityId, constants, work, out, fieldBase, stride, scratch)) {
                 continue;
             }
@@ -483,7 +522,7 @@ public final class PackVertexRepack {
                 readSemantic(semantic, in, layout, sourceBase, sourceVertex, v,
                         drawMode, vertexCount, entityId, constants, scratch, work);
                 int p = fieldBase + v * stride;
-                switch (attribute.scalar()) {
+                switch (scalar) {
                     case FLOAT -> {
                         for (int c = 0; c < components; c++) {
                             out.putFloat(p + c * 4, scratch[c]);
@@ -496,10 +535,6 @@ public final class PackVertexRepack {
                     }
                 }
             }
-        }
-        if (outcome != null) {
-            outcome[0] = filledMask;
-            outcome[1] = unknown;
         }
     }
 
@@ -556,15 +591,15 @@ public final class PackVertexRepack {
     }
 
     /** readTexCoord over the backing array; {@code out[2]} is the caller's to zero. */
-    private static void texCoordIntoSrc(byte[] src, GlVertexLayout.Layout layout,
-                                        int sourceBase, DrawConstants constants, float[] out) {
-        GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.TEXCOORD);
+    private static void texCoordIntoSrc(byte[] src, GlVertexLayout.FieldSpec spec,
+                                        int sourceBase, float[] constantTex, float[] out) {
         if (spec != null) {
-            out[0] = srcFloat(src, sourceBase + spec.offsetBytes());
-            out[1] = srcFloat(src, sourceBase + spec.offsetBytes() + 4);
-        } else if (constants.texCoord() != null) {
-            out[0] = constants.texCoord()[0];
-            out[1] = constants.texCoord().length > 1 ? constants.texCoord()[1] : 0.0f;
+            int off = sourceBase + spec.offsetBytes();
+            out[0] = srcFloat(src, off);
+            out[1] = srcFloat(src, off + 4);
+        } else if (constantTex != null) {
+            out[0] = constantTex[0];
+            out[1] = constantTex.length > 1 ? constantTex[1] : 0.0f;
         } else {
             // readTexCoord leaves the caller's zeroed scratch here; the
             // shared tmp / uvScratch must see the same zeros, not a
@@ -582,10 +617,12 @@ public final class PackVertexRepack {
                                          ByteBuffer out, int fieldBase, int stride,
                                          float[] tmp) {
         int layoutStride = layout.strideBytes();
+        GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
+        float[] constantTex = constants.texCoord();
         tmp[2] = 0.0f;
         for (int v = 0; v < expanded; v++) {
             int sb = srcOffset + expandedIndex(drawMode, vertexCount, v) * layoutStride;
-            texCoordIntoSrc(src, layout, sb, constants, tmp);
+            texCoordIntoSrc(src, uvSpec, sb, constantTex, tmp);
             writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
         }
     }
@@ -701,19 +738,22 @@ public final class PackVertexRepack {
             }
             case MID_TEXCOORD -> {
                 if (drawMode == GL_QUADS && vertexCount >= 4) {
+                    GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
+                    float[] constantTex = constants.texCoord();
+                    boolean midActive = work.activeMidQuads > 0;
                     tmp[2] = 0.0f;
                     tmp[3] = 0.0f;
                     for (int v = 0; v < expanded; v++) {
                         int sourceVertex = expandedIndex(drawMode, vertexCount, v);
                         int quad = sourceVertex / 4;
-                        if (work.midCentroids != null && !work.midFilled[quad]) {
+                        if (midActive && !work.midFilled[quad]) {
                             int quadBase = quad * 4;
                             float acc0 = 0.0f;
                             float acc1 = 0.0f;
                             for (int k = 0; k < 4; k++) {
-                                texCoordIntoSrc(src, layout,
+                                texCoordIntoSrc(src, uvSpec,
                                         srcOffset + (quadBase + k) * layoutStride,
-                                        constants, work.uvScratch);
+                                        constantTex, work.uvScratch);
                                 acc0 += work.uvScratch[0];
                                 acc1 += work.uvScratch[1];
                             }
@@ -721,7 +761,7 @@ public final class PackVertexRepack {
                             work.midCentroids[quad * 2 + 1] = acc1 / 4.0f;
                             work.midFilled[quad] = true;
                         }
-                        if (work.midCentroids != null) {
+                        if (midActive) {
                             tmp[0] = work.midCentroids[quad * 2];
                             tmp[1] = work.midCentroids[quad * 2 + 1];
                         } else {
@@ -729,9 +769,9 @@ public final class PackVertexRepack {
                             float acc0 = 0.0f;
                             float acc1 = 0.0f;
                             for (int k = 0; k < 4; k++) {
-                                texCoordIntoSrc(src, layout,
+                                texCoordIntoSrc(src, uvSpec,
                                         srcOffset + (quadBase + k) * layoutStride,
-                                        constants, work.uvScratch);
+                                        constantTex, work.uvScratch);
                                 acc0 += work.uvScratch[0];
                                 acc1 += work.uvScratch[1];
                             }
@@ -767,16 +807,17 @@ public final class PackVertexRepack {
                 return true;
             }
             case TANGENT -> {
-                int triCount = Math.max(expanded / 3, 1);
-                TriangleFrame[] frames = new TriangleFrame[triCount];
-                boolean[] frameDone = new boolean[triCount];
-                float[] normal = new float[3];
+                GlVertexLayout.FieldSpec normalSpec = layout.field(GlVertexLayout.Field.NORMAL);
+                GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
+                work.frameTri = -1;
+                work.frameValid = false;
+                float[] normal = work.normal;
                 for (int v = 0; v < expanded; v++) {
                     int sourceVertex = expandedIndex(drawMode, vertexCount, v);
-                    boolean hasNormal = vertexNormalSrc(src, srcOffset, layout,
-                            sourceVertex, normal);
-                    tangentSrc(src, srcOffset, layout, v, drawMode, vertexCount,
-                            frames, frameDone, hasNormal ? normal : null, tmp);
+                    boolean hasNormal = normalSpec != null && vertexNormalSrc(src, srcOffset,
+                            layoutStride, normalSpec, sourceVertex, normal);
+                    tangentSrc(src, srcOffset, layoutStride, uvSpec, v, drawMode, vertexCount,
+                            work, hasNormal ? normal : null, tmp);
                     writeComponents(out, fieldBase + v * stride, scalar, tmp, components);
                 }
                 return true;
@@ -789,13 +830,9 @@ public final class PackVertexRepack {
 
     /** vertexNormal over the backing array; false when it would answer null. */
     private static boolean vertexNormalSrc(byte[] src, int srcOffset,
-                                           GlVertexLayout.Layout layout, int sourceVertex,
-                                           float[] n) {
-        GlVertexLayout.FieldSpec spec = layout.field(GlVertexLayout.Field.NORMAL);
-        if (spec == null) {
-            return false;
-        }
-        int at = srcOffset + sourceVertex * layout.strideBytes() + spec.offsetBytes();
+                                           int layoutStride, GlVertexLayout.FieldSpec spec,
+                                           int sourceVertex, float[] n) {
+        int at = srcOffset + sourceVertex * layoutStride + spec.offsetBytes();
         float x;
         float y;
         float z;
@@ -819,12 +856,11 @@ public final class PackVertexRepack {
         return true;
     }
 
-    /** triangleFrame over the backing array; the arithmetic is the map form's own. */
-    private static TriangleFrame triangleFrameSrc(byte[] src, int srcOffset,
-                                                  GlVertexLayout.Layout layout,
-                                                  int i0, int i1, int i2) {
-        int stride = layout.strideBytes();
-        GlVertexLayout.FieldSpec uvSpec = layout.field(GlVertexLayout.Field.TEXCOORD);
+    /** Zero-allocation triangleFrame over the backing array into {@code dst}. */
+    private static boolean triangleFrameSrcInto(byte[] src, int srcOffset,
+                                                int stride, int uvOff,
+                                                int i0, int i1, int i2,
+                                                TriangleFrame dst) {
         int b0 = srcOffset + i0 * stride;
         int b1 = srcOffset + i1 * stride;
         int b2 = srcOffset + i2 * stride;
@@ -834,62 +870,64 @@ public final class PackVertexRepack {
         float e2x = srcFloat(src, b2) - srcFloat(src, b0);
         float e2y = srcFloat(src, b2 + 4) - srcFloat(src, b0 + 4);
         float e2z = srcFloat(src, b2 + 8) - srcFloat(src, b0 + 8);
-        float d1x = srcFloat(src, b1 + uvSpec.offsetBytes())
-                - srcFloat(src, b0 + uvSpec.offsetBytes());
-        float d1y = srcFloat(src, b1 + uvSpec.offsetBytes() + 4)
-                - srcFloat(src, b0 + uvSpec.offsetBytes() + 4);
-        float d2x = srcFloat(src, b2 + uvSpec.offsetBytes())
-                - srcFloat(src, b0 + uvSpec.offsetBytes());
-        float d2y = srcFloat(src, b2 + uvSpec.offsetBytes() + 4)
-                - srcFloat(src, b0 + uvSpec.offsetBytes() + 4);
+        float d1x = srcFloat(src, b1 + uvOff) - srcFloat(src, b0 + uvOff);
+        float d1y = srcFloat(src, b1 + uvOff + 4) - srcFloat(src, b0 + uvOff + 4);
+        float d2x = srcFloat(src, b2 + uvOff) - srcFloat(src, b0 + uvOff);
+        float d2y = srcFloat(src, b2 + uvOff + 4) - srcFloat(src, b0 + uvOff + 4);
         float det = d1x * d2y - d2x * d1y;
         if (Math.abs(det) < 1.0e-12f) {
-            return null;
+            return false;
         }
         float r = 1.0f / det;
-        float[] t = {(e1x * d2y - e2x * d1y) * r,
-                (e1y * d2y - e2y * d1y) * r,
-                (e1z * d2y - e2z * d1y) * r};
-        float[] b = {(-e1x * d2x + e2x * d1x) * r,
-                (-e1y * d2x + e2y * d1x) * r,
-                (-e1z * d2x + e2z * d1x) * r};
-        return new TriangleFrame(t, b, geometricNormal(e1x, e1y, e1z, e2x, e2y, e2z));
-    }
-
-    private static TriangleFrame frameAtSrc(TriangleFrame[] frames, boolean[] frameDone,
-                                            int tri, byte[] src, int srcOffset,
-                                            GlVertexLayout.Layout layout, int drawMode,
-                                            int vertexCount) {
-        if (!frameDone[tri]) {
-            frameDone[tri] = true;
-            frames[tri] = triangleFrameSrc(src, srcOffset, layout,
-                    expandedIndex(drawMode, vertexCount, tri * 3),
-                    expandedIndex(drawMode, vertexCount, tri * 3 + 1),
-                    expandedIndex(drawMode, vertexCount, tri * 3 + 2));
+        dst.tx = (e1x * d2y - e2x * d1y) * r;
+        dst.ty = (e1y * d2y - e2y * d1y) * r;
+        dst.tz = (e1z * d2y - e2z * d1y) * r;
+        dst.bx = (-e1x * d2x + e2x * d1x) * r;
+        dst.by = (-e1y * d2x + e2y * d1x) * r;
+        dst.bz = (-e1z * d2x + e2z * d1x) * r;
+        float gx = e1y * e2z - e1z * e2y;
+        float gy = e1z * e2x - e1x * e2z;
+        float gz = e1x * e2y - e1y * e2x;
+        float lenSq = gx * gx + gy * gy + gz * gz;
+        if (lenSq < 1.0e-12f) {
+            dst.hasGeometricNormal = false;
+        } else {
+            float inv = 1.0f / (float) Math.sqrt(lenSq);
+            dst.gnx = gx * inv;
+            dst.gny = gy * inv;
+            dst.gnz = gz * inv;
+            dst.hasGeometricNormal = true;
         }
-        return frames[tri];
+        return true;
     }
 
     /**
-     * The orthogonalisation half of tangentFromTriangle over a cached frame;
+     * The orthogonalisation half of tangentFromTriangle over a scalar frame;
      * true when the frame carried a tangent for this vertex into {@code out}.
      */
-    private static boolean orthogonalisedSrc(TriangleFrame frame, float[] vertexNormal,
-                                             float[] out) {
-        if (frame == null) {
+    private static boolean orthogonalisedScalarSrc(TriangleFrame frame, float[] vertexNormal,
+                                                   float[] out) {
+        float nx;
+        float ny;
+        float nz;
+        if (vertexNormal != null) {
+            nx = vertexNormal[0];
+            ny = vertexNormal[1];
+            nz = vertexNormal[2];
+        } else if (frame.hasGeometricNormal) {
+            nx = frame.gnx;
+            ny = frame.gny;
+            nz = frame.gnz;
+        } else {
             return false;
         }
-        float[] n = vertexNormal != null ? vertexNormal : frame.geometricNormal;
-        if (n == null) {
-            return false;
-        }
-        float tx = frame.rawTangent[0];
-        float ty = frame.rawTangent[1];
-        float tz = frame.rawTangent[2];
-        float dotNT = n[0] * tx + n[1] * ty + n[2] * tz;
-        float ox = tx - n[0] * dotNT;
-        float oy = ty - n[1] * dotNT;
-        float oz = tz - n[2] * dotNT;
+        float tx = frame.tx;
+        float ty = frame.ty;
+        float tz = frame.tz;
+        float dotNT = nx * tx + ny * ty + nz * tz;
+        float ox = tx - nx * dotNT;
+        float oy = ty - ny * dotNT;
+        float oz = tz - nz * dotNT;
         float orthoLengthSq = ox * ox + oy * oy + oz * oz;
         if (orthoLengthSq < 1.0e-12f) {
             return false;
@@ -898,11 +936,10 @@ public final class PackVertexRepack {
         float t0 = ox * inv;
         float t1 = oy * inv;
         float t2 = oz * inv;
-        float cx = t1 * n[2] - t2 * n[1];
-        float cy = t2 * n[0] - t0 * n[2];
-        float cz = t0 * n[1] - t1 * n[0];
-        float w = cx * frame.rawBitangent[0] + cy * frame.rawBitangent[1]
-                + cz * frame.rawBitangent[2] < 0.0f ? -1.0f : 1.0f;
+        float cx = t1 * nz - t2 * ny;
+        float cy = t2 * nx - t0 * nz;
+        float cz = t0 * ny - t1 * nx;
+        float w = cx * frame.bx + cy * frame.by + cz * frame.bz < 0.0f ? -1.0f : 1.0f;
         out[0] = t0;
         out[1] = t1;
         out[2] = t2;
@@ -910,65 +947,87 @@ public final class PackVertexRepack {
         return true;
     }
 
-    /** computeTangent over the backing array; always fills {@code out}. */
+    /** computeTangent over the backing array; always fills {@code out} with zero heap allocations. */
     private static void tangentSrc(byte[] src, int srcOffset,
-                                   GlVertexLayout.Layout layout, int expandedVertex,
-                                   int drawMode, int vertexCount,
-                                   TriangleFrame[] frames, boolean[] frameDone,
-                                   float[] vertexNormal, float[] out) {
+                                   int layoutStride, GlVertexLayout.FieldSpec uvSpec,
+                                   int expandedVertex, int drawMode, int vertexCount,
+                                   RepackWork work, float[] vertexNormal, float[] out) {
         boolean carried = false;
-        if (layout.field(GlVertexLayout.Field.TEXCOORD) != null) {
+        if (uvSpec != null) {
+            int uvOff = uvSpec.offsetBytes();
             int tri = expandedVertex / 3;
-            carried = orthogonalisedSrc(
-                    frameAtSrc(frames, frameDone, tri, src, srcOffset, layout,
-                            drawMode, vertexCount),
-                    vertexNormal, out);
+            if (work.frameTri != tri) {
+                work.frameTri = tri;
+                work.frameValid = triangleFrameSrcInto(src, srcOffset, layoutStride, uvOff,
+                        expandedIndex(drawMode, vertexCount, tri * 3),
+                        expandedIndex(drawMode, vertexCount, tri * 3 + 1),
+                        expandedIndex(drawMode, vertexCount, tri * 3 + 2),
+                        work.frame);
+            }
+            if (work.frameValid) {
+                carried = orthogonalisedScalarSrc(work.frame, vertexNormal, out);
+            }
             if (!carried && drawMode == GL_QUADS) {
                 int other = (tri & 1) == 0 ? tri + 1 : tri - 1;
-                carried = orthogonalisedSrc(
-                        frameAtSrc(frames, frameDone, other, src, srcOffset, layout,
-                                drawMode, vertexCount),
-                        vertexNormal, out);
+                if (triangleFrameSrcInto(src, srcOffset, layoutStride, uvOff,
+                        expandedIndex(drawMode, vertexCount, other * 3),
+                        expandedIndex(drawMode, vertexCount, other * 3 + 1),
+                        expandedIndex(drawMode, vertexCount, other * 3 + 2),
+                        work.altFrame)) {
+                    carried = orthogonalisedScalarSrc(work.altFrame, vertexNormal, out);
+                }
             }
         }
         if (!carried) {
-            fallbackTangentSrc(src, srcOffset, layout, expandedVertex, drawMode,
-                    vertexCount, vertexNormal, out);
+            fallbackTangentSrc(src, srcOffset, layoutStride, expandedVertex, drawMode,
+                    vertexCount, vertexNormal, work.geoNormal, out);
         }
     }
 
-    /** fallbackTangent over the backing array. */
+    /** fallbackTangent over the backing array with zero heap allocations. */
     private static void fallbackTangentSrc(byte[] src, int srcOffset,
-                                           GlVertexLayout.Layout layout, int expandedVertex,
+                                           int stride, int expandedVertex,
                                            int drawMode, int vertexCount,
-                                           float[] normal, float[] out) {
-        float[] n = normal;
-        if (n == null) {
-            int stride = layout.strideBytes();
+                                           float[] normal, float[] geoScratch, float[] out) {
+        float nx;
+        float ny;
+        float nz;
+        if (normal != null) {
+            nx = normal[0];
+            ny = normal[1];
+            nz = normal[2];
+        } else {
             int tri = expandedVertex / 3;
             int b0 = srcOffset + expandedIndex(drawMode, vertexCount, tri * 3) * stride;
             int b1 = srcOffset + expandedIndex(drawMode, vertexCount, tri * 3 + 1) * stride;
             int b2 = srcOffset + expandedIndex(drawMode, vertexCount, tri * 3 + 2) * stride;
-            n = geometricNormal(
-                    srcFloat(src, b1) - srcFloat(src, b0),
-                    srcFloat(src, b1 + 4) - srcFloat(src, b0 + 4),
-                    srcFloat(src, b1 + 8) - srcFloat(src, b0 + 8),
-                    srcFloat(src, b2) - srcFloat(src, b0),
-                    srcFloat(src, b2 + 4) - srcFloat(src, b0 + 4),
-                    srcFloat(src, b2 + 8) - srcFloat(src, b0 + 8));
+            float e1x = srcFloat(src, b1) - srcFloat(src, b0);
+            float e1y = srcFloat(src, b1 + 4) - srcFloat(src, b0 + 4);
+            float e1z = srcFloat(src, b1 + 8) - srcFloat(src, b0 + 8);
+            float e2x = srcFloat(src, b2) - srcFloat(src, b0);
+            float e2y = srcFloat(src, b2 + 4) - srcFloat(src, b0 + 4);
+            float e2z = srcFloat(src, b2 + 8) - srcFloat(src, b0 + 8);
+            float gx = e1y * e2z - e1z * e2y;
+            float gy = e1z * e2x - e1x * e2z;
+            float gz = e1x * e2y - e1y * e2x;
+            float lenSq = gx * gx + gy * gy + gz * gz;
+            if (lenSq < 1.0e-12f) {
+                out[0] = 1.0f;
+                out[1] = 0.0f;
+                out[2] = 0.0f;
+                out[3] = 1.0f;
+                return;
+            }
+            float invG = 1.0f / (float) Math.sqrt(lenSq);
+            nx = gx * invG;
+            ny = gy * invG;
+            nz = gz * invG;
         }
-        if (n == null) {
-            out[0] = 1.0f;
-            out[1] = 0.0f;
-            out[2] = 0.0f;
-            out[3] = 1.0f;
-            return;
-        }
-        float refX = Math.abs(n[0]) < 0.9f ? 1.0f : 0.0f;
-        float refZ = Math.abs(n[0]) < 0.9f ? 0.0f : 1.0f;
-        float cx = -refZ * n[1];
-        float cy = refZ * n[0] - refX * n[2];
-        float cz = refX * n[1];
+        float refX = Math.abs(nx) < 0.9f ? 1.0f : 0.0f;
+        float refZ = Math.abs(nx) < 0.9f ? 0.0f : 1.0f;
+        float cx = -refZ * ny;
+        float cy = refZ * nx - refX * nz;
+        float cz = refX * ny;
         float inv = 1.0f / (float) Math.sqrt(cx * cx + cy * cy + cz * cz);
         out[0] = cx * inv;
         out[1] = cy * inv;
@@ -1083,7 +1142,7 @@ public final class PackVertexRepack {
                 // no quad and are dropped.
                 if (drawMode == GL_QUADS && vertexCount >= 4) {
                     int quad = sourceVertex / 4;
-                    if (work.midCentroids != null && !work.midFilled[quad]) {
+                    if (work.activeMidQuads > 0 && !work.midFilled[quad]) {
                         int quadBase = quad * 4;
                         float acc0 = 0.0f;
                         float acc1 = 0.0f;
@@ -1097,7 +1156,7 @@ public final class PackVertexRepack {
                         work.midCentroids[quad * 2 + 1] = acc1 / 4.0f;
                         work.midFilled[quad] = true;
                     }
-                    if (work.midCentroids != null) {
+                    if (work.activeMidQuads > 0) {
                         out[0] = work.midCentroids[quad * 2];
                         out[1] = work.midCentroids[quad * 2 + 1];
                     } else {
@@ -1369,11 +1428,15 @@ public final class PackVertexRepack {
         }
     }
 
-    /** The per-call caches and scratch of {@link #repackExpanded} (see the provisioning there). */
+    /** The per-thread reusable caches and scratch of {@link #repackExpanded} (see the provisioning there). */
     private static final class RepackWork {
-        /** Quad centroids for MID_TEXCOORD, two floats per source quad; null when not provisioned. */
+        final java.util.IdentityHashMap<List<Attribute>, AttributePlan> planCache =
+                new java.util.IdentityHashMap<>(16);
+        final float[] scratch = new float[4];
+        /** Quad centroids for MID_TEXCOORD, two floats per source quad; reused across calls. */
         float[] midCentroids;
         boolean[] midFilled;
+        int activeMidQuads;
         /** Scratch for one texcoord read inside a centroid computation. */
         final float[] uvScratch = new float[4];
         /** Scratch for the current vertex's normalised normal (TANGENT path). */
@@ -1388,6 +1451,17 @@ public final class PackVertexRepack {
         int frameTri = -1;
         /** Whether {@link #frame} holds a usable (non-degenerate) frame. */
         boolean frameValid;
+
+        void ensureMidCache(int quads) {
+            if (midFilled == null || midFilled.length < quads) {
+                int cap = Math.max(quads, 16);
+                midFilled = new boolean[cap];
+                midCentroids = new float[cap * 2];
+            } else {
+                java.util.Arrays.fill(midFilled, 0, quads, false);
+            }
+            activeMidQuads = quads;
+        }
     }
 
     /**

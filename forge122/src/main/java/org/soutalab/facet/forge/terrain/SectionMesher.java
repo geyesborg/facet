@@ -1049,6 +1049,33 @@ public final class SectionMesher {
         }
     }
 
+    /**
+     * Whether a baked quad's plane reaches the boundary of its own cell in
+     * the direction {@code dir} points: the extreme of the quad's block-local
+     * positions along the direction's axis touches the far cell face, within
+     * the 1e-2 threshold Forge's {@code VertexLighterFlat} uses (a vertex
+     * shifted half a cell along its normal takes the neighbour cell's light
+     * only when the shifted coordinate crosses &plusmn;0.99, which for a planar
+     * quad is exactly this test; vanilla's {@code AmbientOcclusionFace}
+     * shape bit 0 draws the same line). Only then does the quad open into
+     * the facing cell and take that cell's light.
+     */
+    private static boolean quadReachesFacingBoundary(float[] positions, int dir) {
+        int axis = TerrainDirs.AXIS[dir];
+        if (TerrainDirs.NEGATIVE[dir]) {
+            float min = Float.POSITIVE_INFINITY;
+            for (int c = 0; c < 4; c++) {
+                min = Math.min(min, positions[c * 3 + axis]);
+            }
+            return min <= 0.01f;
+        }
+        float max = Float.NEGATIVE_INFINITY;
+        for (int c = 0; c < 4; c++) {
+            max = Math.max(max, positions[c * 3 + axis]);
+        }
+        return max >= 0.99f;
+    }
+
     /** Emits every baked-model quad (or synthesised fluid surface) of one inner cell. */
     private void emitGeneralCell(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
                                  int x, int y, int z, int i) {
@@ -1133,7 +1160,21 @@ public final class SectionMesher {
             // list the quad came from or the state's shape flags. Internal
             // quads without a declared face (cross plants) record -1 and
             // keep the flat own-cell form above.
-            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
+            //
+            // Item 27 correction (play report 2026-12-07): the facing-cell
+            // sample of a cull-facing quad applies only when the quad's plane
+            // reaches the cell boundary its facing points at. The Forge
+            // lighter's half-cell shift takes the neighbour cell's light
+            // only when the shifted vertex coordinate crosses +/-0.99 (and
+            // vanilla's AO face makes the same distinction with shape
+            // bit 0); an inset quad - the door panel's broad face, 3/16
+            // inside its cell - is lit from its own cell. The unconditional
+            // form read the facing cell even for inset quads, so an opaque
+            // cube placed against a door (stored light 0 in its cell)
+            // rendered the whole facing side pitch black. Layer-facing
+            // quads keep the unconditional form above (the belt pin).
+            boolean cullDerived = cullFace >= 0 && cullFace < TerrainDirs.COUNT;
+            int faceDir = cullDerived ? cullFace
                     : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
                             ? quadView.layerFace : -1;
             int texture = quadView.textureIndex;
@@ -1141,7 +1182,11 @@ public final class SectionMesher {
             if (tile != null) {
                 texture = tile.texture();
             }
-            int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
+            int lightIndex = i;
+            if (faceDir >= 0 && (!cullDerived
+                    || quadReachesFacingBoundary(quadView.positions, faceDir))) {
+                lightIndex = i + WorldSectionSnapshot.offset(faceDir);
+            }
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
             int lightWord = (sky * 17) | ((block * 17) << 8);
@@ -1354,16 +1399,20 @@ public final class SectionMesher {
             if ((visibleMask & (1 << dir)) == 0) {
                 continue;
             }
-            int ni = i + WorldSectionSnapshot.offset(dir);
-            int neighbor = snapshot.stateAt(ni);
-            int lightIndex = (dir == TerrainDirs.UP && data.occludes(neighbor, TerrainDirs.DOWN))
-                    ? i : ni;
+            // Vanilla BlockFluidRenderer.renderFluid samples blockPosIn (own cell i) for the
+            // UP surface (both top and underside), blockPosIn.down() for DOWN, and blockpos
+            // (the horizontal neighbour) for the four sides, with flat per-face lightmap and
+            // no smooth corner AO. Sampling ni for an open UP face read the air cell above the
+            // water (sky=15) instead of the water cell itself (sky=12), brightening the water
+            // surface to ~2.1x vanilla when viewed from underwater (item 28 / leg727).
+            boolean upFace = dir == TerrainDirs.UP;
+            int lightIndex = upFace ? i : i + WorldSectionSnapshot.offset(dir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
             int lightWord = (sky * 17) | ((block * 17) << 8);
             int[] uvs = writeLiquidFace(bx, by, bz, dir, h00, h01, h11, h10);
             generalCornerFields(snapshot, data, lightIndex, dir, emission,
-                    generalPositions, bx, by, bz, false);
+                    generalPositions, bx, by, bz, upFace);
             int tex = data.faceTexture(state, dir);
             float midU = 0.0f;
             float midV = 0.0f;
