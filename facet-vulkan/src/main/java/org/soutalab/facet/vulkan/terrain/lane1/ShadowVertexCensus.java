@@ -1,7 +1,5 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import org.soutalab.facet.vulkan.PeriodicLog;
-
 /**
  * Permanent per-pass terrain vertex-invocation census (S-2 instrument gap,
  * SHADOW-CENSUS-1205 section 1): the index4 landing (terrain quads at 4 vertices
@@ -34,14 +32,19 @@ import org.soutalab.facet.vulkan.PeriodicLog;
  *
  * The notes are unconditional like {@code BackendCallCounters}' Lane 3 sink
  * counters: a handful of long adds per draw group on the render thread, no
- * branch a leg has to arm. Only the printing is gated, by {@link PeriodicLog},
- * in the {@code FACET_DRAWS} cadence and shape (every 200th frame, cumulative
- * totals plus the per-frame delta of the headline number).
+ * branch a leg has to arm. The printing is unconditional too: the
+ * {@code FACET_SHADOW_PASS} line follows the completed-sample cadence and the
+ * {@code FACET_PASS_VERTICES} line prints every
+ * {@link #MAIN_PASS_LOG_CADENCE} frames (cumulative totals plus the per-frame
+ * delta of the headline number), so formal G4 legs record both the shadow
+ * pass and the terrain main pass without arming any {@code -D} flag.
  */
 public final class ShadowVertexCensus {
 
     /** Cadence (in completed GPU shadow-cull samples) for permanent FACET_SHADOW_PASS lines. */
     public static final long SHADOW_PASS_LOG_CADENCE = 300L;
+    /** Cadence (in frames) for permanent FACET_PASS_VERTICES lines. */
+    public static final long MAIN_PASS_LOG_CADENCE = 200L;
     /** Unique vertex invocations per terrain quad under Lane 1 shared-index (index4) drawing. */
     public static final int INDEXED_VERTICES_PER_QUAD = 4;
     /** Triangle indices submitted per terrain quad (2 triangles * 3 indices). */
@@ -132,6 +135,10 @@ public final class ShadowVertexCensus {
         return sinkMainVertices;
     }
 
+    public static long mainQuads() {
+        return stageMainQuads;
+    }
+
     public static long gpuCullShadowDraws() {
         return gpuCullShadowDraws;
     }
@@ -211,20 +218,27 @@ public final class ShadowVertexCensus {
     /**
      * Prints the census when due.
      *
-     * <p>The permanent {@code FACET_SHADOW_PASS} line prints unconditionally (without
-     * {@link PeriodicLog}) on the first completed GPU shadow-cull sample and then every
+     * <p>The permanent {@code FACET_SHADOW_PASS} line prints unconditionally
+     * on the first completed GPU shadow-cull sample and then every
      * {@link #SHADOW_PASS_LOG_CADENCE} samples, matching {@code FACET_SHADOW_CACHE} cadence,
      * so G4 legs always record S-1 surviving shadow sections and S-2 indexed vertex
      * invocations (x4). When no shadow pass has run, nothing is printed.
      *
-     * <p>The legacy {@code FACET_PASS_VERTICES} line keeps its {@link PeriodicLog} gate.
+     * <p>The {@code FACET_PASS_VERTICES} line prints unconditionally too, every
+     * {@link #MAIN_PASS_LOG_CADENCE} frames, so G4 legs always record the terrain
+     * main pass's S-2 numbers ({@code mainVertices} / {@code mainQuads}) alongside
+     * the shadow pass's. No {@code -D} flag arms either line.
      *
      * @param frameId the frame the count belongs to
      */
     public static void reportIfDue(long frameId) {
         reportShadowPassIfDue(frameId);
-        if (!PeriodicLog.enabled() || frameId <= 0L || frameId % 200L != 0L || frameId == lastReportedFrame) {
-            return;
+        reportPassVerticesIfDue(frameId);
+    }
+
+    static boolean reportPassVerticesIfDue(long frameId) {
+        if (frameId <= 0L || frameId % MAIN_PASS_LOG_CADENCE != 0L || frameId == lastReportedFrame) {
+            return false;
         }
         long frames = lastReportedFrame <= 0L ? frameId : frameId - lastReportedFrame;
         long delta = sinkShadowVertices - lastReportedShadowVertices;
@@ -232,6 +246,7 @@ public final class ShadowVertexCensus {
         lastReportedShadowVertices = sinkShadowVertices;
         lastReportedFrame = frameId;
         System.out.println(line);
+        return true;
     }
 
     static boolean reportShadowPassIfDue(long frameId) {
