@@ -30,9 +30,15 @@ import org.soutalab.facet.core.shader.PackVertexRepack;
 import org.soutalab.facet.vulkan.SpirvShaders;
 import org.soutalab.facet.vulkan.VulkanContext;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
+
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
 import java.util.ArrayList;
@@ -69,6 +75,11 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
     static final int MAX_ATTRIBUTES = 12;
     static final int JOB_STRIDE_BYTES = 144;
+    static final int BATCH_MODE_BIT = 0x80000000;
+    /** Safe Vulkan 1.0 min maxComputeWorkGroupCount[0] (65535) * 64 threads/group. */
+    private static final long MAX_SINGLE_DISPATCH_VERTICES = 65535L * 64L;
+    private static final VarHandle LONG_LE =
+            MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.LITTLE_ENDIAN);
     static final int DEFAULT_MIN_EXPANDED_VERTICES = 64;
     /** Opt-in growth and descriptor-update trace switch for tail spike correlation (q-0417 / q-0482). */
     public static final String GROWTH_LOG_PROPERTY = "facet.debug.packRepackGrowthLog";
@@ -301,7 +312,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
     // Per-frame lookup: (inputId -> PreparedDraw) for main & shadow program names.
     // Most inputs use one program name; key by (inputId, programName) via nested map or compound key.
-    private final Map<Long, PreparedDraw> preparedMain = new HashMap<>(64);
+    private final Long2ObjectOpenHashMap<PreparedDraw> preparedMain = new Long2ObjectOpenHashMap<>(64);
     private static final class PendingJob {
         long inputId;
         boolean shadow;
@@ -328,9 +339,12 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int jobIndex;
     }
 
-    private final Map<Long, PreparedDraw> preparedShadow = new HashMap<>(64);
+    private final Long2ObjectOpenHashMap<PreparedDraw> preparedShadow = new Long2ObjectOpenHashMap<>(64);
     private final Map<DedupKey, PreparedDraw> frameDedup = new HashMap<>(64);
-    private final Map<DedupKey, Integer> pendingByKey = new HashMap<>(64);
+    private final Object2IntOpenHashMap<DedupKey> pendingByKey = new Object2IntOpenHashMap<>(64);
+    {
+        pendingByKey.defaultReturnValue(-1);
+    }
     private final List<PendingJob> pendingPool = new ArrayList<>(64);
     private final List<PendingDup> pendingDupPool = new ArrayList<>(32);
     private int pendingCount;
@@ -643,19 +657,24 @@ final class PackGpuVertexRepack implements AutoCloseable {
             }
         }
 
-        // Stage only miss jobs into the slot buffers.
+        // Stage only miss jobs into the slot buffers with cumulative vertex ranges
+        // so all miss jobs can be retired by a single megakernel compute dispatch.
         MemorySegment rawSeg = sr.rawBuffer.mapped();
         MemorySegment jobSeg = sr.jobBuffer.mapped();
+        long totalExpandedVertices = 0L;
         for (int j = 0; j < actualJobs; j++) {
             PendingJob pj = pendingPool.get(j);
             byte[] bytes = pj.payload.vertices();
             long dstOffset = finalReuseBase + pj.outRelOffset;
+            int firstVertex = (int) totalExpandedVertices;
+            totalExpandedVertices += pj.expanded;
+            int endVertex = (int) totalExpandedVertices;
             MemorySegment.copy(MemorySegment.ofArray(bytes), 0L, rawSeg, pj.rawOffset, bytes.length);
             writeJob(jobSeg, (long) j * JOB_STRIDE_BYTES,
                     (int) (pj.rawOffset >>> 2), (int) (dstOffset >>> 2),
                     pj.payload.vertexCount(), pj.expanded, pj.payload.formatId(),
                     pj.payload.drawMode(), pj.payload.entityId(), pj.outStrideBytes >>> 2,
-                    pj.attrs, pj.payload.constants());
+                    pj.attrs, pj.payload.constants(), firstVertex, endVertex);
             jobExpandedCounts[j] = pj.expanded;
             PreparedDraw prepared = new PreparedDraw(outBufHandle, dstOffset, pj.expanded);
             pj.prepared = prepared;
@@ -673,20 +692,31 @@ final class PackGpuVertexRepack implements AutoCloseable {
         activeCrossFrame = null;
         clearPendingScratch();
 
-        // Record compute dispatches + single barrier2.
+        // Record single megakernel compute dispatch (or per-job fallback if total vertices
+        // exceed Vulkan 1.0 min maxComputeWorkGroupCount[0] * 64) + single barrier2.
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout,
                     0, stack.longs(sr.descriptorSet), null);
             IntBuffer pushBuf = stack.mallocInt(1);
-            for (int j = 0; j < actualJobs; j++) {
-                int expanded = jobExpandedCounts[j];
-                pushBuf.put(0, j);
+            if (actualJobs == 1) {
+                pushBuf.put(0, 0);
                 vkCmdPushConstants(cmd, this.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBuf);
-                int groups = (expanded + 63) >>> 6;
-                vkCmdDispatch(cmd, groups, 1, 1);
-                dispatchedVertices += expanded;
+                vkCmdDispatch(cmd, (int) ((totalExpandedVertices + 63L) >>> 6), 1, 1);
+            } else if (totalExpandedVertices > 0L && totalExpandedVertices <= MAX_SINGLE_DISPATCH_VERTICES) {
+                pushBuf.put(0, BATCH_MODE_BIT | actualJobs);
+                vkCmdPushConstants(cmd, this.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBuf);
+                vkCmdDispatch(cmd, (int) ((totalExpandedVertices + 63L) >>> 6), 1, 1);
+            } else {
+                for (int j = 0; j < actualJobs; j++) {
+                    int expanded = jobExpandedCounts[j];
+                    pushBuf.put(0, j);
+                    vkCmdPushConstants(cmd, this.pipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, pushBuf);
+                    int groups = (expanded + 63) >>> 6;
+                    vkCmdDispatch(cmd, groups, 1, 1);
+                }
             }
+            dispatchedVertices += totalExpandedVertices;
             dispatchedJobs += actualJobs;
 
             VkBufferMemoryBarrier2.Buffer barrier = VkBufferMemoryBarrier2.calloc(1, stack);
@@ -771,8 +801,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
             deduplicatedDraws++;
             return;
         }
-        Integer pendingIdx = pendingByKey.get(key);
-        if (pendingIdx != null) {
+        int pendingIdx = pendingByKey.getInt(key);
+        if (pendingIdx >= 0) {
             PendingDup dup = borrowPendingDup(pendingDupCount++);
             dup.inputId = inputId;
             dup.shadow = shadow;
@@ -901,6 +931,50 @@ final class PackGpuVertexRepack implements AutoCloseable {
         return PackVertexRepack.expandedStrideBytes(attrs) > 0;
     }
 
+    static int packLayoutFlags(int formatId) {
+        int strideWords = switch (formatId) {
+            case 1, 10 -> 4;
+            case 2, 9 -> 6;
+            case 3, 4, 5, 8 -> 7;
+            case 6 -> 5;
+            case 7 -> 3;
+            case 11 -> 8;
+            case 13 -> 11;
+            default -> 0;
+        };
+        if (strideWords == 0) {
+            return 0;
+        }
+        int colWord = switch (formatId) {
+            case 1, 3, 4 -> 3;
+            case 2, 5, 8 -> 5;
+            default -> -1;
+        };
+        int texWord = switch (formatId) {
+            case 2, 5, 6, 8, 9, 11, 13 -> 3;
+            case 3, 4 -> 4;
+            default -> -1;
+        };
+        int lmWord = switch (formatId) {
+            case 3, 5 -> 6;
+            default -> -1;
+        };
+        int nrmWord = switch (formatId) {
+            case 4, 8 -> 6;
+            case 9, 11 -> 5;
+            case 10 -> 3;
+            default -> -1;
+        };
+        int nrmFloat = (formatId == 11) ? 1 : 0;
+        return 1
+                | ((strideWords & 0xF) << 1)
+                | (((colWord + 1) & 0xF) << 5)
+                | (((texWord + 1) & 0xF) << 9)
+                | (((lmWord + 1) & 0xF) << 13)
+                | (((nrmWord + 1) & 0xF) << 17)
+                | (nrmFloat << 21);
+    }
+
     static void writeJob(MemorySegment jobSeg, long base,
                          int srcWordOffset, int dstWordOffset,
                          int vertexCount, int expandedCount,
@@ -908,6 +982,18 @@ final class PackGpuVertexRepack implements AutoCloseable {
                          int outStrideWords,
                          List<PackVertexRepack.Attribute> attrs,
                          PackVertexRepack.DrawConstants constants) {
+        writeJob(jobSeg, base, srcWordOffset, dstWordOffset, vertexCount, expandedCount,
+                formatId, drawMode, entityId, outStrideWords, attrs, constants, 0, expandedCount);
+    }
+
+    static void writeJob(MemorySegment jobSeg, long base,
+                         int srcWordOffset, int dstWordOffset,
+                         int vertexCount, int expandedCount,
+                         int formatId, int drawMode, int entityId,
+                         int outStrideWords,
+                         List<PackVertexRepack.Attribute> attrs,
+                         PackVertexRepack.DrawConstants constants,
+                         int firstVertex, int endVertex) {
         jobSeg.set(ValueLayout.JAVA_INT, base + 0, srcWordOffset);
         jobSeg.set(ValueLayout.JAVA_INT, base + 4, dstWordOffset);
         jobSeg.set(ValueLayout.JAVA_INT, base + 8, vertexCount);
@@ -917,9 +1003,9 @@ final class PackGpuVertexRepack implements AutoCloseable {
         jobSeg.set(ValueLayout.JAVA_INT, base + 24, entityId);
         jobSeg.set(ValueLayout.JAVA_INT, base + 28, outStrideWords);
         jobSeg.set(ValueLayout.JAVA_INT, base + 32, attrs.size());
-        jobSeg.set(ValueLayout.JAVA_INT, base + 36, 0);
-        jobSeg.set(ValueLayout.JAVA_INT, base + 40, 0);
-        jobSeg.set(ValueLayout.JAVA_INT, base + 44, 0);
+        jobSeg.set(ValueLayout.JAVA_INT, base + 36, packLayoutFlags(formatId));
+        jobSeg.set(ValueLayout.JAVA_INT, base + 40, firstVertex);
+        jobSeg.set(ValueLayout.JAVA_INT, base + 44, endVertex);
 
         // constColor (offset 48)
         float[] cc = constants != null ? constants.color() : null;
@@ -1257,14 +1343,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         int end = off + count;
         int i = off;
         while (i + 8 <= end) {
-            long word = ((long) b[i] & 0xFFL)
-                    | (((long) b[i + 1] & 0xFFL) << 8)
-                    | (((long) b[i + 2] & 0xFFL) << 16)
-                    | (((long) b[i + 3] & 0xFFL) << 24)
-                    | (((long) b[i + 4] & 0xFFL) << 32)
-                    | (((long) b[i + 5] & 0xFFL) << 40)
-                    | (((long) b[i + 6] & 0xFFL) << 48)
-                    | (((long) b[i + 7] & 0xFFL) << 56);
+            long word = (long) LONG_LE.get(b, i);
             h = mix(h ^ word);
             i += 8;
         }

@@ -13,8 +13,8 @@ struct RepackJob {
     uint outStrideWords;
     uint attrCount;
     uint flags;
-    uint pad0;
-    uint pad1;
+    uint firstVertex;
+    uint endVertex;
     vec4 constColor;
     vec4 constTexCoord;
     vec4 constLightmap;
@@ -34,9 +34,13 @@ layout(std430, set = 0, binding = 2) writeonly buffer OutVertices {
 };
 
 layout(push_constant) uniform Push {
-    uint jobIndex;
+    // Bit 31 == 0: single-job mode, jobIndex = dispatchParam (0 = single-job fast path).
+    // Bit 31 == 1: batched megakernel mode, jobCount = dispatchParam & 0x7FFFFFFFu;
+    //              each invocation maps gl_GlobalInvocationID.x across [firstVertex, endVertex).
+    uint dispatchParam;
 } pc;
 
+const uint BATCH_MODE_BIT      = 0x80000000u;
 const uint MODE_TRIANGLES      = 4u;
 const uint MODE_TRIANGLE_STRIP = 5u;
 const uint MODE_TRIANGLE_FAN   = 6u;
@@ -100,13 +104,14 @@ bool layoutNormalIsFloat(uint formatId) {
 }
 
 uint expandedIndex(uint drawMode, uint outIdx) {
-    if (drawMode == MODE_TRIANGLES) {
-        return outIdx;
-    } else if (drawMode == MODE_QUADS) {
+    if (drawMode == MODE_QUADS) {
         uint quad = outIdx / 6u;
         uint within = outIdx - quad * 6u;
-        uint pick = within == 0u ? 0u : (within == 1u ? 1u : (within == 2u ? 2u : (within == 3u ? 0u : (within == 4u ? 2u : 3u))));
-        return quad * 4u + pick;
+        // within: 0->0, 1->1, 2->2, 3->0, 4->2, 5->3
+        uint pick = (0x320210u >> (within << 2u)) & 3u;
+        return (quad << 2u) + pick;
+    } else if (drawMode == MODE_TRIANGLES) {
+        return outIdx;
     } else if (drawMode == MODE_TRIANGLE_FAN || drawMode == MODE_POLYGON) {
         uint tri = outIdx / 3u;
         uint within = outIdx - tri * 3u;
@@ -121,9 +126,9 @@ uint expandedIndex(uint drawMode, uint outIdx) {
     } else if (drawMode == MODE_QUAD_STRIP) {
         uint quad = outIdx / 6u;
         uint within = outIdx - quad * 6u;
-        uint a = quad * 2u;
-        uint pick = within == 0u ? a : (within == 1u ? a + 1u : (within == 2u ? a + 3u : (within == 3u ? a : (within == 4u ? a + 3u : a + 2u))));
-        return pick;
+        // within: 0->0, 1->1, 2->3, 3->0, 4->3, 5->2
+        uint pick = (0x230310u >> (within << 2u)) & 3u;
+        return (quad << 1u) + pick;
     }
     return 0u;
 }
@@ -241,9 +246,28 @@ vec4 computeTangent(uint srcBase, uint strideWords, int texWord, int nrmWord, bo
     vec4 tan;
     if (texWord >= 0) {
         uint tri = expandedVert / 3u;
-        uint i0 = expandedIndex(drawMode, tri * 3u);
-        uint i1 = expandedIndex(drawMode, tri * 3u + 1u);
-        uint i2 = expandedIndex(drawMode, tri * 3u + 2u);
+        uint i0, i1, i2;
+        if (drawMode == MODE_QUADS) {
+            uint qb = (tri >> 1u) << 2u;
+            i0 = qb;
+            if ((tri & 1u) == 0u) {
+                i1 = qb + 1u;
+                i2 = qb + 2u;
+            } else {
+                i1 = qb + 2u;
+                i2 = qb + 3u;
+            }
+        } else if (drawMode == MODE_TRIANGLES) {
+            uint tb = tri * 3u;
+            i0 = tb;
+            i1 = tb + 1u;
+            i2 = tb + 2u;
+        } else {
+            uint tb = tri * 3u;
+            i0 = expandedIndex(drawMode, tb);
+            i1 = expandedIndex(drawMode, tb + 1u);
+            i2 = expandedIndex(drawMode, tb + 2u);
+        }
         if (tangentFromTriangle(srcBase, strideWords, texWord, i0, i1, i2, hasVN, vn, tan)) {
             return tan;
         }
@@ -285,35 +309,80 @@ vec4 computeTangent(uint srcBase, uint strideWords, int texWord, int nrmWord, bo
 }
 
 void main() {
-    RepackJob job = jobs[pc.jobIndex];
-    uint v = gl_GlobalInvocationID.x;
-    if (v >= job.expandedCount) {
-        return;
+    uint jobIdx;
+    uint v;
+    uint g = gl_GlobalInvocationID.x;
+    if ((pc.dispatchParam & BATCH_MODE_BIT) != 0u) {
+        uint jobCount = pc.dispatchParam & ~BATCH_MODE_BIT;
+        if (jobCount == 0u || g >= jobs[jobCount - 1u].endVertex) {
+            return;
+        }
+        // Binary search the first job with endVertex > g.
+        uint lo = 0u;
+        uint hi = jobCount - 1u;
+        while (lo < hi) {
+            uint mid = (lo + hi) >> 1u;
+            if (jobs[mid].endVertex <= g) {
+                lo = mid + 1u;
+            } else {
+                hi = mid;
+            }
+        }
+        jobIdx = lo;
+        v = g - jobs[jobIdx].firstVertex;
+    } else {
+        jobIdx = pc.dispatchParam;
+        v = g;
+        if (v >= jobs[jobIdx].expandedCount) {
+            return;
+        }
     }
 
-    uint strideWords = layoutStrideWords(job.formatId);
+    uint flags = jobs[jobIdx].flags;
+    uint strideWords;
+    int colWord;
+    int texWord;
+    int lmWord;
+    int nrmWord;
+    bool nrmFloat;
+    if ((flags & 1u) != 0u) {
+        strideWords = (flags >> 1u) & 0xFu;
+        colWord     = int((flags >> 5u) & 0xFu) - 1;
+        texWord     = int((flags >> 9u) & 0xFu) - 1;
+        lmWord      = int((flags >> 13u) & 0xFu) - 1;
+        nrmWord     = int((flags >> 17u) & 0xFu) - 1;
+        nrmFloat    = ((flags >> 21u) & 1u) != 0u;
+    } else {
+        uint formatId = jobs[jobIdx].formatId;
+        strideWords = layoutStrideWords(formatId);
+        colWord     = layoutColorWord(formatId);
+        texWord     = layoutTexWord(formatId);
+        lmWord      = layoutLightmapWord(formatId);
+        nrmWord     = layoutNormalWord(formatId);
+        nrmFloat    = layoutNormalIsFloat(formatId);
+    }
     if (strideWords == 0u) {
         return;
     }
-    int colWord = layoutColorWord(job.formatId);
-    int texWord = layoutTexWord(job.formatId);
-    int lmWord  = layoutLightmapWord(job.formatId);
-    int nrmWord = layoutNormalWord(job.formatId);
-    bool nrmFloat = layoutNormalIsFloat(job.formatId);
 
-    uint sourceVert = expandedIndex(job.drawMode, v);
-    uint srcVertBase = job.srcWordOffset + sourceVert * strideWords;
-    uint dstPos = job.dstWordOffset + v * job.outStrideWords;
+    uint drawMode = jobs[jobIdx].drawMode;
+    uint srcWordOffset = jobs[jobIdx].srcWordOffset;
+    uint sourceVert = expandedIndex(drawMode, v);
+    uint srcVertBase = srcWordOffset + sourceVert * strideWords;
+    uint dstPos = jobs[jobIdx].dstWordOffset + v * jobs[jobIdx].outStrideWords;
+    uint attrCount = jobs[jobIdx].attrCount;
 
-    for (uint i = 0u; i < job.attrCount; i++) {
-        uint meta = job.attrMeta[i];
+    for (uint i = 0u; i < attrCount; i++) {
+        uint meta = jobs[jobIdx].attrMeta[i];
         uint semantic = (meta >> 8u) & 0xFFu;
         uint scalar = (meta >> 4u) & 0xFu;
         uint comps = meta & 0xFu;
 
         if (semantic == SEM_ENTITY_ID && scalar != SCALAR_FLOAT) {
-            for (uint c = 0u; c < comps; c++) {
-                outWords[dstPos++] = (c == 0u) ? uint(job.entityId) : 0u;
+            uint eid = uint(jobs[jobIdx].entityId);
+            outWords[dstPos++] = eid;
+            for (uint c = 1u; c < comps; c++) {
+                outWords[dstPos++] = 0u;
             }
             continue;
         }
@@ -336,16 +405,21 @@ void main() {
                     float((w >> 24u) & 0xFFu) / 255.0
                 );
             } else {
-                val = job.constColor;
+                val = jobs[jobIdx].constColor;
             }
         } else if (semantic == SEM_TEXCOORD) {
-            val = readTexCoord(job.srcWordOffset, strideWords, sourceVert, texWord, job.constTexCoord);
+            if (texWord >= 0) {
+                uint base = srcVertBase + uint(texWord);
+                val = vec4(uintBitsToFloat(rawWords[base]), uintBitsToFloat(rawWords[base + 1u]), 0.0, 1.0);
+            } else {
+                val = jobs[jobIdx].constTexCoord;
+            }
         } else if (semantic == SEM_LIGHTMAP) {
             if (lmWord >= 0) {
                 uint w = rawWords[srcVertBase + uint(lmWord)];
                 val = vec4(float(w & 0xFFFFu), float((w >> 16u) & 0xFFFFu), 0.0, 1.0);
             } else {
-                val = job.constLightmap;
+                val = jobs[jobIdx].constLightmap;
             }
         } else if (semantic == SEM_NORMAL) {
             if (nrmWord >= 0) {
@@ -371,31 +445,46 @@ void main() {
                 }
             }
         } else if (semantic == SEM_MID_TEXCOORD) {
-            if (job.drawMode == MODE_QUADS && job.vertexCount >= 4u) {
-                uint quadBase = (sourceVert / 4u) * 4u;
-                vec2 acc = vec2(0.0);
-                for (uint k = 0u; k < 4u; k++) {
-                    acc += readTexCoord(job.srcWordOffset, strideWords, quadBase + k, texWord, job.constTexCoord).xy;
+            if (drawMode == MODE_QUADS && jobs[jobIdx].vertexCount >= 4u) {
+                if (texWord >= 0) {
+                    uint tb = srcWordOffset + (sourceVert & ~3u) * strideWords + uint(texWord);
+                    vec2 acc = vec2(uintBitsToFloat(rawWords[tb]), uintBitsToFloat(rawWords[tb + 1u]));
+                    tb += strideWords;
+                    acc += vec2(uintBitsToFloat(rawWords[tb]), uintBitsToFloat(rawWords[tb + 1u]));
+                    tb += strideWords;
+                    acc += vec2(uintBitsToFloat(rawWords[tb]), uintBitsToFloat(rawWords[tb + 1u]));
+                    tb += strideWords;
+                    acc += vec2(uintBitsToFloat(rawWords[tb]), uintBitsToFloat(rawWords[tb + 1u]));
+                    val = vec4(acc * 0.25, 0.0, 0.0);
+                } else {
+                    vec2 ct = jobs[jobIdx].constTexCoord.xy;
+                    val = vec4((ct + ct + ct + ct) * 0.25, 0.0, 0.0);
                 }
-                val = vec4(acc * 0.25, 0.0, 0.0);
+            } else if (texWord >= 0) {
+                uint tb = srcVertBase + uint(texWord);
+                val = vec4(uintBitsToFloat(rawWords[tb]), uintBitsToFloat(rawWords[tb + 1u]), 0.0, 1.0);
             } else {
-                val = readTexCoord(job.srcWordOffset, strideWords, sourceVert, texWord, job.constTexCoord);
+                val = jobs[jobIdx].constTexCoord;
             }
         } else if (semantic == SEM_ENTITY_ID) {
-            val = vec4(float(job.entityId), 0.0, 0.0, 0.0);
+            val = vec4(float(jobs[jobIdx].entityId), 0.0, 0.0, 0.0);
         } else if (semantic == SEM_ENTITY_INFO) {
-            val = vec4(job.entityId < 0 ? 1.0 : float(job.entityId) / 65535.0, 1.0, 1.0, 1.0);
+            int eid = jobs[jobIdx].entityId;
+            val = vec4(eid < 0 ? 1.0 : float(eid) / 65535.0, 1.0, 1.0, 1.0);
         } else if (semantic == SEM_TANGENT) {
-            val = computeTangent(job.srcWordOffset, strideWords, texWord, nrmWord, nrmFloat,
-                    v, sourceVert, job.drawMode);
+            val = computeTangent(srcWordOffset, strideWords, texWord, nrmWord, nrmFloat,
+                    v, sourceVert, drawMode);
         }
 
-        for (uint c = 0u; c < comps; c++) {
-            float fv = val[c];
-            if (scalar == SCALAR_FLOAT) {
-                outWords[dstPos++] = floatBitsToUint(fv);
-            } else {
-                outWords[dstPos++] = uint(int(floor(fv + 0.5)));
+        if (scalar == SCALAR_FLOAT) {
+            outWords[dstPos] = floatBitsToUint(val.x);
+            if (comps >= 2u) outWords[dstPos + 1u] = floatBitsToUint(val.y);
+            if (comps >= 3u) outWords[dstPos + 2u] = floatBitsToUint(val.z);
+            if (comps >= 4u) outWords[dstPos + 3u] = floatBitsToUint(val.w);
+            dstPos += comps;
+        } else {
+            for (uint c = 0u; c < comps; c++) {
+                outWords[dstPos++] = uint(int(floor(val[c] + 0.5)));
             }
         }
     }

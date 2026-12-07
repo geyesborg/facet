@@ -42,6 +42,16 @@ class BackendCallCountersSupplyLane2Test {
     }
 
     @Test
+    void lane2EmitTimeSplitFilesDrawnSeparately() {
+        long totalBefore = BackendCallCounters.lane2EmitNanos();
+        long drawBefore = BackendCallCounters.lane2EmitDrawNanos();
+        BackendCallCounters.noteLane2Emit(400L, true);
+        BackendCallCounters.noteLane2Emit(150L, false);
+        assertEquals(550L, BackendCallCounters.lane2EmitNanos() - totalBefore);
+        assertEquals(400L, BackendCallCounters.lane2EmitDrawNanos() - drawBefore);
+    }
+
+    @Test
     void formatCarriesTheNewKeys() {
         String line = BackendCallCounters.format();
         assertTrue(line.contains("supplyCalls="), line);
@@ -51,5 +61,7 @@ class BackendCallCountersSupplyLane2Test {
         assertTrue(line.contains("lane2WindowDraws="), line);
         assertTrue(line.contains("lane2WindowShadowDraws="), line);
         assertTrue(line.contains("lane2WindowSkips="), line);
+        assertTrue(line.contains("lane2EmitNanos="), line);
+        assertTrue(line.contains("lane2EmitDrawNanos="), line);
     }
 }

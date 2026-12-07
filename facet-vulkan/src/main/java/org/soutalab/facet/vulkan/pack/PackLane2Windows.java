@@ -935,7 +935,17 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                       VkCommandBuffer cmd,
                       org.soutalab.facet.core.shader.NonTerrainPackTarget target) {
         Lane2CaptureLedger ledger = session.ledger();
+        // C-12 time split (q-facet-v040-0652): the emit's recording time is measured here,
+        // at the one seat every window draw passes through, and only while the measurement
+        // family is collecting - the C-10 caller-side shape, so an instrument-OFF run pays
+        // one folded branch per emit.
+        long emitBeginNanos = org.soutalab.facet.vulkan.BackendCallCounters.enabled()
+                ? System.nanoTime() : 0L;
         Lane2CaptureLedger.SkipReason skip = tryDraw(input, programName, shadow, cmd, target);
+        if (emitBeginNanos != 0L) {
+            org.soutalab.facet.vulkan.BackendCallCounters.noteLane2Emit(
+                    System.nanoTime() - emitBeginNanos, skip == null);
+        }
         // C-12 census (q-facet-v040-0606): one count per input consumed here - drawn inputs
         // carry the window path's per-draw fixed cost, skipped inputs do not.
         if (skip == null) {
