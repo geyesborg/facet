@@ -652,8 +652,13 @@ public final class ShaderPackAccess {
             synchronized (ShaderPackAccess.class) {
                 rt = runtime();
             }
+            // One seat snapshot for the whole pass end (E-3): the open flag, the
+            // swapchain targets and the frame id below all name the same seated
+            // frame, instead of three separately locked reads that a restamp or
+            // a frame boundary could tear apart.
+            ShaderPackRuntime.SeatSnapshot seat = ShaderPackRuntime.seatSnapshot();
             if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
-                    && ShaderPackRuntime.nativeFrameOpen()) {
+                    && seat.open()) {
                 org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
                         ShaderPackRuntime.seatCaptureSession();
                 PackFrameEnvironment.Lane2Windows lane2 = session != null
@@ -664,11 +669,11 @@ public final class ShaderPackAccess {
                 try {
                     env = ShaderFrameStateFeeder.buildEnvironment(
                             mc, rt.compiledPack().frameState(), passPartialTicks,
-                            ShaderPackRuntime.seatSwapchainTargets(), lane2);
+                            seat.swapchainTargets(), lane2);
                 } finally {
                     org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
                 }
-                FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
+                FrameContext ctx = new FrameContext(seat.frameId(),
                         mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
                                 : (int) mc.world.getWorldTime(),
                         passPartialTicks);
