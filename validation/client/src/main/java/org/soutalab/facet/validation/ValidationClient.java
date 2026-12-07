@@ -3880,7 +3880,7 @@ public final class ValidationClient {
                 // renderers (a model display list plus the sign's text quads), and the dropped item is the item
                 // entity's baked-model path rather than an entity model list.
                 int px = (int) Math.floor(mc.player.posX), pz = (int) Math.floor(mc.player.posZ);
-                int gy = mc.world.getHeight(px, pz - 6);
+                int gy = facet$realSurfaceY(mc, px, pz - 6);
                 mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px - 1, gy, pz - 6),
                         net.minecraft.init.Blocks.CHEST.getDefaultState(), 3);
                 mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px + 1, gy, pz - 7),
@@ -3909,9 +3909,16 @@ public final class ValidationClient {
                 // The spawn height against the pose's own Y, so a leg can say whether the mobs stand on the ground
                 // rather than assume it: the two differ by the stack's height, and a scene whose mobs hang in the air
                 // is a different picture that reads as a renderer fault. See facet$spawnEntity.
-                int spawnSurface = mc.world.getHeight(new net.minecraft.util.math.BlockPos(
-                        (int) Math.floor(mc.player.posX), 0, (int) Math.floor(mc.player.posZ))).getY();
+                int spawnSurface = facet$realSurfaceY(mc,
+                        (int) Math.floor(mc.player.posX), (int) Math.floor(mc.player.posZ));
                 report.addProperty("entitySpawnSurfaceY", Integer.valueOf(spawnSurface));
+                // The heightmap's answer for the same column, kept beside the real surface: the gap
+                // between the two is the q0054 seat, and a leg can now show it closed rather than
+                // assume the scan and the heightmap agree.
+                report.addProperty("entitySpawnHeightmapY", Integer.valueOf(mc.world.getHeight(
+                        new net.minecraft.util.math.BlockPos(
+                                (int) Math.floor(mc.player.posX), 0,
+                                (int) Math.floor(mc.player.posZ))).getY()));
                 report.addProperty("entitySpawnPoseY", Double.valueOf(mc.player.posY));
                 report.addProperty("entitySpawnOnGround", Boolean.valueOf(
                         Math.abs(spawnSurface - mc.player.posY) <= 1.0D));
@@ -5587,11 +5594,34 @@ public final class ValidationClient {
      * spawn position was never recorded. The surface is asked per column, so a stack with a tree or a chest layer
      * still puts each mob on top of what is actually there.
      */
+    /**
+     * The Y of the first block under an entity spawned at (x, z): one above the topmost non-air block
+     * actually present in the column, found by scanning the column rather than asking the heightmap.
+     * <p>
+     * {@code World.getHeight} answers from the heightmap, which only counts motion-blocking blocks.
+     * The CEM flat scene's stack (stained glass, a chest, an enchanting table over the stone layer)
+     * is not motion-blocking, so the heightmap said 5/6 while the stack's real top block sat at y=10
+     * (SHADOW-Q0054: stored HeightMap=5, in-run getHeight=6, real top y=10, every column loaded).
+     * Spawning on the heightmap answer therefore buried the cast inside the stack and the landing
+     * check never held. The scan sees what is actually there, which is the surface a mob standing
+     * on the stack occupies; it falls back to the heightmap only when the column is all air.
+     */
+    private static int facet$realSurfaceY(Minecraft mc, int x, int z) {
+        net.minecraft.util.math.BlockPos.MutableBlockPos pos =
+                new net.minecraft.util.math.BlockPos.MutableBlockPos(x, 0, z);
+        for (int y = 255; y >= 0; y--) {
+            pos.setY(y);
+            if (!mc.world.isAirBlock(pos)) {
+                return y + 1;
+            }
+        }
+        return mc.world.getHeight(new net.minecraft.util.math.BlockPos(x, 0, z)).getY();
+    }
+
     private static void facet$spawnEntity(Minecraft mc, net.minecraft.entity.Entity entity, double dx, double dz) {
         double x = mc.player.posX + dx;
         double z = mc.player.posZ + dz;
-        int surface = mc.world.getHeight(new net.minecraft.util.math.BlockPos(
-                (int) Math.floor(x), 0, (int) Math.floor(z))).getY();
+        int surface = facet$realSurfaceY(mc, (int) Math.floor(x), (int) Math.floor(z));
         entity.setPosition(x, surface, z);
         if (entity instanceof net.minecraft.entity.EntityLiving) {
             // Frozen where it is put, so two runs of the entity scene draw the same pose at the same place: without this
