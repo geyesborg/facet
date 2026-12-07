@@ -884,6 +884,58 @@ class FacetPackCompilerTest {
     }
 
     @Test
+    void complementaryShapedMultipliersInIncludedLibReachTheShadowPass(@TempDir Path tempDir) throws IOException {
+        // q-facet-shadow-0086: ComplementaryReimagined_r5.9.3 declares its
+        // shadow constants in an included library, not in the program files -
+        // shadowDistance = 192.0 in lib/common.glsl and, in
+        // lib/pipelineSettings.glsl (included by program/shadow.glsl),
+        // shadowDistanceRenderMul = 1.0 beside entityShadowDistanceMul =
+        // 0.125. The plan must carry exactly those values: at the pack's own
+        // base distance the terrain gate resolves to the full 192 while the
+        // entity gate resolves to 24 - the pair the supply sweeps must not
+        // confuse (the block-entity sweep read the entity gate and counted
+        // zero hits).
+        Path shaders = tempDir.resolve("shaders");
+        Files.createDirectories(shaders.resolve("lib"));
+        Files.writeString(shaders.resolve("shaders.properties"), """
+                uniform.float.myDayFactor = clamp(sunAngle * 2.0, 0.0, 1.0)
+                """, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("common.glsl"), COMMON_GLSL, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("lib/pipelineSettings.glsl"), """
+                const float shadowDistanceRenderMul = 1.0;
+                const float entityShadowDistanceMul = 0.125;
+                """, StandardCharsets.UTF_8);
+        String shadowFsh = """
+                #version 120
+                const float shadowDistance = 192.0;
+                #include "/lib/pipelineSettings.glsl"
+                uniform sampler2D gtexture;
+                varying vec2 texcoord;
+                varying vec4 tint;
+                void main() {
+                    gl_FragData[0] = texture2D(gtexture, texcoord) * tint;
+                }
+                """;
+        Files.writeString(shaders.resolve("shadow.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("shadow.fsh"), shadowFsh, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.vsh"), TERRAIN_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("gbuffers_terrain.fsh"), TERRAIN_FSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.vsh"), POST_VSH, StandardCharsets.UTF_8);
+        Files.writeString(shaders.resolve("final.fsh"), POST_FSH, StandardCharsets.UTF_8);
+
+        FacetPackCompiler compiler = new FacetPackCompiler();
+        try (CompiledShaderPack compiled = compiler.compile(
+                shaders, Map.of(), PackCompilerCapabilities.DEFAULT_VULKAN_13)) {
+            OrderedPass.ShadowPass shadow = shadowPassOf(compiled);
+            assertEquals(1.0f, shadow.distanceRenderMul());
+            assertTrue(shadow.distanceRenderMulExplicit());
+            assertEquals(0.125f, shadow.entityShadowDistanceMul());
+            assertEquals(192.0f, shadow.terrainCullDistance(192.0f));
+            assertEquals(24.0f, shadow.entityCullDistance(192.0f));
+        }
+    }
+
+    @Test
     void undeclaredShadowDistanceMultipliersGateNothing(@TempDir Path tempDir) throws IOException {
         // Issue #442: a pack declaring neither multiplier keeps the
         // pre-directive behaviour exactly - the sentinel state on the pass and
