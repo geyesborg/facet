@@ -219,7 +219,10 @@ public final class Lane2CaptureLedger {
         }
     }
 
+    private static final SkipReason[] SKIP_REASONS = SkipReason.values();
+
     private final List<Input> inputs = new ArrayList<>();
+    private final List<Input> inputsView = java.util.Collections.unmodifiableList(inputs);
     private boolean[] consumedMain;
     private boolean[] consumedShadow;
     private State state = State.OPEN;
@@ -227,8 +230,8 @@ public final class Lane2CaptureLedger {
 
     private long drawnMain;
     private long drawnShadow;
-    private final EnumMap<SkipReason, Long> skippedMain = new EnumMap<>(SkipReason.class);
-    private final EnumMap<SkipReason, Long> skippedShadow = new EnumMap<>(SkipReason.class);
+    private final long[] skippedMain = new long[SKIP_REASONS.length];
+    private final long[] skippedShadow = new long[SKIP_REASONS.length];
     private long duplicateConsume;
     private long consumeBeforeSeal;
     private long unmatchedConsume;
@@ -295,7 +298,7 @@ public final class Lane2CaptureLedger {
 
     /** The captured inputs, in capture order (ids ascending). */
     public List<Input> inputs() {
-        return List.copyOf(inputs);
+        return inputsView;
     }
 
     /** Seals the capture: no more inputs; consumption may begin. Idempotent. */
@@ -362,7 +365,7 @@ public final class Lane2CaptureLedger {
             return false;
         }
         if (markConsumed(consumedMain, id)) {
-            skippedMain.merge(reason, 1L, Long::sum);
+            skippedMain[reason.ordinal()]++;
             return true;
         }
         return false;
@@ -380,7 +383,7 @@ public final class Lane2CaptureLedger {
     /** Consumes one input in the shadow window as skipped under a named reason. */
     public boolean consumeSkippedShadow(long id, SkipReason reason) {
         if (markConsumed(consumedShadow, id)) {
-            skippedShadow.merge(reason, 1L, Long::sum);
+            skippedShadow[reason.ordinal()]++;
             return true;
         }
         return false;
@@ -409,10 +412,20 @@ public final class Lane2CaptureLedger {
                 eligible++;
             }
         }
+        EnumMap<SkipReason, Long> skippedMainMap = new EnumMap<>(SkipReason.class);
+        EnumMap<SkipReason, Long> skippedShadowMap = new EnumMap<>(SkipReason.class);
+        for (int i = 0; i < SKIP_REASONS.length; i++) {
+            if (skippedMain[i] != 0L) {
+                skippedMainMap.put(SKIP_REASONS[i], skippedMain[i]);
+            }
+            if (skippedShadow[i] != 0L) {
+                skippedShadowMap.put(SKIP_REASONS[i], skippedShadow[i]);
+            }
+        }
         return new Counters(inputs.size(), java.util.Collections.unmodifiableMap(byKind),
                 java.util.Collections.unmodifiableMap(byProgram),
                 drawnMain, drawnShadow,
-                Map.copyOf(skippedMain), Map.copyOf(skippedShadow),
+                Map.copyOf(skippedMainMap), Map.copyOf(skippedShadowMap),
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,
                 inputs.size() - shadowOnlyCount, shadowOnlyCount, eligible);
     }

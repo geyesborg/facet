@@ -163,6 +163,100 @@ public final class LightStateRegister implements AutoCloseable {
                 MATRIX_FLOATS);
     }
 
+    /**
+     * Post-multiplies the current top matrix in place by translation {@code (x, y, z)}
+     * without allocating or copying the first three columns.
+     */
+    public void translateCurrentMatrix(float x, float y, float z) {
+        long base = slotOffset(depth - 1);
+        for (int row = 0; row < 4; row++) {
+            long r = (long) row * Float.BYTES;
+            float m0 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + r);
+            float m4 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + 16L + r);
+            float m8 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + 32L + r);
+            float m12 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + 48L + r);
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + 48L + r,
+                    (m0 * x) + (m4 * y) + (m8 * z) + m12);
+        }
+    }
+
+    /**
+     * Post-multiplies the current top matrix in place by scale {@code (x, y, z)}
+     * without allocating or touching column 3.
+     */
+    public void scaleCurrentMatrix(float x, float y, float z) {
+        long base = slotOffset(depth - 1);
+        for (int row = 0; row < 4; row++) {
+            long r = (long) row * Float.BYTES;
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + r,
+                    matrixStack.get(ValueLayout.JAVA_FLOAT, base + r) * x);
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + 16L + r,
+                    matrixStack.get(ValueLayout.JAVA_FLOAT, base + 16L + r) * y);
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + 32L + r,
+                    matrixStack.get(ValueLayout.JAVA_FLOAT, base + 32L + r) * z);
+        }
+    }
+
+    /**
+     * Post-multiplies the current top matrix in place by a rotation of {@code angleDegrees}
+     * around {@code (x, y, z)}, using a 2-column fast path for positive unit axes and a
+     * 3-column in-place update for general axes (zero allocations).
+     */
+    public void rotateCurrentMatrix(float angleDegrees, float x, float y, float z) {
+        long base = slotOffset(depth - 1);
+        int axis = x == 1.0f && y == 0.0f && z == 0.0f ? 0
+                : x == 0.0f && y == 1.0f && z == 0.0f ? 1
+                : x == 0.0f && y == 0.0f && z == 1.0f ? 2 : -1;
+        if (axis >= 0) {
+            double radians = Math.toRadians(angleDegrees);
+            float c = (float) Math.cos(radians);
+            float s = (float) Math.sin(radians);
+            long colA = base + (axis == 0 ? 16L : axis == 1 ? 32L : 0L);
+            long colB = base + (axis == 0 ? 32L : axis == 1 ? 0L : 16L);
+            for (int row = 0; row < 4; row++) {
+                long r = (long) row * Float.BYTES;
+                float ma = matrixStack.get(ValueLayout.JAVA_FLOAT, colA + r);
+                float mb = matrixStack.get(ValueLayout.JAVA_FLOAT, colB + r);
+                matrixStack.set(ValueLayout.JAVA_FLOAT, colA + r, (ma * c) + (mb * s));
+                matrixStack.set(ValueLayout.JAVA_FLOAT, colB + r, (mb * c) - (ma * s));
+            }
+            return;
+        }
+        double length = Math.sqrt((double) x * x + (double) y * y + (double) z * z);
+        if (length == 0.0) {
+            return;
+        }
+        double invLen = 1.0 / length;
+        double nx = x * invLen;
+        double ny = y * invLen;
+        double nz = z * invLen;
+        double radians = Math.toRadians(angleDegrees);
+        double c = Math.cos(radians);
+        double s = Math.sin(radians);
+        double t = 1.0 - c;
+        float r00 = (float) (t * nx * nx + c);
+        float r01 = (float) (t * nx * ny + s * nz);
+        float r02 = (float) (t * nx * nz - s * ny);
+        float r10 = (float) (t * nx * ny - s * nz);
+        float r11 = (float) (t * ny * ny + c);
+        float r12 = (float) (t * ny * nz + s * nx);
+        float r20 = (float) (t * nx * nz + s * ny);
+        float r21 = (float) (t * ny * nz - s * nx);
+        float r22 = (float) (t * nz * nz + c);
+        for (int row = 0; row < 4; row++) {
+            long r = (long) row * Float.BYTES;
+            float x0 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + r);
+            float x1 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + 16L + r);
+            float x2 = matrixStack.get(ValueLayout.JAVA_FLOAT, base + 32L + r);
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + r,
+                    (x0 * r00) + (x1 * r01) + (x2 * r02));
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + 16L + r,
+                    (x0 * r10) + (x1 * r11) + (x2 * r12));
+            matrixStack.set(ValueLayout.JAVA_FLOAT, base + 32L + r,
+                    (x0 * r20) + (x1 * r21) + (x2 * r22));
+        }
+    }
+
     /** The off-heap segment holding the whole stack (the lanes' zero-copy read path). */
     public MemorySegment matrixStackSegment() {
         return matrixStack;

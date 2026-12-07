@@ -861,11 +861,14 @@ public abstract class GlStateManagerMixin {
         }
     }
 
+    private static final float[] facet$multMatrixScratch = new float[16];
+
     private static void facet$multMatrix(java.nio.FloatBuffer buffer) {
-        // The Lane 2 mirror reads the same sixteen floats the backend reads, off a duplicate
-        // so the caller's buffer position is untouched.
+        // The Lane 2 mirror reads the same sixteen floats the backend reads, off a reusable
+        // render-thread scratch so the caller's buffer position is untouched and zero heap
+        // arrays are allocated per call.
         if (buffer != null && buffer.remaining() >= 16) {
-            float[] matrix = new float[16];
+            float[] matrix = facet$multMatrixScratch;
             int position = buffer.position();
             for (int i = 0; i < 16; i++) {
                 matrix[i] = buffer.get(position + i);

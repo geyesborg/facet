@@ -709,22 +709,31 @@ final class PackDescriptorManager implements AutoCloseable {
 
     /** Applies resolved writes to one set. Called during recording, before the set is bound. */
     void writeSet(long set, List<Write> writes) {
-        if (writes.isEmpty()) {
+        int count = writes.size();
+        if (count == 0) {
             return;
+        }
+        int bufferCount = 0;
+        int imageCount = 0;
+        for (int i = 0; i < count; i++) {
+            DescriptorBindingPlan.Kind kind = writes.get(i).kind();
+            if (kind == DescriptorBindingPlan.Kind.UNIFORM_BUFFER
+                    || kind == DescriptorBindingPlan.Kind.STORAGE_BUFFER) {
+                bufferCount++;
+            } else {
+                imageCount++;
+            }
         }
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkWriteDescriptorSet.Buffer vkWrites = VkWriteDescriptorSet.calloc(writes.size(), stack);
-            // The info structs are stack-allocated; the arrays only keep their
-            // references alive until vkUpdateDescriptorSets returns (DS PERF P-8:
-            // no per-call lists on this seat).
-            VkDescriptorBufferInfo.Buffer[] bufferInfos =
-                    new VkDescriptorBufferInfo.Buffer[writes.size()];
-            VkDescriptorImageInfo.Buffer[] imageInfos =
-                    new VkDescriptorImageInfo.Buffer[writes.size()];
-            int bufferInfoCount = 0;
-            int imageInfoCount = 0;
-            for (int i = 0; i < writes.size(); i++) {
+            VkWriteDescriptorSet.Buffer vkWrites = VkWriteDescriptorSet.calloc(count, stack);
+            VkDescriptorBufferInfo.Buffer bufferInfos = bufferCount > 0
+                    ? VkDescriptorBufferInfo.calloc(bufferCount, stack) : null;
+            VkDescriptorImageInfo.Buffer imageInfos = imageCount > 0
+                    ? VkDescriptorImageInfo.calloc(imageCount, stack) : null;
+            int bufferIdx = 0;
+            int imageIdx = 0;
+            for (int i = 0; i < count; i++) {
                 Write write = writes.get(i);
                 VkWriteDescriptorSet vkWrite = vkWrites.get(i)
                         .sType(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET)
@@ -735,11 +744,14 @@ final class PackDescriptorManager implements AutoCloseable {
                         .descriptorType(descriptorType(write.kind()));
                 if (write.kind() == DescriptorBindingPlan.Kind.UNIFORM_BUFFER
                         || write.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER) {
-                    VkDescriptorBufferInfo.Buffer info = VkDescriptorBufferInfo.calloc(1, stack);
-                    info.get(0).buffer(write.buffer()).offset(write.bufferOffset())
+                    int idx = bufferIdx++;
+                    VkDescriptorBufferInfo info = bufferInfos.get(idx);
+                    info.buffer(write.buffer())
+                            .offset(write.bufferOffset())
                             .range(write.bufferRange());
-                    bufferInfos[bufferInfoCount++] = info;
-                    vkWrite.pBufferInfo(info);
+                    org.lwjgl.system.MemoryUtil.memPutAddress(
+                            vkWrite.address() + VkWriteDescriptorSet.PBUFFERINFO,
+                            info.address());
                 } else {
                     if (!imageWriteIsLive(write)) {
                         // Refused by name at the write seat rather than written: a descriptor
@@ -751,11 +763,14 @@ final class PackDescriptorManager implements AutoCloseable {
                                 + ", sampler=" + write.sampler() + "); refused rather than"
                                 + " writing a freed image into the set");
                     }
-                    VkDescriptorImageInfo.Buffer info = VkDescriptorImageInfo.calloc(1, stack);
-                    info.get(0).imageView(write.imageView()).sampler(write.sampler())
+                    int idx = imageIdx++;
+                    VkDescriptorImageInfo info = imageInfos.get(idx);
+                    info.imageView(write.imageView())
+                            .sampler(write.sampler())
                             .imageLayout(write.imageLayout());
-                    imageInfos[imageInfoCount++] = info;
-                    vkWrite.pImageInfo(info);
+                    org.lwjgl.system.MemoryUtil.memPutAddress(
+                            vkWrite.address() + VkWriteDescriptorSet.PIMAGEINFO,
+                            info.address());
                 }
             }
             vkUpdateDescriptorSets(device, vkWrites, null);

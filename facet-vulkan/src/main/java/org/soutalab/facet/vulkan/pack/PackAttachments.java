@@ -483,12 +483,143 @@ final class PackAttachments implements AutoCloseable {
         pending.add(next);
     }
 
-    private final List<PendingBarrier> pendingBarriers = new ArrayList<>();
+    /** Mutable reusable barrier slot for zero-allocation steady-state pass boundaries. */
+    private static final class BarrierSlot {
+        long image;
+        int aspectMask;
+        int baseMipLevel;
+        int levelCount;
+        int oldLayout;
+        int newLayout;
+        long srcStageMask;
+        int srcAccessMask;
+        long dstStageMask;
+        int dstAccessMask;
+
+        void set(long image, int aspectMask, int baseMipLevel, int levelCount,
+                 int oldLayout, int newLayout,
+                 long srcStageMask, int srcAccessMask,
+                 long dstStageMask, int dstAccessMask) {
+            this.image = image;
+            this.aspectMask = aspectMask;
+            this.baseMipLevel = baseMipLevel;
+            this.levelCount = levelCount;
+            this.oldLayout = oldLayout;
+            this.newLayout = newLayout;
+            this.srcStageMask = srcStageMask;
+            this.srcAccessMask = srcAccessMask;
+            this.dstStageMask = dstStageMask;
+            this.dstAccessMask = dstAccessMask;
+        }
+    }
+
+    private BarrierSlot[] pendingBarrierSlots = new BarrierSlot[16];
+    private int pendingBarrierCount;
     private long pendingMemorySrcStage;
     private long pendingMemorySrcAccess;
     private long pendingMemoryDstStage;
     private long pendingMemoryDstAccess;
     private boolean pendingMemoryBarrier;
+
+    private void addPendingBarrierRaw(long image, int aspectMask, int baseMipLevel, int levelCount,
+                                      int oldLayout, int newLayout,
+                                      long srcStageMask, int srcAccessMask,
+                                      long dstStageMask, int dstAccessMask) {
+        if (pendingBarrierCount == pendingBarrierSlots.length) {
+            pendingBarrierSlots = java.util.Arrays.copyOf(pendingBarrierSlots, pendingBarrierSlots.length * 2);
+        }
+        BarrierSlot slot = pendingBarrierSlots[pendingBarrierCount];
+        if (slot == null) {
+            slot = new BarrierSlot();
+            pendingBarrierSlots[pendingBarrierCount] = slot;
+        }
+        slot.set(image, aspectMask, baseMipLevel, levelCount, oldLayout, newLayout,
+                srcStageMask, srcAccessMask, dstStageMask, dstAccessMask);
+        pendingBarrierCount++;
+    }
+
+    private void appendFoldedPending(long image, int aspectMask, int baseMipLevel, int levelCount,
+                                     int oldLayout, int newLayout,
+                                     long srcStageMask, int srcAccessMask,
+                                     long dstStageMask, int dstAccessMask) {
+        for (int i = pendingBarrierCount - 1; i >= 0; i--) {
+            BarrierSlot prev = pendingBarrierSlots[i];
+            if (prev.image != image) {
+                continue;
+            }
+            if (prev.aspectMask == aspectMask
+                    && prev.baseMipLevel == baseMipLevel
+                    && prev.levelCount == levelCount
+                    && prev.newLayout == oldLayout) {
+                prev.newLayout = newLayout;
+                prev.dstStageMask = dstStageMask;
+                prev.dstAccessMask = dstAccessMask;
+                return;
+            }
+            break;
+        }
+        addPendingBarrierRaw(image, aspectMask, baseMipLevel, levelCount, oldLayout, newLayout,
+                srcStageMask, srcAccessMask, dstStageMask, dstAccessMask);
+    }
+
+    private void recordAttachmentTransitionPending(TargetImage image, int aspectMask,
+                                                   int mipLevels, int attLayout) {
+        if (image.layout != attLayout) {
+            long srcStage = (image.layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                    && image.readStagesUsed != 0L)
+                    ? image.readStagesUsed
+                    : stageMaskForLayout(image.layout);
+            appendFoldedPending(image.image, aspectMask,
+                    0, mipLevels, image.layout, attLayout,
+                    srcStage, accessMaskFor(image.layout),
+                    stageMaskForLayout(attLayout), accessMaskFor(attLayout));
+            image.layout = attLayout;
+            image.visibleReadStages = 0L;
+            image.readStagesUsed = 0L;
+            image.attachmentWritePending = true;
+        } else if (image.attachmentWritePending) {
+            int srcAccess = attLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                    ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            appendFoldedPending(image.image, aspectMask,
+                    0, mipLevels, attLayout, attLayout,
+                    stageMaskForLayout(attLayout), srcAccess,
+                    stageMaskForLayout(attLayout), accessMaskFor(attLayout));
+        } else {
+            image.attachmentWritePending = true;
+        }
+    }
+
+    private void recordSampledTransitionPending(TargetImage image, int aspectMask,
+                                                int mipLevels, long consumerStageMask) {
+        long effectiveStage = consumerStageMask != 0L
+                ? consumerStageMask
+                : stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (image.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            appendFoldedPending(image.image, aspectMask,
+                    0, mipLevels, image.layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    stageMaskForLayout(image.layout), accessMaskFor(image.layout),
+                    effectiveStage, VK_ACCESS_SHADER_READ_BIT);
+            image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            image.visibleReadStages = effectiveStage;
+            image.readStagesUsed = effectiveStage;
+            image.attachmentWritePending = false;
+        } else {
+            long missingStages = effectiveStage & ~image.visibleReadStages;
+            if (missingStages != 0L) {
+                long srcStage = image.visibleReadStages != 0L
+                        ? image.visibleReadStages
+                        : stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                appendFoldedPending(image.image, aspectMask,
+                        0, mipLevels,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        srcStage, 0, missingStages, VK_ACCESS_SHADER_READ_BIT);
+                image.visibleReadStages |= missingStages;
+            }
+            image.readStagesUsed |= effectiveStage;
+        }
+    }
 
     /**
      * The pipeline stages that access an image in the given layout - the
@@ -653,31 +784,31 @@ final class PackAttachments implements AutoCloseable {
      * cost nothing on passes that transition nothing.
      */
     void flushBarriers(VkCommandBuffer cmd) {
-        if (pendingBarriers.isEmpty() && !pendingMemoryBarrier) {
+        if (pendingBarrierCount == 0 && !pendingMemoryBarrier) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default();
-            if (!pendingBarriers.isEmpty()) {
+            if (pendingBarrierCount > 0) {
                 VkImageMemoryBarrier2.Buffer barriers =
-                        VkImageMemoryBarrier2.calloc(pendingBarriers.size(), stack);
-                for (int i = 0; i < pendingBarriers.size(); i++) {
-                    PendingBarrier pending = pendingBarriers.get(i);
-                    barriers.get(i)
-                            .sType$Default()
-                            .srcStageMask(pending.srcStageMask())
-                            .srcAccessMask(pending.srcAccessMask())
-                            .dstStageMask(pending.dstStageMask())
-                            .dstAccessMask(pending.dstAccessMask())
-                            .oldLayout(pending.oldLayout())
-                            .newLayout(pending.newLayout())
+                        VkImageMemoryBarrier2.calloc(pendingBarrierCount, stack);
+                for (int i = 0; i < pendingBarrierCount; i++) {
+                    BarrierSlot pending = pendingBarrierSlots[i];
+                    VkImageMemoryBarrier2 b = barriers.get(i);
+                    b.sType$Default()
+                            .srcStageMask(pending.srcStageMask)
+                            .srcAccessMask(pending.srcAccessMask)
+                            .dstStageMask(pending.dstStageMask)
+                            .dstAccessMask(pending.dstAccessMask)
+                            .oldLayout(pending.oldLayout)
+                            .newLayout(pending.newLayout)
                             .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
                             .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                            .image(pending.image());
-                    barriers.get(i).subresourceRange()
-                            .aspectMask(pending.aspectMask())
-                            .baseMipLevel(pending.baseMipLevel())
-                            .levelCount(pending.levelCount())
+                            .image(pending.image);
+                    b.subresourceRange()
+                            .aspectMask(pending.aspectMask)
+                            .baseMipLevel(pending.baseMipLevel)
+                            .levelCount(pending.levelCount)
                             .baseArrayLayer(0).layerCount(1);
                 }
                 dependency.pImageMemoryBarriers(barriers);
@@ -695,7 +826,7 @@ final class PackAttachments implements AutoCloseable {
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
         }
-        pendingBarriers.clear();
+        pendingBarrierCount = 0;
         pendingMemoryBarrier = false;
         pendingMemorySrcStage = 0L;
         pendingMemorySrcAccess = 0L;
@@ -1277,8 +1408,7 @@ final class PackAttachments implements AutoCloseable {
             transitionDiscarding(cmd, target, image, attLayout);
         } else {
             int aspectMask = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-            recordAttachmentTransition(pendingBarriers, image,
-                    aspectMask, target.mipLevels, attLayout);
+            recordAttachmentTransitionPending(image, aspectMask, target.mipLevels, attLayout);
         }
     }
 
@@ -1308,7 +1438,7 @@ final class PackAttachments implements AutoCloseable {
             read.mipDirty = false;
         }
         int aspectMask = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
-        recordSampledTransition(pendingBarriers, read, aspectMask, target.mipLevels, consumerStageMask);
+        recordSampledTransitionPending(read, aspectMask, target.mipLevels, consumerStageMask);
     }
 
     /**
@@ -1346,21 +1476,30 @@ final class PackAttachments implements AutoCloseable {
      * {@code discard}/kill instruction) to {@code DONT_CARE}. Depth is never touched.
      */
     static ActiveRenderTargets discardColorLoads(ActiveRenderTargets targets, boolean includeLoad) {
-        List<ActiveRenderTargets.RenderTargetView> colors =
-                new ArrayList<>(targets.colorAttachments().size());
-        boolean changed = false;
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+        List<ActiveRenderTargets.RenderTargetView> current = targets.colorAttachments();
+        int count = current.size();
+        boolean needsChange = false;
+        for (int i = 0; i < count; i++) {
+            ActiveRenderTargets.LoadOp loadOp = current.get(i).loadOp();
+            if (loadOp == ActiveRenderTargets.LoadOp.CLEAR
+                    || (includeLoad && loadOp == ActiveRenderTargets.LoadOp.LOAD)) {
+                needsChange = true;
+                break;
+            }
+        }
+        if (!needsChange) {
+            return targets;
+        }
+        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            ActiveRenderTargets.RenderTargetView view = current.get(i);
             if (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
                     || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD)) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                         view.format(), ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
-                changed = true;
             } else {
                 colors.add(view);
             }
-        }
-        if (!changed) {
-            return targets;
         }
         return new ActiveRenderTargets(colors, targets.depthAttachment(),
                 targets.width(), targets.height());
@@ -1374,36 +1513,45 @@ final class PackAttachments implements AutoCloseable {
      */
     static ActiveRenderTargets discardUnusedColorAttachments(
             ActiveRenderTargets targets, List<String> outputTargets, Set<String> deadColorTargets) {
-        if (deadColorTargets == null || deadColorTargets.isEmpty() || targets.colorAttachments().isEmpty()) {
+        List<ActiveRenderTargets.RenderTargetView> current = targets.colorAttachments();
+        int colorCount = current.size();
+        if (deadColorTargets == null || deadColorTargets.isEmpty() || colorCount == 0) {
             return targets;
         }
-        List<String> colorNames = new ArrayList<>(targets.colorAttachments().size());
-        for (String name : outputTargets) {
+        int foundColors = 0;
+        boolean needsChange = false;
+        for (int i = 0; i < outputTargets.size(); i++) {
+            String name = outputTargets.get(i);
             if (name != null && !name.startsWith("depthtex") && !name.startsWith("shadowtex")) {
-                colorNames.add(name);
+                if (foundColors < colorCount && !needsChange && deadColorTargets.contains(name)) {
+                    ActiveRenderTargets.RenderTargetView view = current.get(foundColors);
+                    if (view.loadOp() != ActiveRenderTargets.LoadOp.DONT_CARE
+                            || view.storeOp() != ActiveRenderTargets.StoreOp.DONT_CARE) {
+                        needsChange = true;
+                    }
+                }
+                foundColors++;
             }
         }
-        if (colorNames.size() != targets.colorAttachments().size()) {
+        if (foundColors != colorCount || !needsChange) {
             return targets;
         }
-        List<ActiveRenderTargets.RenderTargetView> colors =
-                new ArrayList<>(targets.colorAttachments().size());
-        boolean changed = false;
-        for (int i = 0; i < colorNames.size(); i++) {
-            ActiveRenderTargets.RenderTargetView view = targets.colorAttachments().get(i);
-            if (deadColorTargets.contains(colorNames.get(i))
-                    && (view.loadOp() != ActiveRenderTargets.LoadOp.DONT_CARE
-                        || view.storeOp() != ActiveRenderTargets.StoreOp.DONT_CARE)) {
-                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
-                        view.format(), ActiveRenderTargets.LoadOp.DONT_CARE,
-                        ActiveRenderTargets.StoreOp.DONT_CARE));
-                changed = true;
-            } else {
-                colors.add(view);
+        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(colorCount);
+        int colorIdx = 0;
+        for (int i = 0; i < outputTargets.size(); i++) {
+            String name = outputTargets.get(i);
+            if (name != null && !name.startsWith("depthtex") && !name.startsWith("shadowtex")) {
+                ActiveRenderTargets.RenderTargetView view = current.get(colorIdx++);
+                if (deadColorTargets.contains(name)
+                        && (view.loadOp() != ActiveRenderTargets.LoadOp.DONT_CARE
+                            || view.storeOp() != ActiveRenderTargets.StoreOp.DONT_CARE)) {
+                    colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                            view.format(), ActiveRenderTargets.LoadOp.DONT_CARE,
+                            ActiveRenderTargets.StoreOp.DONT_CARE));
+                } else {
+                    colors.add(view);
+                }
             }
-        }
-        if (!changed) {
-            return targets;
         }
         return new ActiveRenderTargets(colors, targets.depthAttachment(),
                 targets.width(), targets.height());
@@ -1419,26 +1567,34 @@ final class PackAttachments implements AutoCloseable {
      * Returns the input unchanged when every view already loads.
      */
     static ActiveRenderTargets deriveLoadVariant(ActiveRenderTargets targets) {
-        List<ActiveRenderTargets.RenderTargetView> colors =
-                new ArrayList<>(targets.colorAttachments().size());
-        boolean changed = false;
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+        List<ActiveRenderTargets.RenderTargetView> current = targets.colorAttachments();
+        int count = current.size();
+        ActiveRenderTargets.RenderTargetView depth = targets.depthAttachment();
+        boolean needsChange = depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD;
+        if (!needsChange) {
+            for (int i = 0; i < count; i++) {
+                if (current.get(i).loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
+                    needsChange = true;
+                    break;
+                }
+            }
+        }
+        if (!needsChange) {
+            return targets;
+        }
+        List<ActiveRenderTargets.RenderTargetView> colors = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            ActiveRenderTargets.RenderTargetView view = current.get(i);
             if (view.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
                 colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
                         view.format(), ActiveRenderTargets.LoadOp.LOAD, view.storeOp()));
-                changed = true;
             } else {
                 colors.add(view);
             }
         }
-        ActiveRenderTargets.RenderTargetView depth = targets.depthAttachment();
         if (depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
             depth = new ActiveRenderTargets.RenderTargetView(depth.imageViewHandle(),
                     depth.format(), ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
-            changed = true;
-        }
-        if (!changed) {
-            return targets;
         }
         return new ActiveRenderTargets(colors, depth, targets.width(), targets.height());
     }
@@ -1586,11 +1742,11 @@ final class PackAttachments implements AutoCloseable {
         if (oldLayout == newLayout || levelCount <= 0) {
             return;
         }
-        pendingBarriers.add(new PendingBarrier(image.image,
+        addPendingBarrierRaw(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 baseLevel, levelCount, oldLayout, newLayout,
                 stageMaskForLayout(oldLayout), accessMaskFor(oldLayout),
-                stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
+                stageMaskForLayout(newLayout), accessMaskFor(newLayout));
     }
 
     /** Transitions the read image of a target to GENERAL (storage image access). */
@@ -1616,11 +1772,11 @@ final class PackAttachments implements AutoCloseable {
                 && image.readStagesUsed != 0L)
                 ? image.readStagesUsed
                 : stageMaskForLayout(image.layout);
-        appendFolded(pendingBarriers, new PendingBarrier(image.image,
+        appendFoldedPending(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 0, target.mipLevels, image.layout, newLayout,
                 srcStage, accessMaskFor(image.layout),
-                stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
+                stageMaskForLayout(newLayout), accessMaskFor(newLayout));
         image.layout = newLayout;
         image.visibleReadStages = 0L;
         image.readStagesUsed = 0L;
@@ -1631,11 +1787,11 @@ final class PackAttachments implements AutoCloseable {
         if (image.layout == newLayout) {
             return;
         }
-        appendFolded(pendingBarriers, new PendingBarrier(image.image,
+        appendFoldedPending(image.image,
                 isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT,
                 0, target.mipLevels, VK_IMAGE_LAYOUT_UNDEFINED, newLayout,
                 stageMaskForLayout(image.layout), accessMaskFor(image.layout),
-                stageMaskForLayout(newLayout), accessMaskFor(newLayout)));
+                stageMaskForLayout(newLayout), accessMaskFor(newLayout));
         image.layout = newLayout;
     }
 
@@ -2080,12 +2236,12 @@ final class PackAttachments implements AutoCloseable {
                 : (oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                         ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                         : 0);
-        appendFolded(pendingBarriers, new PendingBarrier(
+        appendFoldedPending(
                 scratch.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
                 oldLayout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 srcStage, srcAccess,
                 org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT));
+                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         scratch.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     }
 
@@ -2098,12 +2254,12 @@ final class PackAttachments implements AutoCloseable {
         int srcAccess = (oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
                 ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
                 : 0;
-        appendFolded(pendingBarriers, new PendingBarrier(
+        appendFoldedPending(
                 scratch.image, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1,
                 oldLayout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 srcStage, srcAccess,
                 org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                VK_ACCESS_SHADER_READ_BIT));
+                VK_ACCESS_SHADER_READ_BIT);
         scratch.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
 
@@ -2127,7 +2283,7 @@ final class PackAttachments implements AutoCloseable {
         // Accumulated transitions name the images about to be destroyed:
         // they must never reach a command buffer. Dropping them is safe -
         // the recreated images start from UNDEFINED with fresh tracking.
-        pendingBarriers.clear();
+        pendingBarrierCount = 0;
         pendingMemoryBarrier = false;
         pendingMemorySrcStage = 0L;
         pendingMemorySrcAccess = 0L;
