@@ -35,8 +35,10 @@ class Lane1VanillaShaderFastPathContractTest {
                     "opaque fragment stage must declare early_fragment_tests");
             assertFalse(source.contains("discard"),
                     "opaque fragment stage must not contain discard");
-            assertTrue(source.contains("texture(lightMap, fragLightMap)"),
-                    "fragment stage must sample precomputed lightmap UV directly");
+            assertFalse(source.contains("texture(lightMap,"),
+                    "lightmap sampling is folded into the vertex stage");
+            assertTrue(source.contains("clamp(fragFogFactor, 0.0, 1.0)"),
+                    "fragment stage applies branchless vertex-evaluated fog factor");
             assertValidSpirv(ModShaderCompiler.compile(source, false));
         }
         // Cutout/translucent variants retain discard and do not force early_fragment_tests.

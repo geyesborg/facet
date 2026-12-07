@@ -61,9 +61,9 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("binding = 7) readonly buffer FaceCounts"));
         assertTrue(shader.contains("uint quads = faceCounts[slot * 12u + faceBase + face];"));
         assertTrue(shader.contains(
-                "emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
+                "emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
         assertFalse(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
-        assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
+        assertTrue(shader.contains("emitCommand(genRegion, ranges[range + 3u],"));
         assertTrue(shader.contains("(uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);"));
     }
 
@@ -82,7 +82,7 @@ class TerrainCullStageContractTest {
         for (String cullShader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
             assertTrue(cullShader.contains("region == 1u ? 3u * pc.regionStride"));
             assertTrue(cullShader.contains("region == 2u ? 4u * pc.regionStride"));
-            assertTrue(cullShader.contains(": 7u * pc.regionStride;"));
+            assertTrue(cullShader.contains("7u * pc.regionStride"));
             assertTrue(cullShader.contains("(regionBase + index) * 5u"));
         }
         for (String shader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
@@ -103,7 +103,7 @@ class TerrainCullStageContractTest {
             String cornerDecode = general ? "int corner = gl_VertexIndex & 3;"
                     : "uint cornerIndex = uint(gl_VertexIndex) & 3u;";
             for (String vertex : List.of(builtIn, pack)) {
-                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u"));
+                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u") || vertex.contains("uint(gl_VertexIndex) >> 2u"));
                 assertFalse(vertex.contains("uint(gl_VertexIndex) / 6u"));
                 assertTrue(vertex.contains(cornerDecode));
             }

@@ -85,7 +85,7 @@ class SampledTexelCaptureWiringTest {
         // The axis variant records the delivered cell input; the general variant
         // reverse-derives its cell from the composed UV, as the spec prescribes.
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains(
-                "vec2 cell = fragCell;"));
+                "vec2 cell = floor(fragCellUv * fog.atlasCells + 0.5);"));
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE.contains("1u);"),
                 "the axis stream marker");
         assertTrue(Lane1Shaders.GENERAL_FRAGMENT_CAPTURE.contains(
@@ -121,9 +121,9 @@ class SampledTexelCaptureWiringTest {
                 "layout(location = 5) in vec2 fragLocalUv;"),
                 "the axis capture variant declares the face-local UV input");
         String productionUv =
-                "vec2 uv = (fragCell + fract(fragLocalUv)) * invCells;";
+                "vec2 uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;";
         String productionFetch =
-                "textureGrad(atlas, uv, dFdx(fragLocalUv) * invCells, dFdy(fragLocalUv) * invCells)";
+                "textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells)";
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionUv),
                 "the production axis UV expression (pin baseline)");
         assertTrue(Lane1Shaders.TERRAIN_FRAGMENT.contains(productionFetch),

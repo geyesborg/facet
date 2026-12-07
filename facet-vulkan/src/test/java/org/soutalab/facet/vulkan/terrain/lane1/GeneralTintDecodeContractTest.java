@@ -52,14 +52,12 @@ class GeneralTintDecodeContractTest {
     void shaderReadsTheFlagsWordAndDecodesItsChannels() {
         String shader = Lane1Shaders.GENERAL_VERTEX;
         assertTrue(shader.contains(
-                        "int flags = floatBitsToInt(generalWords[wordBase + 15u]);"),
+                        "uint flags = floatBitsToUint(generalWords[wordBase + 15u]);"),
                 "the general vertex shader reads the flags from record word 15");
-        assertTrue(shader.contains("vec3 tint = ((flags & 1) != 0)"),
+        assertTrue(shader.contains("vec3 tint = ((flags & 1u) != 0u)"),
                 "bit 0 of the flags word gates the tint");
-        assertTrue(shader.contains(
-                        "vec3(float((flags >> 8) & 255), float((flags >> 16) & 255),"
-                                + " float((flags >> 24) & 255)) / 255.0"),
-                "the tint channels come from flags bits 8..15 / 16..23 / 24..31");
+        assertTrue(shader.contains("unpackUnorm4x8(flags).gba"),
+                "the tint channels come from flags bits 8..15 / 16..23 / 24..31 via unpackUnorm4x8.gba");
         assertTrue(shader.contains(": vec3(1.0);"),
                 "an untinted quad falls back to white");
     }
