@@ -44,6 +44,13 @@ class PackPlaceholderShapeContractTest {
                 PackTextures.placeholderShape("isampler3D").vkFormat());
         assertEquals(VK_FORMAT_R8G8B8A8_SINT,
                 PackTextures.placeholderShape("iimage1D").vkFormat());
+        // The texture spellings take the same prefix classes as sampler/image.
+        assertEquals(VK_FORMAT_R8G8B8A8_UINT,
+                PackTextures.placeholderShape("utexture2D").vkFormat());
+        assertEquals(VK_FORMAT_R8G8B8A8_SINT,
+                PackTextures.placeholderShape("itexture2D").vkFormat());
+        assertEquals(VK_FORMAT_R8G8B8A8_UNORM,
+                PackTextures.placeholderShape("texture2D").vkFormat());
     }
 
     @Test

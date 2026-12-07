@@ -111,6 +111,33 @@ public final class ShaderFrameStateFeeder {
     private static float cachedSupplyIntervalSize = Float.NaN;
     private static final float[] cachedSupplyProjection = new float[16];
 
+    // B1 (0.3 harvest, E7 mechanism): skip the shadow frustum's per-frame plane
+    // extraction when the combined shadow matrix's quantized key is unchanged.
+    // Lab switch facet.shadowFrustumInitCache, default off = extraction every
+    // frame (the pre-change behaviour); the 0.3 original shipped default-off
+    // for the same reason - the skip stays opt-in until a same-protocol A/B
+    // leg adopts it. See ShadowFrustumInitCache for the key design.
+    private static final boolean SHADOW_FRUSTUM_INIT_CACHE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.shadowFrustumInitCache");
+    private static final ShadowFrustumInitCache SHADOW_FRUSTUM_CACHE = new ShadowFrustumInitCache();
+    private static final float[] SCRATCH_SHADOW_FLAT = new float[16];
+
+    /**
+     * The shadow frustum over a combined shadow matrix: through the B1
+     * quantized-key cache while its lab switch is on, the direct extraction
+     * otherwise. Both shadow seats (the environment build and
+     * {@link #shadowCameraOf}) share the one cache - they extract from the
+     * same projection * rotation product, so a hit in either is the other's
+     * hit too.
+     */
+    static FrustumPlanes shadowFrustumFromMatrix(Matrix4f combined) {
+        if (!SHADOW_FRUSTUM_INIT_CACHE) {
+            return frustumFromMatrix(combined);
+        }
+        return SHADOW_FRUSTUM_CACHE.frustum(combined.get(SCRATCH_SHADOW_FLAT),
+                () -> frustumFromMatrix(combined));
+    }
+
     /** Reusable per-frame environment container returned by {@link #buildEnvironment}. */
     private static final MutablePackFrameEnvironment REUSABLE_ENV = new MutablePackFrameEnvironment();
 
@@ -673,7 +700,7 @@ public final class ShaderFrameStateFeeder {
         // (diagnosis T0-4c).
         Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
                 .mul(shadowRotation);
-        ShadowCamera built = new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+        ShadowCamera built = new ShadowCamera(lightDir, pose, shadowFrustumFromMatrix(shadowCombined));
         cachedSupplyShadowCamera = built;
         cachedSupplyState = state;
         cachedSupplyCelestialAngle = state.celestialAngle;
@@ -1075,7 +1102,7 @@ public final class ShaderFrameStateFeeder {
                 SCRATCH_SNAPPED_POS, CACHED_SHADOW_LIGHT_DIR, SHADOW_CAMERA_DISTANCE);
         Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
                 .mul(CACHED_SHADOW_ROTATION);
-        FrustumPlanes shadowFrustum = frustumFromMatrix(shadowCombined);
+        FrustumPlanes shadowFrustum = shadowFrustumFromMatrix(shadowCombined);
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
                 state.weatherParams0.x, state.weatherParams0.y, state.weatherParams0.z,
