@@ -905,7 +905,25 @@ public final class SectionMesher {
         int x = cellX + 1;
         int y = cellY + 1;
         int z = cellZ + 1;
-        int emission = data.lightValue(snapshot.stateAt(WorldSectionSnapshot.index(x, y, z)));
+        int state = snapshot.stateAt(WorldSectionSnapshot.index(x, y, z));
+        int emission = data.lightValue(state);
+        if (!data.modelAmbientOcclusion(state)) {
+            // The flat-lighter form, as in generalCornerFields: a model that opts
+            // out of AO takes the face cell's own sample at every corner with the
+            // unoccluded AO step, never the smooth corner average. (No vanilla
+            // full cube opts out; a modded one would darken exactly as the door
+            // did, and the merge key's exact-agreement rule keeps these flat
+            // fields from ever merging with a smooth neighbour's.)
+            int center = sampleLight(snapshot, WorldSectionSnapshot.index(
+                    x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
+                    z + TerrainDirs.DZ[dir]), emission);
+            int flat = ((center & 0xFF) * 4) | (((center >> 8) * 4) << 6) | (15 << 12);
+            long fields = 0L;
+            for (int slot = 0; slot < 4; slot++) {
+                fields |= (flat & 0xFFFFL) << (16 * slot);
+            }
+            return fields;
+        }
         long fields = 0L;
         for (int cv = 0; cv <= 1; cv++) {
             for (int cu = 0; cu <= 1; cu++) {
@@ -934,11 +952,18 @@ public final class SectionMesher {
      * geometric corner form here is the same four-sample average evaluated at the corner's
      * actual quadrant, which is exact for the flush full-face quads models overwhelmingly
      * emit and a strict improvement over one flat value for the rest.
+     *
+     * <p>{@code flatLight} forces the flat form (four times F's sample, AO step 15)
+     * regardless of {@code dir}: the form a state whose model opts out of ambient
+     * occlusion takes, because vanilla renders such a model through the flat lighter
+     * ({@link BlockFaceData#modelAmbientOcclusion}) - the door in a doorway, whose
+     * smooth corner AO averaged the flanking wall blocks' 0.2 occlusion weight into
+     * every corner and rendered the whole door dark.
      */
     private void generalCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data,
                                      int faceIndex, int dir, int emission, float[] positions,
-                                     int originX, int originY, int originZ) {
-        if (dir < 0) {
+                                     int originX, int originY, int originZ, boolean flatLight) {
+        if (dir < 0 || flatLight) {
             int center = sampleLight(snapshot, faceIndex, emission);
             // The flat form's AO step is 15 (unoccluded 1.0), fixed - not the cell's
             // aoLightValue: that value is the occlusion weight this block casts on its
@@ -1132,7 +1157,8 @@ public final class SectionMesher {
                 generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
             }
             generalCornerFields(snapshot, data, lightIndex, faceDir,
-                    data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+                    data.lightValue(state), generalPositions, x - 1, y - 1, z - 1,
+                    !data.modelAmbientOcclusion(state));
             // mc_midTexCoord (Q8): the average of the quad's four corner atlas
             // UVs - the corners' sprite-local UVs composed with the sprite's
             // atlas rectangle, the same composition the vertex stage applies.
@@ -1217,7 +1243,7 @@ public final class SectionMesher {
                     generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
                 }
                 generalCornerFields(snapshot, data, i, -1,
-                        data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+                        data.lightValue(state), generalPositions, x - 1, y - 1, z - 1, false);
                 float midU = 0.0f;
                 float midV = 0.0f;
                 if (out.midEnabled()) {
@@ -1337,7 +1363,7 @@ public final class SectionMesher {
             int lightWord = (sky * 17) | ((block * 17) << 8);
             int[] uvs = writeLiquidFace(bx, by, bz, dir, h00, h01, h11, h10);
             generalCornerFields(snapshot, data, lightIndex, dir, emission,
-                    generalPositions, bx, by, bz);
+                    generalPositions, bx, by, bz, false);
             int tex = data.faceTexture(state, dir);
             float midU = 0.0f;
             float midV = 0.0f;
@@ -1527,7 +1553,7 @@ public final class SectionMesher {
                         int lightWord = (sky * 17) | ((block * 17) << 8);
                         writeFluidFace(x - 1, y - 1, z - 1, dir, top);
                         generalCornerFields(snapshot, data, ni, dir, data.lightValue(fluid),
-                                generalPositions, x - 1, y - 1, z - 1);
+                                generalPositions, x - 1, y - 1, z - 1, false);
                         // mc_midTexCoord (Q8): a fluid face samples the full sprite
                         // (FULL_SPRITE_UV_PACKED), so the centre of its UVs is the centre
                         // of the fluid face sprite's atlas rectangle.
