@@ -17,21 +17,22 @@ class Lane4CensusContractTest {
     @Test
     void censusLineCarriesEveryDiagnosticsField() {
         String line = Lane4LodFrontend.censusLine(true, 1234L, 567,
-                89L, 40L, 30L, 19L, 1000L, 25L, 120L, 31L, true);
+                89L, 40L, 30L, 19L, 1000L, 25L, 120L, 31L, true, 7L);
         assertEquals("[Facet] FACET_LANE4_CENSUS enabled=true frames=1234 tiles=567"
                 + " visibleTiles=89 visibleTilesL1=40 visibleTilesL2=30 visibleTilesL3=19"
                 + " opaqueQuads=1000 translucentQuads=25 testedTiles=120"
-                + " culledByFarPlane=31 boundLightmapIsReal=true", line);
+                + " culledByFarPlane=31 boundLightmapIsReal=true uploadRefusals=7", line);
     }
 
     @Test
     void censusLineReadsZeroStateAsZeroNotAbsent() {
         String line = Lane4LodFrontend.censusLine(false, 0L, 0,
-                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, false);
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, false, 0L);
         assertTrue(line.contains("enabled=false"), line);
         assertTrue(line.contains("visibleTilesL1=0"), line);
         assertTrue(line.contains("opaqueQuads=0"), line);
         assertTrue(line.contains("boundLightmapIsReal=false"), line);
+        assertTrue(line.contains("uploadRefusals=0"), line);
     }
 
     @Test

@@ -1328,6 +1328,11 @@ public final class TextureCopyService {
      * through a framebuffer and reads it back with {@code GL_BGRA}/{@code GL_UNSIGNED_INT_8_8_8_8} into a pack buffer,
      * then keeps those bytes as the tile's data - and this path answered only {@code 8_8_8_8_REV} at the screen's
      * extent, so the tile data stayed zero and the minimap drew black.
+     * <p>
+     * One name resolves even when the reverse record cannot place it: the main framebuffer's own colour
+     * texture, which the main identity's attachment record names. That read is the game's screenshot, and
+     * it can only mean the delivered frame, so the frame image answers it (the {@code FACET_GET_TEX_IMAGE_WINDOW}
+     * line) - the same serve-instead-of-refusing rule {@code facet$readPixels} carries for window reads.
      */
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address, long capacity) {
         boolean bgra = format == 0x80E1;
@@ -1338,6 +1343,28 @@ public final class TextureCopyService {
             return false;
         }
         long identity = this.host.identityForColorTexture(textureName);
+        if (identity == Long.MIN_VALUE) {
+            // The delivered-frame fallback, the getTexImage half of the rule facet$readPixels already
+            // carries: a read of the game's own framebuffer colour texture can only mean the delivered
+            // frame, so when the reverse record cannot place the name but the main identity's own
+            // attachment record names this texture, the read resolves to the main identity and the
+            // frame image answers below - instead of the refusal that left ScreenShotHelper's buffer
+            // zeroed, which is the black F2 screenshot a player reported. The 0.3 line served this
+            // read (4915cabe7) and gave readPixels the same serve-instead-of-refusing rule
+            // (e523f4df4); the rewrite kept the serve and the readPixels half, and this route - the
+            // only one the game's screenshot takes - refused outright. A name the main record does
+            // not name keeps its refusal: it is some other texture, and the frame is not its picture.
+            long mainIdentity = this.host.mainTargetIdentity();
+            if (mainIdentity != Long.MIN_VALUE
+                    && textureName == this.host.framebufferColorTextureName(mainIdentity)) {
+                identity = mainIdentity;
+                this.getTexImageWindowFallbacks++;
+                if (this.getTexImageWindowFallbacks <= 4) {
+                    System.out.println("[Facet] FACET_GET_TEX_IMAGE_WINDOW texture=" + textureName
+                            + " served from the frame image");
+                }
+            }
+        }
         if (identity == Long.MIN_VALUE) {
             noteGetTexImageRefusal("no-identity", textureName, level, format, type);
             return false;
@@ -1437,6 +1464,9 @@ public final class TextureCopyService {
 
     /** How many {@code glGetTexImage} refusals have been logged. */
     private int getTexImageRefusals;
+
+    /** Reads of the main framebuffer's colour texture that the reverse record could not place and the frame image answered. */
+    private long getTexImageWindowFallbacks;
 
     /** How many {@code glGetTexImage} serves have been logged. */
     private int getTexImageServes;

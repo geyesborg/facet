@@ -630,7 +630,7 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
             System.out.println(censusLine(enabled, framesDrawn, store.tileCount(),
                     lastVisibleTiles, lastVisibleTilesL1, lastVisibleTilesL2, lastVisibleTilesL3,
                     lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
-                    lastBoundLightmapIsReal));
+                    lastBoundLightmapIsReal, store.refusalCount()));
         }
     }
 
@@ -658,15 +658,15 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                              long visibleTiles, long visibleTilesL1, long visibleTilesL2,
                              long visibleTilesL3, long opaqueQuads, long translucentQuads,
                              long testedTiles, long culledByFarPlane,
-                             boolean boundLightmapIsReal) {
+                             boolean boundLightmapIsReal, long uploadRefusals) {
         return String.format(java.util.Locale.ROOT,
                 "[Facet] FACET_LANE4_CENSUS enabled=%b frames=%d tiles=%d visibleTiles=%d"
                         + " visibleTilesL1=%d visibleTilesL2=%d visibleTilesL3=%d"
                         + " opaqueQuads=%d translucentQuads=%d testedTiles=%d"
-                        + " culledByFarPlane=%d boundLightmapIsReal=%b",
+                        + " culledByFarPlane=%d boundLightmapIsReal=%b uploadRefusals=%d",
                 enabled, framesDrawn, tiles, visibleTiles, visibleTilesL1, visibleTilesL2,
                 visibleTilesL3, opaqueQuads, translucentQuads, testedTiles, culledByFarPlane,
-                boundLightmapIsReal);
+                boundLightmapIsReal, uploadRefusals);
     }
 
     @Override
@@ -676,7 +676,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         return String.format(java.util.Locale.ROOT,
                 "Lane 4: %s RD=%d tiles=%d (vis=%d) quads=%dk slab=%.1f/%.0fMiB (1BO) frames=%d"
                         + " testedTiles=%d culledByFarPlane=%d visibleTilesL1=%d visibleTilesL2=%d"
-                        + " visibleTilesL3=%d opaqueQuads=%d translucentQuads=%d boundLightmapIsReal=%b",
+                        + " visibleTilesL3=%d opaqueQuads=%d translucentQuads=%d boundLightmapIsReal=%b"
+                        + " uploadRefusals=%d",
                 enabled ? "ON" : "OFF",
                 lodDistanceChunks,
                 store.tileCount(),
@@ -692,7 +693,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                 lastVisibleTilesL3,
                 lastOpaqueQuads,
                 lastTranslucentQuads,
-                lastBoundLightmapIsReal);
+                lastBoundLightmapIsReal,
+                store.refusalCount());
     }
 
     private void syncSlotDescriptors(int slot, long lightmapView, long depthView, long depthSampler) {
