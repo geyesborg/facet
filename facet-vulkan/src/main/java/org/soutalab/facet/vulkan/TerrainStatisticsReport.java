@@ -121,15 +121,24 @@ public final class TerrainStatisticsReport {
      *         the sample has not landed yet and must not be read as zeros
      */
     public static long[] decode(LongBuffer data, int queryIndex) {
+        long[] values = new long[COUNTERS];
+        return decodeInto(data, queryIndex, values) ? values : null;
+    }
+
+    /**
+     * The same decode into a caller-owned target, for the per-frame readback that used to
+     * allocate one long[] per query (prodvanilla-1207): {@code false} is decode's null - the
+     * query's availability long is still 0 - and the target is left untouched in that case.
+     */
+    public static boolean decodeInto(LongBuffer data, int queryIndex, long[] out) {
         int base = queryIndex * RESULT_LONGS_PER_QUERY;
         if (data.get(base + COUNTERS) == 0L) {
-            return null;
+            return false;
         }
-        long[] values = new long[COUNTERS];
         for (int i = 0; i < COUNTERS; i++) {
-            values[i] = data.get(base + i);
+            out[i] = data.get(base + i);
         }
-        return values;
+        return true;
     }
 
     /**

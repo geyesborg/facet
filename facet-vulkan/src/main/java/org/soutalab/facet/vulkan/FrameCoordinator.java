@@ -1825,6 +1825,23 @@ public void setLastFrameReachedQueue(boolean reached) {
     /** The readback's census: snapshots consumed, and timestamp slots a consumed read found unavailable. */
     long timingSnapshotsRead;
 
+    /**
+     * Owner scratch for the timing drain (prodvanilla-1207, O1-011 residue): the drain used to
+     * allocate two LinkedHashMaps per consumed snapshot, one more for the marks timeline, and a
+     * long[] per statistics query - every frame, unconditionally, on the frame's own path. The
+     * maps' contents are folded into the persistent timing maps inside the same drain call and
+     * never escape it, and the decode target is consumed before the next query is decoded, so
+     * coordinator-owned scratch cleared at each use is behaviour-identical. The drain runs only
+     * on the render thread from beginFrame and never re-enters, so the sharing is safe.
+     */
+    final java.util.Map<String, Long> framePackNanosScratch = new java.util.LinkedHashMap<>();
+
+    final java.util.Map<String, Long> frameNativeNanosScratch = new java.util.LinkedHashMap<>();
+
+    final java.util.Map<String, long[]> markLabelScratch = new java.util.LinkedHashMap<>();
+
+    final long[] statisticsDecodeScratch = new long[TerrainStatisticsReport.COUNTERS];
+
     long timingSlotsUnavailable;
 
     boolean readbackPending;
@@ -2282,8 +2299,10 @@ public void setLastFrameReachedQueue(boolean reached) {
                 }
                 consumed = true;
                 long terrainGpuNanos = 0L;
-                java.util.Map<String, Long> framePackNanos = new java.util.LinkedHashMap<>();
-                java.util.Map<String, Long> frameNativeNanos = new java.util.LinkedHashMap<>();
+                java.util.Map<String, Long> framePackNanos = this.framePackNanosScratch;
+                java.util.Map<String, Long> frameNativeNanos = this.frameNativeNanosScratch;
+                framePackNanos.clear();
+                frameNativeNanos.clear();
                 for (int slot = 0; slot < snapshot.passSlots; slot++) {
                     long startAvailable = data.get((slot * 2 * 2) + 1);
                     long endAvailable = data.get((slot * 2 * 2) + 3);
@@ -2415,7 +2434,14 @@ public void setLastFrameReachedQueue(boolean reached) {
                     if (result == VK_SUCCESS || result == VK_NOT_READY) {
                         // Summed per label: the delta before each mark is charged to that mark's label (the commands
                         // recorded since the previous mark), so "g2=310us/48" reads as 48 format-2 groups costing 310 us.
-                        java.util.Map<String, long[]> byLabel = new java.util.LinkedHashMap<String, long[]>();
+                        // The scratch map's per-label sums are zeroed before the walk, so an array
+                        // carried over from an earlier snapshot starts from the same state a fresh
+                        // map would have given it.
+                        java.util.Map<String, long[]> byLabel = this.markLabelScratch;
+                        for (long[] carried : byLabel.values()) {
+                            carried[0] = 0L;
+                            carried[1] = 0L;
+                        }
                         boolean hasPrevious = false;
                         long previous = 0L;
                         for (int m = 0; m < snapshot.markCount; m++) {
@@ -2426,7 +2452,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                             if (hasPrevious) {
                                 long ticks = timestampDeltaTicks(previous, at, this.timestampMask);
                                 if (ticks >= 0L) {
-                                    long[] sum = byLabel.computeIfAbsent(snapshot.markLabels[m], k -> new long[2]);
+                                    long[] sum = byLabel.get(snapshot.markLabels[m]);
+                                    if (sum == null) {
+                                        sum = new long[2];
+                                        byLabel.put(snapshot.markLabels[m], sum);
+                                    }
                                     sum[0] += (long) (ticks * this.timestampPeriod);
                                     sum[1]++;
                                 }
@@ -2547,12 +2577,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                     if ((this.statisticsSlotConsumed[slot] & (1 << q)) != 0) {
                         continue;
                     }
-                    long[] values = TerrainStatisticsReport.decode(data, q);
-                    if (values == null) {
+                    if (!TerrainStatisticsReport.decodeInto(data, q, this.statisticsDecodeScratch)) {
                         continue;
                     }
                     this.statisticsSlotConsumed[slot] |= (1 << q);
-                    accumulateStatistics(slot, q, values);
+                    accumulateStatistics(slot, q, this.statisticsDecodeScratch);
                 }
             }
         }
