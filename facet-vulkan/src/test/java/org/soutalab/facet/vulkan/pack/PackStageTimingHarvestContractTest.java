@@ -6,6 +6,8 @@ import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.CompositePas
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputeDispatch;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputePass;
 import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ComputeStage;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.DeferredPass;
+import org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.GBufferPass;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -96,15 +98,33 @@ class PackStageTimingHarvestContractTest {
                 List.of(), List.of(), BarrierSpec.NONE, ComputeStage.DEFERRED,
                 new ComputeDispatch.Absolute(1, 1, 1));
 
+        DeferredPass deferred1 = new DeferredPass("deferred1", null,
+                List.of(), List.of(), BarrierSpec.NONE, List.of());
+        GBufferPass gbuffersOpaque = new GBufferPass("gbuffers", List.of(),
+                List.of(), List.of(), BarrierSpec.NONE, false);
+        GBufferPass gbuffersTranslucent = new GBufferPass("gbuffers_translucent", List.of(),
+                List.of(), List.of(), BarrierSpec.NONE, true);
+
         Map<String, Long> sums = new LinkedHashMap<>();
         PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(composite), 10L);
         PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(composite1), 30L);
         PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(compositeCompute), 7L);
         PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(deferredCompute), 5L);
-        PackFrameExecutor.mergeStageTiming(sums, "deferred", 12L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(deferred1), 12L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(gbuffersOpaque), 20L);
+        PackFrameExecutor.mergeStageTiming(sums, PackFrameExecutor.timingLabel(gbuffersTranslucent), 15L);
 
-        assertEquals(Map.of("composite", 47L, "composite:composite", 10L,
-                "composite:composite1", 30L, "composite:composite1_a", 7L, "deferred", 17L), sums);
+        assertEquals(Map.of(
+                "composite", 47L,
+                "composite:composite", 10L,
+                "composite:composite1", 30L,
+                "composite:composite1_a", 7L,
+                "deferred", 17L,
+                "deferred:deferred_a", 5L,
+                "deferred:deferred1", 12L,
+                "gbuffers", 35L,
+                "gbuffers:gbuffers", 20L,
+                "gbuffers:gbuffers_translucent", 15L), sums);
     }
 
 }
