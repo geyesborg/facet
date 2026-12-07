@@ -2978,9 +2978,11 @@ public final class FacetPackCompiler {
                 SpirvModuleBundle optimized = SpirvRadvFp16Pass.applyToFullscreenPass(
                         compiled.spirv(), compiled.namedBindings(), caps);
                 if (optimized != compiled.spirv()) {
-                    return new PackSpirvCompiler.CompiledProgram(
+                    String loweredFrag = compiled.stateVariantLoweredFragment();
+                    compiled = new PackSpirvCompiler.CompiledProgram(
                             optimized, compiled.bindings(), compiled.namedBindings(),
-                            compiled.depthPrepassFragmentWords());
+                            compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
+                            loweredFrag != null ? optimized.fragmentWords() : null, loweredFrag);
                 }
             }
             registerStateVariant("pass:" + src.getName(), compiled);
@@ -3176,9 +3178,11 @@ public final class FacetPackCompiler {
         }
         SpirvModuleBundle rewrittenBundle = new SpirvModuleBundle(
                 bundle.vertexWords(), rewrittenFrag, bundle.geometryWords());
+        String loweredFrag = compiled.stateVariantLoweredFragment();
         return new PackSpirvCompiler.CompiledProgram(
                 rewrittenBundle, compiled.bindings(), compiled.namedBindings(),
-                compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords());
+                compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
+                loweredFrag != null ? rewrittenFrag : null, loweredFrag);
     }
 
     /**
