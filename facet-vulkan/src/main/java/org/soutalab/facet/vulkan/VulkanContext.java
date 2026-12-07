@@ -2555,6 +2555,7 @@ public final class VulkanContext {
                 + " workerSubmitMs=" + (submitter.workerSubmitNanos() / 1_000_000L)
                 + " workerQueueMs=" + (submitter.workerQueueNanos() / 1_000_000L)
                 + " stalls=" + submitter.stalls()
+                + " staleDropped=" + submitter.staleDropped()
                 + " slowWaits=" + submitter.slowWaits();
     }
 
