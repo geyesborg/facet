@@ -65,7 +65,7 @@ class OpaqueEmissionPlanContractTest {
     void censusIsReplayedFromPlanInWalkOrder() throws IOException {
         String s = source();
         int use = s.indexOf("boolean useOpaquePlan");
-        int walk = s.indexOf("for (int e = 0; e < emissionCount; e++) {", use);
+        int walk = s.indexOf("} else {", use);
         String body = s.substring(use, walk);
         assertTrue(body.contains("System.arraycopy(opaquePlan[layer], 0, packed, 0, planCommands * 4);"),
                 "plan path must copy the plan into the packed stream");

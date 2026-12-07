@@ -70,9 +70,10 @@ class R125DiscriminatorWiringTest {
         String pass = slice(read(DRAW_STAGE),
                 "public void recordTerrainPass(VulkanCommandStream cmd",
                 "private void emit(");
-        assertEquals(5, occurrences(pass, "noteIssuedCommand("),
+        assertEquals(7, occurrences(pass, "noteIssuedCommand("),
                 "the axis (face-culled runs + full range), general range, and BH-02 in-section plan"
-                        + " emissions all note the issued commands");
+                        + " emissions all note the issued commands, plus the opaque plan replay's"
+                        + " axis and general notes (q-facet-v040-0705)");
         assertTrue(pass.contains("SectionQuadCensus.isWatched("),
                 "the capture is gated on the watch list, not paid per section");
     }
