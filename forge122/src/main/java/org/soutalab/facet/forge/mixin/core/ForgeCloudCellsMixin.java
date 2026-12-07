@@ -137,9 +137,20 @@ public abstract class ForgeCloudCellsMixin {
         // VertexBuffer is the submitRetainedGeometry call. Two of these fire per frame (Forge's two
         // colour-mask passes) and the bracket sums them. Forge's own mesh draw above is not bracketed:
         // it is not the cell path.
+        // Every quad in facet$cells is emitted exclusively for occupied cloud texels
+        // (alpha > FACET_TEXEL_ALPHA_MIN, sampled at texel center), so alpha testing never
+        // discards any fragment here. Temporarily disabling GL_ALPHA_TEST lets the GPU use
+        // a vertex-only depth prepass (colorMask=0) and Early-Z opaque fragment shading.
+        boolean restoreAlpha = GL11.glIsEnabled(GL11.GL_ALPHA_TEST);
+        if (restoreAlpha) {
+            net.minecraft.client.renderer.GlStateManager.disableAlpha();
+        }
         org.soutalab.facet.vulkan.FramePassTimings.begin("cloudAccept");
         cells.drawArrays(GL11.GL_QUADS);
         org.soutalab.facet.vulkan.FramePassTimings.end("cloudAccept");
+        if (restoreAlpha) {
+            net.minecraft.client.renderer.GlStateManager.enableAlpha();
+        }
         // Forge's mesh stays the bound one for the rest of its render, which unbinds it.
         forgeMesh.bindBuffer();
     }
