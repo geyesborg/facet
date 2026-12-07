@@ -290,6 +290,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private MemorySegment rangesStaging;
     private final GpuOrHostBuffer[] frameDescs = new GpuOrHostBuffer[FRAME_SLOTS];
     private final GpuOrHostBuffer[] frameRanges = new GpuOrHostBuffer[FRAME_SLOTS];
+    /**
+     * Per-slot cache for {@link #terrainFetchBuffers(int)} (C-8, q-facet-v040-0526).
+     * Every component is a (handle, fixed capacity) pair whose handle is invariant for
+     * this frontend's lifetime: frameDescs/textureRectBuffer are final and assigned only
+     * in the constructor, the slab spaces are final with fixed capacity and a single
+     * buffer created at construction (no growth/reallocation in VulkanSlabSpace or
+     * DeviceLocalSlabSpace), and the sizes are compile-time constants. The invalidation
+     * points (invalidateSlotSync, clearWorld, setVertexRequirements) mutate buffer
+     * contents and sync sequences only, never handles, so a cached record can never go
+     * stale while this frontend is alive; teardown deletes the buffers, after which the
+     * uncached path would return dead handles too.
+     */
+    private final org.soutalab.facet.core.shader.TerrainFetchBuffers[] fetchBuffersCache =
+            new org.soutalab.facet.core.shader.TerrainFetchBuffers[FRAME_SLOTS];
     /** Last store slotMutationSeq synced into each frame slot's frameDescs/frameRanges (-1 = full sync needed). */
     private final long[] syncedDescSeq = new long[]{-1L, -1L, -1L};
     /** Last store slotMutationSeq synced into stagedSectionKeys (-1 = full sync needed). */
@@ -606,7 +620,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     public org.soutalab.facet.core.shader.TerrainFetchBuffers terrainFetchBuffers(int seatSlot) {
         int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
-        return new org.soutalab.facet.core.shader.TerrainFetchBuffers(
+        org.soutalab.facet.core.shader.TerrainFetchBuffers cached = fetchBuffersCache[slot];
+        if (cached != null) {
+            return cached;
+        }
+        org.soutalab.facet.core.shader.TerrainFetchBuffers built =
+                new org.soutalab.facet.core.shader.TerrainFetchBuffers(
                 new org.soutalab.facet.core.shader.TerrainFetchBuffers.BufferRange(
                         frameDescs[slot].buffer(), DESC_BYTES),
                 new org.soutalab.facet.core.shader.TerrainFetchBuffers.BufferRange(
@@ -617,6 +636,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         auxSpace.bufferHandle(), AUX_SLAB_BYTES),
                 new org.soutalab.facet.core.shader.TerrainFetchBuffers.BufferRange(
                         textureRectBuffer.buffer(), TEXTURE_RECT_BYTES));
+        fetchBuffersCache[slot] = built;
+        return built;
     }
 
     // ------------------------------------------------------------------
