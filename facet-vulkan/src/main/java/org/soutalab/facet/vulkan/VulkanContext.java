@@ -2553,7 +2553,9 @@ public final class VulkanContext {
         }
         return "asyncPresent=" + submitter.asyncEnqueues()
                 + " workerSubmitMs=" + (submitter.workerSubmitNanos() / 1_000_000L)
-                + " workerQueueMs=" + (submitter.workerQueueNanos() / 1_000_000L);
+                + " workerQueueMs=" + (submitter.workerQueueNanos() / 1_000_000L)
+                + " stalls=" + submitter.stalls()
+                + " slowWaits=" + submitter.slowWaits();
     }
 
     private void closeAsyncPresentSubmitter() {
