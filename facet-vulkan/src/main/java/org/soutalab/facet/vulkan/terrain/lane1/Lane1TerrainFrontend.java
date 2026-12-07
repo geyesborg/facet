@@ -1176,14 +1176,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // ShadowVertexCensus sink seat (S-2): every command in the packed range
         // is issued by the loop below, through the indirect staging or the
         // direct fallback alike, so the range's indexCount sum is the vertex
-        // invocation count this call submits for the kind's pass.
-        if (commandCount > 0) {
-            long vertexSum = 0L;
-            for (int i = offset; i < offset + commandCount; i++) {
-                vertexSum += packed[i * 4];
-            }
-            ShadowVertexCensus.noteSinkDraw(kind.isShadow(), commandCount, vertexSum);
-        }
+        // invocation count this call submits for the kind's pass. The sum rides
+        // the run scan below - it already reads every command's indexCount word
+        // for the run peak - instead of a separate walk over the range ahead of
+        // it; the note itself lands after the scan, with the same totals.
         ShellStream shell = stream instanceof ShellStream s ? s : null;
         VkCommandBuffer cmd = commandBufferFor(stream);
         int slot = Math.floorMod(stream.frameSlot(), FRAME_SLOTS);
@@ -1223,14 +1219,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
             }
         }
+        long vertexSum = 0L;
         int index = offset;
         int limit = offset + commandCount;
         while (index < limit) {
             boolean general = packed[index * 4 + 3] != 0;
             int largestIndexCount = packed[index * 4];
+            vertexSum += largestIndexCount;
             int end = index + 1;
             while (end < limit && (packed[end * 4 + 3] != 0) == general) {
-                largestIndexCount = Math.max(largestIndexCount, packed[end * 4]);
+                int indexCount = packed[end * 4];
+                largestIndexCount = Math.max(largestIndexCount, indexCount);
+                vertexSum += indexCount;
                 end++;
             }
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkBind");
@@ -1311,6 +1311,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
             }
             index = end;
+        }
+        if (commandCount > 0) {
+            ShadowVertexCensus.noteSinkDraw(kind.isShadow(), commandCount, vertexSum);
         }
         if (sinkTrace) {
             Lane1SinkTrace.noteSink(this.frameId, TerrainDrawStage.layerOf(kind),
@@ -3232,6 +3235,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         private final int depthFormat;
         private final int slot;
         private final int kindOrdinal;
+        /** The program this stream most recently bound in full; see the dedupe in {@link #bindTerrainProgram}. */
+        private TerrainStageProgram boundProgram;
 
         ShellStream(VkCommandBuffer commandBuffer, int colorFormat, int depthFormat, int slot, int kindOrdinal) {
             this.commandBuffer = commandBuffer;
@@ -3278,6 +3283,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
         @Override
         public void bindTerrainProgram(TerrainStageProgram program) {
+            if (program == boundProgram) {
+                // One stream serves one pass: the draw stage binds the pass
+                // program ahead of the sink, and the sink then re-binds per
+                // same-stream run, so the first run's bind repeats the stage's
+                // exactly. Between two binds of the same program on this stream
+                // the only commands issued are index binds and draws, which
+                // disturb none of the state a bind sets - and everything the
+                // bind derives from is fixed for the pass (this stream's kind,
+                // formats and slot; the frontend's frame state, which is
+                // uploaded before the pass records). Re-issuing the identical
+                // pipeline / front-face / descriptor-set / push-constant block
+                // is pure recording cost, so it is skipped. Other seats that
+                // share the command buffer bind through their own streams and
+                // are unaffected: the dedupe never outlives this stream.
+                return;
+            }
             boolean general = program == generalPrograms[kindOrdinal];
             long pipeline = pipelineFor(colorFormat, depthFormat, kindOrdinal, general, program);
             VK10.vkCmdBindPipeline(commandBuffer, VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
@@ -3305,6 +3326,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 VK10.vkCmdPushConstants(commandBuffer, layout,
                         VK10.VK_SHADER_STAGE_VERTEX_BIT, 0, push);
             }
+            boundProgram = program;
         }
     }
 

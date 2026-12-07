@@ -835,18 +835,24 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitPlanCopy");
             // The packed array is sized for two commands per cached section; plans split
             // a section's ranges into runs, so grow it to this pass's exact command total
-            // (plan commands plus at most two range commands per unplanned entry).
-            int needed = sort.planCommandTotal;
-            for (int e = 0; e < sort.count; e++) {
-                if (sort.planCount[e] == 0) {
-                    TerrainSectionStore.LayerRange range =
-                            cacheRanges[sort.order[e]][layer];
-                    needed += (range.axisQuadCount() > 0 ? 1 : 0)
-                            + (range.generalQuadCount() > 0 ? 1 : 0);
+            // (plan commands plus at most two range commands per unplanned entry). The
+            // exact total costs a walk over every entry, so it only runs when the cheap
+            // upper bound (plan commands plus two per entry) does not already fit: when
+            // the bound fits, the exact total fits too and the walk cannot grow anything.
+            int upperBound = sort.planCommandTotal + 2 * sort.count;
+            if (packed.length < upperBound * 4) {
+                int needed = sort.planCommandTotal;
+                for (int e = 0; e < sort.count; e++) {
+                    if (sort.planCount[e] == 0) {
+                        TerrainSectionStore.LayerRange range =
+                                cacheRanges[sort.order[e]][layer];
+                        needed += (range.axisQuadCount() > 0 ? 1 : 0)
+                                + (range.generalQuadCount() > 0 ? 1 : 0);
+                    }
                 }
-            }
-            if (packed.length < needed * 4) {
-                packed = Arrays.copyOf(packed, needed * 4);
+                if (packed.length < needed * 4) {
+                    packed = Arrays.copyOf(packed, needed * 4);
+                }
             }
             org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitPlanCopy");
         }
@@ -989,8 +995,15 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkDraw");
         TerrainStageProgram generalVariant = program.generalStreamVariant();
         if (generalVariant == null) {
-            cmd.bindTerrainProgram(program);
-            drawSink.draw(cmd, kind, packed, 0, count);
+            // A zero-command pass binds and submits nothing: every draw seat binds
+            // its own program before drawing, so no later seat can observe the
+            // skipped bind, and the sink's per-frame indirect cursor reset is keyed
+            // on the frame id, so it still runs ahead of this frame's first
+            // non-empty draw.
+            if (count > 0) {
+                cmd.bindTerrainProgram(program);
+                drawSink.draw(cmd, kind, packed, 0, count);
+            }
         } else {
             // Method A (diagnosis T0-2): the axis and general streams unpack
             // through different fetch programs, so the variant is bound per
