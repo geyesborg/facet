@@ -146,9 +146,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
-    /** Host-side state bracket for pack terrain executions; see {@link PackStageStateGuard}. */
-    final PackStageStateGuard packStageStateGuard = new PackStageStateGuard();
-
     /** Angelica's snapshot age cap: a snapshot older than this is never restored (250 ms). */
     static final long PACK_SHADOW_CACHE_MAX_AGE_NANOS = 250_000_000L;
 
