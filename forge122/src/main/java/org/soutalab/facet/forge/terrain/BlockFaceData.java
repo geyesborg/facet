@@ -189,6 +189,22 @@ public interface BlockFaceData {
     float aoLightValue(int state);
 
     /**
+     * Whether the state's baked model opts into ambient occlusion - vanilla's
+     * {@code IBakedModel.isAmbientOcclusion(state)}, the {@code "ambientocclusion"} flag of
+     * the model JSON. Vanilla's {@code BlockModelRenderer} sends a model that answers
+     * {@code false} (the door and trapdoor templates, cactus, cauldron, hopper, and kin)
+     * through the flat lighter instead: each facing quad takes its face cell's light
+     * ({@code getPackedLightmapCoords} at {@code pos.offset(face)}) with no corner AO
+     * multiplier at all. A mesher that lays its smooth corner AO over such a model
+     * darkens it wherever opaque neighbours (aoLightValue 0.2) enter the corner samples -
+     * a door in a doorway most visibly. Tables that do not record the flag answer
+     * {@code true}, the model default.
+     */
+    default boolean modelAmbientOcclusion(int state) {
+        return true;
+    }
+
+    /**
      * Vanilla's {@code IBlockState.isTranslucent()}: the smooth-lighting diagonal sample of a
      * corner quadrant is taken only when at least one of the two cells just beyond the
      * quadrant's edge cells (one more step along the face direction) is translucent.
