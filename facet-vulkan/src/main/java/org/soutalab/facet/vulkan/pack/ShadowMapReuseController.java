@@ -615,6 +615,20 @@ final class ShadowMapReuseController {
                 0L, false, cacheEnabled, updateInterval, false);
     }
 
+    /** Delegating overload kept for the pre-budget call sites: budget off. */
+    Decision evaluate(ShaderFrameState state,
+                      String packIdentity,
+                      String dimensionName,
+                      long resizeGeneration,
+                      PackTerrainDriver terrainDriver,
+                      long casterFingerprint,
+                      boolean terrainSnapshotAvailable,
+                      boolean cacheEnabled,
+                      int updateInterval) {
+        return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                casterFingerprint, terrainSnapshotAvailable, cacheEnabled, updateInterval, false);
+    }
+
     /** Complete package-private overload for deterministic unit testing of all paths. */
     Decision evaluate(ShaderFrameState state,
                       String packIdentity,
