@@ -22,6 +22,7 @@ import static org.lwjgl.vulkan.KHRSwapchain.VK_SUBOPTIMAL_KHR;
 import static org.lwjgl.vulkan.KHRSwapchain.vkAcquireNextImageKHR;
 import static org.lwjgl.vulkan.KHRSwapchain.vkQueuePresentKHR;
 import static org.lwjgl.vulkan.VK10.VK_FORMAT_UNDEFINED;
+import static org.lwjgl.vulkan.VK10.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 import static org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_UNDEFINED;
 import static org.lwjgl.vulkan.VK10.VK_NULL_HANDLE;
 import static org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -237,6 +238,19 @@ public final class PresentEngine {
      */
     public static boolean formatAllowsBorrow(int swapchainFormat, int frameColorFormat) {
         return swapchainFormat != VK_FORMAT_UNDEFINED && swapchainFormat == frameColorFormat;
+    }
+
+    /**
+     * The usage gate on borrowing: a swapchain image may be borrowed as the frame's render
+     * target only when its creation usage includes {@code COLOR_ATTACHMENT}. A transfer-only
+     * generation (issue #422 (a): the AMD proprietary driver's default, or the
+     * {@code facet.vulkan.presentTransferOnly} override) carries no colour-attachment usage
+     * and no views, so lending one would hand the frame a null view to render into; its frames
+     * keep their own image and take the composed present. Pure, so the gate is testable
+     * without a device.
+     */
+    public static boolean usageAllowsBorrow(int swapchainUsage) {
+        return (swapchainUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0;
     }
 
     /**

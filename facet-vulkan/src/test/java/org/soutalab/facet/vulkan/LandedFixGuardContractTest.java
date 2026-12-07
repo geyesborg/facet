@@ -245,11 +245,17 @@ class LandedFixGuardContractTest {
         int pair = target.indexOf("private final class Pair {");
         assertTrue(pair >= 0, "the Pair class bounds the frame target's own region");
         String frameRegion = target.substring(0, pair);
-        assertEquals(7, count(frameRegion, ".image(colorImage())"),
+        assertEquals(6, count(frameRegion, ".image(colorImage())"),
                 "the acquire/release, clear-to-transfer and transfer-to-attachment barriers,"
                         + " the sampling bootstrap's initial transition and return barriers and"
-                        + " the masked clear's pre-draw and hand-back barriers all name the"
+                        + " the masked clear's hand-back barrier all name the"
                         + " borrow-aware colour image");
+        // Harvest B2: the masked clear's pre-draw barrier is a self-transition
+        // (COLOR_RENDER_LAYOUT to itself), so it is now recorded as one memory
+        // barrier, which names no image at all - it cannot name the owned image
+        // behind a live borrow, which is the defect this guard exists to pin.
+        assertTrue(frameRegion.contains("recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,"),
+                "the masked clear's pre-draw dependency is the borrow-agnostic memory-barrier form");
         assertEquals(0, count(frameRegion, ".image(this.colorImage)"),
                 "no frame-image barrier names the owned image field directly");
         assertTrue(frameRegion.contains("vkCmdClearColorImage(command, colorImage(),"),

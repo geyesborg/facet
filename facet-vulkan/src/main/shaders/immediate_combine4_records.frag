@@ -27,6 +27,7 @@ layout(location = 5) flat in vec4 v_AlphaColour;  // x alpha reference, yzw the 
 layout(location = 6) flat in float v_Combine;
 layout(location = 7) flat in vec4 v_FogColour;
 layout(location = 8) flat in vec4 v_FogParams;
+layout(location = 9) flat in float v_CombineAlphaRef;
 layout(location = 0) out vec4 fragColor;
 
 /** How much fog this fragment gets: 0 for none, 1 for the fog colour entirely. Mode 0 is "fog off for this batch". */
@@ -65,6 +66,11 @@ void main() {
         colour = texture(u_Texture, v_TexCoord) * v_Color;
     }
     if (v_AlphaColour.x < 0.0) {
+        // The alpha test still applies under the combine (GREATER), on the reference displaced to
+        // v_CombineAlphaRef - without this the transparent parts of a combine draw were tinted solid.
+        if (v_CombineAlphaRef > 0.0 && colour.a <= v_CombineAlphaRef) {
+            discard;
+        }
         // The GL_COMBINE interpolate the fixed pipeline applied for the hurt flash and the team outline: the constant
         // sits in the colour slots and its alpha is the mix factor. Alpha comes through unchanged - the combine setup
         // leaves it on unit 0's result.

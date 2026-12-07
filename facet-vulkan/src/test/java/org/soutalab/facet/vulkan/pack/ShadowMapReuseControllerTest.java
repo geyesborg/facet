@@ -146,6 +146,52 @@ final class ShadowMapReuseControllerTest {
     }
 
     @Test
+    void rebuildBudgetDefersTerrainRebuildsPastAllowance() {
+        // Harvest B3 (item 328): with the budget on, terrain-residency rebuilds are
+        // budgeted per window; past the allowance the rebuild is deferred and the
+        // last rendered shadow map is reused, with the BLOCK_CHANGE reason kept.
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController c = primedController(state, driver);
+        c.setRebuildBudget(new PackShadowRebuildBudget(2, 6_000_000L));
+
+        for (int i = 0; i < 2; i++) {
+            driver.generation++;
+            Decision miss = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver,
+                    0L, false, true, 1, true);
+            assertFalse(miss.reuse(), "budgeted rebuild " + i + " should render");
+            assertEquals(InvalidationReason.BLOCK_CHANGE, miss.reason());
+            c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        }
+        assertEquals(2L, c.rebuildBudget().totalRebuilds());
+
+        driver.generation++;
+        Decision deferred = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver,
+                0L, false, true, 1, true);
+        assertTrue(deferred.reuse(), "past the allowance the rebuild is deferred to reuse");
+        assertEquals(InvalidationReason.BLOCK_CHANGE, deferred.reason());
+        assertEquals(1L, c.budgetDeferredRebuilds());
+    }
+
+    @Test
+    void rebuildBudgetOffKeepsUnconditionalTerrainRebuild() {
+        ShaderFrameState state = baseState();
+        StubTerrainDriver driver = new StubTerrainDriver();
+        ShadowMapReuseController c = primedController(state, driver);
+        c.setRebuildBudget(new PackShadowRebuildBudget(1, 6_000_000L));
+        for (int i = 0; i < 3; i++) {
+            driver.generation++;
+            Decision miss = c.evaluate(state, "BSL_v10.1.8.zip", "overworld", 1L, driver,
+                    0L, false, true, 1, false);
+            assertFalse(miss.reuse(), "budget off: every terrain change rebuilds");
+            assertEquals(InvalidationReason.BLOCK_CHANGE, miss.reason());
+            c.recordShadowRendered(state, "BSL_v10.1.8.zip", "overworld", 1L, driver.generation);
+        }
+        assertEquals(0L, c.budgetDeferredRebuilds());
+        assertEquals(0L, c.rebuildBudget().totalRebuilds());
+    }
+
+    @Test
     void sunAngleQuantizationAndTimeOfDayInvalidation() {
         StubTerrainDriver driver = new StubTerrainDriver();
 

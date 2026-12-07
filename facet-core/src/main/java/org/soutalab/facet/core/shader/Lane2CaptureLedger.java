@@ -409,7 +409,8 @@ public final class Lane2CaptureLedger {
                 eligible++;
             }
         }
-        return new Counters(inputs.size(), Map.copyOf(byKind), Map.copyOf(byProgram),
+        return new Counters(inputs.size(), java.util.Collections.unmodifiableMap(byKind),
+                java.util.Collections.unmodifiableMap(byProgram),
                 drawnMain, drawnShadow,
                 Map.copyOf(skippedMain), Map.copyOf(skippedShadow),
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,

@@ -42,7 +42,26 @@ public final class LodBuildScheduler implements AutoCloseable {
     private final AtomicLong completedCount = new AtomicLong();
     private final AtomicLong totalMeshNanos = new AtomicLong();
 
+    // Upload-refusal retry (0.3 harvest C1 / BH-25: a failed submission must always own a
+    // re-submission path). A refused upload — tile-cap or slab exhaustion in the resident
+    // store, or a backend that is not ready yet — is transient while the ring streams:
+    // deferred slab frees complete and resident tiles evict. The completed geometry is
+    // therefore held here and retried on the same cadence as the driver's incomplete-tile
+    // rebuilds (500 ms, 60 attempts ≈ 30 s) instead of being discarded, which used to leave
+    // a permanent hole: the driver keeps the tile key in its resident set, so a dropped
+    // upload was never rescheduled.
+    static final long UPLOAD_RETRY_MS = 500L;
+    static final int UPLOAD_MAX_ATTEMPTS = 60;
+
+    private final long uploadRetryMs;
+    private final int uploadMaxAttempts;
+    private final ConcurrentLinkedQueue<RetryTile> retryQueue = new ConcurrentLinkedQueue<>();
+    private final AtomicLong refusedUploadCount = new AtomicLong();
+    private final AtomicLong droppedUploadCount = new AtomicLong();
+
     public record CompletedTile(long epoch, long tileKey, long seq, LodTileGeometryRaw raw) {}
+
+    private record RetryTile(CompletedTile tile, int attempts, long nextRetryMillis) {}
 
     private static final class PrioritizedMeshTask implements Runnable, Comparable<PrioritizedMeshTask> {
         final int score;
@@ -65,6 +84,12 @@ public final class LodBuildScheduler implements AutoCloseable {
     }
 
     public LodBuildScheduler(int maxMeshThreads) {
+        this(maxMeshThreads, UPLOAD_RETRY_MS, UPLOAD_MAX_ATTEMPTS);
+    }
+
+    LodBuildScheduler(int maxMeshThreads, long uploadRetryMs, int uploadMaxAttempts) {
+        this.uploadRetryMs = uploadRetryMs;
+        this.uploadMaxAttempts = uploadMaxAttempts;
         int threads = Math.max(1, Math.min(2, maxMeshThreads));
         AtomicInteger meshId = new AtomicInteger(1);
         ThreadFactory meshFactory = r -> {
@@ -157,14 +182,61 @@ public final class LodBuildScheduler implements AutoCloseable {
     /**
      * Drains completed tile meshes on the render thread subject to {@link LodBudgetLimits}
      * per-frame tile and byte caps (§2.4 / §4.2). Stale superseded builds for the same tile
-     * key are discarded without consuming upload budget.
+     * key are discarded without consuming upload budget. A refused upload is moved to the
+     * retry queue (see {@link #UPLOAD_RETRY_MS}); use
+     * {@link #drainCompleted(LodBudgetLimits, java.util.function.Predicate, java.util.function.LongConsumer)}
+     * to be notified when a tile's retries are exhausted and its geometry is dropped.
      */
     public int drainCompleted(LodBudgetLimits budget, java.util.function.Predicate<LodTileGeometryRaw> uploader) {
+        return drainCompleted(budget, uploader, key -> { });
+    }
+
+    /**
+     * As {@link #drainCompleted(LodBudgetLimits, java.util.function.Predicate)}, plus a
+     * callback for the one case a submission is finally dropped: a tile whose upload kept
+     * being refused for {@link #UPLOAD_MAX_ATTEMPTS} retries. The callback receives the tile
+     * key so the owner can untrack it (letting its ring scan reschedule the tile) instead of
+     * the key claiming residency forever over a hole.
+     */
+    public int drainCompleted(LodBudgetLimits budget, java.util.function.Predicate<LodTileGeometryRaw> uploader,
+                              java.util.function.LongConsumer onUploadDropped) {
         long epoch = worldEpoch.get();
         int maxTiles = budget.maxUploadsPerFrame();
         long maxBytes = budget.maxUploadBytesPerFrame();
         int uploaded = 0;
         long bytes = 0L;
+        long now = System.currentTimeMillis();
+
+        // Due upload retries first: they are the oldest outstanding submissions.
+        int retrySnapshot = retryQueue.size();
+        for (int i = 0; i < retrySnapshot && uploaded < maxTiles; i++) {
+            RetryTile rt = retryQueue.poll();
+            if (rt == null) {
+                break;
+            }
+            CompletedTile ct = rt.tile();
+            if (ct.epoch() != epoch || !isLatest(ct.tileKey(), ct.seq())) {
+                continue; // superseded while waiting: the newer build owns the tile
+            }
+            if (rt.nextRetryMillis() > now) {
+                retryQueue.add(rt);
+                continue;
+            }
+            long tileBytes = ct.raw().totalBytes();
+            if (uploaded > 0 && bytes + tileBytes > maxBytes) {
+                retryQueue.add(rt);
+                continue;
+            }
+            if (uploader.test(ct.raw())) {
+                uploaded++;
+                bytes += tileBytes;
+            } else if (rt.attempts() + 1 >= uploadMaxAttempts) {
+                droppedUploadCount.incrementAndGet();
+                onUploadDropped.accept(ct.tileKey());
+            } else {
+                retryQueue.add(new RetryTile(ct, rt.attempts() + 1, now + uploadRetryMs));
+            }
+        }
 
         while (uploaded < maxTiles) {
             CompletedTile ct = completedQueue.peek();
@@ -183,6 +255,9 @@ public final class LodBuildScheduler implements AutoCloseable {
             if (uploader.test(ct.raw())) {
                 uploaded++;
                 bytes += tileBytes;
+            } else {
+                refusedUploadCount.incrementAndGet();
+                retryQueue.add(new RetryTile(ct, 1, now + uploadRetryMs));
             }
         }
         return uploaded;
@@ -193,7 +268,22 @@ public final class LodBuildScheduler implements AutoCloseable {
         worldEpoch.incrementAndGet();
         meshExecutor.getQueue().clear();
         completedQueue.clear();
+        retryQueue.clear();
         latestSubmitSeq.clear();
+    }
+
+    /** Uploads the resident store refused at first attempt (each one entered the retry queue). */
+    public long refusedUploadCount() {
+        return refusedUploadCount.get();
+    }
+
+    /** Tiles dropped after exhausting the upload retry budget. Must stay 0 in a healthy run. */
+    public long droppedUploadCount() {
+        return droppedUploadCount.get();
+    }
+
+    public int pendingRetryCount() {
+        return retryQueue.size();
     }
 
     public long completedTileCount() {

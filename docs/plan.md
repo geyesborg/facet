@@ -63,6 +63,9 @@ defect 5 は 43–1,314 batch/pack。
   （stride 整列で絵が壊れる）・JIT deopt 循環（renderer に deopt 無し）・value-keyed hit（効果なし、残置）。
   詳細は [罠](<verification-traps.md>) と各証拠。
 - validation clean・`exitCode=0`・色数 gate は、描画の存在・正しい絵・画像一致をそれぞれ証明しない。
+- 設計・方針単位の却下（mesh shader の参照先、HUD 20Hz 化、一括 material sort 等）は
+  [rejected-approaches.md](<rejected-approaches.md>) が理由つきの一覧。再提案は理由側の前提を
+  崩す実測を持ってくること。
 
 ## 参照
 
