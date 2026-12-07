@@ -2400,11 +2400,10 @@ public final class VulkanSwapchain {
                     // unconsumed acquire): enqueue the pre-recorded transition as an external entry.
                     // VulkanContext.planSubmitGroupsInto still coalesces [wait-only, signal-only]
                     // into ONE VkSubmitInfo when it joins a batch.
+                    // Scalar fast path (PERF-SCOUT6 E-2): one wait at most (the unconsumed acquire,
+                    // VK_NULL_HANDLE when there is none) and one signal - no one-element arrays here.
                     boolean joined = this.context.facet$submitDeferredExternal(transition,
-                            unconsumedAcquire == VK_NULL_HANDLE ? null : new long[] {unconsumedAcquire},
-                            unconsumedAcquire == VK_NULL_HANDLE
-                                    ? null : new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
-                            new long[] {renderFinished});
+                            unconsumedAcquire, renderFinished);
                     if (joined) {
                         this.transitionBatchedJoins++;
                     } else {
@@ -3172,19 +3171,21 @@ public final class VulkanSwapchain {
             }
         }
         if (waitCount > 0) {
-            long[] waits = new long[waitCount];
-            int[] stages = new int[waitCount];
+            // Compact straight into the stack buffers (PERF-SCOUT6 E-2): the heap arrays this used to
+            // stage through were per-call garbage on the present path.
+            LongBuffer waits = stack.mallocLong(waitCount);
+            IntBuffer stages = stack.mallocInt(waitCount);
             int slot = 0;
             for (long semaphore : waitSemaphores) {
                 if (semaphore != VK_NULL_HANDLE) {
-                    waits[slot] = semaphore;
-                    stages[slot] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                    waits.put(slot, semaphore);
+                    stages.put(slot, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
                     slot++;
                 }
             }
-            submit.waitSemaphoreCount(waits.length)
-                    .pWaitSemaphores(stack.longs(waits))
-                    .pWaitDstStageMask(stack.ints(stages));
+            submit.waitSemaphoreCount(waitCount)
+                    .pWaitSemaphores(waits)
+                    .pWaitDstStageMask(stages);
         }
         int signalCount = 0;
         if (signalSemaphores != null) {
@@ -3195,15 +3196,15 @@ public final class VulkanSwapchain {
             }
         }
         if (signalCount > 0) {
-            long[] signals = new long[signalCount];
+            LongBuffer signals = stack.mallocLong(signalCount);
             int slot = 0;
             for (long semaphore : signalSemaphores) {
                 if (semaphore != VK_NULL_HANDLE) {
-                    signals[slot] = semaphore;
+                    signals.put(slot, semaphore);
                     slot++;
                 }
             }
-            submit.pSignalSemaphores(stack.longs(signals));
+            submit.pSignalSemaphores(signals);
         }
         this.context.facet$flushBatchedSubmits();
         int result = vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE);

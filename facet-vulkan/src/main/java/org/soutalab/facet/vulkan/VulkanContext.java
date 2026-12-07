@@ -1609,7 +1609,7 @@ public final class VulkanContext {
      * is handed to the caller's presentation, which waits on it.
      */
     public void submitWithSemaphores(VkCommandBuffer commandBuffer, long waitSemaphore, long signalSemaphore) {
-        submitWithSemaphores(commandBuffer, new long[] {waitSemaphore}, new long[] {signalSemaphore});
+        submitWithSemaphoresImpl(commandBuffer, null, null, waitSemaphore, signalSemaphore, true);
     }
 
     /**
@@ -1625,6 +1625,20 @@ public final class VulkanContext {
      * nothing.
      */
     public void submitWithSemaphores(VkCommandBuffer commandBuffer, long[] waitSemaphores, long[] signalSemaphores) {
+        submitWithSemaphoresImpl(commandBuffer, waitSemaphores, signalSemaphores, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                false);
+    }
+
+    /**
+     * Shared body of the two {@code submitWithSemaphores} overloads. In scalar mode the single wait/signal
+     * handles are taken from {@code scalarWaitSemaphore}/{@code scalarSignalSemaphore} and the array arguments
+     * are ignored, so the scalar overload never materialises a one-element array; in array mode the handles
+     * come from the arrays. Either way the compaction (null handles dropped, one ALL_COMMANDS stage per wait)
+     * writes straight into MemoryStack buffers - no heap array is allocated on a path that runs about 30 times
+     * a frame (PERF-SCOUT6 E-1).
+     */
+    private void submitWithSemaphoresImpl(VkCommandBuffer commandBuffer, long[] waitSemaphores,
+            long[] signalSemaphores, long scalarWaitSemaphore, long scalarSignalSemaphore, boolean scalarMode) {
         if (commandBuffer == null) {
             throw new IllegalArgumentException("commandBuffer must not be null");
         }
@@ -1643,49 +1657,68 @@ public final class VulkanContext {
                 fence = fenceHandle.get(0);
                 VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType$Default()
                         .pCommandBuffers(stack.pointers(commandBuffer));
-                // Count first and fill arrays directly: this runs once per window (about 30 a frame), and the two
-                // ArrayLists plus a boxed Long per semaphore were per-window garbage for a call that copies the values
-                // into stack memory immediately.
+                // Count first and fill the stack buffers directly: this runs once per window (about 30 a frame), and
+                // the two ArrayLists plus a boxed Long per semaphore were per-window garbage for a call that copies
+                // the values into stack memory immediately. The intermediate heap arrays the compaction used to
+                // stage through were the same garbage one level down, so the compaction writes into the
+                // MemoryStack buffers themselves (PERF-SCOUT6 E-1).
                 int waitCount = 0;
-                for (long semaphore : waitSemaphores) {
-                    if (semaphore != VK_NULL_HANDLE) {
-                        waitCount++;
+                if (scalarMode) {
+                    waitCount = scalarWaitSemaphore != VK_NULL_HANDLE ? 1 : 0;
+                } else {
+                    for (long semaphore : waitSemaphores) {
+                        if (semaphore != VK_NULL_HANDLE) {
+                            waitCount++;
+                        }
                     }
                 }
                 if (waitCount > 0) {
                     // Explicit count, and one destination stage for each semaphore: LWJGL's pWaitSemaphores writes only
                     // the pointer. ALL_COMMANDS because the command buffer begins with a layout transition, which a wait
                     // whose stage mask does not cover it does not order against.
-                    long[] waitHandles = new long[waitCount];
-                    int[] stages = new int[waitCount];
-                    int filled = 0;
-                    for (long semaphore : waitSemaphores) {
-                        if (semaphore != VK_NULL_HANDLE) {
-                            waitHandles[filled] = semaphore;
-                            stages[filled] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-                            filled++;
+                    LongBuffer waitHandles = stack.mallocLong(waitCount);
+                    IntBuffer stageMasks = stack.mallocInt(waitCount);
+                    if (scalarMode) {
+                        waitHandles.put(0, scalarWaitSemaphore);
+                        stageMasks.put(0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    } else {
+                        int filled = 0;
+                        for (long semaphore : waitSemaphores) {
+                            if (semaphore != VK_NULL_HANDLE) {
+                                waitHandles.put(filled, semaphore);
+                                stageMasks.put(filled, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                                filled++;
+                            }
                         }
                     }
                     submit.waitSemaphoreCount(waitCount);
-                    submit.pWaitSemaphores(stack.longs(waitHandles));
-                    submit.pWaitDstStageMask(stack.ints(stages));
+                    submit.pWaitSemaphores(waitHandles);
+                    submit.pWaitDstStageMask(stageMasks);
                 }
                 int signalCount = 0;
-                for (long semaphore : signalSemaphores) {
-                    if (semaphore != VK_NULL_HANDLE) {
-                        signalCount++;
+                if (scalarMode) {
+                    signalCount = scalarSignalSemaphore != VK_NULL_HANDLE ? 1 : 0;
+                } else {
+                    for (long semaphore : signalSemaphores) {
+                        if (semaphore != VK_NULL_HANDLE) {
+                            signalCount++;
+                        }
                     }
                 }
                 if (signalCount > 0) {
-                    long[] signalHandles = new long[signalCount];
-                    int filled = 0;
-                    for (long semaphore : signalSemaphores) {
-                        if (semaphore != VK_NULL_HANDLE) {
-                            signalHandles[filled] = semaphore;
-                            filled++;
+                    LongBuffer signalHandles = stack.mallocLong(signalCount);
+                    if (scalarMode) {
+                        signalHandles.put(0, scalarSignalSemaphore);
+                    } else {
+                        int filled = 0;
+                        for (long semaphore : signalSemaphores) {
+                            if (semaphore != VK_NULL_HANDLE) {
+                                signalHandles.put(filled, semaphore);
+                                filled++;
+                            }
                         }
                     }
-                    submit.pSignalSemaphores(stack.longs(signalHandles));
+                    submit.pSignalSemaphores(signalHandles);
                 }
                 facet$awaitAsyncPresentIdle();
                 VulkanContext.queueSubmitCalls++;
@@ -2057,6 +2090,23 @@ public final class VulkanContext {
      * <p>
      * Render thread only.
      */
+    public boolean facet$submitDeferredExternal(VkCommandBuffer commandBuffer, long waitSemaphore,
+            long signalSemaphore) {
+        // Scalar fast path (PERF-SCOUT6 E-2): the present fallback carries at most one wait (the unconsumed
+        // acquire, ALL_COMMANDS) and one signal (renderFinished). The array overload's caller used to
+        // materialise three one-element arrays that this side then compacted into three more; here the
+        // entry's arrays are built directly, and a VK_NULL_HANDLE wait compacts to the same null/null the
+        // array path produces for an all-null wait list.
+        long[] waits = null;
+        int[] stages = null;
+        if (waitSemaphore != VK_NULL_HANDLE) {
+            waits = new long[] {waitSemaphore};
+            stages = new int[] {org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+        }
+        long[] signals = signalSemaphore != VK_NULL_HANDLE ? new long[] {signalSemaphore} : null;
+        return facet$submitDeferredExternalCompacted(commandBuffer, waits, stages, signals);
+    }
+
     public boolean facet$submitDeferredExternal(VkCommandBuffer commandBuffer, long[] waitSemaphores,
             int[] waitStages, long[] signalSemaphores) {
         if (commandBuffer == null) {
@@ -2104,6 +2154,20 @@ public final class VulkanContext {
                 }
             }
         }
+        return facet$submitDeferredExternalCompacted(commandBuffer, waits, stages, signals);
+    }
+
+    /**
+     * Enqueues an external entry whose wait/stage/signal arrays are already compacted (no null handles,
+     * exact length, {@code null} for an empty list). Shared by the array overload above, which compacts
+     * arbitrary caller lists, and the scalar fast path, which builds its one-element arrays directly.
+     */
+    private boolean facet$submitDeferredExternalCompacted(VkCommandBuffer commandBuffer, long[] waits,
+            int[] stages, long[] signals) {
+        if (commandBuffer == null) {
+            throw new IllegalArgumentException("commandBuffer must not be null");
+        }
+        requireUsable();
         boolean joined = !this.pendingBatchedSubmits.isEmpty();
         DeferredSubmit entry = takeDeferredEntry();
         entry.commandBuffer = commandBuffer;
