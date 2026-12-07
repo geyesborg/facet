@@ -48,4 +48,36 @@ final class TextureCopyServiceGetTexImageServeSelectionContractTest {
         assertTrue(source.contains("public long facet$borrowedColorImage()"),
                 "GllessFrameTarget must expose the borrowed colour image");
     }
+
+    @Test
+    void betweenFramesServeReadsLastPresentedFrame() throws Exception {
+        String source = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/TextureCopyService.java"));
+        int start = source.indexOf("public boolean facet$getTexImage(");
+        int end = source.indexOf("private int getTexImageServes;", start);
+        assertTrue(start > 0 && end > start, "facet$getTexImage body must be locatable");
+        String body = source.substring(start, end);
+        assertTrue(body.contains("facet$lastPresentedColorImage()"),
+                "a between-frames main-frame serve must read the last presented frame's image");
+        assertTrue(body.contains("serveViaLastPresented"),
+                "the serve must record whether it served via the last presented frame");
+        assertTrue(body.contains("serveVia="),
+                "the serve line must print serveVia");
+        assertTrue(source.contains("facet$lastPresentedColorLayout()"),
+                "the readback must name the last presented image's resting layout");
+        assertTrue(source.contains("facet$lastPresentedWasBorrowed()"),
+                "the borrowed row-order conversion must cover the released borrow");
+    }
+
+    @Test
+    void presentPathRecordsThePresentedFrame() throws Exception {
+        String present = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/PresentSwapchain.java"));
+        assertTrue(present.contains("facet$notePresentedFrame(presentedCandidateImage"),
+                "a successful present must record the image it put on screen");
+        String target = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/GllessFrameTarget.java"));
+        assertTrue(target.contains("public void facet$notePresentedFrame("),
+                "GllessFrameTarget must record the presented frame");
+    }
 }

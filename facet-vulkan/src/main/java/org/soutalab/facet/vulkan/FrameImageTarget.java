@@ -38,6 +38,34 @@ public interface FrameImageTarget {
     }
 
     /**
+     * Records the image a successful present just put on screen: the frame the player is looking
+     * at until the next present succeeds. A readback that arrives between frames (the game's own
+     * F2 screenshot is processed in the tick, outside the frame) must serve this image - the
+     * {@link #colorImage()} accessor has already moved on by then: on the direct-present path it
+     * answers the owned image once the borrow is released, while the frame the player saw lives
+     * in the borrowed swapchain image the present released. Serving the accessor there returned
+     * the owned image's empty content as a successful read (the black F2 screenshots of
+     * play-report item 1). The default target presents nothing, so it records nothing.
+     */
+    default void facet$notePresentedFrame(long image, int layout, boolean borrowed) {
+    }
+
+    /** {@return the image the last successful present put on screen}, or 0 when none has. */
+    default long facet$lastPresentedColorImage() {
+        return 0L;
+    }
+
+    /** {@return the layout the last presented image rests in} (present-src for a borrowed image). */
+    default int facet$lastPresentedColorLayout() {
+        return org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
+    }
+
+    /** {@return whether the last presented image was a borrowed swapchain image}. */
+    default boolean facet$lastPresentedWasBorrowed() {
+        return false;
+    }
+
+    /**
      * {@return whether the active colour image was created with {@code VK_IMAGE_USAGE_SAMPLED_BIT}}.
      * An owned frame target always carries sampled usage; a borrowed swapchain image carries it only
      * when the surface offered it at swapchain creation time.

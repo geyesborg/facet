@@ -947,6 +947,18 @@ final class PresentSwapchain {
                         + " skyDraws=" + funnel.skyDrawsThisFrame
                         + " " + PixelSignatures.facet$skyBandSignature(presentFramePixels, funnel.targetWidth, funnel.targetHeight));
             }
+            // The image this present puts on screen, captured before the present releases the
+            // borrow: a between-frames readback (the game's F2 screenshot) must serve this image,
+            // because after the present the frame target's accessor answers the owned image
+            // again while the frame the player saw lives in the released borrow (play-report
+            // item 1). Noted on the target only when the present succeeds, below.
+            long presentedCandidateImage = funnel.frameTarget.borrowedPresentImage() != null
+                    ? funnel.frameTarget.borrowedPresentImage().image()
+                    : funnel.frameTarget.colorImage();
+            int presentedCandidateLayout = funnel.frameTarget.borrowedPresentImage() != null
+                    ? org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                    : GllessFrameTarget.COLOR_RENDER_LAYOUT;
+            boolean presentedCandidateBorrowed = funnel.frameTarget.borrowedPresentImage() != null;
             if (funnel.frameTarget.borrowedPresentImage() != null) {
                 funnel.lastPresentResult = funnel.swapchain.presentDirect(funnel.frameTarget);
             } else {
@@ -964,6 +976,8 @@ final class PresentSwapchain {
             funnel.presentSkipReason = "presented";
             reached = funnel.swapchain.lastPresentSucceeded();
             if (reached) {
+                funnel.frameTarget.facet$notePresentedFrame(presentedCandidateImage,
+                        presentedCandidateLayout, presentedCandidateBorrowed);
                 seatOwner.framePresentedFromVulkan++;
                 // Attribute the dumps this present wrote to this presented frame. The fixture can only observe
                 // the file once per render tick and several presents can pass in that window (measured: the
