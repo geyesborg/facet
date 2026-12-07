@@ -162,15 +162,16 @@ class TextureUploadFaultTest {
     void theCapturedEntryConsultsTheInjectorBeforeAnyPixelsAreRead() throws IOException {
         String source = Files.readString(findRepoFile(
                 "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java"));
-        int entry = source.indexOf("public void uploadFromGlTexture(int glTextureId, int glTextureTarget)");
-        assertTrue(entry >= 0, "uploadFromGlTexture is declared");
+        int entry = source.indexOf(
+                "boolean uploadFromGlTexture(int glTextureId, int glTextureTarget, boolean budgeted)");
+        assertTrue(entry >= 0, "the budgeted uploadFromGlTexture is declared");
         String body = source.substring(entry, entry + 6000);
         int consult = body.indexOf("VulkanTextureFault.shouldFail");
         int read = body.indexOf("readGlLevel0(glTextureId");
         assertTrue(consult >= 0, "uploadFromGlTexture consults the fault injector");
         assertTrue(read > consult,
                 "the consultation precedes the pixel read, so a refused upload reads and copies nothing");
-        assertTrue(body.substring(consult, read).contains("return;"),
+        assertTrue(body.substring(consult, read).contains("return false;"),
                 "the refused branch returns before the upload machinery starts");
     }
 
