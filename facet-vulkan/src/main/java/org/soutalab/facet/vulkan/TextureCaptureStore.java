@@ -599,6 +599,17 @@ public final class TextureCaptureStore {
          */
         public final int x;
         public final int y;
+        /**
+         * The content hash of this capture's own pixels and geometry ({@link #patchContentHash}), carried only by
+         * backlog captures: one is computed as the patch is filed, because a backlog capture's bytes never change
+         * afterwards, so the value stays true for the capture's whole life. Records are hashed at query time
+         * instead ({@link #textureFiledContentHash}), because a patch can be pasted into a record in place and a
+         * filing-time value would silently go stale. Meaningful only when {@link #contentHashKnown} is set;
+         * a backlog capture filed without one makes the filed hash answer "unknown" rather than a guess.
+         */
+        public volatile long contentHash;
+        /** Whether {@link #contentHash} was computed for this capture; see its documentation. */
+        public volatile boolean contentHashKnown;
 
         TexCapture(int width, int height, ByteBuffer data, boolean gamePixels, long serial) {
             this(width, height, data, gamePixels, serial, 0, 0);
@@ -932,8 +943,14 @@ public final class TextureCaptureStore {
                         pending = new java.util.ArrayList<TexCapture>();
                         this.texPatchBacklog.put(stub.putTexLevelKey(name, level), pending);
                     }
-                    pending.add(new TexCapture(width, height, patch, true,
-                            this.texUploadSerial.incrementAndGet(), x, y));
+                    TexCapture backlogPatch = new TexCapture(width, height, patch, true,
+                            this.texUploadSerial.incrementAndGet(), x, y);
+                    // Hashed as it is filed, over the same bytes the conversion just wrote: a backlog capture
+                    // never changes afterwards, so this one pass is what lets the mirror later prove a whole
+                    // re-filed backlog identical without reading it again (textureFiledContentHash).
+                    backlogPatch.contentHash = patchContentHash(patch, x, y, width, height);
+                    backlogPatch.contentHashKnown = true;
+                    pending.add(backlogPatch);
                     this.texPatchBytes += patch.remaining();
                     this.subCaptures.incrementAndGet();
                     return;
@@ -1246,6 +1263,98 @@ public final class TextureCaptureStore {
         return pending != null && !pending.isEmpty();
     }
 
+    /** The FNV-1a offset basis: the fold of an empty write sequence, and the seed every content hash starts from. */
+    public static final long CONTENT_HASH_SEED = 1469598103934665603L;
+    /** The FNV-1a prime every content hash step multiplies by; the same pair {@code VulkanGlTexture.hashUploadSlice} uses. */
+    private static final long CONTENT_HASH_PRIME = 1099511628211L;
+
+    /**
+     * Folds one more write into a running content hash. Order is part of the value on purpose: the writes that
+     * build a level compose in serial order, so the fold of a sequence is a name for that sequence, and two
+     * different orders that happen to leave the same pixels answer different hashes - a missed skip, never a
+     * wrong one.
+     */
+    public static long mixContentHash(long fold, long part) {
+        return (fold ^ part) * CONTENT_HASH_PRIME;
+    }
+
+    /**
+     * {@return the content hash of one region write}: the FNV-1a digest of its RGBA8 bytes - eight bytes a step
+     * from the buffer's memory, the same digest {@code VulkanGlTexture.hashUploadSlice} computes - folded with
+     * the region it writes, so the same pixels at a different position are a different write. The buffer is read
+     * from index 0 for exactly {@code width * height * 4} bytes and is neither moved nor modified.
+     */
+    public static long patchContentHash(java.nio.ByteBuffer pixels, int x, int y, int width, int height) {
+        long bytes = (long) width * (long) height * 4L;
+        long hash = CONTENT_HASH_SEED;
+        int base = pixels.position();
+        int i = 0;
+        if (pixels.isDirect()) {
+            long address = MemoryUtil.memAddress(pixels);
+            for (; i + 8 <= bytes; i += 8) {
+                hash = (hash ^ MemoryUtil.memGetLong(address + i)) * CONTENT_HASH_PRIME;
+            }
+        }
+        for (; i < bytes; i++) {
+            hash = (hash ^ (pixels.get(base + i) & 0xFF)) * CONTENT_HASH_PRIME;
+        }
+        long geometry = ((long) x << 48) ^ ((long) y << 32) ^ ((long) width << 16) ^ (long) height;
+        return mixContentHash(hash, geometry);
+    }
+
+    /**
+     * {@return the content hash of the level's filed base record alone}, folded from the seed: the value a mirror
+     * restarts its own fold from when it applies the record. {@link #CONTENT_HASH_SEED} itself when the level has
+     * no record - the record contributes nothing - and {@link Long#MIN_VALUE} when a record exists but holds no
+     * game pixels, because the mirror path refuses such a record rather than applying it, so no fold may claim
+     * it. Computed from the record's current bytes on every call: a record can be pasted into in place, and the
+     * records this answers for are patch-sized (an extent-sized record takes the mirror's whole-record path,
+     * which has its own hash), so the pass is over a patch, not a level.
+     */
+    public long textureBaseContentHash(int textureName, int level) {
+        TexCapture capture = this.texCaptures.get(texLevelKey(textureName, level));
+        if (capture == null) {
+            return CONTENT_HASH_SEED;
+        }
+        if (!capture.gamePixels) {
+            return Long.MIN_VALUE;
+        }
+        return mixContentHash(CONTENT_HASH_SEED,
+                patchContentHash(capture.data, capture.x, capture.y, capture.width, capture.height));
+    }
+
+    /**
+     * {@return a hash naming the level's filed content exactly as the mirror's backlog application would build
+     * it}: the base record's fold, then every backlog patch's own content hash folded in serial order - the same
+     * sequence, in the same order, the extent branch of {@code VulkanGlTexture.uploadFromGlTexture} applies.
+     * {@link Long#MIN_VALUE} when the answer is not known: nothing is filed for the level, the record holds no
+     * game pixels, or a backlog capture was filed without a content hash. A mirror compares this against the
+     * fold of the writes it has itself applied; equality means the filed bytes are already the image's bytes,
+     * which is what lets a re-stitched atlas whose sprites came back identical skip its re-supply.
+     */
+    public long textureFiledContentHash(int textureName, int level) {
+        long key = texLevelKey(textureName, level);
+        TexCapture capture = this.texCaptures.get(key);
+        java.util.List<TexCapture> pending = this.texPatchBacklog.get(key);
+        boolean hasBacklog = pending != null && !pending.isEmpty();
+        if (capture == null && !hasBacklog) {
+            return Long.MIN_VALUE;
+        }
+        long fold = textureBaseContentHash(textureName, level);
+        if (fold == Long.MIN_VALUE) {
+            return Long.MIN_VALUE;
+        }
+        if (hasBacklog) {
+            for (TexCapture patch : pending) {
+                if (!patch.contentHashKnown) {
+                    return Long.MIN_VALUE;
+                }
+                fold = mixContentHash(fold, patch.contentHash);
+            }
+        }
+        return fold;
+    }
+
     /**
      * A read-only view of one backlog patch: the level region it covers and the write serial it carries.
      * Pixels come back as a read-only duplicate positioned at 0, same rule as {@link #textureUploadRgba8}.
@@ -1257,6 +1366,10 @@ public final class TextureCaptureStore {
         public final int height;
         public final long serial;
         public final java.nio.ByteBuffer pixels;
+        /** The capture's own content hash ({@link #patchContentHash}); meaningful only when {@link #contentHashKnown}. */
+        public final long contentHash;
+        /** Whether {@link #contentHash} was computed when the patch was filed. */
+        public final boolean contentHashKnown;
 
         PendingPatch(TexCapture capture) {
             this.x = capture.x;
@@ -1264,6 +1377,8 @@ public final class TextureCaptureStore {
             this.width = capture.width;
             this.height = capture.height;
             this.serial = capture.serial;
+            this.contentHash = capture.contentHash;
+            this.contentHashKnown = capture.contentHashKnown;
             java.nio.ByteBuffer view = capture.data.duplicate();
             view.clear();
             this.pixels = view.asReadOnlyBuffer();
