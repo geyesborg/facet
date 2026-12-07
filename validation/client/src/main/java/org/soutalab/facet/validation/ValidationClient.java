@@ -6923,15 +6923,16 @@ public final class ValidationClient {
                     // GuiSlot screens it was added for.
                     requested = new net.minecraft.client.gui.GuiMainMenu();
                 } else if ("gamemenu".equalsIgnoreCase(screenRequest)) {
-                    // The pause menu (GuiGameMenu): the screen a player opens with Esc, and the one the
-                    // play-report batch item 15-B names - terrain behind an open GuiScreen going missing.
-                    // The fixture could not open it before: xdotool Esc never reached the game window on
-                    // headless Xwayland (leg 636, three attempts), so the pause arm of that item stayed
-                    // unmeasurable. Opening it here, by name, through displayGuiScreen - the same call the
-                    // game itself makes - makes the pause-screen arm a permanent harness capability rather
-                    // than a per-leg keystroke hack. GuiGameMenu pauses the single-player world the same way
-                    // a real Esc does, which is exactly the state the report is about.
-                    requested = new net.minecraft.client.gui.GuiGameMenu();
+                    // The pause menu (GuiIngameMenu; GuiGameMenu is its post-1.13 name): the screen a
+                    // player opens with Esc, and the one the play-report batch item 15-B names - terrain
+                    // behind an open GuiScreen going missing. The fixture could not open it before:
+                    // xdotool Esc never reached the game window on headless Xwayland (leg 636, three
+                    // attempts), so the pause arm of that item stayed unmeasurable. Opening it here, by
+                    // name, through displayGuiScreen - the same call the game itself makes - makes the
+                    // pause-screen arm a permanent harness capability rather than a per-leg keystroke
+                    // hack. GuiIngameMenu pauses the single-player world the same way a real Esc does,
+                    // which is exactly the state the report is about.
+                    requested = new net.minecraft.client.gui.GuiIngameMenu();
                 } else if ("creative".equalsIgnoreCase(screenRequest)) {
                     // The creative inventory: the screen the user's report names ("only some creative inventory tabs
                     // rendering wrong") and the one the fixture could not open. Its picture is a tab strip whose icons
