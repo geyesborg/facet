@@ -55,7 +55,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * {@link Lane2ImmediateRecorder}, present to the {@link PresentSwapchain}. No drawing or
  * recording bodies live here.
  */
-public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStateGuard.DepthAlphaSink {
+public final class VulkanBackendAdapter implements VulkanRenderer {
 
     final BackendDiagnostics reports;
     final VulkanContext context;

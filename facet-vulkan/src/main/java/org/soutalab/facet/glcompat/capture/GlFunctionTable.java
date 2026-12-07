@@ -431,6 +431,11 @@ public final class GlFunctionTable {
                 "glDrawElementsIndirect", "glDispatchCompute", "glMemoryBarrier", "glTextureBarrier",
                 "glFramebufferParameteri", "glNamedFramebufferTexture",
                 "glNamedFramebufferRenderbuffer", "glNamedRenderbufferStorage",
+                // glTextureImage2DEXT and glTextureSubImage2D register with real semantics in the loop
+                // below (they carry pixels). Their two neighbours stay no-ops on purpose:
+                // glNamedTexImage2DEXT names no entry point either LWJGL binding declares, so there is no
+                // caller layout to wire; glNamedCopyTexSubImage2DEXT carries no client pixels - its source
+                // is the framebuffer, the copy family whose named form has no capture route.
                 "glTextureImage2DEXT",
                 "glTextureSubImage2D", "glNamedTexImage2DEXT", "glNamedCopyTexSubImage2DEXT", "glTextureStorage2D",
                 "glGenerateTextureMipmap", "glBindTextureUnit",
@@ -460,9 +465,29 @@ public final class GlFunctionTable {
                 // order, so new rows go at the very end and renumber nothing. Both names carry a
                 // direct route in DirectGlCaptureEntry - glDispatchComputeIndirect to the executor's
                 // indirect dispatch, glClipControl to the clip control ledger.
-                "glDispatchComputeIndirect", "glClipControl"
+                "glDispatchComputeIndirect", "glClipControl",
+                // Appended last (framebuffer-object advertising, 2026-12-07): the 1D/3D attach
+                // spellings in EXT/ARB form. Their core spellings are no-op rows above; these four
+                // were unregistered entirely (unknown-symbol record on arrival). All six spellings
+                // carry direct routes to GLSMFramebuffer in DirectGlCaptureEntry.
+                "glFramebufferTexture1DEXT", "glFramebufferTexture3DEXT",
+                "glFramebufferTexture1DARB", "glFramebufferTexture3DARB"
         };
         for (String name : noops) {
+            // Two rows in this list are not no-ops any more (C-07 entry coverage): the DSA sub-image and the
+            // EXT DSA image carry a texture's pixels, and a no-op dropped them while the bound spellings
+            // (glTexSubImage2D / glTexImage2D) recorded theirs. They register here, in their list
+            // positions, with their real semantics - the position is the id, so no id moves.
+            if ("glTextureSubImage2D".equals(name)) {
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXSUBIMAGE_NAMED,
+                        A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
+                continue;
+            }
+            if ("glTextureImage2DEXT".equals(name)) {
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXIMAGE_NAMED_PIXELS,
+                        A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
+                continue;
+            }
             // Rough signature for the table: every arg marshals as int/pointer uniformly - the noop discards them,
             // so an arg count is all the trampoline needs. glTexSubImage3D is the one row whose
             // route reads past the shared eight (its format, type and pixel pointer sit in slots
@@ -473,5 +498,15 @@ public final class GlFunctionTable {
             java.util.Arrays.fill(args, A_PTR);
             DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, args);
         }
+        // Appended last of all (framebuffer-object advertising, 2026-12-07): the framebuffer
+        // family's two parameter queries in EXT/ARB spelling. The core rows carry SEM_STATUS
+        // (registerNamesAndQueries); these alias to the same semantics and argument shapes, so a
+        // suffixed caller is answered from the same attachment/renderbuffer record. Without these
+        // rows the suffixed names fell into the unknown-symbol record, which kept the whole
+        // framebuffer-object family short of the capabilities predicate (VoxelMap seat).
+        DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }

@@ -12,6 +12,14 @@ public interface TextureUploadContext {
     /** Records an uploaded level's extent under the name its target resolves to. */
     void recordExtent(int target, int level, int internal, int width, int height);
 
+    /**
+     * Records an uploaded level's extent under {@code name} directly, for the spellings that name their
+     * texture (the DSA forms) instead of binding it. The live entrance implements the real record;
+     * contexts that file nothing inherit this no-op.
+     */
+    default void recordExtentForName(int name, int level, int internal, int width, int height) {
+    }
+
     /** {@return the texture name an upload to {@code target} files under}, 0 when unbound. */
     int uploadTargetName(int target);
 
