@@ -1,10 +1,8 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
-
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * The Lane 1 terrain world (design V040-FINAL-PLAN section 2.1): the registry the draw stage
@@ -19,7 +17,8 @@ public final class TerrainWorld {
     }
 
     private final TerrainSectionStore store;
-    private final Map<Long, BlockEntityEntry> blockEntities = new HashMap<>();
+    private final Long2ObjectOpenHashMap<BlockEntityEntry> blockEntities =
+            new Long2ObjectOpenHashMap<>();
 
     private CameraPose mainPose;
     private FrustumPlanes mainFrustum;

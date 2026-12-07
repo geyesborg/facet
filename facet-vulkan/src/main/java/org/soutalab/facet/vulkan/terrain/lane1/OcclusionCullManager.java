@@ -1,13 +1,11 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import it.unimi.dsi.fastutil.longs.Long2ByteMap;
 import it.unimi.dsi.fastutil.longs.Long2ByteOpenHashMap;
-import it.unimi.dsi.fastutil.longs.Long2LongMap;
-import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
-import it.unimi.dsi.fastutil.objects.ObjectIterator;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.util.Arrays;
 
 /**
  * Everything Culling CPU-side coordinator for shared Hi-Z occlusion results across Lane 1 sections
@@ -81,13 +79,21 @@ public final class OcclusionCullManager {
     private static final long BOX_TTL_FRAMES = 128L;
     private static final long PRUNE_INTERVAL_FRAMES = 64L;
 
+    private static final int INITIAL_BOX_CAPACITY = 64;
+
     private final Long2ByteOpenHashMap sectionOccludedStreak = new Long2ByteOpenHashMap();
-    private final Long2ByteOpenHashMap boxOccludedStreak = new Long2ByteOpenHashMap();
-    private final Long2LongOpenHashMap boxLastSeenFrame = new Long2LongOpenHashMap();
+    /** Single hash table mapping objectKey -> dense slot index in the parallel box state arrays. */
+    private final Long2IntOpenHashMap boxIndex = new Long2IntOpenHashMap();
+    private long[] boxKeys = new long[INITIAL_BOX_CAPACITY];
+    private byte[] boxStreak = new byte[INITIAL_BOX_CAPACITY];
+    private long[] boxLastSeen = new long[INITIAL_BOX_CAPACITY];
     /** Frame at which a subject's next GPU retest falls due (the cadence schedule). */
-    private final Long2LongOpenHashMap boxNextTestFrame = new Long2LongOpenHashMap();
-    /** Frame of a subject's most recent actual GPU test; absent while never tested. */
-    private final Long2LongOpenHashMap boxLastTestFrame = new Long2LongOpenHashMap();
+    private long[] boxNextTest = new long[INITIAL_BOX_CAPACITY];
+    /** Frame of a subject's most recent actual GPU test; Long.MIN_VALUE while never tested. */
+    private long[] boxLastTest = new long[INITIAL_BOX_CAPACITY];
+    private int boxCount;
+    /** Number of slots with {@code boxStreak[i] > 0} (matches {@code trackedBoxes} in census). */
+    private int occludedTrackedBoxes;
 
     // Pending individual AABB queries gathered on the render thread for the next cull dispatch.
     private final long[] pendingKeys = new long[MAX_OCCLUSION_BOXES];
@@ -142,10 +148,48 @@ public final class OcclusionCullManager {
 
     public OcclusionCullManager() {
         sectionOccludedStreak.defaultReturnValue((byte) 0);
-        boxOccludedStreak.defaultReturnValue((byte) 0);
-        boxLastSeenFrame.defaultReturnValue(Long.MIN_VALUE);
-        boxNextTestFrame.defaultReturnValue(Long.MIN_VALUE);
-        boxLastTestFrame.defaultReturnValue(Long.MIN_VALUE);
+        boxIndex.defaultReturnValue(-1);
+    }
+
+    private int getOrCreateBox(long key) {
+        int idx = boxIndex.get(key);
+        if (idx >= 0) {
+            return idx;
+        }
+        idx = boxCount++;
+        if (idx >= boxKeys.length) {
+            int next = boxKeys.length << 1;
+            boxKeys = Arrays.copyOf(boxKeys, next);
+            boxStreak = Arrays.copyOf(boxStreak, next);
+            boxLastSeen = Arrays.copyOf(boxLastSeen, next);
+            boxNextTest = Arrays.copyOf(boxNextTest, next);
+            boxLastTest = Arrays.copyOf(boxLastTest, next);
+        }
+        boxKeys[idx] = key;
+        boxStreak[idx] = 0;
+        boxLastSeen[idx] = Long.MIN_VALUE;
+        boxNextTest[idx] = Long.MIN_VALUE;
+        boxLastTest[idx] = Long.MIN_VALUE;
+        boxIndex.put(key, idx);
+        return idx;
+    }
+
+    private void removeBoxAt(int idx) {
+        if (boxStreak[idx] > 0) {
+            occludedTrackedBoxes--;
+        }
+        long removedKey = boxKeys[idx];
+        int last = --boxCount;
+        if (idx != last) {
+            long movedKey = boxKeys[last];
+            boxKeys[idx] = movedKey;
+            boxStreak[idx] = boxStreak[last];
+            boxLastSeen[idx] = boxLastSeen[last];
+            boxNextTest[idx] = boxNextTest[last];
+            boxLastTest[idx] = boxLastTest[last];
+            boxIndex.put(movedKey, idx);
+        }
+        boxIndex.remove(removedKey);
     }
 
     /** Packs section coordinates into a 64-bit key (21 bits each signed). */
@@ -181,20 +225,18 @@ public final class OcclusionCullManager {
         }
         if (!this.occlusionActive) {
             sectionOccludedStreak.clear();
-            boxOccludedStreak.clear();
-            boxLastSeenFrame.clear();
-            boxNextTestFrame.clear();
-            boxLastTestFrame.clear();
+            boxIndex.clear();
+            boxCount = 0;
+            occludedTrackedBoxes = 0;
             pendingCount = 0;
-        } else if ((frameId % PRUNE_INTERVAL_FRAMES) == 0L && !boxLastSeenFrame.isEmpty()) {
-            ObjectIterator<Long2LongMap.Entry> it = boxLastSeenFrame.long2LongEntrySet().fastIterator();
-            while (it.hasNext()) {
-                Long2LongMap.Entry entry = it.next();
-                if (frameId - entry.getLongValue() > BOX_TTL_FRAMES) {
-                    boxOccludedStreak.remove(entry.getLongKey());
-                    boxNextTestFrame.remove(entry.getLongKey());
-                    boxLastTestFrame.remove(entry.getLongKey());
-                    it.remove();
+        } else if ((frameId % PRUNE_INTERVAL_FRAMES) == 0L && boxCount > 0) {
+            int i = 0;
+            while (i < boxCount) {
+                long lastSeen = boxLastSeen[i];
+                if (lastSeen != Long.MIN_VALUE && frameId - lastSeen > BOX_TTL_FRAMES) {
+                    removeBoxAt(i);
+                } else {
+                    i++;
                 }
             }
         }
@@ -208,10 +250,9 @@ public final class OcclusionCullManager {
     /** Clears all cached occlusion state on world change. */
     public void clearWorld() {
         sectionOccludedStreak.clear();
-        boxOccludedStreak.clear();
-        boxLastSeenFrame.clear();
-        boxNextTestFrame.clear();
-        boxLastTestFrame.clear();
+        boxIndex.clear();
+        boxCount = 0;
+        occludedTrackedBoxes = 0;
         pendingCount = 0;
         occlusionActive = false;
         censusBoxVerdicts = 0L;
@@ -259,8 +300,8 @@ public final class OcclusionCullManager {
      */
     public String censusSummary() {
         int occludedBoxes = 0;
-        for (byte streak : boxOccludedStreak.values()) {
-            if (streak >= OCCLUDE_HYSTERESIS) {
+        for (int i = 0; i < boxCount; i++) {
+            if (boxStreak[i] >= OCCLUDE_HYSTERESIS) {
                 occludedBoxes++;
             }
         }
@@ -287,7 +328,7 @@ public final class OcclusionCullManager {
                 censusSectionTests, censusSectionGpuOccluded,
                 censusSectionPassed, censusBoxBudgetDeferred,
                 censusHiZActiveFrames, censusHiZGuardedFrames,
-                boxOccludedStreak.size(), occludedBoxes,
+                occludedTrackedBoxes, occludedBoxes,
                 sectionOccludedStreak.size(), occludedSections);
     }
 
@@ -310,16 +351,13 @@ public final class OcclusionCullManager {
      * the retest decides.
      */
     public void noteNeighborhoodChanged(int sx, int sy, int sz) {
-        if (!occlusionActive || boxOccludedStreak.isEmpty()) {
+        if (!occlusionActive || occludedTrackedBoxes == 0) {
             return;
         }
-        ObjectIterator<Long2ByteMap.Entry> it =
-                boxOccludedStreak.long2ByteEntrySet().fastIterator();
-        while (it.hasNext()) {
-            Long2ByteMap.Entry entry = it.next();
-            long key = entry.getLongKey();
+        for (int i = 0; i < boxCount; i++) {
+            long key = boxKeys[i];
             if ((key & BLOCK_ENTITY_KEY_BIT) == 0L
-                    || entry.getByteValue() < OCCLUDE_HYSTERESIS) {
+                    || boxStreak[i] < OCCLUDE_HYSTERESIS) {
                 continue;
             }
             long pos = key & ~BLOCK_ENTITY_KEY_BIT;
@@ -327,7 +365,7 @@ public final class OcclusionCullManager {
             int by = (int) ((pos >> 26) & 0xFFFL);
             int bz = signExtend26(pos);
             if ((bx >> 4) == sx && (by >> 4) == sy && (bz >> 4) == sz) {
-                boxNextTestFrame.put(key, currentFrameId);
+                boxNextTest[i] = currentFrameId;
             }
         }
     }
@@ -425,7 +463,7 @@ public final class OcclusionCullManager {
             int end = Math.min(base + 32, limit);
             int bits = end - base;
             int fullMask = bits == 32 ? -1 : ((1 << bits) - 1);
-            if ((word & fullMask) == fullMask && boxOccludedStreak.isEmpty()) {
+            if ((word & fullMask) == fullMask && occludedTrackedBoxes == 0) {
                 censusBoxTests += bits;
                 censusBoxPassed += bits;
                 continue;
@@ -435,15 +473,22 @@ public final class OcclusionCullManager {
                 censusBoxTests++;
                 if (visible) {
                     censusBoxPassed++;
-                    if (!boxOccludedStreak.isEmpty()) {
-                        boxOccludedStreak.remove(slotBoxKeys[i]);
+                    if (occludedTrackedBoxes > 0) {
+                        int idx = boxIndex.get(slotBoxKeys[i]);
+                        if (idx >= 0 && boxStreak[idx] > 0) {
+                            boxStreak[idx] = 0;
+                            occludedTrackedBoxes--;
+                        }
                     }
                 } else {
                     censusBoxGpuOccluded++;
-                    long key = slotBoxKeys[i];
-                    byte prev = boxOccludedStreak.get(key);
+                    int idx = getOrCreateBox(slotBoxKeys[i]);
+                    byte prev = boxStreak[idx];
+                    if (prev == 0) {
+                        occludedTrackedBoxes++;
+                    }
                     if (prev < MAX_STREAK) {
-                        boxOccludedStreak.put(key, (byte) (prev + 1));
+                        boxStreak[idx] = (byte) (prev + 1);
                     }
                 }
             }
@@ -501,17 +546,19 @@ public final class OcclusionCullManager {
         double dy = Math.max(0.0, Math.max(minY - camY, camY - maxY));
         double dz = Math.max(0.0, Math.max(minZ - camZ, camZ - maxZ));
         if (dx * dx + dy * dy + dz * dz <= NEAR_CAMERA_EXEMPT_SQ) {
-            boxOccludedStreak.remove(objectKey);
-            boxLastSeenFrame.remove(objectKey);
-            boxNextTestFrame.remove(objectKey);
-            boxLastTestFrame.remove(objectKey);
+            int existing = boxIndex.get(objectKey);
+            if (existing >= 0) {
+                removeBoxAt(existing);
+            }
             censusBoxExempt++;
             return true;
         }
-        boxLastSeenFrame.put(objectKey, currentFrameId);
-        byte streak = boxOccludedStreak.get(objectKey);
+        int slotIdx = getOrCreateBox(objectKey);
+        boxLastSeen[slotIdx] = currentFrameId;
+        byte streak = boxStreak[slotIdx];
         boolean occluded = streak >= OCCLUDE_HYSTERESIS;
-        if (boxLastTestFrame.get(objectKey) == currentFrameId
+        long lastTest = boxLastTest[slotIdx];
+        if (lastTest == currentFrameId
                 && currentFrameId != Long.MIN_VALUE) {
             // Already enqueued for a GPU test this frame (e.g. render pass 0 -> pass 1);
             // avoid duplicate tests that would double-increment boxOccludedStreak and
@@ -526,14 +573,14 @@ public final class OcclusionCullManager {
         }
         // Time-dispersed retest cadence (issue #429 section 1): between due frames the
         // previous verdict stands and no GPU test is spent on the subject.
-        if (currentFrameId < boxNextTestFrame.get(objectKey)) {
+        if (currentFrameId < boxNextTest[slotIdx]) {
             return boxVerdict(occluded);
         }
         if (pendingCount >= MAX_OCCLUSION_BOXES) {
             // The frame's test budget is exhausted: keep the previous verdict (the safe
             // side) and retry on the next frame instead of dropping the subject's schedule.
             censusBoxBudgetDeferred++;
-            boxNextTestFrame.put(objectKey, currentFrameId + 1L);
+            boxNextTest[slotIdx] = currentFrameId + 1L;
             return boxVerdict(occluded);
         }
         double pad = BASE_AABB_MARGIN + Math.min(speed * VELOCITY_LEAD_FRAMES, 8.0);
@@ -547,15 +594,14 @@ public final class OcclusionCullManager {
         pendingBounds[base + 4] = maxY + pad;
         pendingBounds[base + 5] = maxZ + pad;
         int interval = retestInterval(objectKey, occluded, speed);
-        if (boxLastTestFrame.get(objectKey) == Long.MIN_VALUE) {
+        if (lastTest == Long.MIN_VALUE) {
             // First test of this subject: spread the phase by the key's hash so subjects
             // that appeared in bulk do not all fall due on the same frame forever.
-            boxNextTestFrame.put(objectKey,
-                    currentFrameId + Math.max(1, interval - phaseOf(objectKey, interval)));
+            boxNextTest[slotIdx] = currentFrameId + Math.max(1, interval - phaseOf(objectKey, interval));
         } else {
-            boxNextTestFrame.put(objectKey, currentFrameId + interval);
+            boxNextTest[slotIdx] = currentFrameId + interval;
         }
-        boxLastTestFrame.put(objectKey, currentFrameId);
+        boxLastTest[slotIdx] = currentFrameId;
         return boxVerdict(occluded);
     }
 
