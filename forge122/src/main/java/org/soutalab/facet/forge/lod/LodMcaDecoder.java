@@ -26,8 +26,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>
  * Differences from the live path, by construction: biome tints are left white (no live
  * {@code World} to sample; a later live load of the same chunk replaces the grid through
- * {@code onChunkLoaded}), and span light is the sampled column's own nibble values without
- * the live path's 2×2 footprint max-propagation for emissive decorations.
+ * {@code onChunkLoaded}), and span light lacks the live path's 2×2 footprint max-propagation
+ * for emissive decorations. The live path's above-cell light compensation IS mirrored
+ * (see {@link #decodeChunkL1}): a block's own saved skylight nibble is not the light its
+ * top face is lit by — in real Anvil data the surface block stores 0..12 while the air
+ * cell above it stores 15 — so, exactly as {@link LodColumnIngester#ingestChunkL1} does,
+ * each sampled cell takes the max of its own and the above cell's light.
  */
 public final class LodMcaDecoder {
 
@@ -188,8 +192,34 @@ public final class LodMcaDecoder {
                         int dense = (y * width + lz) * width + lx;
                         materialIds[dense] = resolveMaterial(blockId, nibble(data[sec], idx),
                                 palette, materialCache);
-                        skyLights[dense] = nibble(skyLight[sec], idx);
-                        blockLights[dense] = nibble(blockLight[sec], idx);
+                        // Above-cell light compensation, mirroring LodColumnIngester's
+                        // live path: a face is lit by the light stored in the cell it
+                        // faces, so each cell's light is maxed with the cell above it
+                        // (15 when no section exists above, as the live path defaults).
+                        int sk = nibble(skyLight[sec], idx);
+                        int bl = nibble(blockLight[sec], idx);
+                        int aboveY = y + 1;
+                        if (aboveY >= WORLD_HEIGHT) {
+                            sk = 15;
+                        } else {
+                            int aSec = aboveY >> 4;
+                            int aIdx = ((aboveY & 15) << 8) | (bz << 4) | bx;
+                            if (blocks[aSec] == null) {
+                                sk = 15;
+                            } else if ((y & 15) == 15) {
+                                if (skyLight[aSec] != null) {
+                                    sk = Math.max(sk, nibble(skyLight[aSec], aIdx));
+                                }
+                                bl = Math.max(bl, nibble(blockLight[aSec], aIdx));
+                            } else {
+                                if (skyLight[sec] != null) {
+                                    sk = Math.max(sk, nibble(skyLight[aSec], aIdx));
+                                }
+                                bl = Math.max(bl, nibble(blockLight[aSec], aIdx));
+                            }
+                        }
+                        skyLights[dense] = sk;
+                        blockLights[dense] = bl;
                     }
                 }
             }

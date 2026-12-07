@@ -111,6 +111,52 @@ class LodMcaDecoderTest {
         assertNull(LodMcaDecoder.decodeChunkL1(regionDir, 7, 7, palette));
     }
 
+    /**
+     * Pins the above-cell light compensation: a chunk whose saved SkyLight nibbles are
+     * all zero (the un-relit save state real Anvil data ships for surface blocks) must
+     * still produce a fully sky-lit top span, because the live path lights a block's top
+     * face from the cell above it — here the absent section above the highest present
+     * one, which the live path defaults to 15. The buried span keeps its saved 0, so
+     * the compensation cannot degenerate into a blanket fill.
+     */
+    @Test
+    void surfaceSpanInheritsAboveCellSkyLight(@TempDir Path tmp) throws Exception {
+        Path regionDir = tmp.resolve("region");
+        byte[] blocks = new byte[4096];
+        Arrays.fill(blocks, (byte) 1); // stone
+        NBTTagCompound section = new NBTTagCompound();
+        section.setByte("Y", (byte) 4); // y 64..79
+        section.setTag("Blocks", new NBTTagByteArray(blocks));
+        section.setTag("Data", new NBTTagByteArray(new byte[2048]));
+        section.setTag("SkyLight", new NBTTagByteArray(new byte[2048])); // all zero
+        section.setTag("BlockLight", new NBTTagByteArray(new byte[2048]));
+        NBTTagList sections = new NBTTagList();
+        sections.appendTag(section);
+        NBTTagCompound level = new NBTTagCompound();
+        level.setInteger("xPos", 0);
+        level.setInteger("zPos", 0);
+        level.setTag("Sections", sections);
+        NBTTagCompound root = new NBTTagCompound();
+        root.setTag("Level", level);
+        writeRegionWithChunk(regionDir, 0, 0, root);
+
+        LodMcaDecoder.clearCache();
+        LodPalette palette = new LodPalette();
+        ColumnarSpan.ColumnGrid grid = LodMcaDecoder.decodeChunkL1(regionDir, 0, 0, palette);
+        assertNotNull(grid);
+        for (int col = 0; col < grid.width * grid.width; col++) {
+            assertEquals(2, grid.lengths[col], "column " + col + " span count");
+            long buried = grid.spans[grid.offsets[col]];
+            long top = grid.spans[grid.offsets[col] + 1];
+            assertEquals(64, ColumnarSpan.yMin(buried), "column " + col + " buried yMin");
+            assertEquals(78, ColumnarSpan.yMax(buried), "column " + col + " buried yMax");
+            assertEquals(0, ColumnarSpan.skyLight(buried), "column " + col + " buried skyLight");
+            assertEquals(79, ColumnarSpan.yMin(top), "column " + col + " top yMin");
+            assertEquals(79, ColumnarSpan.yMax(top), "column " + col + " top yMax");
+            assertEquals(15, ColumnarSpan.skyLight(top), "column " + col + " top skyLight");
+        }
+    }
+
     @Test
     void sectionlessChunkDecodesToEmptyGrid(@TempDir Path tmp) throws Exception {
         Path regionDir = tmp.resolve("region");
