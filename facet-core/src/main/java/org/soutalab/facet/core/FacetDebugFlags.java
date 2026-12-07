@@ -109,6 +109,9 @@ public final class FacetDebugFlags {
             "facet.vulkan.terrainToBoundTarget",
             "facet.vulkan.terrainCensusLog",
             // External leg / script switches read through named constants
+            // Harness master switch: owned by HarnessConfig (harness sourceset) and read
+            // directly in src/main by FramePassTimings' switch-latch fingerprint (F-2).
+            "facet.validation",
             "facet.debug.atlasPoisonCells",
             "facet.debug.atlasPoisonRepeat",
             "facet.debug.lane1SinkTrace",
