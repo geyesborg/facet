@@ -119,6 +119,45 @@ public final class JavaGpuProbe {
     }
 
     private static volatile boolean probeActive;
+    private static volatile JavaGpuProbe activeProbe;
+
+    /** The initialized probe, for the loading splash's frame renders. Null
+     * until {@link #wrap} succeeds. */
+    public static JavaGpuProbe activeProbe() {
+        return activeProbe;
+    }
+
+    MemorySegment probeDevice() {
+        return device;
+    }
+
+    MemorySegment probeQueue() {
+        return queue;
+    }
+
+    MemorySegment probeSurface() {
+        return surface;
+    }
+
+    int probeFormat() {
+        return format;
+    }
+
+    MemorySegment probeDepthView() {
+        return depthView;
+    }
+
+    Arena probeArena() {
+        return arena;
+    }
+
+    int probePixelWidth() {
+        return window.pixelWidth();
+    }
+
+    int probePixelHeight() {
+        return window.pixelHeight();
+    }
 
     /** The probe initialized and owns rendering — texture animation and the
      * other capture paths key off this (not {@link #enabled}, which is only
@@ -143,6 +182,7 @@ public final class JavaGpuProbe {
             return null;
         }
         probeActive = true;
+        activeProbe = probe;
         Runtime.getRuntime().addShutdownHook(new Thread(probe::close, "rustvulkan-javagpu-shutdown"));
         System.err.println("[rustvulkan] Java wgpu probe active on SDL window");
         return (WindowBridge) Proxy.newProxyInstance(WindowBridge.class.getClassLoader(),
@@ -232,6 +272,15 @@ public final class JavaGpuProbe {
 
     private MemorySegment stringView(String value) {
         return Wgpu.stringView(arena, value);
+    }
+
+    /** The splash renders before the game loop's first frame, so it cannot
+     * rely on {@link #render}'s configure-on-size-change: configure once and
+     * on every size change here. Caller must hold this probe's monitor. */
+    void ensureSurfaceConfigured(int width, int height) {
+        if (!gpu.configured() || gpu.width() != width || gpu.height() != height) {
+            configure(width, height);
+        }
     }
 
     private void configure(int newWidth, int newHeight) {

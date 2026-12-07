@@ -101,6 +101,25 @@ public final class LoadingScreen implements Runnable {
         wake();
     }
 
+    /** A copy of the current bars for the Java splash renderer: parallel
+     * arrays [title|message, step, steps] flattened as objects — simple and
+     * allocation-light enough at splash rates. */
+    public static java.util.List<String[]> snapshotBars() {
+        synchronized (BARS) {
+            java.util.List<String[]> out = new java.util.ArrayList<>(BARS.size());
+            for (Bar known : BARS) {
+                out.add(new String[] { known.title, known.message,
+                        String.valueOf(known.step), String.valueOf(known.steps) });
+            }
+            return out;
+        }
+    }
+
+    /** Whether the loading splash should still render: mirrors ownsSplash. */
+    public static boolean splashActive() {
+        return ownsSplash();
+    }
+
     public static void barStep(net.minecraftforge.fml.common.ProgressManager.ProgressBar bar) {
         if (!owns || done) {
             return;
@@ -133,6 +152,7 @@ public final class LoadingScreen implements Runnable {
             LockSupport.unpark(worker);
         }
         pumpWindow();
+        JavaSplash.renderFrame();
     }
 
     // With Forge's splash stood down nothing processes the game window's
@@ -173,6 +193,7 @@ public final class LoadingScreen implements Runnable {
     static void finish() {
         if (!done) {
             done = true;
+            JavaSplash.finish();
             NativeRender.loadingFinish();
             synchronized (BARS) {
                 BARS.clear();
@@ -234,6 +255,9 @@ public final class LoadingScreen implements Runnable {
                     NativeRender.loadingSet(snapshot);
                     published = snapshot;
                 }
+                // Quiet periods between bar updates still animate the memory
+                // bar: the daemon's 1 Hz wake drives those frames.
+                JavaSplash.renderFrame();
             } catch (Throwable t) {
                 // A malformed config value or a transient failure: the next pass retries.
             }
