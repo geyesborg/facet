@@ -1221,6 +1221,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 long seatFrameId, int seatFrameSlot) {
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
+        cachedEnvTextureOwner = null;
         // The frame's state bucket (q-facet-v040-0487): captured once, at the
         // frame head, from the frame state the runtime already fed - every
         // pipeline this frame selects is the variant for this bucket, and a
@@ -1714,6 +1715,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (env.lane2() instanceof PackLane2Windows windows) {
             windows.unbind();
         }
+        cachedEnvTextureOwner = null;
         if (finalDrawn) {
             // The final poison (B4 diagnostic control): overwrite the swapchain
             // image with the named colour, in this same command buffer, only on a
@@ -4253,10 +4255,42 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
     }
 
+    // Reusable native buffers for zero-allocation descriptor binds and draw-index push constants
+    // on the Lane 2 window hot path (C-12, q-facet-v040-0765).
+    private final java.nio.LongBuffer descriptorSetBind1 =
+            org.lwjgl.BufferUtils.createLongBuffer(1);
+    private final long descriptorSetBind1Addr =
+            org.lwjgl.system.MemoryUtil.memAddress(descriptorSetBind1);
+    private final java.nio.LongBuffer descriptorSetBind2 =
+            org.lwjgl.BufferUtils.createLongBuffer(2);
+    private final long descriptorSetBind2Addr =
+            org.lwjgl.system.MemoryUtil.memAddress(descriptorSetBind2);
+    private final java.nio.ByteBuffer windowPushBuf =
+            org.lwjgl.BufferUtils.createByteBuffer(Integer.BYTES)
+                    .order(java.nio.ByteOrder.nativeOrder());
+    private final long windowPushBufAddr =
+            org.lwjgl.system.MemoryUtil.memAddress(windowPushBuf);
+    private PackFrameEnvironment cachedEnvTextureOwner;
+    private long cachedEnvTextureStamp;
+
     private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
-        long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
+        long set = prepareSet0(programKey, info, slot, env, slice);
+        descriptorSetBind1.put(0, set);
+        nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                0, 1, descriptorSetBind1Addr, 0, 0L);
+    }
+
+    /**
+     * Ensures Set 0 for {@code (programKey, slot, slice)} carries the current frame's
+     * descriptors (via U-2 stamp fast path or diff update) and returns its handle without
+     * recording the bind command, so callers such as {@link #bindWindowDrawSets} can bind
+     * Set 0 and Set 1 in a single {@code vkCmdBindDescriptorSets} call.
+     */
+    private long prepareSet0(String programKey, ProgramInfo info,
+                             int slot, PackFrameEnvironment env, PackStageSlice slice) {
+        long set = descriptors.set(programKey, slot);
         boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
         int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
         long stamp = 0L;
@@ -4264,7 +4298,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // U-2: while every input resolution reads is unchanged since the
             // snapshot for this (slot, slice) was resolved, the set already
             // carries exactly those writes - skip the resolution and the
-            // write diff, and record only the bind below.
+            // write diff, and return the ready set handle.
             stamp = resolutionStamp(info, slot, env);
             if (info.writtenBySlotSlice[flag]
                     && info.lastWritesBySlotSlice[flag] != null
@@ -4281,11 +4315,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PackTextures.noteFallback(reason, currentFrameId);
                     }
                 }
-                try (MemoryStack stack = MemoryStack.stackPush()) {
-                    vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
-                            0, stack.longs(set), null);
-                }
-                return;
+                return set;
             }
             u2StampMisses++;
         } else {
@@ -4346,10 +4376,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // inputs the stamp was taken over (U-2).
             info.resolvedStampBySlotSlice[flag] = stamp;
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
-                    0, stack.longs(set), null);
-        }
+        return set;
     }
 
     /**
@@ -4410,10 +4437,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         stamp = stamp * 31 + (windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L);
         stamp = stamp * 31 + (dummyStorageBuffer != null ? dummyStorageBuffer.bufferHandle() : 0L);
         if (env != null) {
-            stamp = foldEnvTexture(stamp, env, "tex");
-            stamp = foldEnvTexture(stamp, env, "lightmap");
-            stamp = foldEnvTexture(stamp, env, "normals");
-            stamp = foldEnvTexture(stamp, env, "specular");
+            stamp = stamp * 31 + envTextureStamp(env);
         }
         if (info.hasFetchBindings) {
             org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers =
@@ -4434,6 +4458,20 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         return stamp;
+    }
+
+    private long envTextureStamp(PackFrameEnvironment env) {
+        if (env == cachedEnvTextureOwner) {
+            return cachedEnvTextureStamp;
+        }
+        long s = 1L;
+        s = foldEnvTexture(s, env, "tex");
+        s = foldEnvTexture(s, env, "lightmap");
+        s = foldEnvTexture(s, env, "normals");
+        s = foldEnvTexture(s, env, "specular");
+        cachedEnvTextureOwner = env;
+        cachedEnvTextureStamp = s;
+        return s;
     }
 
     private static long foldEnvTexture(long stamp, PackFrameEnvironment env, String name) {
@@ -5142,9 +5180,14 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final long[] windowDrawTemplateSerial = new long[SLICE_COUNT];
     private int[] windowDrawFieldPlanOffsets;
 
-    WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
+    /**
+     * Reserves the next draw record index in {@code windowDrawRing} without allocating
+     * a {@link WindowDraw} or {@link java.lang.foreign.MemorySegment} slice (C-12).
+     * Returns {@code -1} when the uniform block is empty or the ring is full.
+     */
+    int reserveWindowDrawIndex(int slot) {
         if (pack.executionPlan().uniformLayout().blockSizeBytes() <= 0) {
-            return null;
+            return -1;
         }
         if (windowDrawRing == null) {
             windowDrawRing = new PackGpuBuffer(context.physicalDevice(), context.device(),
@@ -5154,9 +5197,27 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int index = windowDrawCursor++;
         if (index >= windowDrawCapacity) {
+            return -1;
+        }
+        return windowDrawRecordIndex(slot, framesInFlight, windowDrawCapacity, index);
+    }
+
+    /**
+     * Commits one CPU-staged 352-byte draw record into {@code windowDrawRing} with a
+     * single sequential copy into mapped GPU memory, avoiding write-combining double writes.
+     */
+    void commitWindowDrawRecord(int recordIndex, java.lang.foreign.MemorySegment src) {
+        long offset = (long) recordIndex
+                * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
+        java.lang.foreign.MemorySegment.copy(src, 0L, windowDrawRing.mapped(), offset,
+                org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
+    }
+
+    WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
+        int recordIndex = reserveWindowDrawIndex(slot);
+        if (recordIndex < 0) {
             return null;
         }
-        int recordIndex = windowDrawRecordIndex(slot, framesInFlight, windowDrawCapacity, index);
         long offset = (long) recordIndex
                 * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
         java.lang.foreign.MemorySegment record = windowDrawRing.slice(offset,
@@ -5167,7 +5228,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         return new WindowDraw(recordIndex, record);
     }
 
-    private java.lang.foreign.MemorySegment windowDrawTemplate(int slot, PackStageSlice stageSlice) {
+    java.lang.foreign.MemorySegment windowDrawTemplate(int slot, PackStageSlice stageSlice) {
         int sliceIdx = stageSlice.ordinal();
         java.lang.foreign.MemorySegment template = windowDrawTemplates[sliceIdx];
         if (template == null) {
@@ -5232,6 +5293,74 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
+     * Reserves a vertex span in the slot's staging chain and copies {@code byteSize}
+     * bytes sequentially from a CPU-staged byte array into mapped GPU memory without
+     * allocating {@link StagingPlacement}, {@link WindowStagingLease}, or a
+     * {@link java.lang.foreign.MemorySegment} slice (C-12).
+     */
+    boolean stageWindowVerticesFrom(int slot, byte[] src, long byteSize, long[] outBufferOffset) {
+        int index = Math.floorMod(slot, framesInFlight);
+        if (windowStaging == null) {
+            windowStaging = new WindowStaging[framesInFlight];
+            for (int i = 0; i < framesInFlight; i++) {
+                windowStaging[i] = new WindowStaging();
+            }
+        }
+        WindowStaging staging = windowStaging[index];
+        int bufferIndex;
+        long offset;
+        long appendSize = 0L;
+        int nextCurrent;
+        long nextCursor;
+        int numBuffers = staging.sizes.size();
+        if (numBuffers == 0) {
+            bufferIndex = 0;
+            offset = 0L;
+            appendSize = Math.max(WINDOW_STAGING_BYTES, byteSize);
+            nextCurrent = 0;
+            nextCursor = byteSize;
+        } else {
+            long aligned = (staging.cursor + 15L) & ~15L;
+            if (aligned + byteSize <= staging.sizes.get(staging.current)) {
+                bufferIndex = staging.current;
+                offset = aligned;
+                nextCurrent = staging.current;
+                nextCursor = aligned + byteSize;
+            } else {
+                bufferIndex = -1;
+                offset = 0L;
+                nextCurrent = 0;
+                nextCursor = byteSize;
+                for (int candidate = staging.current + 1; candidate < numBuffers; candidate++) {
+                    if (byteSize <= staging.sizes.get(candidate)) {
+                        bufferIndex = candidate;
+                        nextCurrent = candidate;
+                        break;
+                    }
+                }
+                if (bufferIndex < 0) {
+                    bufferIndex = numBuffers;
+                    appendSize = Math.max(WINDOW_STAGING_BYTES, byteSize);
+                    nextCurrent = bufferIndex;
+                }
+            }
+        }
+        if (appendSize > 0L) {
+            staging.buffers.add(new PackGpuBuffer(context.physicalDevice(), context.device(),
+                    appendSize, PackGpuBuffer.USAGE_VERTEX));
+            staging.sizes.add(appendSize);
+        }
+        staging.current = nextCurrent;
+        staging.cursor = nextCursor;
+        PackGpuBuffer buffer = staging.buffers.get(bufferIndex);
+        java.lang.foreign.MemorySegment.copy(src, 0, buffer.mapped(),
+                java.lang.foreign.ValueLayout.JAVA_BYTE, offset, (int) byteSize);
+        outBufferOffset[0] = buffer.bufferHandle();
+        outBufferOffset[1] = offset;
+        return true;
+    }
+
+    /**
      * Binds one window draw's descriptor state and pushes its draw index
      * (P0-4). Set 0 is the program's frame set, written once per (program,
      * slot, slice) by {@link #bindSet}: it carries the frame block, the draw
@@ -5273,12 +5402,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                                PackStageSlice slice, PackFrameEnvironment env,
                                PackFrameEnvironment.ResolvedTexture drawTexture,
                                int drawIndex) {
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            return bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
-                    drawTexture != null ? drawTexture.imageView() : 0L,
-                    drawTexture != null ? drawTexture.sampler() : 0L,
-                    drawIndex);
-        }
+        return bindWindowDrawSets(cmd, null, programName, slot, slice, env,
+                drawTexture != null ? drawTexture.imageView() : 0L,
+                drawTexture != null ? drawTexture.sampler() : 0L,
+                drawIndex);
     }
 
     boolean bindWindowDrawSets(VkCommandBuffer cmd, MemoryStack stack, String programName,
@@ -5291,10 +5418,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 && ringHandle == diffWindowRingHandle;
         long layout;
         ProgramInfo info;
+        long set0 = 0L;
         if (!set0Same) {
             layout = descriptors.pipelineLayout(programName);
             info = programs.get(programName);
-            bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
+            set0 = prepareSet0(programName, info, slot, env, slice);
             diffWindowProgram = programName;
             diffWindowSlot = slot;
             diffWindowSlice = slice;
@@ -5324,6 +5452,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     List<PackDescriptorManager.Write> writes =
                             resolveMaterialWrites(programName, env, drawTexture);
                     if (writes.isEmpty()) {
+                        if (!set0Same) {
+                            diffWindowProgram = null;
+                        }
                         return false;
                     }
                     // Every material write of a program names the same resolved
@@ -5334,6 +5465,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     set = descriptors.materialSet(programName,
                             first.imageView(), first.sampler(), writes);
                     if (set == 0L) {
+                        if (!set0Same) {
+                            diffWindowProgram = null;
+                        }
                         return false;
                     }
                     if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
@@ -5349,28 +5483,43 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 + " set1=0x" + Long.toHexString(set));
                     }
                 }
-                if (set != diffWindowSet1) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                            stack.longs(set), null);
+                if (!set0Same) {
+                    // C-12: bind Set 0 and Set 1 together in one Vulkan call.
+                    descriptorSetBind2.put(0, set0);
+                    descriptorSetBind2.put(1, set);
+                    nvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                            0, 2, descriptorSetBind2Addr, 0, 0L);
+                    diffWindowSet1 = set;
+                } else if (set != diffWindowSet1) {
+                    descriptorSetBind1.put(0, set);
+                    nvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                            1, 1, descriptorSetBind1Addr, 0, 0L);
                     diffWindowSet1 = set;
                 }
                 diffWindowTexView = textureView;
                 diffWindowTexSampler = textureSampler;
                 diffWindowTexValid = true;
             }
-        } else if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
-            handDrawTraceCount++;
-            System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
-                    + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
-                    + " NO_MATERIAL_BINDINGS drawTexView=0x"
-                    + Long.toHexString(textureView)
-                    + " allBindings=" + (info != null ? info.nameByBinding : "null"));
+        } else {
+            if (!set0Same) {
+                descriptorSetBind1.put(0, set0);
+                nvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                        0, 1, descriptorSetBind1Addr, 0, 0L);
+            }
+            if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+                handDrawTraceCount++;
+                System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                        + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                        + " NO_MATERIAL_BINDINGS drawTexView=0x"
+                        + Long.toHexString(textureView)
+                        + " allBindings=" + (info != null ? info.nameByBinding : "null"));
+            }
         }
-        java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
-        push.putInt(0, drawIndex);
-        vkCmdPushConstants(cmd, layout,
+        windowPushBuf.putInt(0, drawIndex);
+        nvkCmdPushConstants(cmd, layout,
                 PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
-                org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
+                org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES,
+                Integer.BYTES, windowPushBufAddr);
         return true;
     }
 

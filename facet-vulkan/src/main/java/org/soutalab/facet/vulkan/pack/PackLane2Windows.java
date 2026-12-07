@@ -184,10 +184,41 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private int stagedCacheGeneration = 1;
     private int stagedCacheHighWater;
 
-    // Reusable 1-element direct buffers for vkCmdBindVertexBuffers to avoid per-draw
-    // MemoryStack.longs() LongBuffer wrapper allocations.
+    // Reusable 1-element direct buffers + raw native addresses for nvkCmdBindVertexBuffers
+    // to avoid per-draw MemoryStack.longs() / LongBuffer wrapper overhead (C-12).
     private final java.nio.LongBuffer vboRefBuf = org.lwjgl.BufferUtils.createLongBuffer(1);
     private final java.nio.LongBuffer vboOffsetBuf = org.lwjgl.BufferUtils.createLongBuffer(1);
+    private final long vboRefAddr = org.lwjgl.system.MemoryUtil.memAddress(vboRefBuf);
+    private final long vboOffsetAddr = org.lwjgl.system.MemoryUtil.memAddress(vboOffsetBuf);
+
+    // Reusable L1-cached CPU staging for the 352-byte PackDrawData record (C-12):
+    // avoids double-writing mapped HOST_VISIBLE GPU memory and eliminates per-draw
+    // WindowDraw / MemorySegment.asSlice allocations.
+    private final byte[] drawRecordScratchBytes = new byte[PackDrawData.STRIDE_BYTES];
+    private final MemorySegment drawRecordScratch = MemorySegment.ofArray(drawRecordScratchBytes);
+
+    // Reusable L1-cached CPU staging for CPU vertex repack (C-12): PackVertexRepack writes
+    // attribute-by-attribute with strided offsets, which causes write-combining churn when
+    // targeting mapped HOST_VISIBLE GPU memory directly, and PackRepackCache promotion
+    // would otherwise read back from WC memory.
+    private byte[] repackScratchBytes = new byte[8192];
+    private MemorySegment repackScratchSegment = MemorySegment.ofArray(repackScratchBytes);
+    private final long[] stagedBufferOffsetOut = new long[2];
+
+    private byte[] ensureRepackScratch(int requiredBytes) {
+        if (repackScratchBytes.length < requiredBytes) {
+            int next = repackScratchBytes.length;
+            while (next < requiredBytes && next > 0) {
+                next <<= 1;
+            }
+            if (next < requiredBytes) {
+                next = requiredBytes;
+            }
+            repackScratchBytes = new byte[next];
+            repackScratchSegment = MemorySegment.ofArray(repackScratchBytes);
+        }
+        return repackScratchBytes;
+    }
 
     private static boolean mat4Equals(float[] a, float[] b) {
         for (int i = 0; i < 16; i++) {
@@ -1039,125 +1070,159 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
         PackStageSlice slice = shadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
-        // Repack avoidance, in order: the GPU compute repack prepared at
-        // the head of the frame (device-local output), the content-keyed
-        // repack cache (its intra-frame tier, then the persistent
-        // cross-frame tier), the cross-pass staged reuse keyed by input id,
-        // and only then a fresh CPU repack. The GPU preparation is keyed by
-        // input id for this frame only and the cache key verifies full byte
-        // equality, so neither kind of hit can alias a different vertex
-        // stream. GPU-prepared draws skip the cache entirely - the cache's
-        // fill path is the CPU repack below, so the two never compete for
-        // the same draw.
+        // Repack avoidance, in order (C-12): the GPU compute repack prepared at
+        // the head of the frame (device-local output), the O(1) cross-pass staged
+        // reuse keyed by input id (no hashing or full-byte scan on Shadow -> Main /
+        // Hand -> HandDepthOnly hits), the content-keyed repack cache (its
+        // intra-frame tier, then the persistent cross-frame tier), and only then
+        // a fresh CPU repack. The GPU preparation is keyed by input id for this
+        // frame only and the cache key verifies full byte equality, so neither
+        // kind of hit can alias a different vertex stream.
         PackGpuVertexRepack.PreparedDraw gpuPrepared =
                 executor.lookupGpuRepacked(input.id(), shadow);
-        PackRepackCache cache = executor.repackCache();
+        PackRepackCache cache = null;
         PackRepackCache.CacheKey cacheKey = null;
         PackRepackCache.Hit cacheHit = null;
         int stagedIdx = -1;
         if (gpuPrepared == null) {
-            cacheHit = cache.lookupProbe(
-                    payload.vertices(), payload.formatId(), payload.drawMode(),
-                    payload.entityId(), payload.constants(), attributes);
-            if (cacheHit == null) {
-                cacheKey = cache.materializeProbeKey();
-                stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
+            stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
+            if (stagedIdx < 0) {
+                cache = executor.repackCache();
+                cacheHit = cache.lookupProbe(
+                        payload.vertices(), payload.formatId(), payload.drawMode(),
+                        payload.entityId(), payload.constants(), attributes);
+                if (cacheHit == null) {
+                    cacheKey = cache.materializeProbeKey();
+                }
             }
         }
         long vb;
         long off;
         int vertexCount;
-        PackFrameExecutor.WindowDraw draw;
-        if (gpuPrepared != null || cacheHit != null || stagedIdx >= 0) {
-            draw = executor.nextWindowDraw(slot, slice);
-            if (draw == null) {
+        int recordIndex;
+        if (gpuPrepared != null || stagedIdx >= 0 || cacheHit != null) {
+            recordIndex = executor.reserveWindowDrawIndex(slot);
+            if (recordIndex < 0) {
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
             if (gpuPrepared != null) {
                 vb = gpuPrepared.buffer();
                 off = gpuPrepared.offset();
                 vertexCount = gpuPrepared.expandedVertexCount();
-            } else if (cacheHit != null) {
-                vb = cacheHit.buffer();
-                off = cacheHit.offset();
-                vertexCount = cacheHit.vertexCount();
-            } else {
+            } else if (stagedIdx >= 0) {
                 // Cross-pass (Shadow -> Main / Hand -> HandDepthOnly) vertex
                 // reuse: the same input was already repacked with identical
-                // attributes into this frame's staging chain, so skip
-                // repacking and staging reservation. Record the span under
-                // its content key as well, so identical streams captured
-                // under other inputs reuse it through the cache.
+                // attributes into this frame's staging chain or persistent
+                // cache, so skip hashing, repacking, and staging reservation.
                 vb = stagedCacheBuffer[stagedIdx];
                 off = stagedCacheOffset[stagedIdx];
                 vertexCount = stagedCacheVertexCount[stagedIdx];
-                cache.recordIntraFrame(cacheKey, vb, off, vertexCount);
+            } else {
+                vb = cacheHit.buffer();
+                off = cacheHit.offset();
+                vertexCount = cacheHit.vertexCount();
+                cacheStagedVertices(input.id(), attributes, vb, off, vertexCount);
             }
         } else {
-            // The repack writes straight into the staging chain's mapped span
-            // (P0-4): the span's size is the expansion's own arithmetic, known
-            // before a single vertex is converted, so the draw's bytes are
-            // converted exactly once, in place - no intermediate array, no
-            // staging copy behind it.
+            // C-12: repack into L1-cached CPU scratch first so PackVertexRepack's
+            // strided per-attribute loops never churn write-combining GPU memory and
+            // persistent-cache promotion never reads back from WC memory; then commit
+            // to the staging chain with one sequential copy when not promoted.
             int payloadVertexCount = payload.vertexCount();
             long byteSize = PackVertexRepack.expandedByteSize(
                     payload.drawMode(), payloadVertexCount, attributes);
             if (byteSize < 0L) {
                 return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
             }
-            PackFrameExecutor.WindowStagingLease staged =
-                    executor.stageWindowVertices(slot, byteSize);
-            draw = executor.nextWindowDraw(slot, slice);
-            if (staged == null || draw == null) {
+            recordIndex = executor.reserveWindowDrawIndex(slot);
+            if (recordIndex < 0) {
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
-            vertexCount = PackVertexRepack.repackExpandedInto(
-                    payload.vertices(), payload.formatId(), payloadVertexCount,
-                    payload.drawMode(), attributes, payload.entityId(), payload.constants(),
-                    staged.segment(), 0L);
-            if (vertexCount <= 0) {
-                return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
-            }
-            PackRepackCache.Hit promoted = cache.storePersistentIfAdmitted(
-                    cacheKey, vertexCount, byteSize, staged.segment());
-            if (promoted != null) {
-                vb = promoted.buffer();
-                off = promoted.offset();
+            if (byteSize <= Integer.MAX_VALUE) {
+                byte[] scratch = ensureRepackScratch((int) byteSize);
+                vertexCount = PackVertexRepack.repackExpandedInto(
+                        payload.vertices(), payload.formatId(), payloadVertexCount,
+                        payload.drawMode(), attributes, payload.entityId(), payload.constants(),
+                        scratch, 0);
+                if (vertexCount <= 0) {
+                    return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+                }
+                PackRepackCache.Hit promoted = cache.storePersistentIfAdmitted(
+                        cacheKey, vertexCount, byteSize, repackScratchSegment);
+                if (promoted != null) {
+                    vb = promoted.buffer();
+                    off = promoted.offset();
+                } else {
+                    executor.stageWindowVerticesFrom(slot, scratch, byteSize, stagedBufferOffsetOut);
+                    vb = stagedBufferOffsetOut[0];
+                    off = stagedBufferOffsetOut[1];
+                    cache.recordIntraFrame(cacheKey, vb, off, vertexCount);
+                }
             } else {
-                cache.recordIntraFrame(cacheKey, staged.buffer(), staged.offset(), vertexCount);
-                vb = staged.buffer();
-                off = staged.offset();
+                PackFrameExecutor.WindowStagingLease staged =
+                        executor.stageWindowVertices(slot, byteSize);
+                if (staged == null) {
+                    return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+                }
+                vertexCount = PackVertexRepack.repackExpandedInto(
+                        payload.vertices(), payload.formatId(), payloadVertexCount,
+                        payload.drawMode(), attributes, payload.entityId(), payload.constants(),
+                        staged.segment(), 0L);
+                if (vertexCount <= 0) {
+                    return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
+                }
+                PackRepackCache.Hit promoted = cache.storePersistentIfAdmitted(
+                        cacheKey, vertexCount, byteSize, staged.segment());
+                if (promoted != null) {
+                    vb = promoted.buffer();
+                    off = promoted.offset();
+                } else {
+                    cache.recordIntraFrame(cacheKey, staged.buffer(), staged.offset(), vertexCount);
+                    vb = staged.buffer();
+                    off = staged.offset();
+                }
             }
             // Register the span this draw actually binds for the cross-pass
             // staged reuse, whichever store supplied it.
             cacheStagedVertices(input.id(), attributes, vb, off, vertexCount);
         }
-        patchUniforms(draw.segment(), executor.frameUniformSegment(slot, slice),
+        // C-12: stage the 352-byte draw record in L1-cached scratch, patch all fields
+        // in RAM, and commit with one sequential 352-byte copy to mapped GPU memory.
+        MemorySegment template = executor.windowDrawTemplate(slot, slice);
+        MemorySegment.copy(template, 0L, drawRecordScratch, 0L, PackDrawData.STRIDE_BYTES);
+        patchUniforms(drawRecordScratch, executor.frameUniformSegment(slot, slice),
                 payload, input, shadow);
+        executor.commitWindowDrawRecord(recordIndex, drawRecordScratch);
         int width = target.renderTargets().width();
         int height = target.renderTargets().height();
-        try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
-            if (!executor.bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
-                    payload.textureView(), payload.textureSampler(), draw.index())) {
-                return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
-            }
-            if (pipeline != diffPipeline || width != diffWidth || height != diffHeight) {
+        if (!executor.bindWindowDrawSets(cmd, null, programName, slot, slice, env,
+                payload.textureView(), payload.textureSampler(), recordIndex)) {
+            return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
+        }
+        if (width != diffWidth || height != diffHeight) {
+            try (org.lwjgl.system.MemoryStack stack = org.lwjgl.system.MemoryStack.stackPush()) {
                 PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
                         0f, 0f, width, height, 0f, width, height);
-                diffPipeline = pipeline;
-                diffWidth = width;
-                diffHeight = height;
             }
-            if (vb != diffVertexBuffer || off != diffVertexOffset) {
-                vboRefBuf.put(0, vb);
-                vboOffsetBuf.put(0, off);
-                org.lwjgl.vulkan.VK10.vkCmdBindVertexBuffers(cmd, 0,
-                        vboRefBuf, vboOffsetBuf);
-                diffVertexBuffer = vb;
-                diffVertexOffset = off;
-            }
-            org.lwjgl.vulkan.VK10.vkCmdDraw(cmd, vertexCount, 1, 0, 0);
+            diffPipeline = pipeline;
+            diffWidth = width;
+            diffHeight = height;
+        } else if (pipeline != diffPipeline) {
+            // Dynamic viewport, scissor, and front face persist across vkCmdBindPipeline
+            // within the same window extent; only the pipeline handle needs rebinding.
+            org.lwjgl.vulkan.VK10.vkCmdBindPipeline(cmd,
+                    org.lwjgl.vulkan.VK10.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            diffPipeline = pipeline;
         }
+        if (vb != diffVertexBuffer || off != diffVertexOffset) {
+            vboRefBuf.put(0, vb);
+            vboOffsetBuf.put(0, off);
+            org.lwjgl.vulkan.VK10.nvkCmdBindVertexBuffers(cmd, 0, 1,
+                    vboRefAddr, vboOffsetAddr);
+            diffVertexBuffer = vb;
+            diffVertexOffset = off;
+        }
+        org.lwjgl.vulkan.VK10.vkCmdDraw(cmd, vertexCount, 1, 0, 0);
         return null;
     }
 
