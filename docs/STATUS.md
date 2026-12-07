@@ -3598,3 +3598,32 @@ working tree — it exposes enchanted items to the broken-scale path, so it
 should not ship until the scale bug is fixed. The Material constructor order
 was verified correct (texture, sampler, color, lightmap, flags, depth,
 blend, alphaFunc, alphaRef, blendColor, overlay, tex).
+
+### Hand debugging session state (2026-12-06 late)
+
+- dev.100 deployed+running with diagnostics: logged-once arm-bail reasons in
+  FirstPersonCapture.arm() (renderer class / model unregistered / arm nodes
+  null) and a one-shot "hand item root" matrix dump in item(). Neither has
+  logged yet even with empty hand selected and invisible arm — meaning arm()
+  is never REACHED: the bail is upstream in hand() (feed/frameOpen/
+  replaceEnabled/fov gate) or the mixin. NOTE: items DID render in hand in
+  the previous build so the hand() gate passes at least sometimes.
+- CONFIRMED FACTS for the scale bug: baked item quads are in 0..1 block units
+  (FaceBakery divides by 16; GUI scales x16 separately). Vanilla first-person
+  chain verified from Cleanroom sources: camera mv x swing-translate x
+  transformSideFirstPerson x transformFirstPerson x [handleCameraTransforms
+  applies display matrix to GL] x renderItem translate(-0.5) x geometry.
+  Java port composition matches structurally: base = handMatrix x root where
+  root = display x translate(-0.5). JavaModelCapture.mul(a,b)=a*b column-major
+  verified. transformFirstPerson/rotate chain numerically identical.
+  REMAINING SUSPECTS: (1) display() vecmath-to-GL conversion transpose error
+  (Matrix4f getElement(r,c) -> out[c*4+r] is correct column-major ONLY if
+  vecmath semantics are row-vector x matrix; javax vecmath uses row-major
+  storage with column-vector math — possible transpose bug), (2) the display
+  matrix from handlePerspective being null/identity so scale 0.68 never
+  applies — the "hand item root" dump distinguishes these (root diag values).
+- Build gotcha: dev-run's jar task is reobfJar NOT jar; version number bumps
+  per commit so check build/libs by TIME not name; reobfJar up-to-date check
+  can go stale — use --rerun-tasks (build/buildjar.ps1 has it now).
+- Empty-hand arm never renders (Matthew-confirmed) — diagnostics in dev.100
+  will identify the bail once the game is played with an empty hand.
