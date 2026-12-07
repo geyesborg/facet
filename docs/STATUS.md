@@ -3706,3 +3706,45 @@ RustWindowBridge), (3) main-menu panorama missing — verify + port,
 (4) stock Cleanroom -Instance stock compat, (5) pre-splash Cleanroom 0.8.0.
 Diagnostics still in tree to remove before merge: hand mv raw / hand base /
 hand item root per-model logging in FirstPersonCapture+JavaEntities.
+
+### Splash screen in javagpu mode — design (2026-12-07)
+
+Matthew's report: black screen for the whole load; the main menu shows a stale
+world snapshot instead of the panorama. Root cause of the black load found:
+ in javagpu mode calls  — the
+winit window never appears, Java owns the SDL game window through
+. Therefore the native  splash (741 lines,
+still intact) is architecturally dead in javagpu mode: it renders into a
+window that is never shown. The splash must be reimplemented in Java.
+
+Design constraints discovered:
+-  already has all bar state (push/step/pop via mixins on
+  ProgressManager), splash.properties parsing, the confirm prompt, and the
+  window-pump experiment (committed in db0dcfa — no longer uncommitted).
+- Threading shortcut available: bars update ON the loading thread, so splash
+  frames can be rendered synchronously inside the bar hooks (throttled ~16ms)
+  — no separate GL-style splash thread needed, and no contention with the
+  game loop because it has not started yet. wgpu device/queue are internally
+  synchronized. Vanilla's rotating-logo animation would need a timer-driven
+  redraw too (memory bar already wants 1Hz).
+-  is the reference layout: background color, forge.png logo
+  rotated over time, progress bars with border fill, memory bar, prompt text.
+  Textures come from the asset files (forge.png / mojang.png) — the Java port
+  can load them directly from the jar/resource packs instead of the texture
+  capture machinery since nothing GL-ish exists during loading.
+- Lifecycle: the splash can only render once the probe's surface exists
+  (game window created, ); before that the black window
+  is unavoidable (short). Ends when the game loop's first real frame presents
+  (WorldFeed/LoadingScreen.finish already exists as the signal).
+- The splash rendering must NOT use the entity/GUI capture pipelines (nothing
+  is capturing during loading) — it needs its own minimal path: ortho
+  projection, textured rect for the logo, colored rects for bars. The
+  existing RectPipeline/TexRectPipeline are close but keyed to the capture
+  op-stream; simplest correct: a small dedicated SplashRenderer with its own
+  tiny pipeline (or reuse TexRectPipeline standalone if decoupled).
+
+QUEUE: (1) splash — this design, (2) main-menu panorama — the menu shows a
+stale world frame because vanilla's panorama (GuiMainMenu.renderSkybox, the
+spinning 6-face cube map + blur + gradient overlays) is never drawn in
+javagpu mode; needs a Java port rendering into the menu frame behind the
+widgets, (3) stock Cleanroom compat, (4) 0.8.0 pre-splash verify.
