@@ -654,8 +654,25 @@ public final class SectionVisibilityGraph {
         }
     }
 
-    /** Rebuilds the per-cell coordinate tables for the current grid shape (D-3). */
+    private int coordTableSizeX = -1;
+    private int coordTableSizeY = -1;
+    private int coordTableSizeZ = -1;
+
+    /**
+     * Rebuilds the per-cell coordinate tables for the current grid shape (D-3).
+     * The tables are a pure function of the grid shape (sizeX/Y/Z): cell index
+     * decomposes as x + sizeX * (z + sizeZ * y) regardless of which sections are
+     * resident. Grid rebuilds run on every store generation change (during flight
+     * that is most frames), so skip the rewrite when the shape is unchanged.
+     */
     private void buildCellCoordTables() {
+        if (coordTableSizeX == gridSizeX && coordTableSizeY == gridSizeY
+                && coordTableSizeZ == gridSizeZ && cellCoordX.length >= gridVolume) {
+            return;
+        }
+        coordTableSizeX = gridSizeX;
+        coordTableSizeY = gridSizeY;
+        coordTableSizeZ = gridSizeZ;
         if (cellCoordX.length < gridVolume) {
             cellCoordX = new byte[gridVolume];
             cellCoordY = new byte[gridVolume];
