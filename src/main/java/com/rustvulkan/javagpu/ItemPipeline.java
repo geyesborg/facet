@@ -182,6 +182,7 @@ public final class ItemPipeline implements AutoCloseable {
     private final Map<Integer, MemorySegment> bindGroups = new HashMap<>();
     private boolean closed;
     private int quadCount;
+    private boolean runawayLogged;
 
     public ItemPipeline(MemorySegment device, MemorySegment queue, Arena arena, int surfaceFormat) {
         this.device = device;
@@ -523,6 +524,11 @@ public final class ItemPipeline implements AutoCloseable {
         if (quadCount >= capacity && !grow()) {
             return;
         }
+        if (quadCount == 65536 && !runawayLogged) {
+            runawayLogged = true;
+            System.err.println("[rustvulkan] item batch past 64k quads in one frame — capture runaway, first stack:");
+            new Throwable("item-quad runaway capture").printStackTrace();
+        }
         drawStates[quadCount] = stateKey;
         long instanceAt = (long) quadCount * QUAD_INSTANCE_BYTES;
         MemorySegment instances = instanceRing.staging();
@@ -569,7 +575,7 @@ public final class ItemPipeline implements AutoCloseable {
         // One tessellator draw is one state in practice, but ops batch by
         // texture alone — scan the state keys and split at transitions so a
         // glint run inside an item batch still gets its additive pipeline.
-        int end = firstQuad + count;
+        int end = Math.min(firstQuad + count, quadCount);
         int at = firstQuad;
         int currentKey = -1;
         while (at < end) {
