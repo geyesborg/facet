@@ -505,9 +505,11 @@ public final class ShaderPackAccess {
         // feeder's cached frustum/pose.
         // Equivalence with the original per-call scan: a compiled pack's
         // execution plan is immutable for the pack instance's lifetime (every
-        // OrderedPass is a record with copied lists and final flags, and
-        // ShadowPass.entityCullDistance is a pure function of the pass'
-        // multiplier and the frame state's shadowDistance), so the first
+        // OrderedPass is a record with copied lists and final flags, and the
+        // per-mode cull distance - ShadowPass.entityCullDistance for the
+        // entity sweep, ShadowPass.terrainCullDistance for the block-entity
+        // sweep - is a pure function of the pass' multipliers and the frame
+        // state's shadowDistance), so the first
         // matching ShadowPass - and therefore the supply distance, or its
         // absence - is a function of exactly (pack instance, entitiesOnly,
         // state.shadowDistance). That is the whole key; a recompiled pack is a
@@ -532,7 +534,23 @@ public final class ShaderPackAccess {
                 if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
                         && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
                     var state = pack.frameState();
-                    supplyDistance = shadow.entityCullDistance(state.shadowDistance);
+                    // Each sweep is gated by its own multiplier (issue #442's
+                    // contract, the same split PackFrameExecutor applies at
+                    // its window seats): the entity sweep by
+                    // entityShadowDistanceMul, the block-entity sweep by
+                    // shadowDistanceRenderMul. Resolving BOTH sweeps through
+                    // entityCullDistance was the q-facet-shadow-0086 defect:
+                    // Complementary declares entityShadowDistanceMul = 0.125
+                    // (its shadow program fades entity casters out by
+                    // shadowDistance * 0.125 + 2), so the block-entity sweep
+                    // inherited a 24 m supply sphere at shadowDistance 192
+                    // instead of its terrain gate of 192 m, and counted zero
+                    // hits in scenes whose block-entity casters sit beyond
+                    // 24 m - while BSL, which declares no entity multiplier
+                    // (neutral 1.0 = gate off), swept normally.
+                    supplyDistance = entitiesOnly
+                            ? shadow.entityCullDistance(state.shadowDistance)
+                            : shadow.terrainCullDistance(state.shadowDistance);
                     break;
                 }
             }
@@ -548,7 +566,60 @@ public final class ShaderPackAccess {
             return null;
         }
         var state = pack.frameState();
+        noteShadowSupplyInputs(pack, entitiesOnly, supplyDistance, state);
         return ShadowFrustumCamera.of(state, supplyDistance);
+    }
+
+    // The supply frustum's inputs, printed whenever they change (q-facet-shadow-0086
+    // item (1)): the constants the supply camera is built from and the per-mode
+    // supply distance they resolved to. The 0082 investigation could not pin
+    // Complementary's all-zero sweep counters from the leg logs because no log
+    // line carried these values; this line is the permanent record, keyed on
+    // the full input set so a steady frame prints nothing.
+    // One printed-key slot per sweep mode: the two sweeps alternate within a
+    // frame, so a single shared slot would re-print on every call.
+    private static final class SupplyDiagKey {
+        org.soutalab.facet.shader.compiler.CompiledShaderPack pack;
+        float distance = Float.NaN;
+        float supply = Float.NaN;
+        Float fov;
+        float near = Float.NaN;
+        float far = Float.NaN;
+        float sunPath = Float.NaN;
+        float interval = Float.NaN;
+    }
+
+    private static final SupplyDiagKey[] SUPPLY_DIAG_KEYS = {new SupplyDiagKey(), new SupplyDiagKey()};
+
+    private static void noteShadowSupplyInputs(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack pack, boolean entitiesOnly,
+            float supplyDistance,
+            org.soutalab.facet.shader.uniforms.ShaderFrameState state) {
+        SupplyDiagKey key = SUPPLY_DIAG_KEYS[entitiesOnly ? 1 : 0];
+        if (pack == key.pack
+                && Float.compare(state.shadowDistance, key.distance) == 0
+                && Float.compare(supplyDistance, key.supply) == 0
+                && java.util.Objects.equals(state.shadowFov, key.fov)
+                && Float.compare(state.shadowNearPlane, key.near) == 0
+                && Float.compare(state.shadowFarPlane, key.far) == 0
+                && Float.compare(state.sunPathRotation, key.sunPath) == 0
+                && Float.compare(state.shadowIntervalSize, key.interval) == 0) {
+            return;
+        }
+        key.pack = pack;
+        key.distance = state.shadowDistance;
+        key.supply = supplyDistance;
+        key.fov = state.shadowFov;
+        key.near = state.shadowNearPlane;
+        key.far = state.shadowFarPlane;
+        key.sunPath = state.sunPathRotation;
+        key.interval = state.shadowIntervalSize;
+        LOGGER.info("FACET shadow supply inputs: mode={} shadowDistance={} shadowFov={} "
+                        + "near={} far={} sunPathRotation={} intervalSize={} supplyDistance={}",
+                entitiesOnly ? "entities" : "blockEntities",
+                state.shadowDistance, state.shadowFov, state.shadowNearPlane,
+                state.shadowFarPlane, state.sunPathRotation, state.shadowIntervalSize,
+                supplyDistance);
     }
 
     // D-1 selection cache fields (see the gate above for the equivalence note).
