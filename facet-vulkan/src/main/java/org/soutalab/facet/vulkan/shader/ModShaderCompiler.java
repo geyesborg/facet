@@ -60,12 +60,62 @@ public final class ModShaderCompiler {
     }
 
     /**
+     * Every compile slot stayed busy for the whole slot wait, so this compile was
+     * refused. A distinct type so a caller can tell "the compiler pool is saturated"
+     * (transient; a later attempt may succeed, especially once an abandoned worker
+     * finishes and its result is harvested) from "this stage is broken" (shaderc
+     * rejected it). Before the slot wait existed, saturation refused instantly and
+     * the refusal propagated out of the pack compiler, failing the whole pack
+     * (LEG492B-COMP-COLD-2026-12-07: three timed-out giant compiles held all four
+     * slots, the next program was refused, and the pack went COMPILE_FAILED even
+     * though nothing was wrong with that program).
+     */
+    public static final class ShadercConcurrencyRefusalException extends IllegalStateException {
+        private ShadercConcurrencyRefusalException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * How long a compile may wait for a free slot before it is refused with a
+     * {@link ShadercConcurrencyRefusalException}. Saturation at pack cold start is
+     * normally transient - a slot frees when any live or abandoned worker finishes -
+     * so refusing instantly turned a queueing delay into a pack failure. The wait is
+     * bounded so a pool wedged by truly stuck compiles still refuses instead of
+     * parking the caller forever. {@code -Dfacet.shaderc.slotWaitMs=<n>} overrides;
+     * 0 restores the pre-wait instant refusal.
+     */
+    private static long slotWaitMs() {
+        return Long.getLong("facet.shaderc.slotWaitMs", 120_000L).longValue();
+    }
+
+    /**
      * Compiles in flight at once. Each worker carries a 16 MB stack reservation and its own shaderc compiler, and
-     * nothing bounded how many a burst of program links could start. Over the limit a compile is refused at once
-     * rather than queued - a queue would just move the unbounded wait to a different thread.
+     * nothing bounded how many a burst of program links could start. Over the limit a caller now waits for a
+     * slot, bounded by {@link #slotWaitMs()}: the original shape refused at once, and once abandoned workers
+     * began holding their slots until they truly finished (the 2026-12-07 slot-holding fix), that instant
+     * refusal propagated out of the pack compiler and failed the whole pack (leg492b:
+     * {@code FACET_PACK_STATE ... to=COMPILE_FAILED} at 08:54:41) even though the contention was transient.
+     * A bounded wait degrades to a slow compile; only a wait that outlives the bound is refused, as a
+     * {@link ShadercConcurrencyRefusalException} - a distinct, retryable refusal - never as a hard failure.
      */
     private static final int MAX_CONCURRENT_COMPILES =
             org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.shaderc.maxConcurrent", 4).intValue();
+
+    /**
+     * Single-flight registry for the graphics route, keyed by the disk-cache key: at most one native
+     * compile of a given stage source is ever in flight. A second caller for the identical source joins
+     * the registered flight instead of starting a duplicate glslang compile. The entry survives a
+     * caller-side timeout - the abandoned worker completes it through its harvest when it finishes, and
+     * removes it when it settles - because the pre-flight shape re-ran the identical compile on every
+     * retry: leg492's cold run timed the same 103,839-char source (key {@code 6e274aa8d649}) out twice,
+     * and every duplicate is another multi-GB native compile feeding the swap accumulation that
+     * OOM-killed the process (LEG492B-COMP-COLD-2026-12-07). A worker that never finishes leaks its
+     * entry, exactly like its in-flight slot; both are bounded by {@link #MAX_CONCURRENT_COMPILES}.
+     */
+    private static final java.util.concurrent.ConcurrentHashMap<String,
+            java.util.concurrent.CompletableFuture<byte[]>> COMPILES_BY_KEY =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final java.util.concurrent.atomic.AtomicInteger COMPILES_IN_FLIGHT =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -77,6 +127,9 @@ public final class ModShaderCompiler {
             new java.util.concurrent.atomic.AtomicLong();
     /** Compiles refused because {@link #MAX_CONCURRENT_COMPILES} were already in flight. */
     private static final java.util.concurrent.atomic.AtomicLong COMPILE_CONCURRENCY_REFUSALS =
+            new java.util.concurrent.atomic.AtomicLong();
+    /** Compiles that had to wait for a free slot (and then got one, or were refused). */
+    private static final java.util.concurrent.atomic.AtomicLong COMPILE_SLOT_WAITS =
             new java.util.concurrent.atomic.AtomicLong();
 
     private ModShaderCompiler() {
@@ -116,8 +169,75 @@ public final class ModShaderCompiler {
      * (see {@link #compileWithShaderc}) and stores the result for the next run.
      */
     public static byte[] compile(String source, boolean vertex) {
-        return SpirvDiskCache.loadOrCompile(source, vertex, () -> compileWithShaderc(source, vertex,
-                lateResult -> SpirvDiskCache.store(source, vertex, lateResult)));
+        byte[] cached = SpirvDiskCache.load(source, vertex);
+        if (cached != null) {
+            return cached;
+        }
+        String key = SpirvDiskCache.keyFor(source, vertex);
+        java.util.concurrent.CompletableFuture<byte[]> flight =
+                new java.util.concurrent.CompletableFuture<>();
+        java.util.concurrent.CompletableFuture<byte[]> existing = COMPILES_BY_KEY.putIfAbsent(key, flight);
+        if (existing != null) {
+            return joinFlight(existing);
+        }
+        try {
+            byte[] compiled = compileWithShaderc(source, vertex,
+                    lateResult -> {
+                        SpirvDiskCache.store(source, vertex, lateResult);
+                        flight.complete(lateResult);
+                    },
+                    () -> {
+                        // The abandoned worker settled: on a late success the harvest above already
+                        // completed the flight (this completion is then a no-op); on a late failure
+                        // this is what wakes the joiners. Either way the key is free for a fresh
+                        // attempt from here on.
+                        flight.completeExceptionally(new ShadercTimeoutException(
+                                "the abandoned compile of this stage settled without a result"));
+                        COMPILES_BY_KEY.remove(key, flight);
+                    });
+            if (compiled != null) {
+                SpirvDiskCache.store(source, vertex, compiled);
+            }
+            flight.complete(compiled);
+            COMPILES_BY_KEY.remove(key, flight);
+            return compiled;
+        } catch (ShadercTimeoutException timeout) {
+            // The worker is abandoned, not dead: the flight stays registered so a retry of the
+            // identical stage joins this same native compile (whose harvest completes the flight)
+            // instead of paying for - and holding native memory for - a second identical compile.
+            throw timeout;
+        } catch (RuntimeException | Error failure) {
+            flight.completeExceptionally(failure);
+            COMPILES_BY_KEY.remove(key, flight);
+            throw failure;
+        }
+    }
+
+    /**
+     * Waits on another caller's in-flight compile of the identical stage, under the same deadline a
+     * compile of one's own would get. A joiner whose deadline passes is refused with a
+     * {@link ShadercTimeoutException}; the flight itself continues and its late result is cached.
+     */
+    private static byte[] joinFlight(java.util.concurrent.CompletableFuture<byte[]> existing) {
+        long timeoutMs = compileTimeoutMs();
+        try {
+            if (timeoutMs > 0L) {
+                return existing.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+            }
+            return existing.get();
+        } catch (java.util.concurrent.TimeoutException stillRunning) {
+            throw new ShadercTimeoutException("an identical stage compile is still in flight past "
+                    + timeoutMs + " ms; refusing this attempt (the in-flight compile continues"
+                    + " and its result will be cached)");
+        } catch (java.util.concurrent.ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            throw cause instanceof RuntimeException runtime ? runtime
+                    : new IllegalStateException("shaderc threw: " + cause, cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while joining an in-flight shader compile",
+                    interrupted);
+        }
     }
 
     /**
@@ -145,15 +265,15 @@ public final class ModShaderCompiler {
      * program instead of the whole frame loop.
      */
     private static byte[] compileWithShaderc(String source, boolean vertex,
-            java.util.function.Consumer<byte[]> lateResultHarvest) {
+            java.util.function.Consumer<byte[]> lateResultHarvest, Runnable lateSettled) {
         return compileWithShaderc(source, vertex
                 ? org.lwjgl.util.shaderc.Shaderc.shaderc_vertex_shader
                 : org.lwjgl.util.shaderc.Shaderc.shaderc_fragment_shader,
-                SpirvDiskCache.keyFor(source, vertex).substring(0, 12), lateResultHarvest);
+                SpirvDiskCache.keyFor(source, vertex).substring(0, 12), lateResultHarvest, lateSettled);
     }
 
     private static byte[] compileWithShaderc(String source, int shaderKind) {
-        return compileWithShaderc(source, shaderKind, null, null);
+        return compileWithShaderc(source, shaderKind, null, null, null);
     }
 
     /**
@@ -168,18 +288,13 @@ public final class ModShaderCompiler {
      * in the timeout line, named as a residual in COMP-SHADERC-SEAT-2026-12-07).
      */
     private static byte[] compileWithShaderc(String source, int shaderKind, String sourceKey,
-            java.util.function.Consumer<byte[]> lateResultHarvest) {
+            java.util.function.Consumer<byte[]> lateResultHarvest, Runnable lateSettled) {
         boolean vertex = shaderKind == org.lwjgl.util.shaderc.Shaderc.shaderc_vertex_shader;
         long timeoutMs = compileTimeoutMs();
         if (!available()) {
             throw new IllegalStateException("shaderc unavailable: " + unavailableReason());
         }
-        if (COMPILES_IN_FLIGHT.incrementAndGet() > MAX_CONCURRENT_COMPILES) {
-            COMPILES_IN_FLIGHT.decrementAndGet();
-            COMPILE_CONCURRENCY_REFUSALS.incrementAndGet();
-            throw new IllegalStateException("too many concurrent shader compiles (limit "
-                    + MAX_CONCURRENT_COMPILES + "); refusing this program rather than queueing");
-        }
+        acquireCompileSlot(sourceKey);
         // The in-flight slot is held until the worker actually finishes - NOT until the
         // caller stops waiting at the deadline. The previous shape released the slot in a
         // finally around the join, so every timed-out compile freed its slot while its
@@ -188,8 +303,8 @@ public final class ModShaderCompiler {
         // process had touched ~21 GB of anonymous memory (nearly all of it swapped out)
         // and the kernel OOM-killed it (2026-12-07, COMP-OOM-DIAG-2026-12-07). With the
         // slot held, live plus abandoned compiles together never exceed
-        // MAX_CONCURRENT_COMPILES; a caller that arrives while every slot is busy is
-        // refused, exactly like an over-cap arrival. The release is idempotent: the
+        // MAX_CONCURRENT_COMPILES; a caller that arrives while every slot is busy waits
+        // for one to free (see acquireCompileSlot). The release is idempotent: the
         // worker releases when it finishes (after the harvest attempt), and the caller
         // releases only when the worker could not be started at all.
         java.util.concurrent.atomic.AtomicBoolean slotReleased =
@@ -227,6 +342,17 @@ public final class ModShaderCompiler {
                     }
                 }
             } finally {
+                if (abandoned.get() && lateSettled != null) {
+                    // The single-flight owner already timed out and left; settling here is what
+                    // completes its flight (a late failure) or frees its key (a late success,
+                    // whose harvest above already completed the flight). Swallowed like the
+                    // harvest: nothing on a dead worker may throw.
+                    try {
+                        lateSettled.run();
+                    } catch (Throwable ignored) {
+                        // The flight's owner counts its own failures; nothing else to do here.
+                    }
+                }
                 releaseSlot.run();
             }
         }, "facet-mod-shaderc", COMPILE_STACK_BYTES);
@@ -275,11 +401,49 @@ public final class ModShaderCompiler {
         return out[0];
     }
 
+    /**
+     * Takes one in-flight slot, waiting up to {@link #slotWaitMs()} for one to free
+     * when all are busy. The slot is released by the worker that the caller is about
+     * to start (see the release discipline in {@link #compileWithShaderc}); a caller
+     * that throws here never took a slot and owes no release.
+     */
+    private static void acquireCompileSlot(String sourceKey) {
+        if (COMPILES_IN_FLIGHT.incrementAndGet() <= MAX_CONCURRENT_COMPILES) {
+            return;
+        }
+        COMPILES_IN_FLIGHT.decrementAndGet();
+        long waitMs = slotWaitMs();
+        COMPILE_SLOT_WAITS.incrementAndGet();
+        long deadlineNanos = System.nanoTime() + Math.max(0L, waitMs) * 1_000_000L;
+        while (true) {
+            if (COMPILES_IN_FLIGHT.incrementAndGet() <= MAX_CONCURRENT_COMPILES) {
+                return;
+            }
+            COMPILES_IN_FLIGHT.decrementAndGet();
+            if (System.nanoTime() >= deadlineNanos) {
+                COMPILE_CONCURRENCY_REFUSALS.incrementAndGet();
+                throw new ShadercConcurrencyRefusalException("too many concurrent shader compiles (limit "
+                        + MAX_CONCURRENT_COMPILES + "); no slot freed within " + waitMs
+                        + " ms, refusing this program (sourceKey="
+                        + (sourceKey == null ? "-" : sourceKey) + ")");
+            }
+            try {
+                Thread.sleep(25L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                COMPILE_CONCURRENCY_REFUSALS.incrementAndGet();
+                throw new IllegalStateException("interrupted while waiting for a shader compile slot",
+                        interrupted);
+            }
+        }
+    }
+
     /** {@return the timeout and concurrency refusals so far}, in the census style of the stub's summaries. */
     public static String compileRefusalSummary() {
         return "shadercTimeouts=" + COMPILE_TIMEOUTS.get()
                 + " shadercLateHarvests=" + COMPILE_LATE_HARVESTS.get()
                 + " shadercConcurrencyRefusals=" + COMPILE_CONCURRENCY_REFUSALS.get()
+                + " shadercSlotWaits=" + COMPILE_SLOT_WAITS.get()
                 + " " + SpirvDiskCache.summary();
     }
 
