@@ -1364,17 +1364,23 @@ public final class SectionMesher {
      */
     private void emitLiquidBlock(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out,
                                  int x, int y, int z, int i, int state) {
+        int group = data.liquidMaterialGroup(state);
         int visibleMask = 0;
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
             int neighbor = snapshot.stateAt(i + WorldSectionSnapshot.offset(dir));
-            if (!generalQuadCulled(data, state, neighbor, dir)) {
-                visibleMask |= 1 << dir;
+            if (generalQuadCulled(data, state, neighbor, dir)) {
+                continue;
             }
+            if (dir == TerrainDirs.UP
+                    && data.occludes(neighbor, TerrainDirs.DOWN)
+                    && !shouldRenderLiquidUnderside(snapshot, data, x, y + 1, z, group)) {
+                continue;
+            }
+            visibleMask |= 1 << dir;
         }
         if (visibleMask == 0) {
             return;
         }
-        int group = data.liquidMaterialGroup(state);
         float h00 = 1.0f;
         float h01 = 1.0f;
         float h11 = 1.0f;
@@ -1444,6 +1450,29 @@ public final class SectionMesher {
                     midU, midV, aux, midBlockFields);
             countPath(state, false);
         }
+    }
+
+    /**
+     * Vanilla {@code BlockLiquid.shouldRenderSides(blockAccess, pos.up())}: returns {@code true}
+     * iff any cell in the 3&times;3 horizontal neighbourhood at {@code (x + dx, aboveY, z + dz)}
+     * has a different liquid material group and is not an opaque full cube. When {@code false} and
+     * the block directly above occludes its {@code DOWN} face, the liquid's {@code UP} surface is
+     * hidden from above by the ceiling and vanilla suppresses the underside quad; because the
+     * general terrain pipeline draws with {@code VK_CULL_MODE_NONE}, omitting the {@code UP}
+     * quad prevents drawing a phantom water underside in front of an opaque ceiling (item 28).
+     */
+    private static boolean shouldRenderLiquidUnderside(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                                       int x, int aboveY, int z, int group) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                int s = snapshot.stateAt(WorldSectionSnapshot.index(x + dx, aboveY, z + dz));
+                if (data.liquidMaterialGroup(s) != group
+                        && !(data.isFullCube(s) && data.occludes(s, TerrainDirs.DOWN))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
