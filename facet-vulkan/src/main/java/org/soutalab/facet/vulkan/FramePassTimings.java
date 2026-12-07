@@ -341,6 +341,26 @@ public final class FramePassTimings {
             // no split - the same rule as their parents.
             "tdsWalkAxis", "tdsWalkGeneral",
             "tdsSinkGroupDispatch", "tdsSinkPrologue", "tdsSinkScan",
+            // q-facet-v040-0572 (LEG715INSTR-2026-12-07): the residuals the #715
+            // brackets left unnamed at tip 624220e22. Walk side: Axis priced only
+            // ~1/3 of tdsEmitWalk (P50 0.4 of 1.0-1.1) and General 0.1, leaving
+            // ~0.6 ms in the loop skeleton; that skeleton splits at its real
+            // seams into the per-section head fetch (order index, desc, slot and
+            // range reads plus the watched-section gate - tdsWalkFetch) and the
+            // rest is pure loop control and branch dispatch by elimination. The
+            // Axis interior itself was one span: its face-cull walk (visMask
+            // computation and the 6-face run coalescing, the path SOLID/CUTOUT
+            // take whenever a pose exists) is priced apart from the single
+            // no-cull emit (tdsWalkAxisCull, inside tdsWalkAxis). Sink side: the
+            // named inside brackets left 0.2-0.4 ms of tdsSinkDraw unnamed; the
+            // per-run staging decision ahead of tdsSinkStage (indirect/direct
+            // count decision, cursor base, budget clamp - tdsSinkPrep) runs once
+            // per run outside every bracket, and the post-loop notes
+            // (ShadowVertexCensus, Lane1SinkTrace, the sample-capture summary -
+            // tdsSinkEpilogue) close the call. All inclusive INSIDE names,
+            // report-only, members of no split - the same rule as their parents.
+            "tdsWalkFetch", "tdsWalkAxisCull",
+            "tdsSinkPrep", "tdsSinkEpilogue",
             // The gbuffers stage's own seams (same decomposition): the terrain
             // record above measured ~0 while the stage itself held the pack
             // frame's largest span, so the stage's remaining blocks are priced

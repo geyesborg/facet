@@ -1246,10 +1246,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             indices.ensureCapacity(largestIndexCount / 6);
             indices.bind(cmd);
             org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkBind");
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkPrep");
             int maxDrawCount = context.maxDrawIndirectCount();
             int base = indirectCursor[slot];
             int count = useIndirect && maxDrawCount != 0
                     ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkPrep");
             if (count > 0) {
                 int wordsNeeded = count * 5;
                 if (indirectStageScratch.length < wordsNeeded) {
@@ -1316,6 +1318,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             index = end;
         }
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkEpilogue");
         if (commandCount > 0) {
             ShadowVertexCensus.noteSinkDraw(kind.isShadow(), commandCount, vertexSum);
         }
@@ -1330,6 +1333,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     + " staged=" + stagedTotal + " mismatches=" + stagedMismatches
                     + " direct=" + directTotal + " kind=" + kind);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkEpilogue");
     }
 
     /**
