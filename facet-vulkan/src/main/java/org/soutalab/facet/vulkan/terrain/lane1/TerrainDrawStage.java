@@ -832,6 +832,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 : null;
         if (translucent) {
             ensureTranslucentOrder(sort, pose, store.translucentGeneration());
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitPlanCopy");
             // The packed array is sized for two commands per cached section; plans split
             // a section's ranges into runs, so grow it to this pass's exact command total
             // (plan commands plus at most two range commands per unplanned entry).
@@ -847,6 +848,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             if (packed.length < needed * 4) {
                 packed = Arrays.copyOf(packed, needed * 4);
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitPlanCopy");
         }
         int generalBase = cacheCount * 3;
         if (groupStreams && packed.length < (generalBase + cacheCount) * 4) {
@@ -867,6 +869,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && pose != null && (kind.isShadow() || faceBucketCulling);
         int shadowFaceKeepMask = kind.isShadow() && pose != null
                 ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitWalk");
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
@@ -884,8 +887,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 // stream. The census notes the runs actually issued, as it does below.
                 int planStart = sort.planStart[e] * 4;
                 int planCommands = sort.planCount[e];
+                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitPlanCopy");
                 System.arraycopy(sort.plan, planStart, packed, count * 4,
                         planCommands * 4);
+                org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitPlanCopy");
                 if (watched) {
                     for (int c = 0; c < planCommands; c++) {
                         int base = planStart + c * 4;
@@ -973,8 +978,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 quads += range.generalQuadCount();
             }
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");
         if (generalCount > 0) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitCompact");
             System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitCompact");
             count += generalCount;
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmit");
