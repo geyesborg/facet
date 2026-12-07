@@ -211,8 +211,19 @@ public final class FacetLodDriver implements AutoCloseable {
         }
         backend.facet$lane4SetUndergroundOccluded(underground);
 
-        // Drain completed background meshes within per-frame upload budget
-        scheduler.drainCompleted(budget, backend::facet$lane4UploadTile);
+        // Drain completed background meshes within per-frame upload budget. Refused
+        // uploads retry inside the scheduler (C1: a failed submission always owns a
+        // re-submission path); only a tile whose retries are exhausted lands here, and
+        // it is untracked so the ring scan below can reschedule it — leaving the key in
+        // residentOrQueuedTiles would claim residency over a permanent hole.
+        scheduler.drainCompleted(budget, backend::facet$lane4UploadTile, key -> {
+            residentOrQueuedTiles.remove(key);
+            int level = (int) ((key >>> 56) & 0x7L);
+            System.out.println("[Facet] FACET_LANE4_UPLOAD_DROPPED level=" + level
+                    + " tileX=" + unpackTileX(key) + " tileZ=" + unpackTileZ(key)
+                    + " refusedUploads=" + scheduler.refusedUploadCount()
+                    + " droppedUploads=" + scheduler.droppedUploadCount());
+        });
 
         // Process debounced L1 dirty tiles (only those currently tracked in the active ring)
         long now = System.currentTimeMillis();

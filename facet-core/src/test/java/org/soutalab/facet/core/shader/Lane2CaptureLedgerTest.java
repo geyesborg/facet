@@ -2,6 +2,7 @@ package org.soutalab.facet.core.shader;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -135,6 +136,19 @@ class Lane2CaptureLedgerTest {
         assertEquals(2L, counters.duplicateConsume());
         assertEquals(1L, counters.unmatchedConsume());
         assertEquals(0L, counters.unconsumedMain());
+    }
+
+    @Test
+    void countersMapsAreContentExactAndUnmodifiable() {
+        Lane2CaptureLedger ledger = new Lane2CaptureLedger(4);
+        ledger.capture(Lane2CaptureLedger.InputKind.ENTITY, false, true, 4, 24, 7, 0, false, Lane2CaptureLedger.SkySubStage.NONE);
+        var counters = ledger.counters();
+        assertEquals(1L, counters.capturedByKind().get(Lane2CaptureLedger.InputKind.ENTITY));
+        assertEquals(1L, counters.capturedByProgram().get("gbuffers_entities"));
+        assertThrows(UnsupportedOperationException.class,
+                () -> counters.capturedByKind().put(Lane2CaptureLedger.InputKind.SKY, 1L));
+        assertThrows(UnsupportedOperationException.class,
+                () -> counters.capturedByProgram().put("x", 1L));
     }
 
     @Test

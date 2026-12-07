@@ -51,8 +51,19 @@ class GlAdvertisingContractTest {
     @Test
     void newRowsAreAppendedAtTheEndOfTheTable() {
         java.util.List<GlFn> table = DirectGlCaptureEntry.table();
-        assertEquals("glClipControl", table.get(table.size() - 1).name);
-        assertEquals("glDispatchComputeIndirect", table.get(table.size() - 2).name);
+        int n = table.size();
+        // GL45 advertising disposition (2026-11-30) rows remain unshifted before the 8 FBO rows
+        // appended on 2026-12-07 (registration order is id order - appending renumbers nothing).
+        assertEquals("glDispatchComputeIndirect", table.get(n - 10).name);
+        assertEquals("glClipControl", table.get(n - 9).name);
+        assertEquals("glFramebufferTexture1DEXT", table.get(n - 8).name);
+        assertEquals("glFramebufferTexture3DEXT", table.get(n - 7).name);
+        assertEquals("glFramebufferTexture1DARB", table.get(n - 6).name);
+        assertEquals("glFramebufferTexture3DARB", table.get(n - 5).name);
+        assertEquals("glGetFramebufferAttachmentParameterivEXT", table.get(n - 4).name);
+        assertEquals("glGetFramebufferAttachmentParameterivARB", table.get(n - 3).name);
+        assertEquals("glGetRenderbufferParameterivEXT", table.get(n - 2).name);
+        assertEquals("glGetRenderbufferParameterivARB", table.get(n - 1).name);
     }
 
     @Test

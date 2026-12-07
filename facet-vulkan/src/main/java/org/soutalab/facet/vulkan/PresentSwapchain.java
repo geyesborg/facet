@@ -551,6 +551,20 @@ final class PresentSwapchain {
             facet$noteBorrowBypass("sample-capture");
             return;
         }
+        // 7. The swapchain generation is transfer-only (issue #422 (a)): its images were created
+        //    without colour-attachment usage - the AMD proprietary driver's default shape, or the
+        //    facet.vulkan.presentTransferOnly override - and carry no views, so there is nothing
+        //    a frame could render into. The frame keeps its own image and the composed blit
+        //    present serves it, which is the only present form a transfer-only image admits.
+        //    Consulted after the ensure, like the extent gate, because the generation's usage
+        //    exists only once the generation does (the lender records it at adoption).
+        if (funnel.swapchain != null
+                && frame.context.presentEngine().swapchain() != org.lwjgl.vulkan.VK10.VK_NULL_HANDLE
+                && !org.soutalab.facet.vulkan.hal.PresentEngine.usageAllowsBorrow(
+                        frame.context.presentEngine().swapchainUsage())) {
+            facet$noteBorrowBypass("transfer-only");
+            return;
+        }
         long acquireStartNanos = FrameBudgetTimings.enabled() ? System.nanoTime() : 0L;
         target.borrowNextPresentImage(frame.context.presentEngine(), (int) (frame.frameId & 1L));
         if (acquireStartNanos != 0L) {

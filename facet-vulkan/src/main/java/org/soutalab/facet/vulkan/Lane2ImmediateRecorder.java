@@ -146,9 +146,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
 
-    /** Host-side state bracket for pack terrain executions; see {@link PackStageStateGuard}. */
-    final PackStageStateGuard packStageStateGuard = new PackStageStateGuard();
-
     /** Angelica's snapshot age cap: a snapshot older than this is never restored (250 ms). */
     static final long PACK_SHADOW_CACHE_MAX_AGE_NANOS = 250_000_000L;
 
@@ -5525,8 +5522,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * announcement-then-capture order the invalidation path already uses, applied to the one supply that had no arm
      * for it. Without it the mirror is left content-less (round 8's honest state) while the pixels for it were already
      * in this process; the terrain pass then skips a frame it could have drawn.
+     * <p>
+     * The readback runs budgeted (item 20): a level-0 backlog left by an over-budget stitch drains over
+     * several calls, and this method answers whether the supply is complete. A false answer is not a
+     * failure - the mirror simply is not established yet, the registry is not marked, and the caller
+     * keeps the field unpublished and asks again next frame. The announcement arms are whole surfaces
+     * and always answer complete.
+     *
+     * @return whether the mirror holds the texture's full supply after this call
      */
-    void facet$establishAtlasImage(int glTextureId, VulkanGlTexture image, String what) {
+    boolean facet$establishAtlasImage(int glTextureId, VulkanGlTexture image, String what) {
         if (this.textureRegistry != null && this.textureRegistry.canSkipReadback(glTextureId)
                 && !VulkanTextureRegistry.captureStore().textureHasPendingPatches(glTextureId, 0)) {
             // Pending backlog patches are real un-applied writes: skipping the re-read while they wait would
@@ -5535,10 +5540,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.textureStats.noteDirectMirrorFromAnnouncement();
             this.readbackSkippedAfterAnnouncement++;
             facet$noteDirectSupply(what, glTextureId, image, "announcement-skip");
-            return;
+            return true;
         }
+        boolean supplied;
         try {
-            image.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D);
+            supplied = image.uploadFromGlTexture(glTextureId, org.lwjgl.opengl.GL11C.GL_TEXTURE_2D, true);
         } catch (RuntimeException | LinkageError readbackFailure) {
             // The capture cannot answer for this name (no whole surface and no patch backlog in the stub - the
             // over-budget atlas of a large pack is the shape that was measured). An announcement is a whole surface by
@@ -5552,15 +5558,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             this.textureStats.noteDirectMirrorFromAnnouncement();
             facet$noteDirectSupply(what, glTextureId, image, "announced-fallback");
-            return;
+            return true;
         }
-        if (this.textureRegistry != null) {
+        if (supplied && this.textureRegistry != null) {
+            // Only a completed supply earns the mark: a mirror still draining its backlog is not fully
+            // initialized, and marking it here would let the descriptor decision treat a fraction of
+            // the atlas as the whole (the announced-fraction failure the skip guard above exists for).
             this.textureRegistry.markFullyInitialized(glTextureId);
         }
         // Which of the two paths the atlas actually took, and what the mirror holds afterwards: the 268-mod E2E pack
         // reports atlasFull=false while its atlas descriptor shows 8192x8192 writes, and the supply arms above are
         // the only candidates. One bounded line per path answers it instead of another round of reading.
         facet$noteDirectSupply(what, glTextureId, image, "readback");
+        return supplied;
     }
 
 
@@ -6574,9 +6584,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Attaches the main framebuffer's clear to the last queued group of the main image, so the window that records
      * that group records the clear after its draws.
      * <p>
-     * The values are the ones the clear was issued with (the clear seat's mainClearValues), not the live
-     * {@code glClearColor}: the frame machinery learned that lesson already - a {@code framebufferClear} sets its own
-     * colour before clearing another target, so the live read gave the world frame a black clear.
+     * The values are the ones this clear was issued with. This seat reads them live, which at this seat IS the
+     * issued value: the hook runs synchronously inside the guest's {@code glClear} call, after its
+     * {@code glClearColor} / {@code glClearDepth} / {@code glColorMask}, and before the clear is recorded - and
+     * the issue-time snapshot ({@code mainClearValues} / {@code lastMainChannelMask}) is refreshed only by that
+     * recording, so here it still holds the PREVIOUS main clear's values (the #740 depth lesson, extended to the
+     * colour and the channel mask by harvest C-11 / 0.3 {@code f97f01558}). The seats that run later - the latch
+     * and the window acquire - keep reading the snapshot, because by then the live state belongs to whatever
+     * came in between (a {@code framebufferClear} sets its own colour before clearing another target, so a live
+     * read there gave the world frame a black clear).
      *
      * @return whether the clear was carried
      */
@@ -6603,7 +6619,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             closeCurrentImmediateGroup();
         }
         float[] rgba = this.mainClearCarriedRgba;
-        FramebufferClearState.current().mainClearValues(rgba);
+        // The colour is read live, not from the snapshot mainClearValues answers with, for
+        // exactly the reason the depth below is: the snapshot is refreshed only by issue(),
+        // which runs when the clear is recorded - after this hook - so it still holds the
+        // PREVIOUS main clear's colour. The live glClearColor at this seat is this clear's
+        // own value: the guest's glClearColor precedes its glClear in the stream, and this
+        // hook runs synchronously inside that glClear. A guest that re-aims the clear colour
+        // immediately before clearing (a minimap re-aiming its frame colour, say) was
+        // therefore carried with the earlier clear's colour. The black-clear lesson behind
+        // mainClearValues does not apply here: that was a seat reading live AFTER other
+        // clears had run in between; nothing runs between the guest's glClearColor and
+        // this read.
+        FramebufferClearState.current().clearColor(rgba);
         // The depth is read live, not from the snapshot mainClearValues answers with:
         // that snapshot (lastMainDepth) is refreshed only by issue(), and issue() runs
         // when the clear is recorded - after this hook, because both clear entrances
@@ -6623,9 +6650,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                // The channel mask pairs with the values: both are the issue-time snapshot
-                // (mainClearValues / lastMainChannelMask), never the live mask a later draw set.
-                int channelMask = FramebufferClearState.current().lastMainChannelMask();
+                // The channel mask pairs with the values: all three are read live at this
+                // seat, because the hook runs inside this clear's own glClear, before any
+                // later draw can set another mask - the live mask here is the mask THIS
+                // clear was issued under. The snapshot (lastMainChannelMask) still holds
+                // the previous main clear's mask, so an alpha-only clear issued after a
+                // full-mask frame clear (VoxelMap's colorMask (F,F,F,T) pass) was carried
+                // with the frame clear's full mask and erased every channel.
+                int channelMask = NativeRasterState.current().colorMask();
                 group.postClears.add(new QueuedClear(effective, rgba, depth, channelMask));
                 // The owner a discard hands the clear back under: the framebuffer this clear was issued
                 // against, which the predicate above has just shown to be the main one. Read now, while
@@ -19273,6 +19305,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean boxPreProbeDone;
 
 
+    /**
+     * Cap for {@code FACET_MENU_GROUP}, the menu-phase group texture census. Sized to
+     * outlast the loading phase: in the 2026-12-07 FTB session the previous cap of 24 was
+     * consumed entirely by frame-0 loading groups, so no menu-phase line - the phase the
+     * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
+     * per-tag limit to this same value; the pair is the bound, and raising one without
+     * the other re-creates the cut.
+     */
+    static final int MENU_GROUP_CENSUS_LIMIT = 512;
+
+
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
 
@@ -22245,7 +22288,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < 24 && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId
