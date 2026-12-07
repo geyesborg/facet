@@ -163,6 +163,37 @@ class TerrainDrawStageTest {
         assertArrayEquals(new int[]{36, 0, 0, 0}, drawn.copy);
     }
 
+    /**
+     * q-facet-v040-0741 (PR #778 regression): a layer whose entries all have
+     * their axis faces culled by the per-section vis mask builds a plan with
+     * zero commands. planEmit never runs for such a layer, so before the fix
+     * its plan buffer stayed null while the plan was marked built, and the
+     * record path's unconditional arraycopy threw NullPointerException on
+     * the null source (arraycopy throws even at length 0) - the crash that
+     * killed every terrain pass on main tip 484d9ad2b. The plan must record
+     * as a zero-command pass instead. The section's only SOLID quad is on
+     * face 2 (+Y, axis 1 non-negative); the camera below the section clears
+     * vis-mask bit 2, so the plan build culls the layer's only run.
+     */
+    @Test
+    void fullyFaceCulledLayerPlanRecordsZeroDraws() {
+        PackedAxisQuad topFace = PackedAxisQuad.of(0, 0, 0, 1, false, 1, 1, 0, 0, 0,
+                15, 15, 255, 0, 0, 0, 0);
+        SectionGeometry geometry = new SectionGeometry(List.of(topFace), List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]);
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        store.upload(0, 4, 0, geometry, 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.setFaceBucketCulling(true);
+        stage.prepareMainView(new CameraPose(8, 8, 8, 0, 0), allInside(), 1L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertEquals(0, drawn.count, "a fully face-culled layer must emit no draws");
+        assertTrue(drawn.groups.isEmpty(), "a zero-command plan must not reach the sink");
+    }
+
     @Test
     void recordEmitsOneDrawPerVisibleSectionLayer() {
         TerrainWorld world = worldWithTwoSections();

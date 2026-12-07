@@ -84,6 +84,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private long tdsCommandSum;
     private long tdsQuadSum;
     private long tdsRebuilds;
+    // prodscan11 #10 (q-facet-v040-0712): opaque passes that copied a plan
+    // vs opaque passes that fell back to the walk on a faceBucketCulling
+    // mismatch, windowed with the other tds counters. Without these a plan
+    // invalidated by the flag every frame is pure dead weight and no leg
+    // can see it.
+    private long tdsPlanUses;
+    private long tdsPlanFallbacks;
     private static final int TDS_COUNT_WINDOW_CALLS = 600;
 
     // The visible set and its layer ranges, computed once per (view, store generation):
@@ -135,31 +142,42 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // recomputation it replaces, bit for bit.
     private byte[] cacheVisMask = new byte[0];
     // Opaque emission plans (q-facet-v040-0705): the opaque version of the
-    // translucent in-section plans. At cache build time the whole opaque emit
-    // walk for both layers is run once into packed-command form (four ints per
-    // command, the layout emit() writes), already in final stream order - axis
-    // commands in emission order first, then the general commands in emission
-    // order, exactly the stream the old walk plus its compaction produced. An
-    // opaque pass then copies its layer's plan into the packed array instead
-    // of walking. Equivalence rests on the cache key: pose, shadow-ness,
-    // generation, gate, culling and shadow distance are all keyed, so any
-    // emit on this cache sees the build-time pose (the per-section masks and
-    // the shadow keep mask are pure functions of it), the build-time ranges
-    // and face counts (generation-keyed), and the build-time emission order.
-    // The one emit-time input outside the key, the faceBucketCulling flag, is
-    // recorded with the plan; a mismatch at emit time falls back to the walk.
+    // translucent in-section plans. Each layer's opaque emit walk is run once
+    // into packed-command form (four ints per command, the layout emit()
+    // writes), already in final stream order - axis commands in emission
+    // order first, then the general commands in emission order, exactly the
+    // stream the old walk plus its compaction produced. An opaque pass then
+    // copies its layer's plan into the packed array instead of walking. The
+    // walk itself is lazy per layer (q-facet-v040-0712): a cache build only
+    // arms the plans, and a layer's walk runs on the first opaque pass that
+    // emits that layer against the cache, so a frame that draws one layer
+    // never pays the other layer's walk. Equivalence rests on the cache key:
+    // pose, shadow-ness, generation, gate, culling and shadow distance are
+    // all keyed, so any emit on this cache sees the build-time pose (the
+    // per-section masks and the shadow keep mask are pure functions of it),
+    // the build-time ranges and face counts (generation-keyed), and the
+    // build-time emission order - the lazily built plan is therefore the
+    // build-time plan, word for word. The one emit-time input outside the
+    // key, the faceBucketCulling flag, is recorded per layer with its plan
+    // (the value in force when that layer was built); a mismatch at emit
+    // time falls back to the walk. The FACET_TDS_COUNTS line counts plan
+    // uses and fallbacks (q-facet-v040-0712, prodscan11 #10), so a plan that
+    // never lands is visible in a leg instead of being silent dead weight.
     // Per layer: plan commands, their quad total, and per emission entry the
     // axis command range (sentinel-terminated starts) plus the plan index of
     // the entry's general command (-1 for none), so the watched-section
-    // census can be replayed at emit time in the walk's exact order.
+    // census can be replayed at emit time in the walk's exact order. The
+    // plan arrays and the per-entry tables are capacity buffers, kept per
+    // layer (and per cache slot) and only ever grown, so a rebuild writes
+    // into the existing arrays and allocates nothing in the steady state.
     private int[][] opaquePlan = new int[2][];
     private int[] opaquePlanCommands = new int[2];
     private long[] opaquePlanQuads = new long[2];
     private int[][] opaquePlanEntryAxisStart = new int[2][];
     private int[][] opaquePlanEntryGeneral = new int[2][];
     private boolean opaquePlanValid;
-    private boolean opaquePlanFaceBucketCulling;
-    private int[] opaquePlanScratch = new int[0];
+    private boolean[] opaquePlanBuilt = new boolean[2];
+    private boolean[] opaquePlanFaceBucketCulling = new boolean[2];
     private int[] packed = new int[0];
     // Front-to-back emission order for main opaque passes (MAIN_SOLID / MAIN_CUTOUT) on
     // the CPU visible-set path (default on integrated GPUs where GPU cull/Hi-Z is off):
@@ -302,7 +320,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         int[][] opaquePlanEntryAxisStart = new int[2][];
         int[][] opaquePlanEntryGeneral = new int[2][];
         boolean opaquePlanValid;
-        boolean opaquePlanFaceBucketCulling;
+        boolean[] opaquePlanBuilt = new boolean[2];
+        boolean[] opaquePlanFaceBucketCulling = new boolean[2];
         int[] opaqueOrder = new int[0];
         int[] opaqueOrderScratch = new int[0];
         double[] opaqueDistances = new double[0];
@@ -344,6 +363,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         s.opaquePlanEntryAxisStart = opaquePlanEntryAxisStart;
         s.opaquePlanEntryGeneral = opaquePlanEntryGeneral;
         s.opaquePlanValid = opaquePlanValid;
+        s.opaquePlanBuilt = opaquePlanBuilt;
         s.opaquePlanFaceBucketCulling = opaquePlanFaceBucketCulling;
         s.opaqueOrder = opaqueOrder;
         s.opaqueOrderScratch = opaqueOrderScratch;
@@ -381,6 +401,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         opaquePlanEntryAxisStart = s.opaquePlanEntryAxisStart;
         opaquePlanEntryGeneral = s.opaquePlanEntryGeneral;
         opaquePlanValid = s.opaquePlanValid;
+        opaquePlanBuilt = s.opaquePlanBuilt;
         opaquePlanFaceBucketCulling = s.opaquePlanFaceBucketCulling;
         opaqueOrder = s.opaqueOrder;
         opaqueOrderScratch = s.opaqueOrderScratch;
@@ -968,7 +989,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                 }
             }
-            buildOpaquePlans(pose, shadowPass, translucentOnly);
+            prepareOpaquePlans(translucentOnly);
             cachedFrustum = frustum;
             cachedPose = pose;
             cachedShadow = kind.isShadow();
@@ -1056,14 +1077,29 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // classification switch in begin/end would be pure per-section overhead.
         org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitWalk");
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
-        // q-facet-v040-0705: an opaque pass with a valid build-time plan
-        // copies it instead of walking. The plan already sits in final stream
-        // order, so the compaction below has nothing to move (generalCount
-        // stays 0). The watched census is replayed per entry - axis commands
-        // then the general command, the walk's order - from the plan records,
-        // which carry every field the census reads.
-        boolean useOpaquePlan = !translucent && opaquePlanValid
-                && faceBucketCulling == opaquePlanFaceBucketCulling;
+        // q-facet-v040-0705: an opaque pass with a valid plan copies it
+        // instead of walking. The plan already sits in final stream order, so
+        // the compaction below has nothing to move (generalCount stays 0).
+        // The watched census is replayed per entry - axis commands then the
+        // general command, the walk's order - from the plan records, which
+        // carry every field the census reads. q-facet-v040-0712: the layer's
+        // plan is built here, on this layer's first pass against the cache,
+        // not at cache build time; a flag mismatch against the value the
+        // plan was built with falls back to the walk, and both outcomes are
+        // counted for the FACET_TDS_COUNTS line.
+        boolean useOpaquePlan = false;
+        boolean shadowPass = kind.isShadow();
+        if (!translucent && opaquePlanValid) {
+            if (!opaquePlanBuilt[layer]) {
+                buildOpaquePlanLayer(layer, pose, shadowPass);
+            }
+            useOpaquePlan = faceBucketCulling == opaquePlanFaceBucketCulling[layer];
+            if (useOpaquePlan) {
+                tdsPlanUses++;
+            } else {
+                tdsPlanFallbacks++;
+            }
+        }
         if (useOpaquePlan) {
             int planCommands = opaquePlanCommands[layer];
             if (packed.length < planCommands * 4) {
@@ -1293,7 +1329,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     + " visibleMean=" + (tdsVisibleSum / tdsCountCalls)
                     + " commandsMean=" + (tdsCommandSum / tdsCountCalls)
                     + " quadsMean=" + (tdsQuadSum / tdsCountCalls)
-                    + " rebuilds=" + tdsRebuilds);
+                    + " rebuilds=" + tdsRebuilds
+                    + " planUses=" + tdsPlanUses
+                    + " planFallbacks=" + tdsPlanFallbacks);
             tdsCountCalls = 0L;
             tdsCandidateSum = 0L;
             tdsCandidateMax = 0;
@@ -1301,6 +1339,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             tdsCommandSum = 0L;
             tdsQuadSum = 0L;
             tdsRebuilds = 0L;
+            tdsPlanUses = 0L;
+            tdsPlanFallbacks = 0L;
         }
     }
 
@@ -1313,107 +1353,141 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     }
 
     /**
-     * Runs the opaque emit walk once per layer at cache build time and stores
-     * the result as that layer's emission plan (see the opaquePlan field
-     * comment for the equivalence argument). Mirrors the walk in the pass
-     * method statement for statement: same visit order (the layer emission
-     * lists), same face-run merging under the same masks (the shadow keep
-     * mask is a pure function of the build pose, which the cache key pins for
-     * every emit on this cache), and the general commands placed after all
-     * axis commands, which is where the walk's compaction moved them.
+     * Arms the opaque plans for a fresh cache (q-facet-v040-0712): the
+     * per-layer walks are NOT run here. A layer's plan is built by
+     * {@link #buildOpaquePlanLayer} on the first opaque pass that emits that
+     * layer against this cache, so a cache whose frames only ever draw one
+     * layer never pays the other layer's walk. The build inputs are the
+     * cache contents plus the pass's pose and shadow-ness, which the cache
+     * key pins to the build-time values for every emit on this cache, so the
+     * lazily built plan is the build-time plan, word for word.
      */
-    private void buildOpaquePlans(CameraPose pose, boolean shadowPass, boolean translucentOnly) {
-        opaquePlanValid = false;
-        if (translucentOnly) {
-            return;
-        }
-        opaquePlanFaceBucketCulling = faceBucketCulling;
+    private void prepareOpaquePlans(boolean translucentOnly) {
+        opaquePlanValid = !translucentOnly;
+        opaquePlanBuilt[0] = false;
+        opaquePlanBuilt[1] = false;
+    }
+
+    /**
+     * Runs the opaque emit walk once for one layer and stores the result as
+     * that layer's emission plan (see the opaquePlan field comment for the
+     * equivalence argument). Mirrors the walk in the pass method statement
+     * for statement: same visit order (the layer emission list), same
+     * face-run merging under the same masks (the shadow keep mask is a pure
+     * function of the pose, which the cache key pins for every emit on this
+     * cache), and the general commands placed after all axis commands, which
+     * is where the walk's compaction moved them. The plan buffer and the
+     * per-entry tables are the layer's capacity buffers: the build writes
+     * into the existing arrays and only grows them, so a rebuild allocates
+     * nothing once the buffers have reached the working size.
+     */
+    private void buildOpaquePlanLayer(int li, CameraPose pose, boolean shadowPass) {
+        opaquePlanFaceBucketCulling[li] = faceBucketCulling;
         boolean faceCullActive = pose != null && (shadowPass || faceBucketCulling);
         int shadowFaceKeepMask = shadowPass && pose != null
                 ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
-        for (int li = 0; li < 2; li++) {
-            int emissionCount = cacheLayerEmissionCount[li];
-            int[] entries = cacheLayerEmission[li];
-            int[] axisStart = new int[emissionCount + 1];
-            int[] general = new int[emissionCount];
-            int cmds = 0;
-            long quads = 0L;
-            for (int e = 0; e < emissionCount; e++) {
-                axisStart[e] = cmds;
-                int i = entries[e];
-                SectionDesc desc = cacheDescs[i];
-                int slot = cacheSlots[i];
-                TerrainSectionStore.LayerRange range = cacheRanges[i][li];
-                if (range.axisQuadCount() > 0) {
-                    int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
-                    int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
-                    if (fc != null) {
-                        int fcBase = li * 6;
-                        int visMask = shadowPass ? shadowFaceKeepMask : cacheVisMask[i];
-                        int runStart = -1;
-                        int runQuads = 0;
-                        int cursor = baseQuad;
-                        for (int f = 0; f < 6; f++) {
-                            int n = fc[fcBase + f];
-                            if (n > 0) {
-                                if ((visMask & (1 << f)) != 0) {
-                                    if (runStart < 0) {
-                                        runStart = cursor;
-                                    }
-                                    runQuads += n;
-                                } else if (runQuads > 0) {
-                                    cmds = planEmit(cmds, runQuads, runStart, slot, 0);
-                                    quads += runQuads;
-                                    runStart = -1;
-                                    runQuads = 0;
-                                }
-                                cursor += n;
-                            }
-                        }
-                        if (runQuads > 0) {
-                            cmds = planEmit(cmds, runQuads, runStart, slot, 0);
-                            quads += runQuads;
-                        }
-                    } else {
-                        cmds = planEmit(cmds, range.axisQuadCount(), baseQuad, slot, 0);
-                        quads += range.axisQuadCount();
-                    }
-                }
-            }
-            axisStart[emissionCount] = cmds;
-            for (int e = 0; e < emissionCount; e++) {
-                int i = entries[e];
-                TerrainSectionStore.LayerRange range = cacheRanges[i][li];
-                if (range.generalQuadCount() > 0) {
-                    SectionDesc desc = cacheDescs[i];
-                    int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
-                            + range.generalQuadOffset();
-                    general[e] = cmds;
-                    cmds = planEmit(cmds, range.generalQuadCount(), firstQuad, cacheSlots[i], 1);
-                    quads += range.generalQuadCount();
-                } else {
-                    general[e] = -1;
-                }
-            }
-            opaquePlan[li] = Arrays.copyOf(opaquePlanScratch, cmds * 4);
-            opaquePlanCommands[li] = cmds;
-            opaquePlanQuads[li] = quads;
+        int emissionCount = cacheLayerEmissionCount[li];
+        int[] entries = cacheLayerEmission[li];
+        int[] axisStart = opaquePlanEntryAxisStart[li];
+        if (axisStart == null || axisStart.length < emissionCount + 1) {
+            axisStart = new int[Math.max(emissionCount + 1,
+                    Math.max(16, axisStart == null ? 0 : axisStart.length * 2))];
             opaquePlanEntryAxisStart[li] = axisStart;
+        }
+        int[] general = opaquePlanEntryGeneral[li];
+        if (general == null || general.length < emissionCount) {
+            general = new int[Math.max(emissionCount,
+                    Math.max(16, general == null ? 0 : general.length * 2))];
             opaquePlanEntryGeneral[li] = general;
         }
-        opaquePlanValid = true;
+        int cmds = 0;
+        long quads = 0L;
+        for (int e = 0; e < emissionCount; e++) {
+            axisStart[e] = cmds;
+            int i = entries[e];
+            SectionDesc desc = cacheDescs[i];
+            int slot = cacheSlots[i];
+            TerrainSectionStore.LayerRange range = cacheRanges[i][li];
+            if (range.axisQuadCount() > 0) {
+                int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
+                int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
+                if (fc != null) {
+                    int fcBase = li * 6;
+                    int visMask = shadowPass ? shadowFaceKeepMask : cacheVisMask[i];
+                    int runStart = -1;
+                    int runQuads = 0;
+                    int cursor = baseQuad;
+                    for (int f = 0; f < 6; f++) {
+                        int n = fc[fcBase + f];
+                        if (n > 0) {
+                            if ((visMask & (1 << f)) != 0) {
+                                if (runStart < 0) {
+                                    runStart = cursor;
+                                }
+                                runQuads += n;
+                            } else if (runQuads > 0) {
+                                cmds = planEmit(li, cmds, runQuads, runStart, slot, 0);
+                                quads += runQuads;
+                                runStart = -1;
+                                runQuads = 0;
+                            }
+                            cursor += n;
+                        }
+                    }
+                    if (runQuads > 0) {
+                        cmds = planEmit(li, cmds, runQuads, runStart, slot, 0);
+                        quads += runQuads;
+                    }
+                } else {
+                    cmds = planEmit(li, cmds, range.axisQuadCount(), baseQuad, slot, 0);
+                    quads += range.axisQuadCount();
+                }
+            }
+        }
+        axisStart[emissionCount] = cmds;
+        for (int e = 0; e < emissionCount; e++) {
+            int i = entries[e];
+            TerrainSectionStore.LayerRange range = cacheRanges[i][li];
+            if (range.generalQuadCount() > 0) {
+                SectionDesc desc = cacheDescs[i];
+                int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
+                        + range.generalQuadOffset();
+                general[e] = cmds;
+                cmds = planEmit(li, cmds, range.generalQuadCount(), firstQuad, cacheSlots[i], 1);
+                quads += range.generalQuadCount();
+            } else {
+                general[e] = -1;
+            }
+        }
+        opaquePlanCommands[li] = cmds;
+        opaquePlanQuads[li] = quads;
+        if (opaquePlan[li] == null) {
+            // q-facet-v040-0741: a layer whose emission produced no commands
+            // at all (every entry's axis faces culled by the vis/keep mask
+            // and no general quads) never reaches planEmit, so its buffer was
+            // never allocated. The use site copies opaquePlan[layer]
+            // unconditionally and System.arraycopy throws NPE on a null
+            // source even at length 0, so guarantee the invariant here:
+            // built implies non-null. planEmit grows the empty buffer on
+            // demand, so the capacity-reuse shape is unchanged.
+            opaquePlan[li] = new int[0];
+        }
+        opaquePlanBuilt[li] = true;
     }
 
-    private int planEmit(int index, int quadCount, int firstQuad, int slot, int stream) {
-        if (opaquePlanScratch.length < (index + 1) * 4) {
-            opaquePlanScratch = Arrays.copyOf(opaquePlanScratch,
-                    Math.max((index + 1) * 4, Math.max(16, opaquePlanScratch.length * 2)));
+    private int planEmit(int layer, int index, int quadCount, int firstQuad, int slot, int stream) {
+        int[] buf = opaquePlan[layer];
+        if (buf == null || buf.length < (index + 1) * 4) {
+            buf = Arrays.copyOf(buf == null ? new int[0] : buf,
+                    Math.max((index + 1) * 4,
+                            Math.max(16, (buf == null ? 0 : buf.length) * 2)));
+            opaquePlan[layer] = buf;
         }
         int base = index * 4;
-        opaquePlanScratch[base] = quadCount * 6;
-        opaquePlanScratch[base + 1] = firstQuad;
-        opaquePlanScratch[base + 2] = slot;
-        opaquePlanScratch[base + 3] = stream;
+        buf[base] = quadCount * 6;
+        buf[base + 1] = firstQuad;
+        buf[base + 2] = slot;
+        buf[base + 3] = stream;
         return index + 1;
     }
 

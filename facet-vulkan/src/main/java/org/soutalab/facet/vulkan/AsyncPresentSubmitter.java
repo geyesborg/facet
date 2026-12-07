@@ -34,6 +34,15 @@ import static org.lwjgl.vulkan.VK10.VK_SUCCESS;
  *       (zero {@code VUID-vkQueueSubmit-queue-00063} / {@code VUID-vkQueuePresentKHR-queue-00063}).</li>
  *   <li>Every non-success present verdict carries the {@code swapchainHandle} it was issued
  *       against; verdicts from an already-retired swapchain generation are discarded cleanly.</li>
+ *   <li>A job whose borrowed image's generation was retired while the job sat in the queue
+ *       (a swapchain / frame-target recreation landed between enqueue and execution) is never
+ *       submitted: submitting it would hand the GPU command buffers recorded against images
+ *       the recreation already destroyed - the resize-crossing submit behind the 2026-12-07
+ *       device loss (item 23). The job is dropped with a {@code VK_ERROR_OUT_OF_DATE_KHR}
+ *       verdict against its own swapchain handle, which the consumer discards when the
+ *       generation has already moved on, and the borrow is abandoned through the caller's
+ *       abandon hook. The recreation side of the same fence is {@code settleGpu}, which
+ *       drains this queue before it lets a teardown destroy the old generation.</li>
  *   <li>Client-side waits are bounded ({@link #WAIT_BOUND_MILLIS}): a worker that stops
  *       draining releases {@link #enqueue} with an exception and {@link #awaitIdle} with a
  *       logged {@code FACET_PRESENT_STALL} instead of freezing the caller silently. Waits
@@ -168,6 +177,7 @@ final class AsyncPresentSubmitter<B, E> {
     private final AtomicLong asyncEnqueues = new AtomicLong();
     private final AtomicLong workerCompleted = new AtomicLong();
     private final AtomicLong stalls = new AtomicLong();
+    private final AtomicLong staleDropped = new AtomicLong();
     private final AtomicLong slowWaits = new AtomicLong();
     private final AtomicLong waitTokens = new AtomicLong();
 
@@ -432,6 +442,11 @@ final class AsyncPresentSubmitter<B, E> {
         return this.stalls.get();
     }
 
+    /** Number of queued jobs dropped unsent because their borrow's generation retired first. */
+    long staleDropped() {
+        return this.staleDropped.get();
+    }
+
     /** Number of client-side waits that ran past {@link #SLOW_WAIT_MILLIS} and were named. */
     long slowWaits() {
         return this.slowWaits.get();
@@ -478,6 +493,26 @@ final class AsyncPresentSubmitter<B, E> {
         int presentResult = VK_SUCCESS;
         boolean recordVerdict = false;
         try {
+            if (job.borrowed != null && job.borrowed.isGenerationRetired()) {
+                // Generation fence (item 23): a recreation retired this borrow's swapchain
+                // generation while the job waited in the queue. The batch was recorded against
+                // that generation's images, which the recreation may already have destroyed,
+                // so submitting it is the resize-crossing submit that hung the GPU into
+                // VK_ERROR_DEVICE_LOST on 2026-12-07. Drop the job unsent instead: abandon
+                // the borrow and report OUT_OF_DATE against the job's own swapchain handle -
+                // not a submit failure (the device is healthy; the verdict consumer discards
+                // it when the generation has already moved on, and a still-current handle
+                // gets the rebuild the verdict asks for).
+                if (this.onAbandonBorrow != null) {
+                    this.onAbandonBorrow.apply(job.borrowed);
+                }
+                this.staleDropped.incrementAndGet();
+                System.out.println("[Facet] FACET_PRESENT_STALE_DROPPED swapchain=" + job.swapchainHandle
+                        + " generation=" + job.borrowed.generation()
+                        + " (the borrow's generation retired while the job was queued; the job was not submitted)");
+                presentResult = VK_ERROR_OUT_OF_DATE_KHR;
+                recordVerdict = true;
+            } else {
             long t0 = System.nanoTime();
             submitFailure = this.submitFn.submit(job.batch, job.entries);
             this.workerSubmitNanos.addAndGet(System.nanoTime() - t0);
@@ -505,6 +540,7 @@ final class AsyncPresentSubmitter<B, E> {
                         recordVerdict = true;
                     }
                 }
+            }
             }
         } catch (Throwable unexpected) {
             submitFailure = unexpected;

@@ -3394,6 +3394,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     float[] currentGroupFog;
 
+    /**
+     * Latest ARGB pixel announced for 1x1 dynamic textures (such as Forge {@code CloudRenderer.COLOR_TEX}),
+     * keyed by GL texture id. Used to supply constant unit-1 tint to unlit {@code POSITION_TEX_COLOR} draws
+     * when {@code GL_TEXTURE1} is enabled and bound to a 1x1 texture.
+     */
+    final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap unit1SinglePixelTextures =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+
+    /** Unit-1 1x1 tint captured when the open group was created, or null when unit 1 is inactive / not 1x1. */
+    float[] currentGroupUnit1Tint;
+
     /** The clip rectangle captured with the open group, or null when glScissor had not been called. */
     int[] currentGroupScissor;
 
@@ -5149,6 +5160,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (pixels == null || glTextureId == 0 || width <= 0 || height <= 0 || pixels.length < width * height) {
             return;
         }
+        if (width == 1 && height == 1) {
+            this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
+        } else {
+            this.unit1SinglePixelTextures.remove(glTextureId);
+        }
         // The panorama's owner fix. The vanilla splash screen's white 256x256 canvas was uploaded for GL id 8 by
         // `Minecraft.drawSplashScreen <- SplashProgress.drawVanillaScreen`, and when that texture is deleted the
         // always-forget path removes the mirror - but an int[] upload that follows the delete recreated it, so the
@@ -5643,6 +5659,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // Remembered so a later upload for a deleted id can be told from a re-creation (see announceDynamicTexture).
         this.forgottenByDelete.add(glTextureId);
+        this.unit1SinglePixelTextures.remove(glTextureId);
         if (this.owner.atlasTexture != null && glTextureId == this.atlasSourceGlId) {
             this.owner.atlasTexture = null;
             this.atlasSourceGlId = 0;
@@ -10586,7 +10603,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             if (BATCH_TIMINGS) this.immediateStatistics.addMatrixCopyNanos(System.nanoTime() - matrixCopyStart);
             long captureStart = BATCH_TIMINGS ? System.nanoTime() : 0;
-            org.soutalab.facet.vulkan.FramePassTimings.begin("offCapture");
+            boolean offerBrackets = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                    || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offCapture");
             // The key is cached on the same three versions the signature is (round 58) plus the layout id: the key is
             // a pure function of the signature and the id, so "the versions and the id are the ones the key was taken
             // under" is exactly "the key is the same". A hit skips the sixteen-int mapping, the hash and the per-offer
@@ -10611,8 +10630,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 state[3] = 0;
                 stateKey = facet$stateKey(formatId, state);
             }
-            org.soutalab.facet.vulkan.FramePassTimings.end("offCapture");
-            org.soutalab.facet.vulkan.FramePassTimings.begin("offPrepare");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offCapture");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offPrepare");
             // A bound-texture term was tried here and reverted: the reuse predicate already compares
             // `currentGroupTexture != boundTexture` (below), and an A/B on two menu-hold legs of the same scene shows
             // the group ids are 45/46/48/49/50 both with and without it - it only split 901 groups into 1285.
@@ -10660,7 +10679,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (boundProgram != 0 && (retained == null || retained.provenance() == DrawProvenance.MOD)) {
                 facet$offerStage(9);
                 facet$recordCustomProgramRefusal(boundProgram, formatId, boundTexture);
-                org.soutalab.facet.vulkan.FramePassTimings.end("offPrepare");
+                if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offPrepare");
                 facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_BATCH_SUBMIT);
                 return false;
             }
@@ -10693,14 +10712,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // artefact. From this point the marks measure the group decision and the append, which is where the accept
             // path's own cost lives.
             facet$offerStage(9);
-            org.soutalab.facet.vulkan.FramePassTimings.end("offPrepare");
-            org.soutalab.facet.vulkan.FramePassTimings.begin("offMerge");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offPrepare");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offMerge");
             long acceptDecideStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
             // NO_MERGE is tested here too: without it the diagnostic only reached the slow path's predicate, which sees
             // batches whose key already differs, and a noMerge leg kept the shipped group count (r65nomerge: 115-117 a
             // frame against the control's 117-120), so it measured nothing.
+            float[] offerUnit1Tint = facet$resolveUnit1Tint(formatId);
             boolean fastMerged = !NO_MERGE && retained == null && this.currentImmediateMesh != null
                     && this.currentGroupFormatId == formatId
+                    && java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     // The slow predicate's draw-mode term, which this expression previously lacked: the state key
                     // separates lines from non-lines with its one line bit and nothing finer, so GL_LINES,
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
@@ -10750,7 +10771,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // from exactly that: what the bracket actually held was the slow path's prepareImmediate, group open and
             // mirror supply. The slow half is named by the offer-stage marks (stage 10 to 12, BATCH_TIMINGS) and by
             // acceptPreflightNanos, which is where to read it now that this bracket means only the predicate.
-            org.soutalab.facet.vulkan.FramePassTimings.end("offMerge");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offMerge");
             long acceptPreflightStart = BATCH_TIMINGS ? System.nanoTime() : 0L;
             if (!fastMerged) {
             // The accept path's own bracket for the section no bracket held: the mirror supply and the pipeline/descriptor
@@ -10758,7 +10779,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // so everything between them - which is the whole slow path - was inside `batch` and inside no named part of
             // it. The JFR profile put `submitGeometryBatch` at 19.0% of the client thread and said half of it is the
             // window flush; this bracket is what says whether the other half is here or in the append.
-            org.soutalab.facet.vulkan.FramePassTimings.begin("offPreflight");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offPreflight");
             // Split of the 1.87 ms per batch call: the preflight (pipeline and descriptor preparation) against the rest
             // of the body (which the existing immediateSubmitNanos already times as a whole).
             long preflightStart = BATCH_TIMINGS ? System.nanoTime() : 0;
@@ -10803,7 +10824,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (BATCH_TIMINGS) this.immediateStatistics.addPrepareImmediateNanos(System.nanoTime() - preflightStart);
             if (preflightCpuStart >= 0 && preflightCpuEnd >= 0) this.preflightCpuNanos += preflightCpuEnd - preflightCpuStart;
             this.immediateStatistics.notePrepareImmediateCalls();
-            org.soutalab.facet.vulkan.FramePassTimings.end("offPreflight");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offPreflight");
             if (prepared == null) {
                 // The reason comes from prepareImmediate, which is the one place that knows which of its conditions failed.
                 this.immediateLastRefusal = "preflight: " + this.lastPrepareFailure;
@@ -10965,6 +10986,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || (affineRelevant && this.groupChange.facet$textureAffineMoved())
                     || (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved())
                     || this.groupChange.facet$fogMoved()
+                    || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
@@ -11025,6 +11047,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupViewport = this.currentViewportKey;
                 this.currentGroupUsed = false;
                 this.currentGroupFog = null;
+                this.currentGroupUnit1Tint = null;
                 this.currentGroupScissor = null;
                 this.currentGroupScissorEnabled = false;
                 this.currentGroupPolygonOffsetEnabled = false;
@@ -11155,6 +11178,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // moment the live fog state is the batch's own, and by the time the group closes the game may have
                 // bracketed the batch with enable/disable (the sky dome is exactly that case).
                 this.currentGroupFog = this.fog.snapshot();
+                this.currentGroupUnit1Tint = offerUnit1Tint;
                 // BH-09/OPT-10: the clip rectangle the batch was offered under, captured here rather than read at
                 // flush time. Reading it live applied the last rectangle of a scissor change to every batch in the
                 // group, which is the same "state must reach the group" rule the fog and the state follow.
@@ -11368,7 +11392,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // The reuse census covers both families: it hashes the source block before either append, because the
             // question it answers (how much of this work repeats frame to frame) is about the offers, not about which
             // of the two append paths they take.
-            org.soutalab.facet.vulkan.FramePassTimings.begin("offAppend");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("offAppend");
             if (MERGE_CENSUS && retained == null) {
                 // The open group's screen rectangle, the union of every batch it took (fast merge or not): what an
                 // A-B-A opening has to stay clear of to be merged back into A without changing the picture.
@@ -11405,7 +11429,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             long appendCpuEnd = BATCH_TIMINGS ? threadCpuNanos() : -1L;
             if (BATCH_TIMINGS) this.immediateStatistics.addAppendNanos(System.nanoTime() - appendStart);
             if (appendCpuStart >= 0 && appendCpuEnd >= 0) this.appendCpuNanos += appendCpuEnd - appendCpuStart;
-            org.soutalab.facet.vulkan.FramePassTimings.end("offAppend");
+            if (offerBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("offAppend");
             this.immediateStatistics.noteAppendCount();
             if (!appended) {
                 this.immediateLastRefusal = "the pending batch buffer refused the vertices";
@@ -17488,6 +17512,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.lightmapCoords = this.currentGroupLightmapCoords;
             // The state captured when the group was opened, not the live state: see currentGroupFog.
             group.fog = this.currentGroupFog;
+            group.unit1Tint = this.currentGroupUnit1Tint;
             // BH-09's late capture, removed (2026-11-29 ruling, slice v040/bh09-rule-removal). The clip a group
             // carries is the one captured where it opened, and nothing else: the late record that used to be
             // taken here - re-reading the live scissor at close when the open-time capture had none - handed a
@@ -20007,6 +20032,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         hash = facet$mixPushFloats(hash, group.color);
         hash = facet$mixPushFloats(hash, group.combineColor);
+        hash = facet$mixPushFloats(hash, group.unit1Tint);
         hash = facet$mixPushFloats(hash, group.texMatrix);
         hash = facet$mixPushFloats(hash, group.lightParams);
         hash = facet$mixPushFloats(hash, group.lightmapCoords);
@@ -20017,6 +20043,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The point size is block content too (the record pad's x at 208, for an unlit group): two groups
         // that differ only in the size their point batches asked for must not share a cached block.
         return facet$mixPushKey(hash, Float.floatToRawIntBits(group.pointSize));
+    }
+
+    /**
+     * Resolves a constant RGBA multiplier when an unlit {@code POSITION_TEX_COLOR} batch is drawn with
+     * {@code GL_TEXTURE1} enabled and bound to a 1x1 dynamic texture (Forge {@code CloudRenderer.COLOR_TEX}).
+     */
+    float[] facet$resolveUnit1Tint(int formatId) {
+        if (formatId != VulkanImmediateFormats.POSITION_TEX_COLOR) {
+            return null;
+        }
+        if (!this.immediateState.texture2dEnabled(1)) {
+            return null;
+        }
+        int unit1Tex = this.immediateState.boundTextureName(1);
+        if (unit1Tex == 0 || !this.unit1SinglePixelTextures.containsKey(unit1Tex)) {
+            return null;
+        }
+        return facet$decodeUnit1Argb(this.unit1SinglePixelTextures.get(unit1Tex));
+    }
+
+    /** Decodes a Java ARGB pixel (0xAARRGGBB) to normalized RGBA floats, or null for opaque white (no-op). */
+    static float[] facet$decodeUnit1Argb(int argb) {
+        if (argb == 0xFFFFFFFF) {
+            return null;
+        }
+        float r = ((argb >>> 16) & 0xFF) / 255.0f;
+        float g = ((argb >>> 8) & 0xFF) / 255.0f;
+        float b = (argb & 0xFF) / 255.0f;
+        float a = ((argb >>> 24) & 0xFF) / 255.0f;
+        return new float[] { r, g, b, a };
     }
 
     static long facet$mixPushKey(long hash, int value) {
@@ -21384,8 +21440,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** {@return whether two groups carry the same command-state tuple a batch state key names}. */
     static boolean facet$sameBatchState(ImmediateGroup a, ImmediateGroup b) {
         return a.scissorEnabled == b.scissorEnabled
-                && java.util.Arrays.equals(a.scissorBox, b.scissorBox)
-                && java.util.Arrays.equals(a.viewportValues, b.viewportValues)
+                && (a.scissorBox == b.scissorBox || java.util.Arrays.equals(a.scissorBox, b.scissorBox))
+                && (a.viewportValues == b.viewportValues || java.util.Arrays.equals(a.viewportValues, b.viewportValues))
                 && a.polygonOffsetEnabled == b.polygonOffsetEnabled
                 && a.polygonOffsetFactor == b.polygonOffsetFactor
                 && a.polygonOffsetUnits == b.polygonOffsetUnits
@@ -22083,6 +22139,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // push constants (the matrices) differ even when their pipeline and descriptor do not, so reordering formed
             // no longer run and only paid the sort. Its re-entry condition - records that carry the push block, so a
             // reorder can actually form runs - is the indirect path's, not this loop's.
+            boolean groupBrackets = org.soutalab.facet.vulkan.FramePassTimings.enabled()
+                    || org.soutalab.facet.vulkan.FramePassTimings.countsCallsEnabled();
             for (int orderIndex = 0; orderIndex < groups.size(); orderIndex++) {
                 if (SKIP_TEXTURE_IDS != null && SKIP_TEXTURE_IDS.contains(groups.get(orderIndex).texture)) {
                     // Measurement switch: drop only the draws that sample the named textures, so a picture that loses
@@ -22158,7 +22216,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.immediateStatistics.noteImmediateGroupsKeptForOtherTargets();
                     continue;
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.begin("rcResolve");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcResolve");
                 if (SELF_COMPOSITE_SKIP && (facet$isSelfCompositeGroup(group)
                         || facet$isPairSelfCompositeGroup(group))) {
                     // The game's finished-frame composite, sampling the image it is about to be drawn into. Dropped by
@@ -22243,7 +22301,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // The 260 lines between here and grpPrep - descriptor and texture resolution plus the rebuild decisions -
                 // were the largest unbracketed stretch of the group loop, and the draw-skipped A/B left 1.5 ms of
                 // per-group work without a name on it. No early exit crosses this range.
-                org.soutalab.facet.vulkan.FramePassTimings.begin("rcPrepared");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcPrepared");
                 // The panorama's per-draw line: the id the group recorded, the descriptor key it was prepared with,
                 // the key the registry resolves for that id now, the size of that wrapper, and which path filled the
                 // mirror. The question left is whether the descriptor at the draw samples the recorded id's mirror or
@@ -22428,8 +22486,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         }
                     }
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.end("rcResolve");
-                org.soutalab.facet.vulkan.FramePassTimings.begin("rcPush");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcResolve");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcPush");
                 if (PUSH_COMPONENT_CENSUS) {
                     facet$notePushComponents(group);
                 }
@@ -22549,6 +22607,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // group's raw size is clamped here, at the supply seat, to the device's effective
                     // range - the same clamp the direct route applies to its push constant.
                     push.putFloat(208, facet$recordPointSize(group));
+                    // Unit-1 1x1 texture tint (offset 224..239 = u_RecordPad2, flag at 240 = u_RecordPad3.x):
+                    // zero-safe (0.0 leaves a_Color unchanged), populated for unlit POSITION_TEX_COLOR draws when
+                    // GL_TEXTURE1 is enabled and bound to a 1x1 tint texture (e.g., Forge CloudRenderer.COLOR_TEX).
+                    float[] unit1Tint = group.unit1Tint;
+                    if (unit1Tint != null) {
+                        push.putFloat(224, unit1Tint[0]);
+                        push.putFloat(228, unit1Tint[1]);
+                        push.putFloat(232, unit1Tint[2]);
+                        push.putFloat(236, unit1Tint[3]);
+                        push.putFloat(240, 1.0f);
+                    } else {
+                        push.putFloat(240, 0.0f);
+                    }
                 } else {
                     facet$writeLitFogPush(group, push);
                 }
@@ -22585,10 +22656,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // drew this group. The accounting after the block gates the drawn counters on it, so a
                 // group a fallback dropped is not counted as drawn (drawpath audit DP-12).
                 boolean groupDrew = false;
-                org.soutalab.facet.vulkan.FramePassTimings.end("rcPrepared");
-                org.soutalab.facet.vulkan.FramePassTimings.begin("grpPrep");
-                org.soutalab.facet.vulkan.FramePassTimings.end("rcPush");
-                org.soutalab.facet.vulkan.FramePassTimings.begin("rcViewport");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcPrepared");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("grpPrep");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcPush");
+                if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcViewport");
                 try (MemoryStack groupStack = MemoryStack.stackPush()) {
                     if (this.batchSegmentOpen && !facet$batchEligible(group, mesh, prepared)) {
                         // This group will not be captured (the draw site decides finally, after the probe
@@ -22631,9 +22702,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // grpPrep/grpDraw split the flush's per-group cost: the flush is 3.3 ms p50 for ~334 groups on
                     // the dense scene (winRecord 2.8 of it), and the questions are "which half" and "is it the
                     // driver call or our own state preparation". Both brackets nest inside winRecord.
-                    org.soutalab.facet.vulkan.FramePassTimings.end("grpPrep");
-                    org.soutalab.facet.vulkan.FramePassTimings.end("rcViewport");
-                    org.soutalab.facet.vulkan.FramePassTimings.begin("grpDraw");
+                    if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpPrep");
+                    if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("rcViewport");
+                    if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("grpDraw");
                     batchCaptured = facet$tryCaptureBatchGroup(group, mesh, prepared, push);
                     boolean fallbackDrawn = false;
                     if (!batchCaptured) {
@@ -22678,7 +22749,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // (ruling step 5). A group here was dropped by a fallback and is counted in
                     // batchDroppedDraws; the bracket still closes, so the next group's timing is
                     // not charged with this group's remainder.
-                    org.soutalab.facet.vulkan.FramePassTimings.end("grpDraw");
+                    if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpDraw");
                     }
                     if (fallbackDrawn || batchCaptured) {
                         // The bracket has to close on both paths. It used to close only inside the direct branch, so
@@ -22687,7 +22758,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         // 112-group frame read 1.0 ms (8.9 us a group) against the ~2.5 us the same loop measures
                         // when every group takes the direct path. A batch-captured group closes it the same way:
                         // its draw records later, at the segment's flush, under the segment's own accounting.
-                        org.soutalab.facet.vulkan.FramePassTimings.end("grpDraw");
+                        if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("grpDraw");
                     }
                     // The two routes that draw a group: captured into a segment (the draw records at the
                     // segment's flush) or drawn by a twin fallback. A group neither drew was dropped by

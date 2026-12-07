@@ -175,6 +175,18 @@ public final class PresentEngine {
             return this.valid && this.owner.generation == this.generation;
         }
 
+        /**
+         * {@return whether the generation that issued this handle has ended under it}: the handle
+         * was lent by a real engine and is no longer valid - retired by a swapchain recreation
+         * ({@link #adoptSwapchain} / {@link #retireSwapchain}), presented, or abandoned. An async
+         * executor that picks the handle up after that point must not submit or present against it:
+         * the images it names may already be destroyed. A handle with no owner (a test shell) was
+         * never lent by a generation, so nothing has retired it.
+         */
+        public boolean isGenerationRetired() {
+            return this.owner != null && !isValid();
+        }
+
         /** Ends the borrow: after this the handle names nothing its holder may use. */
         private void invalidate() {
             this.valid = false;
