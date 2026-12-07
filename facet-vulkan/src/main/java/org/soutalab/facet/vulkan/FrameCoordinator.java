@@ -952,6 +952,10 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
                 // in flight from reporting fiction.
                 updateTimings();
+            } else if (this.timingReadback.pendingCount() > 0) {
+                // Drain any confirmed snapshot left queued after an earlier idle drain before this
+                // frame slot resets its query range below.
+                updateTimingsBody();
             }
         } finally {
             this.inBeginFramePoll = false;
@@ -1751,9 +1755,34 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     float timestampPeriod = 1.0f;
 
+    /** Bitmask for {@code VkQueueFamilyProperties.timestampValidBits} (e.g. 36-bit on Intel Gen9.5). */
+    long timestampMask = ~0L;
 
     // The GPU pass timings are reported by GpuPassTimingReport, which owns the format and the interval.
     boolean timestampsUsable;
+
+    /** Returns the unsigned bitmask for a queue family's {@code timestampValidBits}. */
+    public static long timestampMaskForBits(long validBits) {
+        if (validBits <= 0L) {
+            return 0L;
+        }
+        return validBits >= 64L ? ~0L : (1L << validBits) - 1L;
+    }
+
+    /**
+     * Computes an unsigned wrap-safe timestamp delta in ticks under {@code mask}.
+     * Rejects backward or corrupt timestamps whose unsigned delta reaches half the counter range.
+     *
+     * @return non-negative tick delta, or {@code -1L} when invalid
+     */
+    public static long timestampDeltaTicks(long start, long end, long mask) {
+        if (mask == 0L) {
+            return -1L;
+        }
+        long delta = (end - start) & mask;
+        long halfRange = (mask >>> 1) + 1L;
+        return Long.compareUnsigned(delta, halfRange) >= 0 ? -1L : delta;
+    }
 
     /**
      * Forces the no-timestamp path, so the behaviour on a device whose queue cannot record timestamps can be measured
@@ -2230,205 +2259,213 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.timestampPool == 0 || !this.timestampsUsable) {
             return;
         }
-        // The state a readback may consume is a confirmed submission's snapshot, never the live
-        // accumulators: at this point in the frame those describe the newest recorded frame, whose
-        // submission has usually not completed - which is why this method used to file zero for
-        // every frame (see TerrainTimingReadback). Nothing confirmed yet, nothing to read; the
-        // snapshot waits, and the terrain column keeps its filed zero for the frame rather than a
-        // sum measured against a submission that has not run.
-        TerrainTimingReadback.Snapshot snapshot =
-                this.timingReadback.peekReadable(this.scheduler.completedSubmitSequence());
-        if (snapshot == null) {
-            return;
-        }
-        boolean consumed = false;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            int queries = (snapshot.immediateTimed || snapshot.frameTimed)
-                    ? TIMESTAMP_SLOTS : snapshot.passSlots * 2;
-            LongBuffer data = stack.mallocLong(queries * 2);
-            int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool, snapshot.poolBase,
-                    queries, data, Long.BYTES * 2, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-            if (result != VK_SUCCESS && result != VK_NOT_READY) {
-                // The snapshot stays queued, as the live state used to stay uncleared: the next
-                // begin retries the read, unless a newer confirmation drops it as overwritten.
-                FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
-                        this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
-                return;
-            }
-            consumed = true;
-            long terrainGpuNanos = 0L;
-            java.util.Map<String, Long> framePackNanos = new java.util.LinkedHashMap<>();
-            java.util.Map<String, Long> frameNativeNanos = new java.util.LinkedHashMap<>();
-            for (int slot = 0; slot < snapshot.passSlots; slot++) {
-                long startAvailable = data.get((slot * 2 * 2) + 1);
-                long endAvailable = data.get((slot * 2 * 2) + 3);
-                if (startAvailable == 0 || endAvailable == 0) {
-                    // Counted rather than silent: the submission was confirmed, so its writes should
-                    // be in the pool. An unavailable slot here is the signature of a read that lost
-                    // its generation, and the census line is where that loss shows.
-                    this.timingSlotsUnavailable++;
-                    // Keep whatever was measured for this pass last time instead of reporting "?? ms".
-                    continue;
+        // Drain every confirmed submission's snapshot in submit order before the current frame slot
+        // resets its query range. Consuming only one snapshot per beginFrame leaves a second
+        // confirmed snapshot stranded across the slot wrap (FRAME_SLOTS=2) and turns it into tsDrop.
+        long completedSequence = this.scheduler.completedSubmitSequence();
+        TerrainTimingReadback.Snapshot snapshot;
+        while ((snapshot = this.timingReadback.peekReadable(completedSequence)) != null) {
+            boolean consumed = false;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                int queries = (snapshot.immediateTimed || snapshot.frameTimed)
+                        ? TIMESTAMP_SLOTS : snapshot.passSlots * 2;
+                LongBuffer data = stack.mallocLong(queries * 2);
+                int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool, snapshot.poolBase,
+                        queries, data, Long.BYTES * 2,
+                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+                if (result != VK_SUCCESS && result != VK_NOT_READY) {
+                    // The snapshot stays queued, as the live state used to stay uncleared: the next
+                    // begin retries the read, unless a newer confirmation drops it as overwritten.
+                    FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
+                            this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
+                    return;
                 }
-                long start = data.get(slot * 2 * 2);
-                long end = data.get((slot * 2 * 2) + 2);
-                if (end >= start) {
-                    long passNanos = (long) ((end - start) * this.timestampPeriod);
-                    String packName = snapshot.packPassNames.get(Integer.valueOf(slot));
-                    String passName = snapshot.passes.get(slot);
-                    if (packName != null) {
-                        // A pack stage's subpasses share one name: the stage's frame total is their sum,
-                        // filed under the name once, beside the native passes' own entries.
-                        framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
-                    } else if (passName != null) {
-                        // A native stage can record several slots under one name in a frame
-                        // (segmented recording revisits a layer): the name's frame total is
-                        // their sum, filed into the persistent map once, like the pack branch.
-                        frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
-                    }
-                    // The frame budget's terrain column is this frame's passes summed fresh from the readback:
-                    // the maps above keep a pass's last measured value across frames, so summing them would file
-                    // stale durations for passes whose readback has not landed yet. The column's
-                    // definition (K1's T_gpu, D11-a) is the three Lane 1 main-layer passes on the
-                    // native route and the pack stages on the pack route; the K3-side spans
-                    // (S1_cull_lightgrid, S3_hiz) and unnamed slots stay out - the pre-D11-a sum
-                    // folded every measured slot in, double-counting the nested barrier span.
-                    if (packName != null || facet$countsTowardTerrainGpu(passName)) {
-                        terrainGpuNanos += passNanos;
-                    }
-                }
-            }
-            if (!framePackNanos.isEmpty()) {
-                this.packPassTimings.putAll(framePackNanos);
-            }
-            if (!frameNativeNanos.isEmpty()) {
-                this.passTimings.putAll(frameNativeNanos);
-            }
-            FrameBudgetTimings.setTerrainGpuPass(terrainGpuNanos);
-            if (snapshot.frameTimed) {
-                long startAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 1);
-                long endAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 3);
-                if (startAvailable != 0 && endAvailable != 0) {
-                    long start = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
-                    long end = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
-                    if (end >= start) {
-                        this.frameGpuNanos = (long) ((end - start) * this.timestampPeriod);
-                    }
-                }
-            }
-            if (this.frameGpuNanos > 0L && (!snapshot.passes.isEmpty() || !snapshot.packPassNames.isEmpty())) {
-                // The first and last pass of this frame, by the slot they were recorded in: slot order is recording order.
-                int firstSlot = Integer.MAX_VALUE;
-                int lastSlot = -1;
-                for (Integer slot : snapshot.passes.keySet()) {
-                    firstSlot = Math.min(firstSlot, slot.intValue());
-                    lastSlot = Math.max(lastSlot, slot.intValue());
-                }
-                for (Integer slot : snapshot.packPassNames.keySet()) {
-                    firstSlot = Math.min(firstSlot, slot.intValue());
-                    lastSlot = Math.max(lastSlot, slot.intValue());
-                }
-                if (lastSlot >= 0) {
-                    long frameStart = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
-                    long frameEnd = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
-                    long firstPassStart = data.get(firstSlot * 2 * 2);
-                    long lastPassEnd = data.get(lastSlot * 2 * 2 + 2);
-                    if (frameEnd >= frameStart && firstPassStart >= frameStart && frameEnd >= lastPassEnd) {
-                        this.frameHeadNanos = (long) ((firstPassStart - frameStart) * this.timestampPeriod);
-                        this.frameTailNanos = (long) ((frameEnd - lastPassEnd) * this.timestampPeriod);
-                    }
-                }
-            }
-            if (snapshot.immediateTimed) {
-                // Every window of the frame, summed and split by target: main-target windows against the off-target
-                // (mod and post-chain framebuffer) ones, plus the largest single window.
-                long main = 0L;
-                long off = 0L;
-                long max = 0L;
-                int counted = 0;
-                long mainIdentity = this.funnel.targetRegistry.mainIdentity();
-                for (int w = 0; w < snapshot.windowCount; w++) {
-                    int slot = Lane2ImmediateRecorder.WINDOW_SLOT_BASE + w;
-                    if (data.get(slot * 2 * 2 + 1) == 0 || data.get(slot * 2 * 2 + 3) == 0) {
+                consumed = true;
+                long terrainGpuNanos = 0L;
+                java.util.Map<String, Long> framePackNanos = new java.util.LinkedHashMap<>();
+                java.util.Map<String, Long> frameNativeNanos = new java.util.LinkedHashMap<>();
+                for (int slot = 0; slot < snapshot.passSlots; slot++) {
+                    long startAvailable = data.get((slot * 2 * 2) + 1);
+                    long endAvailable = data.get((slot * 2 * 2) + 3);
+                    if (startAvailable == 0 || endAvailable == 0) {
+                        // Counted rather than silent: the submission was confirmed, so its writes should
+                        // be in the pool. An unavailable slot here is the signature of a read that lost
+                        // its generation, and the census line is where that loss shows.
+                        this.timingSlotsUnavailable++;
+                        // Keep whatever was measured for this pass last time instead of reporting "?? ms".
                         continue;
                     }
                     long start = data.get(slot * 2 * 2);
-                    long end = data.get(slot * 2 * 2 + 2);
-                    if (end < start) {
-                        continue;
+                    long end = data.get((slot * 2 * 2) + 2);
+                    long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                    if (ticks >= 0L) {
+                        long passNanos = (long) (ticks * this.timestampPeriod);
+                        String packName = snapshot.packPassNames.get(Integer.valueOf(slot));
+                        String passName = snapshot.passes.get(slot);
+                        if (packName != null) {
+                            // A pack stage's subpasses share one name: the stage's frame total is their sum,
+                            // filed under the name once, beside the native passes' own entries.
+                            framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
+                        } else if (passName != null) {
+                            // A native stage can record several slots under one name in a frame
+                            // (segmented recording revisits a layer): the name's frame total is
+                            // their sum, filed into the persistent map once, like the pack branch.
+                            frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
+                        }
+                        // The frame budget's terrain column is this frame's passes summed fresh from the readback:
+                        // the maps above keep a pass's last measured value across frames, so summing them would file
+                        // stale durations for passes whose readback has not landed yet. The column's
+                        // definition (K1's T_gpu, D11-a) is the three Lane 1 main-layer passes on the
+                        // native route and the pack stages on the pack route; the K3-side spans
+                        // (S1_cull_lightgrid, S3_hiz) and unnamed slots stay out - the pre-D11-a sum
+                        // folded every measured slot in, double-counting the nested barrier span.
+                        if (packName != null || facet$countsTowardTerrainGpu(passName)) {
+                            terrainGpuNanos += passNanos;
+                        }
                     }
-                    long nanos = (long) ((end - start) * this.timestampPeriod);
-                    long target = snapshot.windowTargets[w];
-                    if (target == mainIdentity || target == 0L) {
-                        main += nanos;
-                    } else {
-                        off += nanos;
-                    }
-                    max = Math.max(max, nanos);
-                    counted++;
                 }
-                this.immediatePassGpuNanos = main + off;
-                this.windowGpuMainNanos = main;
-                FrameBudgetTimings.setGpuPass(main + off);
-                this.windowGpuOffNanos = off;
-                this.windowGpuMaxNanos = max;
-                this.windowGpuCount = counted;
-            }
-        }
-        if (consumed && snapshot.markCount > 1) {
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                LongBuffer marks = stack.mallocLong(snapshot.markCount * 2);
-                int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool,
-                        snapshot.poolBase + MARK_BASE, snapshot.markCount, marks, Long.BYTES * 2,
-                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-                if (result == VK_SUCCESS || result == VK_NOT_READY) {
-                    // Summed per label: the delta before each mark is charged to that mark's label (the commands
-                    // recorded since the previous mark), so "g2=310us/48" reads as 48 format-2 groups costing 310 us.
-                    java.util.Map<String, long[]> byLabel = new java.util.LinkedHashMap<String, long[]>();
-                    long previous = -1L;
-                    for (int m = 0; m < snapshot.markCount; m++) {
-                        if (marks.get(m * 2 + 1) == 0) {
+                if (!framePackNanos.isEmpty()) {
+                    this.packPassTimings.putAll(framePackNanos);
+                }
+                if (!frameNativeNanos.isEmpty()) {
+                    this.passTimings.putAll(frameNativeNanos);
+                }
+                FrameBudgetTimings.setTerrainGpuPass(terrainGpuNanos);
+                if (snapshot.frameTimed) {
+                    long startAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 1);
+                    long endAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 3);
+                    if (startAvailable != 0 && endAvailable != 0) {
+                        long start = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
+                        long end = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
+                        long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                        if (ticks >= 0L) {
+                            this.frameGpuNanos = (long) (ticks * this.timestampPeriod);
+                        }
+                    }
+                }
+                if (this.frameGpuNanos > 0L && (!snapshot.passes.isEmpty() || !snapshot.packPassNames.isEmpty())) {
+                    // The first and last pass of this frame, by the slot they were recorded in: slot order is recording order.
+                    int firstSlot = Integer.MAX_VALUE;
+                    int lastSlot = -1;
+                    for (Integer slot : snapshot.passes.keySet()) {
+                        firstSlot = Math.min(firstSlot, slot.intValue());
+                        lastSlot = Math.max(lastSlot, slot.intValue());
+                    }
+                    for (Integer slot : snapshot.packPassNames.keySet()) {
+                        firstSlot = Math.min(firstSlot, slot.intValue());
+                        lastSlot = Math.max(lastSlot, slot.intValue());
+                    }
+                    if (lastSlot >= 0) {
+                        long frameStart = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
+                        long frameEnd = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
+                        long firstPassStart = data.get(firstSlot * 2 * 2);
+                        long lastPassEnd = data.get(lastSlot * 2 * 2 + 2);
+                        long frameTicks = timestampDeltaTicks(frameStart, frameEnd, this.timestampMask);
+                        long headTicks = timestampDeltaTicks(frameStart, firstPassStart, this.timestampMask);
+                        long tailTicks = timestampDeltaTicks(lastPassEnd, frameEnd, this.timestampMask);
+                        if (frameTicks >= 0L && headTicks >= 0L && tailTicks >= 0L) {
+                            this.frameHeadNanos = (long) (headTicks * this.timestampPeriod);
+                            this.frameTailNanos = (long) (tailTicks * this.timestampPeriod);
+                        }
+                    }
+                }
+                if (snapshot.immediateTimed) {
+                    // Every window of the frame, summed and split by target: main-target windows against the off-target
+                    // (mod and post-chain framebuffer) ones, plus the largest single window.
+                    long main = 0L;
+                    long off = 0L;
+                    long max = 0L;
+                    int counted = 0;
+                    long mainIdentity = this.funnel.targetRegistry.mainIdentity();
+                    for (int w = 0; w < snapshot.windowCount; w++) {
+                        int slot = Lane2ImmediateRecorder.WINDOW_SLOT_BASE + w;
+                        if (data.get(slot * 2 * 2 + 1) == 0 || data.get(slot * 2 * 2 + 3) == 0) {
                             continue;
                         }
-                        long at = marks.get(m * 2);
-                        if (previous >= 0L && at >= previous) {
-                            long[] sum = byLabel.computeIfAbsent(snapshot.markLabels[m], k -> new long[2]);
-                            sum[0] += (long) ((at - previous) * this.timestampPeriod);
-                            sum[1]++;
+                        long start = data.get(slot * 2 * 2);
+                        long end = data.get(slot * 2 * 2 + 2);
+                        long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                        if (ticks < 0L) {
+                            continue;
                         }
-                        previous = at;
+                        long nanos = (long) (ticks * this.timestampPeriod);
+                        long target = snapshot.windowTargets[w];
+                        if (target == mainIdentity || target == 0L) {
+                            main += nanos;
+                        } else {
+                            off += nanos;
+                        }
+                        max = Math.max(max, nanos);
+                        counted++;
                     }
-                    StringBuilder timeline = new StringBuilder();
-                    for (java.util.Map.Entry<String, long[]> entry : byLabel.entrySet()) {
-                        timeline.append(' ').append(entry.getKey()).append('=')
-                                .append(entry.getValue()[0] / 1000L).append("us/").append(entry.getValue()[1]);
-                    }
-                    this.gpuMarkTimeline = timeline.toString();
+                    this.immediatePassGpuNanos = main + off;
+                    this.windowGpuMainNanos = main;
+                    FrameBudgetTimings.setGpuPass(main + off);
+                    this.windowGpuOffNanos = off;
+                    this.windowGpuMaxNanos = max;
+                    this.windowGpuCount = counted;
                 }
             }
-        }
-        if (consumed) {
-            this.timingReadback.consume(snapshot);
-            this.timingSnapshotsRead++;
-        }
-        FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
-                this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
-        if (consumed) {
-            // The pass report belongs to the frame its timings describe. The boundary call site
-            // (facet$finishFrameBuffer) keys on the live frame id and only runs while the frame
-            // buffer is still open, which the swap-point and present paths mostly leave already
-            // closed - so the line stayed silent even with the timings in hand (proof leg PTF1:
-            // the terrain column filed real values, FACET_PASS_GPU never printed). Printing here,
-            // keyed on the snapshot's own frame id, pairs each report with the frame it measures.
-            // The marks timeline is not the snapshot's own string, so it is left to the boundary site.
-            GpuPassTimingReport.printIfDue(snapshot.frameId, this.passTimings, this.packPassTimings,
-                    this.immediatePassGpuNanos,
-                    this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
-                    this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
-            // The memory-budget line deliberately does NOT ride this boundary (K-8,
-            // q-facet-v040-0335): its query needs no timestamp, so coupling it to snapshot
-            // consumption silenced it on timestamp-less devices and on dropped snapshots.
-            // It is driven from updateTimings instead, beside the statistics read.
+            if (consumed && snapshot.markCount > 1) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    LongBuffer marks = stack.mallocLong(snapshot.markCount * 2);
+                    int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool,
+                            snapshot.poolBase + MARK_BASE, snapshot.markCount, marks, Long.BYTES * 2,
+                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+                    if (result == VK_SUCCESS || result == VK_NOT_READY) {
+                        // Summed per label: the delta before each mark is charged to that mark's label (the commands
+                        // recorded since the previous mark), so "g2=310us/48" reads as 48 format-2 groups costing 310 us.
+                        java.util.Map<String, long[]> byLabel = new java.util.LinkedHashMap<String, long[]>();
+                        boolean hasPrevious = false;
+                        long previous = 0L;
+                        for (int m = 0; m < snapshot.markCount; m++) {
+                            if (marks.get(m * 2 + 1) == 0) {
+                                continue;
+                            }
+                            long at = marks.get(m * 2);
+                            if (hasPrevious) {
+                                long ticks = timestampDeltaTicks(previous, at, this.timestampMask);
+                                if (ticks >= 0L) {
+                                    long[] sum = byLabel.computeIfAbsent(snapshot.markLabels[m], k -> new long[2]);
+                                    sum[0] += (long) (ticks * this.timestampPeriod);
+                                    sum[1]++;
+                                }
+                            }
+                            previous = at;
+                            hasPrevious = true;
+                        }
+                        StringBuilder timeline = new StringBuilder();
+                        for (java.util.Map.Entry<String, long[]> entry : byLabel.entrySet()) {
+                            timeline.append(' ').append(entry.getKey()).append('=')
+                                    .append(entry.getValue()[0] / 1000L).append("us/").append(entry.getValue()[1]);
+                        }
+                        this.gpuMarkTimeline = timeline.toString();
+                    }
+                }
+            }
+            if (consumed) {
+                this.timingReadback.consume(snapshot);
+                this.timingSnapshotsRead++;
+            }
+            FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
+                    this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
+            if (consumed) {
+                // The pass report belongs to the frame its timings describe. The boundary call site
+                // (facet$finishFrameBuffer) keys on the live frame id and only runs while the frame
+                // buffer is still open, which the swap-point and present paths mostly leave already
+                // closed - so the line stayed silent even with the timings in hand (proof leg PTF1:
+                // the terrain column filed real values, FACET_PASS_GPU never printed). Printing here,
+                // keyed on the snapshot's own frame id, pairs each report with the frame it measures.
+                // The marks timeline is not the snapshot's own string, so it is left to the boundary site.
+                GpuPassTimingReport.printIfDue(snapshot.frameId, this.passTimings, this.packPassTimings,
+                        this.immediatePassGpuNanos,
+                        this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
+                        this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
+                // The memory-budget line deliberately does NOT ride this boundary (K-8,
+                // q-facet-v040-0335): its query needs no timestamp, so coupling it to snapshot
+                // consumption silenced it on timestamp-less devices and on dropped snapshots.
+                // It is driven from updateTimings instead, beside the statistics read.
+            }
         }
     }
 
@@ -2747,10 +2784,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.context.physicalDevice(), familyCount, families);
             int family = Math.min(this.context.queueFamilyIndex(), families.capacity() - 1);
             long timestampValidBits = Integer.toUnsignedLong(families.get(Math.max(0, family)).timestampValidBits());
+            this.timestampMask = timestampMaskForBits(timestampValidBits);
             this.timestampPeriod = properties.limits().timestampPeriod();
             // Writing timestamps on a queue that cannot record them, or with a zero period, produces meaningless
             // numbers; the overlay then keeps its "?? ms" instead of reporting fiction.
-            this.timestampsUsable = timestampValidBits > 0L && this.timestampPeriod > 0.0f;
+            this.timestampsUsable = this.timestampMask != 0L && this.timestampPeriod > 0.0f;
             // One query range of TIMESTAMP_SLOTS per frame slot: a frame's results then live in its own
             // slot's range until that slot records again, which is what lets the readback consume
             // snapshots in submit order instead of losing every confirmed snapshot but the newest
