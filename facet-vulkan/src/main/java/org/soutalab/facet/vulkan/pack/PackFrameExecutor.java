@@ -2670,14 +2670,25 @@ public final class PackFrameExecutor implements AutoCloseable {
         // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The variant is
         // keyed on the effective list, so a program gets one pipeline per
         // active-colour mask it actually draws under.
-        List<Integer> colorFormats = new ArrayList<>();
-        for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
-            int format = program.targetFormats().colorFormats().get(i);
-            if (terrainScopeColorFormats != null && i < terrainScopeColorFormats.size()
-                    && terrainScopeColorFormats.getInt(i) == 0) {
-                format = 0;
+        // C-9 (CPU-LEVER-SCAN-PACKRECORD-2026-12-07): with no terrain scope
+        // override the effective list IS the program's own format list, so use
+        // it directly instead of rebuilding an ArrayList with boxed Integers
+        // on every bind. The masked copy is only built when a scope override
+        // is active. The program's list is registration-time data and is never
+        // mutated here; the miss path below only reads it.
+        List<Integer> colorFormats;
+        if (terrainScopeColorFormats == null) {
+            colorFormats = program.targetFormats().colorFormats();
+        } else {
+            colorFormats = new ArrayList<>();
+            for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
+                int format = program.targetFormats().colorFormats().get(i);
+                if (i < terrainScopeColorFormats.size()
+                        && terrainScopeColorFormats.getInt(i) == 0) {
+                    format = 0;
+                }
+                colorFormats.add(format);
             }
-            colorFormats.add(format);
         }
         boolean bucketKeyed = stateSpecEnabled && mode != TerrainBindMode.DEPTH_PREPASS;
         long shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
