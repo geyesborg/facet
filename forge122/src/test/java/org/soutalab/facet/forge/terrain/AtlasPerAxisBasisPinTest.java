@@ -108,10 +108,10 @@ class AtlasPerAxisBasisPinTest {
         assertTrue(frontend.contains("1.0f / Math.max(atlasCellsU, 1.0f)")
                         && frontend.contains("1.0f / Math.max(atlasCellsV, 1.0f)"),
                 "the frontend no longer derives per-axis reciprocals for atlasCellsU and atlasCellsV");
-        assertTrue(shaders.contains("vec2 invCells = fog.invAtlasCells;"),
+        assertTrue(shaders.contains("fragCellUv = vec2(cellU, cellV) * fog.invAtlasCells;"),
                 "the built-in vertex stage no longer reads the per-axis fog.invAtlasCells");
-        assertTrue(shaders.contains("fragCellUv + fract(fragLocalUv) * fragInvCells"),
-                "the built-in fragment no longer composes the UV with per-axis fragInvCells");
+        assertTrue(shaders.contains("fragCellUv + fract(fragLocalUv) * fog.invAtlasCells"),
+                "the built-in fragment no longer composes the UV with per-axis fog.invAtlasCells");
         assertFalse(shaders.contains("atlasCellsAcross"),
                 "the built-in shaders reference a single across-cells value again "
                         + "(the BH14-2 width basis, ruled superseded)");
