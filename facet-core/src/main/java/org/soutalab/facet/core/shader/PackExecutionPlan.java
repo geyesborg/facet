@@ -1,7 +1,10 @@
 package org.soutalab.facet.core.shader;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
@@ -21,7 +24,8 @@ public record PackExecutionPlan(
         PackUniformLayout uniformLayout,
         List<OrderedPass> passes,
         List<CustomImageSpec> customImages,
-        PackSkyWeatherDirectives skyWeatherDirectives) {
+        PackSkyWeatherDirectives skyWeatherDirectives,
+        Map<String, RenderTargetSpec> targetsByName) {
 
     public PackExecutionPlan {
         renderTargets = List.copyOf(Objects.requireNonNull(renderTargets, "renderTargets"));
@@ -29,6 +33,14 @@ public record PackExecutionPlan(
         passes = List.copyOf(Objects.requireNonNull(passes, "passes"));
         customImages = List.copyOf(Objects.requireNonNull(customImages, "customImages"));
         Objects.requireNonNull(skyWeatherDirectives, "skyWeatherDirectives");
+        // targetsByName is a derived index, rebuilt here exactly once per plan so
+        // callers pass null/Map.of(): first target wins, matching the semantics of
+        // the linear findFirst scan this replaces (CPU lever C-2).
+        Map<String, RenderTargetSpec> index = new LinkedHashMap<>();
+        for (RenderTargetSpec target : renderTargets) {
+            index.putIfAbsent(target.name(), target);
+        }
+        targetsByName = Collections.unmodifiableMap(index);
     }
 
     public PackExecutionPlan(
@@ -37,7 +49,7 @@ public record PackExecutionPlan(
             List<OrderedPass> passes,
             List<CustomImageSpec> customImages) {
         this(renderTargets, uniformLayout, passes, customImages,
-                PackSkyWeatherDirectives.DEFAULTS);
+                PackSkyWeatherDirectives.DEFAULTS, null);
     }
 
     public PackExecutionPlan(
@@ -48,7 +60,7 @@ public record PackExecutionPlan(
     }
 
     public Optional<RenderTargetSpec> targetNamed(String name) {
-        return renderTargets.stream().filter(target -> target.name().equals(name)).findFirst();
+        return Optional.ofNullable(targetsByName.get(name));
     }
 
     /**
@@ -250,6 +262,51 @@ public record PackExecutionPlan(
     }
 
     /**
+     * Upsample filter used to reconstruct a full-resolution target from a half-resolution
+     * fullscreen pass output (RenderGraph-selected low-frequency passes).
+     */
+    public enum UpsampleMode {
+        /** Hardware bilinear upsample (non-depth-aligned auxiliary targets such as bloom tile atlases). */
+        BILINEAR,
+        /** 2x2 depth-guided bilateral upsample using full-res {@code depthtex0} (SSAO, volumetric light, fog). */
+        DEPTH_BILATERAL,
+        /**
+         * 3x3 depth-weighted local-linear color-guided upsample using full-res {@code depthtex0}
+         * and pre-pass {@code colortex0} (preserves native full-res texture detail for volumetric
+         * shadow-raymarching passes that read and write {@code colortex0}).
+         */
+        DEPTH_COLOR_GUIDED
+    }
+
+    /**
+     * RenderGraph-derived half-resolution execution plan for a single fullscreen pass.
+     *
+     * @param scale           execution resolution scale (currently {@code 0.5f})
+     * @param outputUpsamples upsample filter per output target name
+     * @param fragCoordScaled true when the pass's fragment shader reads {@code gl_FragCoord} and
+     *                        was compiled with the {@code facet_fragCoordScaleBias} push constant
+     * @param tier            1 = pure auxiliary low-frequency pass; 2 = volumetric shadow-raymarching pass
+     * @param reason          human-readable RenderGraph classification reason for diagnostics
+     */
+    public record HalfResPassPlan(
+            float scale,
+            Map<String, UpsampleMode> outputUpsamples,
+            boolean fragCoordScaled,
+            int tier,
+            String reason) {
+
+        public static final float DEFAULT_SCALE = 0.5f;
+
+        public HalfResPassPlan {
+            if (!(scale > 0.0f && scale < 1.0f)) {
+                throw new IllegalArgumentException("half-res scale must be in (0, 1): " + scale);
+            }
+            outputUpsamples = Map.copyOf(Objects.requireNonNull(outputUpsamples, "outputUpsamples"));
+            reason = Objects.requireNonNull(reason, "reason");
+        }
+    }
+
+    /**
      * A fullscreen pass' viewport inside its targets (the pack's {@code scale.*}
      * directive): the pass renders into the sub-rectangle of its targets whose size is
      * the targets' extent times {@code scale}, positioned at the fractional offset.
@@ -274,17 +331,31 @@ public record PackExecutionPlan(
      * ({@code stareval}) uniforms packed into one std140 block, written once per frame through a
      * {@code MemorySegment} (see {@code TerrainPackProgramSet.updateFrameUniforms}).
      */
-    public record PackUniformLayout(List<UniformField> fields, int blockSizeBytes) {
+    public record PackUniformLayout(List<UniformField> fields, int blockSizeBytes,
+                                    Map<String, UniformField> fieldsByName) {
 
         public PackUniformLayout {
             fields = List.copyOf(Objects.requireNonNull(fields, "fields"));
             if (blockSizeBytes < 0) {
                 throw new IllegalArgumentException("blockSizeBytes must not be negative");
             }
+            // fieldsByName is a derived index, rebuilt here exactly once per
+            // layout so callers pass null/Map.of(): first field wins, matching
+            // the semantics of the linear findFirst scan this replaces (the
+            // layout is frame-invariant, but fieldNamed runs per frame).
+            Map<String, UniformField> index = new LinkedHashMap<>();
+            for (UniformField field : fields) {
+                index.putIfAbsent(field.name(), field);
+            }
+            fieldsByName = Collections.unmodifiableMap(index);
+        }
+
+        public PackUniformLayout(List<UniformField> fields, int blockSizeBytes) {
+            this(fields, blockSizeBytes, null);
         }
 
         public Optional<UniformField> fieldNamed(String name) {
-            return fields.stream().filter(field -> field.name().equals(name)).findFirst();
+            return Optional.ofNullable(fieldsByName.get(name));
         }
 
         /**
@@ -357,6 +428,34 @@ public record PackExecutionPlan(
         List<String> outputTargets();
 
         BarrierSpec barrier();
+
+        /**
+         * The targets this pass' own program declares mipmapped
+         * ({@code colortexNMipmapEnabled} in <em>its</em> directives), resolved to
+         * target names. The executor generates a target's mip chain for a sampled
+         * read only when the reading pass asks for it (C-1a): the plan's
+         * per-target {@link RenderTargetSpec#mipmapEnabled()} stays the union the
+         * pack declared anywhere, because that is what the chain's allocation is
+         * sized from, but the chain is <em>refreshed</em> only for the readers that
+         * can sample it. A non-requesting pass binds a level-0-only sampler
+         * instead, so it never touches a stale chain. Pass kinds that never
+         * sample a mip chain carry the empty list.
+         */
+        default List<String> mipmappedInputs() {
+            return List.of();
+        }
+
+        /**
+         * Colour output targets proven dead by {@link PackPlanOptimizer} (never read by
+         * any later pass, or provably overwritten before the next read, and not a
+         * cross-frame history buffer). The executor drops these attachments to
+         * {@code VK_NULL_HANDLE} with {@code DONT_CARE/DONT_CARE} load/store ops and
+         * skips transitioning or flipping them while preserving pipeline format
+         * compatibility.
+         */
+        default List<String> deadOutputs() {
+            return List.of();
+        }
 
         /** The frame-graph position a compute pass belongs to. */
         enum ComputeStage {
@@ -560,7 +659,8 @@ public record PackExecutionPlan(
          */
         record BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                          List<String> outputTargets, BarrierSpec barrier,
-                         List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                         List<String> flipTargets, PassViewport viewport,
+                         List<String> deadOutputs) implements OrderedPass {
             public BeginPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -568,13 +668,21 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                deadOutputs = deadOutputs == null ? List.of() : List.copyOf(deadOutputs);
+            }
+
+            public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             List<String> outputTargets, BarrierSpec barrier,
+                             List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, List.of());
             }
 
             public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
                              List<String> flipTargets) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        PassViewport.FULL);
+                        PassViewport.FULL, List.of());
             }
 
             public BeginPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -598,7 +706,8 @@ public record PackExecutionPlan(
          */
         record ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                    List<String> outputTargets, BarrierSpec barrier,
-                                   List<String> flipTargets, PassViewport viewport) implements OrderedPass {
+                                   List<String> flipTargets, PassViewport viewport,
+                                   List<String> deadOutputs) implements OrderedPass {
             public ShadowCompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -606,13 +715,21 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                deadOutputs = deadOutputs == null ? List.of() : List.copyOf(deadOutputs);
+            }
+
+            public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                       List<String> outputTargets, BarrierSpec barrier,
+                                       List<String> flipTargets, PassViewport viewport) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, List.of());
             }
 
             public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                        List<String> outputTargets, BarrierSpec barrier,
                                        List<String> flipTargets) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        PassViewport.FULL);
+                        PassViewport.FULL, List.of());
             }
 
             public ShadowCompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -629,8 +746,8 @@ public record PackExecutionPlan(
         /** A fullscreen prepare pass ahead of the G-buffer stage. */
         record PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                            List<String> outputTargets, BarrierSpec barrier,
-                            List<String> flipTargets, PassViewport viewport,
-                            BlendStateSpec blendSpec) implements OrderedPass {
+                           List<String> flipTargets, PassViewport viewport,
+                           BlendStateSpec blendSpec, List<String> deadOutputs) implements OrderedPass {
             public PreparePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -638,6 +755,15 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                deadOutputs = deadOutputs == null ? List.of() : List.copyOf(deadOutputs);
+            }
+
+            public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                               List<String> outputTargets, BarrierSpec barrier,
+                               List<String> flipTargets, PassViewport viewport,
+                               BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, List.of());
             }
 
             public PreparePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -765,7 +891,9 @@ public record PackExecutionPlan(
         record DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                             List<String> outputTargets, BarrierSpec barrier,
                             List<String> flipTargets, PassViewport viewport,
-                            BlendStateSpec blendSpec) implements OrderedPass {
+                            BlendStateSpec blendSpec, List<String> mipmappedInputs,
+                            HalfResPassPlan halfResPlan, List<String> deadOutputs)
+                implements OrderedPass {
             public DeferredPass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -773,13 +901,31 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+                deadOutputs = deadOutputs == null ? List.of() : List.copyOf(deadOutputs);
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport,
+                                BlendStateSpec blendSpec, List<String> mipmappedInputs) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, mipmappedInputs, null, List.of());
+            }
+
+            public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                List<String> outputTargets, BarrierSpec barrier,
+                                List<String> flipTargets, PassViewport viewport,
+                                BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, List.of(), null, List.of());
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                 List<String> outputTargets, BarrierSpec barrier,
                                 List<String> flipTargets, PassViewport viewport) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        viewport, null);
+                        viewport, null, List.of(), null, List.of());
             }
 
             public DeferredPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -804,7 +950,9 @@ public record PackExecutionPlan(
         record CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              List<String> outputTargets, BarrierSpec barrier,
                              List<String> flipTargets, PassViewport viewport,
-                             BlendStateSpec blendSpec) implements OrderedPass {
+                             BlendStateSpec blendSpec, List<String> mipmappedInputs,
+                             HalfResPassPlan halfResPlan, List<String> deadOutputs)
+                implements OrderedPass {
             public CompositePass {
                 name = requireName(name);
                 inputTargets = List.copyOf(inputTargets);
@@ -812,13 +960,31 @@ public record PackExecutionPlan(
                 flipTargets = List.copyOf(flipTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+                deadOutputs = deadOutputs == null ? List.of() : List.copyOf(deadOutputs);
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets, PassViewport viewport,
+                                 BlendStateSpec blendSpec, List<String> mipmappedInputs) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, mipmappedInputs, null, List.of());
+            }
+
+            public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                                 List<String> outputTargets, BarrierSpec barrier,
+                                 List<String> flipTargets, PassViewport viewport,
+                                 BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
+                        viewport, blendSpec, List.of(), null, List.of());
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                                  List<String> outputTargets, BarrierSpec barrier,
                                  List<String> flipTargets, PassViewport viewport) {
                 this(name, spirv, inputTargets, outputTargets, barrier, flipTargets,
-                        viewport, null);
+                        viewport, null, List.of(), null, List.of());
             }
 
             public CompositePass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
@@ -846,7 +1012,8 @@ public record PackExecutionPlan(
         /** The final pass: writes the swapchain image directly (the template's P5). */
         record FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                          BarrierSpec barrier, PassViewport viewport,
-                         BlendStateSpec blendSpec) implements OrderedPass {
+                         BlendStateSpec blendSpec, List<String> mipmappedInputs)
+                implements OrderedPass {
             /** The reserved output name of the swapchain image. */
             public static final String SWAPCHAIN = "swapchain";
 
@@ -855,11 +1022,18 @@ public record PackExecutionPlan(
                 inputTargets = List.copyOf(inputTargets);
                 Objects.requireNonNull(barrier, "barrier");
                 Objects.requireNonNull(viewport, "viewport");
+                mipmappedInputs = mipmappedInputs == null ? List.of() : List.copyOf(mipmappedInputs);
+            }
+
+            public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
+                             BarrierSpec barrier, PassViewport viewport,
+                             BlendStateSpec blendSpec) {
+                this(name, spirv, inputTargets, barrier, viewport, blendSpec, List.of());
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,
                              BarrierSpec barrier, PassViewport viewport) {
-                this(name, spirv, inputTargets, barrier, viewport, null);
+                this(name, spirv, inputTargets, barrier, viewport, null, List.of());
             }
 
             public FinalPass(String name, SpirvModuleBundle spirv, List<String> inputTargets,

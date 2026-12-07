@@ -255,7 +255,7 @@ class TerrainSectionStoreTest {
             MemorySegment descriptors = arena.allocate(SectionDesc.BYTE_SIZE * 2L, 8);
             MemorySegment ranges = arena.allocate(96, 4);
             assertEquals(2, store.writeDescriptors(descriptors, 0));
-            store.writeLayerRanges(ranges);
+            assertEquals(new TerrainSectionStore.LayerRangeCapacity(2, 2), store.writeLayerRanges(ranges));
 
             SectionDesc first = SectionDesc.readFrom(descriptors, 0);
             assertEquals(0, first.sectionX());
@@ -393,6 +393,31 @@ class TerrainSectionStoreTest {
                 generalAux, new int[layers][], new int[layers][], false);
     }
 
+    private static SectionGeometryRaw packedRawOf(SectionGeometry geometry, boolean auxEnabled) {
+        SectionGeometryRaw split = rawOf(geometry, auxEnabled);
+        int layers = TerrainSectionStore.LAYER_COUNT;
+        int[][] words = new int[layers][];
+        for (int layer = 0; layer < layers; layer++) {
+            // Extra backing capacity must never get copied into the slab.
+            words[layer] = new int[(split.generalCounts()[layer] + 1) * GeneralQuad.WORD_COUNT];
+            for (int quad = 0; quad < split.generalCounts()[layer]; quad++) {
+                int base = quad * GeneralQuad.WORD_COUNT;
+                for (int i = 0; i < 12; i++) {
+                    words[layer][base + i] = Float.floatToRawIntBits(split.generalPositions()[layer][quad * 12 + i]);
+                }
+                System.arraycopy(split.generalMeta()[layer], quad * 9, words[layer], base + 12, 9);
+            }
+        }
+        int translucent = TerrainSectionStore.LAYER_TRANSLUCENT;
+        var meta = TerrainSectionStore.reducePackedTranslucent(
+                split.axisWords()[translucent], split.axisCounts()[translucent],
+                words[translucent], split.generalCounts()[translucent]);
+        return new SectionGeometryRaw(split.axisWords(), split.axisCounts(), split.axisAux(),
+                auxEnabled, null, null, split.generalCounts(), split.axisLight(), split.generalLight(),
+                split.axisMid(), split.generalMid(), split.midEnabled(), split.generalAux(),
+                split.axisMidBlock(), split.generalMidBlock(), split.midBlockEnabled(), words, meta);
+    }
+
     private static byte[] rangeBytes(SlabSpace space, long offset, long bytes) {
         if (bytes == 0L) {
             return new byte[0];
@@ -415,6 +440,12 @@ class TerrainSectionStoreTest {
 
     @Test
     void rawUploadProducesIdenticalSlabBytesDescriptorsAndRanges() {
+        assertRawUploadParity(TerrainSectionStoreTest::rawOf);
+        assertRawUploadParity(TerrainSectionStoreTest::packedRawOf);
+    }
+
+    private void assertRawUploadParity(
+            java.util.function.BiFunction<SectionGeometry, Boolean, SectionGeometryRaw> carrier) {
         TerrainSectionStore objectStore = newStore();
         TerrainSectionStore rawStore = newStore();
         objectStore.setRequirements(MC_ENTITY, 1L);
@@ -423,25 +454,27 @@ class TerrainSectionStoreTest {
         short[] ids = {10, 11, 12, 13, 14, 15, 16, 17, 18};
         SectionGeometry geometry = richGeometry(new int[]{3, 2, 1}, new int[]{2, 0, 1}, ids, 5);
         SectionDesc viaObjects = objectStore.upload(2, 3, 4, geometry, 1L);
-        SectionDesc viaRaw = rawStore.uploadRaw(2, 3, 4, rawOf(geometry, true), 1L);
+        SectionDesc viaRaw = rawStore.uploadRaw(2, 3, 4, carrier.apply(geometry, true), 1L);
         assertEquals(viaObjects, viaRaw, "descriptor of the raw upload");
         assertTrue(viaRaw.hasAuxiliaryColumn(), "aux armed on both paths");
 
         SectionGeometry empty = richGeometry(new int[3], new int[3], new short[0], 0);
         assertEquals(objectStore.upload(-1, 0, 7, empty, 1L),
-                rawStore.uploadRaw(-1, 0, 7, rawOf(empty, false), 1L),
+                rawStore.uploadRaw(-1, 0, 7, carrier.apply(empty, false), 1L),
                 "empty section through both paths");
 
         SectionGeometry noAux = richGeometry(new int[]{2, 0, 0}, new int[]{0, 1, 0},
                 new short[0], 40);
         assertEquals(objectStore.upload(5, -2, 5, noAux, 1L),
-                rawStore.uploadRaw(5, -2, 5, rawOf(noAux, false), 1L),
+                rawStore.uploadRaw(5, -2, 5, carrier.apply(noAux, false), 1L),
                 "section without an auxiliary column through both paths");
 
         for (int[] coords : new int[][]{{2, 3, 4}, {-1, 0, 7}, {5, -2, 5}}) {
             assertArrayEquals(objectStore.layerRanges(coords[0], coords[1], coords[2]),
                     rawStore.layerRanges(coords[0], coords[1], coords[2]),
                     "layer ranges at " + Arrays.toString(coords));
+            assertArrayEquals(objectStore.translucentCentroidsRef(coords[0], coords[1], coords[2]),
+                    rawStore.translucentCentroidsRef(coords[0], coords[1], coords[2]));
             byte[][] objectBytes = sectionBytes(objectStore,
                     objectStore.descriptor(coords[0], coords[1], coords[2]));
             byte[][] rawBytes = sectionBytes(rawStore,
@@ -592,7 +625,10 @@ class TerrainSectionStoreTest {
         SectionDesc desc = store.upload(0, 0, 0, geometryWithMid(4, ids, mid), 1L);
         assertTrue(desc.hasAuxiliaryColumn());
         assertTrue(desc.hasMidTexCoordColumn());
-        long expected = 5L * 8L + 5L * 2L + 5L * 8L;
+        // D-5 aux (q-facet-v040-0189): the entity column is allocated 4-byte aligned
+        // with its size rounded up to a 4-byte multiple, so 5 ids occupy 12 bytes,
+        // not the raw 10.
+        long expected = 5L * 8L + 12L + 5L * 8L;
         assertEquals(expected, store.auxUsedBytes(), "light + entity + mid");
         MemorySegment entity = store.auxSpace().segment((long) desc.mcEntityBase() * 2L, 10L);
         for (int i = 0; i < 5; i++) {
@@ -775,6 +811,28 @@ class TerrainSectionStoreTest {
     }
 
     @Test
+    void cappedUploadIsOneAtomicCapCheckAndUpload() {
+        // Issue #446: the frontend's old sectionCount -> contains -> upload
+        // sequence (three store-lock acquisitions from inside the frontend's
+        // own synchronized method) is one store operation with the same rules:
+        // at the cap a NEW section is refused, a resident one still replaces.
+        TerrainSectionStore store = newStore();
+        assertEquals(TerrainSectionStore.UPLOAD_OK,
+                store.uploadCapped(0, 0, 0, geometry(2, new short[0]), 1L, 1));
+        assertEquals(TerrainSectionStore.UPLOAD_REFUSED_CAP,
+                store.uploadCapped(1, 0, 0, geometry(2, new short[0]), 1L, 1));
+        assertEquals(1, store.sectionCount(), "the cap refusal must not upload");
+        assertEquals(TerrainSectionStore.UPLOAD_OK,
+                store.uploadCapped(0, 0, 0, geometry(3, new short[0]), 2L, 1),
+                "replacing a resident section is not a cap refusal");
+        assertEquals(3, store.descriptor(0, 0, 0).axisQuadCount());
+        assertEquals(TerrainSectionStore.UPLOAD_OK,
+                store.uploadRawCapped(5, 0, 0, rawOf(geometry(1, new short[0]), false), 1L, 4));
+        assertEquals(TerrainSectionStore.UPLOAD_REFUSED_CAP,
+                store.uploadRawCapped(6, 0, 0, rawOf(geometry(1, new short[0]), false), 1L, 2));
+    }
+
+    @Test
     void rawUploadDerivesTheSameTranslucentMeta() {
         SectionGeometry geometry = translucentGeometry(List.of(
                 waterQuad(0, 0, 16, 16), waterQuad(0, 0, 8, 8)), List.of());
@@ -787,5 +845,46 @@ class TerrainSectionStoreTest {
         assertEquals(viaObject.translucentCoplanar()[0], viaRaw.translucentCoplanar()[0]);
         assertArrayEquals(viaObject.translucentCentroids()[0],
                 viaRaw.translucentCentroids()[0], 0.0f);
+    }
+
+    @Test
+    void persistentSlotsStayStableAndReportOnlyDirtyDelta() {
+        TerrainSectionStore store = newStore();
+        store.upload(1, 0, 0, geometry(2, new short[0]), 1L);
+        store.upload(0, 0, 0, translucentGeometry(List.of(waterQuad(0, 0, 16, 16)), List.of()), 1L);
+        store.upload(2, 0, 0, geometry(3, new short[0]), 1L);
+
+        TerrainSectionStore.SlotView view = store.slotView();
+        assertEquals(3, view.slotHighWater);
+        assertEquals(3, view.activeCount);
+        assertEquals(1, view.translucentCount);
+        assertEquals(1, view.translucentSlots[0], "section (0,0,0) occupies persistent slot 1");
+
+        long seq = store.slotMutationSeq();
+        int[] dirty = new int[16];
+        assertEquals(0, store.collectDirtySlots(seq, dirty), "no mutations since seq");
+
+        // Remove slot 0 and verify slot 1 & 2 stay at their exact indices.
+        store.remove(1, 0, 0, 2L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(0, dirty[0], "only removed slot 0 is dirty");
+        assertNull(store.slotView().descs[0], "vacated slot 0 is cleared");
+        assertEquals(0, store.slotView().descs[1].sectionX(), "slot 1 stays anchored to (0,0,0)");
+        assertEquals(2, store.slotView().descs[2].sectionX(), "slot 2 stays anchored to (2,0,0)");
+        seq = store.slotMutationSeq();
+
+        // New upload reuses free-list slot 0 without moving slot 1 or 2.
+        store.upload(5, 0, 0, geometry(4, new short[0]), 3L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(0, dirty[0], "new upload reused free slot 0");
+        assertEquals(5, store.slotView().descs[0].sectionX());
+        assertEquals(3, store.slotView().slotHighWater, "highWater did not grow");
+
+        // In-place re-upload of slot 1 without translucent removes it from translucentSlots.
+        seq = store.slotMutationSeq();
+        store.upload(0, 0, 0, geometry(2, new short[0]), 4L);
+        assertEquals(1, store.collectDirtySlots(seq, dirty));
+        assertEquals(1, dirty[0], "in-place re-upload updated slot 1 only");
+        assertEquals(0, store.slotView().translucentCount, "translucentSlots updated incrementally");
     }
 }

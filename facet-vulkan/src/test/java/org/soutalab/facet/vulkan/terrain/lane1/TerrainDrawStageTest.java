@@ -133,6 +133,37 @@ class TerrainDrawStageTest {
     }
 
     @Test
+    void cpuShadowSplitsSolidAndCutoutAxisByLightDirection() {
+        TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        List<PackedAxisQuad> faces = new ArrayList<>();
+        // Feed the store reversed face order so the test also exercises its bucketing.
+        for (int face = 5; face >= 0; face--) {
+            faces.add(PackedAxisQuad.of(0, 0, 0, face / 2, (face & 1) != 0,
+                    1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0));
+        }
+        store.upload(0, 0, 0, new SectionGeometry(faces, faces, List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld world = new TerrainWorld(store);
+        PackedDraws drawn = new PackedDraws();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
+        stage.setFaceBucketCulling(true);
+        stage.prepareShadowView(new CameraPose(8, 8, 8, 45, 30), allInside(), 160, 1L);
+
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program());
+        assertArrayEquals(new int[]{6, 0, 0, 0, 6, 2, 0, 0, 6, 5, 0, 0}, drawn.copy);
+
+        // q-facet-v040-0193: the shadow cutout layer splits by the same light
+        // mask as solid (its runs start at the cutout range's firstQuad, 6).
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.SHADOW_CUTOUT, program());
+        assertArrayEquals(new int[]{6, 6, 0, 0, 6, 8, 0, 0, 6, 11, 0, 0}, drawn.copy);
+
+        stage.prepareMainView(new CameraPose(8, 8, 8, 45, 30), allInside(), 1L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertArrayEquals(new int[]{36, 0, 0, 0}, drawn.copy);
+    }
+
+    @Test
     void recordEmitsOneDrawPerVisibleSectionLayer() {
         TerrainWorld world = worldWithTwoSections();
         TerrainCullStage cull = new TerrainCullStage(world);
@@ -249,15 +280,17 @@ class TerrainDrawStageTest {
         TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world), drawn);
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         CameraPose origin = new CameraPose(0, 0, 0, 0, 0);
+        // Keep the +Y faces lit so this fixture isolates the section distance gate.
+        CameraPose shadowPose = new CameraPose(0, 0, 0, 0, 90);
 
         // Ungated (the undeclared state): both sections reach the shadow pass.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 1L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 1L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(2, drawn.count);
 
         // Gated at 100: the section centred ~168 blocks out is culled, the
         // near one (centre ~14 blocks out) stays.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 2L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 2L);
         stage.prepareShadowDistanceGate(100.0f);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(1, drawn.count);
@@ -269,9 +302,31 @@ class TerrainDrawStageTest {
 
         // A fresh shadow view without an install drops the gate again, so the
         // built-in path can never inherit a stale pack gate.
-        stage.prepareShadowView(origin, allInside(), 160.0f, 4L);
+        stage.prepareShadowView(shadowPose, allInside(), 160.0f, 4L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID, program(), targets);
         assertEquals(2, drawn.count);
+    }
+
+    @Test
+    void cpuVisibleCacheReusesEqualFrustumCoefficients() throws ReflectiveOperationException {
+        TerrainWorld world = worldWithTwoSections();
+        TerrainDrawStage stage = new TerrainDrawStage(world, new TerrainCullStage(world),
+                (cmd, kind, packed, offset, count) -> { });
+        var cachedFrustum = TerrainDrawStage.class.getDeclaredField("cachedFrustum");
+        cachedFrustum.setAccessible(true);
+        CameraPose pose = new CameraPose(0, 64, 0, 0, 0);
+        FrustumPlanes first = allInside();
+        stage.prepareMainView(pose, first, 1L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+
+        stage.prepareMainView(pose, allInside(), 2L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertSame(first, cachedFrustum.get(stage));
+
+        FrustumPlanes changed = xPositive();
+        stage.prepareMainView(pose, changed, 3L);
+        stage.recordTerrainDrawsInScope(new FakeStream(), TerrainPassKind.MAIN_SOLID, program());
+        assertSame(changed, cachedFrustum.get(stage));
     }
 
     @Test
@@ -335,27 +390,29 @@ class TerrainDrawStageTest {
         stage.prepareMainView(new CameraPose(0, 0, 0, 0, 0), allInside(), 1L);
         ActiveRenderTargets targets = new ActiveRenderTargets(List.of(), null, 64, 64);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID, program(), targets);
+        // Persistent stable slots: (1,0,0) was uploaded first (slot 0, firstQuad 0), (0,0,0)
+        // second (slot 1, firstQuad 4). Front-to-back from (0,0,0) draws (0,0,0) before (1,0,0).
         assertArrayEquals(new int[]{
-                6, 4, 0, 0,
-                6, 0, 1, 0,
-                12, 3, 0, 1,
-                12, 0, 1, 1
+                6, 4, 1, 0,
+                6, 0, 0, 0,
+                12, 3, 1, 1,
+                12, 0, 0, 1
         }, drawn.copy);
         int[] buffer = drawn.packed;
 
         stage.prepareMainView(new CameraPose(1, 0, 0, 0, 0), allInside(), 2L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_TRANSLUCENT, program(), targets);
         // Back-to-front (issue #429 section 3): from (1, 0, 0), section (1, 0, 0)'s centre
-        // is the farther one, so slot 1 emits before slot 0. Within a section the quads
-        // order by centroid (BH-02): slot 1's axis quad (centroid x=16.5) is farther than
-        // its general quad (x=16), so its axis run still precedes; slot 0's general quad
-        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 0's general run
+        // is the farther one, so slot 0 emits before slot 1. Within a section the quads
+        // order by centroid (BH-02): slot 0's axis quad (centroid x=16.5) is farther than
+        // its general quad (x=16), so its axis run still precedes; slot 1's general quad
+        // (centroid x=0) is farther than its axis quad (x=0.5), so slot 1's general run
         // now precedes its axis run.
         assertArrayEquals(new int[]{
-                6, 3, 1, 0,
-                6, 2, 1, 1,
-                6, 5, 0, 1,
-                6, 7, 0, 0
+                6, 3, 0, 0,
+                6, 2, 0, 1,
+                6, 5, 1, 1,
+                6, 7, 1, 0
         }, drawn.copy);
         assertSame(buffer, drawn.packed, "a view change reuses the command buffer");
     }
@@ -392,5 +449,40 @@ class TerrainDrawStageTest {
         assertEquals(2, cull.visibleSections(allInside()).size());
         assertEquals(1, cull.visibleSections(xPositive()).size());
         assertEquals(10, TerrainCullStage.hiZPyramidLevels(1920, 1080));
+    }
+
+    @Test
+    void hasShadowTranslucentSectionsDetectsVisibleAndZeroTranslucentCases() {
+        PackedAxisQuad sampleQuad = PackedAxisQuad.of(0, 0, 0, 0, false,
+                1, 1, 0, 0, 0, 15, 15, 255, 0, 0, 0, 0);
+
+        // World with zero translucent sections -> false immediately.
+        TerrainSectionStore opaqueStore = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        opaqueStore.upload(0, 0, 0, new SectionGeometry(List.of(sampleQuad), List.of(), List.of(),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld opaqueOnly = new TerrainWorld(opaqueStore);
+        TerrainDrawStage opaqueStage = new TerrainDrawStage(opaqueOnly, new TerrainCullStage(opaqueOnly),
+                (stream, kind, packed, offset, count) -> {});
+        opaqueStage.prepareShadowView(new CameraPose(0, 0, 0, 0, 0), allInside(), 128.0f, 1L);
+        assertFalse(opaqueStage.hasShadowTranslucentSections(),
+                "opaque-only world must report zero shadow translucent sections");
+
+        // World with translucent section inside shadow frustum -> true.
+        TerrainSectionStore transStore = new TerrainSectionStore(new HostSlabSpace(1 << 20),
+                new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
+        transStore.upload(2, 0, 0, new SectionGeometry(List.of(), List.of(), List.of(sampleQuad),
+                List.of(), List.of(), List.of(), new short[0]), 1L);
+        TerrainWorld withTranslucent = new TerrainWorld(transStore);
+        TerrainDrawStage transStage = new TerrainDrawStage(withTranslucent, new TerrainCullStage(withTranslucent),
+                (stream, kind, packed, offset, count) -> {});
+        transStage.prepareShadowView(new CameraPose(0, 0, 0, 0, 0), allInside(), 128.0f, 1L);
+        assertTrue(transStage.hasShadowTranslucentSections(),
+                "visible translucent section inside shadow frustum must return true");
+
+        // Tight shadow distance gate excludes section at x=32..48 -> false.
+        transStage.prepareShadowDistanceGate(8.0f);
+        assertFalse(transStage.hasShadowTranslucentSections(),
+                "translucent section outside shadow distance gate must return false");
     }
 }

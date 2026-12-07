@@ -43,14 +43,16 @@ class DirectGlDynamicStateContractTest {
     @Test
     void bothSettleOutcomesPassTheDrawSnapshotToTheSharedDynamicStateWriter() throws IOException {
         String source = sinkSource();
-        String held = source.substring(source.indexOf("FrameCoordinator.holdEntryAny("),
-                source.indexOf("if (held)"));
+        String heldEntry = source.substring(source.indexOf("private static final class HeldMainDrawEntry"),
+                source.indexOf("private void emitHeldMainDraw("));
         assertTrue(source.contains("ExtendedFixedState drawState = this.extendedState;"));
         assertTrue(source.contains("pipelineFor(state, drawState,"));
-        assertEquals(2, held.lines().filter(line -> line.contains("vertices, indices, draw, drawState);")).count());
+        assertTrue(source.contains("acquireHeldMainDrawEntry(pipeline, uniforms, programSet,"));
+        assertEquals(2, heldEntry.lines().filter(line -> line.trim().equals("settle();")).count());
+        assertTrue(heldEntry.contains("this.vertices, this.indices, this.draw, this.drawState);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, main, drawState, layout, true);"));
         assertTrue(source.contains("applyDynamicState(cmd, stack, targets, drawState, drawLayout, mainTarget);"));
-        String dynamic = source.substring(source.indexOf("private static void applyDynamicState("),
+        String dynamic = source.substring(source.indexOf("private void applyDynamicState("),
                 source.indexOf("// -- pipeline cache"));
         assertFalse(dynamic.contains("extendedState"));
     }
@@ -159,6 +161,65 @@ class DirectGlDynamicStateContractTest {
         }
     }
 
+
+    /**
+     * V-1: the dynamic-state ledger suppresses only exact repeats. A first recording,
+     * any changed component, an explicit invalidation (rendering-bracket reopen) and a
+     * new command buffer each force a fresh recording, group by group.
+     */
+    @Test
+    void dynamicStateLedgerSuppressesOnlyExactRepeats() {
+        var ledger = new VulkanDirectGlSink.DynamicStateLedger();
+        ledger.bindCommandBuffer(0x1000L);
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 1f));
+        assertFalse(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 1f));
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a depth-range change re-records");
+        assertTrue(ledger.markScissor(0, 0, 80, 60));
+        assertFalse(ledger.markScissor(0, 0, 80, 60));
+        assertTrue(ledger.markScissor(0, 0, 40, 60));
+        assertTrue(ledger.markBlendConstants(0f, 0f, 0f, 0f));
+        assertFalse(ledger.markBlendConstants(0f, 0f, 0f, 0f));
+        assertTrue(ledger.markBlendConstants(1f, 0f, 0f, 0f));
+        assertTrue(ledger.markLineWidth(1f));
+        assertFalse(ledger.markLineWidth(1f));
+        assertTrue(ledger.markLineWidth(2f));
+        assertTrue(ledger.markFrontFace(1));
+        assertFalse(ledger.markFrontFace(1));
+        assertTrue(ledger.markFrontFace(2));
+        assertTrue(ledger.markFragCoordPush(7L, 1f, 0f));
+        assertFalse(ledger.markFragCoordPush(7L, 1f, 0f));
+        assertTrue(ledger.markFragCoordPush(9L, 1f, 0f), "a push lands per layout, not per value alone");
+        ledger.invalidate();
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a bracket reopen re-records");
+        ledger.bindCommandBuffer(0x1000L);
+        assertFalse(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "the same buffer keeps its ledger");
+        ledger.bindCommandBuffer(0x2000L);
+        assertTrue(ledger.markViewport(0f, 0f, 80f, 60f, 0f, 0.5f), "a new recording starts undefined");
+    }
+
+    @Test
+    void dynamicStateLedgerComparesFloatsByBits() {
+        var ledger = new VulkanDirectGlSink.DynamicStateLedger();
+        assertTrue(ledger.markLineWidth(0.0f));
+        assertTrue(ledger.markLineWidth(-0.0f), "signed zero is a different recorded bit pattern");
+        assertTrue(ledger.markBlendConstants(Float.NaN, 0f, 0f, 0f));
+        assertFalse(ledger.markBlendConstants(Float.NaN, 0f, 0f, 0f),
+                "floatToIntBits canonicalises NaN, so a repeated NaN dedups");
+    }
+
+    @Test
+    void dynamicStateWriterConsultsTheLedgerForAllSixGroups() throws IOException {
+        String source = sinkSource();
+        String dynamic = source.substring(source.indexOf("private void applyDynamicState("),
+                source.indexOf("// -- pipeline cache"));
+        for (String mark : new String[]{"markViewport", "markScissor", "markBlendConstants",
+                "markLineWidth", "markFrontFace", "markFragCoordPush"}) {
+            assertTrue(dynamic.contains("ledger." + mark + "("), mark);
+        }
+        assertTrue(source.contains("this.dynamicStateLedger.invalidate();"),
+                "bracket reopens invalidate the ledger");
+    }
+
     private static ExtendedFixedState state(boolean scissor, boolean bias, int x, int y, int width, int height) {
         return ExtendedFixedState.of(1, 0, 1, 0, 0, 0, 0, 0, 0, 0,
                 1, 3, 7, 0, -1, -1, 0, 0, 0, 7, 0, -1, -1, 0, 0, 0, true, bias, 0, 0,
@@ -227,6 +288,30 @@ class DirectGlDynamicStateContractTest {
                 "the fragment flip push stays at offset 0, inside its own range alone");
     }
 
+    /**
+     * K-7: the ledger's safety at a same-address re-recording must not rest on the
+     * bracket-reopen discipline alone. The frame owner's recording-begin seat - the
+     * one place the unified buffer is reset and re-begun every frame - invalidates
+     * the ledger explicitly, beside the push-cache invalidation that guards the
+     * same address-keyed hazard, and the bridge forwards that call to the sink.
+     */
+    @Test
+    void recordingBeginSeatInvalidatesTheLedgerExplicitly() throws IOException {
+        String coordinator = mainSource("FrameCoordinator.java");
+        int begin = coordinator.indexOf("vkBeginCommandBuffer(this.commandBuffer, begin)");
+        int pushInvalidate = coordinator.indexOf("VulkanPushCache.SHARED.invalidate();", begin);
+        int ledgerInvalidate = coordinator.indexOf(
+                "DirectGlFrameBridge.invalidateConverterDynamicState();", begin);
+        assertTrue(begin >= 0 && pushInvalidate > begin, "the frame begin seat is located");
+        assertTrue(ledgerInvalidate > begin,
+                "the recording-begin seat invalidates the converter ledger explicitly (K-7)");
+        String bridge = mainSource("DirectGlFrameBridge.java");
+        assertTrue(bridge.contains("public static void invalidateConverterDynamicState()"));
+        assertTrue(bridge.contains("sink.invalidateDynamicStateLedger();"),
+                "the bridge forwards the recording-begin invalidation to the sink's ledger");
+        assertTrue(sinkSource().contains("void invalidateDynamicStateLedger() {"));
+    }
+
     private static void assertScissor(VkRect2D rect, ExtendedFixedState state,
                                       int x, int y, int width, int height) {
         VulkanDirectGlSink.writeDrawScissor(rect, state, 80, 60);
@@ -237,7 +322,11 @@ class DirectGlDynamicStateContractTest {
     }
 
     private static String sinkSource() throws IOException {
-        Path path = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanDirectGlSink.java");
+        return mainSource("VulkanDirectGlSink.java");
+    }
+
+    private static String mainSource(String fileName) throws IOException {
+        Path path = Path.of("facet-vulkan/src/main/java/org/soutalab/facet/vulkan/" + fileName);
         return Files.readString(Files.exists(path) ? path : Path.of("..").resolve(path));
     }
 }

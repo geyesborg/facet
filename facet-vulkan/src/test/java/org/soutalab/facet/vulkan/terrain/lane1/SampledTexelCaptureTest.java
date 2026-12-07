@@ -55,15 +55,15 @@ class SampledTexelCaptureTest {
 
     @Test
     void stagedTransformIsTheSinksOwnArithmetic() {
-        assertArrayEquals(new int[]{120, 1, 42, 42},
+        assertArrayEquals(new int[]{120, 1, 0, 28, 42},
                 SampledTexelCapture.expectedStaged(120, 7, 42));
-        int[] staged = {120, 1, 42, 42, 6, 1, 0, 9};
+        int[] staged = {120, 1, 0, 28, 42, 6, 1, 0, 0, 9};
         assertTrue(SampledTexelCapture.stagedMatches(staged, 0, 120, 7, 42));
-        assertTrue(SampledTexelCapture.stagedMatches(staged, 4, 6, 0, 9));
-        // A staging that dropped the *6 (quads staged as vertices) must not match.
+        assertTrue(SampledTexelCapture.stagedMatches(staged, 5, 6, 0, 9));
+        // A record naming another slab range must not match.
         assertFalse(SampledTexelCapture.stagedMatches(staged, 0, 120, 20, 42));
         // A record naming another section's slot must not match.
-        assertFalse(SampledTexelCapture.stagedMatches(staged, 4, 6, 0, 8));
+        assertFalse(SampledTexelCapture.stagedMatches(staged, 5, 6, 0, 8));
     }
 
     @Test

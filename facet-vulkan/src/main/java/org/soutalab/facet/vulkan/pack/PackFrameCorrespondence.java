@@ -32,7 +32,19 @@ public final class PackFrameCorrespondence {
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.packFrameCorrespondence");
 
     private static final int PENDING_CAP = 256;
-    private static final Map<Long, String> PENDING = new LinkedHashMap<>();
+    // C-5 (CPU-LEVER-SCAN-PACKRECORD-2026-12-07): pending records are stage
+    // bitmasks, not joined strings. notePackFrame runs on every pack frame, and
+    // the old shape paid a String.join allocation plus the map insertion even
+    // though the only consumer checks are "final ran" and "final was skipped";
+    // the printable stage list is rebuilt from the mask only when PRINT is on.
+    private static final int BIT_BEGIN = 1;
+    private static final int BIT_SHADOW = 1 << 1;
+    private static final int BIT_GBUFFERS = 1 << 2;
+    private static final int BIT_DEFERRED = 1 << 3;
+    private static final int BIT_COMPOSITE = 1 << 4;
+    private static final int BIT_FINAL = 1 << 5;
+    private static final int FINAL_SKIPPED_BIT = 1 << 6;
+    private static final Map<Long, Integer> PENDING = new LinkedHashMap<>();
     private static final AtomicLong EXEC_STARTED = new AtomicLong();
     private static final AtomicLong PACK_FRAMES = new AtomicLong();
     private static final AtomicLong STAGE_BEGIN = new AtomicLong();
@@ -55,14 +67,33 @@ public final class PackFrameCorrespondence {
      */
     public static void notePackFrame(long frameId, List<String> stagesRan, boolean finalSkipped) {
         PACK_FRAMES.incrementAndGet();
+        int mask = finalSkipped ? FINAL_SKIPPED_BIT : 0;
         for (String stage : stagesRan) {
             switch (stage) {
-                case "begin" -> STAGE_BEGIN.incrementAndGet();
-                case "shadow" -> STAGE_SHADOW.incrementAndGet();
-                case "gbuffers" -> STAGE_GBUFFERS.incrementAndGet();
-                case "deferred" -> STAGE_DEFERRED.incrementAndGet();
-                case "composite" -> STAGE_COMPOSITE.incrementAndGet();
-                case "final" -> STAGE_FINAL.incrementAndGet();
+                case "begin" -> {
+                    STAGE_BEGIN.incrementAndGet();
+                    mask |= BIT_BEGIN;
+                }
+                case "shadow" -> {
+                    STAGE_SHADOW.incrementAndGet();
+                    mask |= BIT_SHADOW;
+                }
+                case "gbuffers" -> {
+                    STAGE_GBUFFERS.incrementAndGet();
+                    mask |= BIT_GBUFFERS;
+                }
+                case "deferred" -> {
+                    STAGE_DEFERRED.incrementAndGet();
+                    mask |= BIT_DEFERRED;
+                }
+                case "composite" -> {
+                    STAGE_COMPOSITE.incrementAndGet();
+                    mask |= BIT_COMPOSITE;
+                }
+                case "final" -> {
+                    STAGE_FINAL.incrementAndGet();
+                    mask |= BIT_FINAL;
+                }
                 default -> {
                 }
             }
@@ -71,12 +102,57 @@ public final class PackFrameCorrespondence {
             FINAL_SKIPPED.incrementAndGet();
         }
         synchronized (PENDING) {
-            PENDING.put(frameId, String.join(",", stagesRan) + (finalSkipped ? ",finalSkipped" : ""));
+            PENDING.put(frameId, mask);
             while (PENDING.size() > PENDING_CAP) {
                 Long eldest = PENDING.keySet().iterator().next();
                 PENDING.remove(eldest);
             }
         }
+    }
+
+    /** Rebuilds the printable stage list for the PRINT line from a pending mask. */
+    private static String stagesString(int mask) {
+        StringBuilder out = new StringBuilder();
+        if ((mask & BIT_BEGIN) != 0) {
+            out.append("begin");
+        }
+        if ((mask & BIT_SHADOW) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("shadow");
+        }
+        if ((mask & BIT_GBUFFERS) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("gbuffers");
+        }
+        if ((mask & BIT_DEFERRED) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("deferred");
+        }
+        if ((mask & BIT_COMPOSITE) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("composite");
+        }
+        if ((mask & BIT_FINAL) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("final");
+        }
+        if ((mask & FINAL_SKIPPED_BIT) != 0) {
+            if (out.length() > 0) {
+                out.append(',');
+            }
+            out.append("finalSkipped");
+        }
+        return out.toString();
     }
 
     /**
@@ -87,12 +163,23 @@ public final class PackFrameCorrespondence {
      */
     public static void notePresent(long frameId, long swapGeneration, int imageIndex, boolean presented) {
         PRESENT_TOTAL.incrementAndGet();
-        String stages = null;
+        Integer stages = null;
         synchronized (PENDING) {
             stages = PENDING.remove(frameId);
-            PENDING.keySet().removeIf(id -> id < frameId);
+            // PENDING is insertion-ordered and frame IDs are issued in increasing
+            // order, so stale entries form a prefix: stop at the first live entry
+            // instead of scanning the whole map with removeIf on every present.
+            // The cap eviction in notePackFrame still bounds the map even if an
+            // out-of-order insert ever left a stale entry behind the prefix.
+            java.util.Iterator<Long> stale = PENDING.keySet().iterator();
+            while (stale.hasNext()) {
+                if (stale.next() >= frameId) {
+                    break;
+                }
+                stale.remove();
+            }
         }
-        boolean packInput = stages != null && stages.contains("final") && !stages.contains("finalSkipped");
+        boolean packInput = stages != null && (stages & BIT_FINAL) != 0 && (stages & FINAL_SKIPPED_BIT) == 0;
         if (presented) {
             if (packInput) {
                 PRESENT_PACK.incrementAndGet();
@@ -105,7 +192,7 @@ public final class PackFrameCorrespondence {
                     + " swapGen=" + swapGeneration + " image=" + imageIndex
                     + " presented=" + presented
                     + " presentInput=" + (packInput ? "pack" : "normal")
-                    + " stages=[" + (stages == null ? "none" : stages) + "]"
+                    + " stages=[" + (stages == null ? "none" : stagesString(stages)) + "]"
                     + " counters=[" + summary() + "]");
         }
     }

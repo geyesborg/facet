@@ -7,6 +7,19 @@ plugins {
     id("java-gradle-plugin") // so we can assign and ID to our plugin
 }
 
+// Java 25 since the preS7 unification (S7 prep, final form 2026-12-02): the tree's
+// language-level floor is 25, build and runtime alike, and this plugin declares it like
+// every other module. It previously declared no level at all, so it compiled at whatever
+// release the Gradle JVM happened to be (25 in CI, class file 69) - the declaration makes
+// that explicit rather than accidental. The ASM version below is what reads the Java 25
+// class files on the remap classpath; that reading is ASM's runtime behaviour, not this
+// module's class level.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
 dependencies {
     implementation("net.fabricmc:tiny-remapper:0.11.0")
     // ASM core at 9.10.1: tiny-remapper's own 9.7.1 cannot read Java 25 class files (the multi-release

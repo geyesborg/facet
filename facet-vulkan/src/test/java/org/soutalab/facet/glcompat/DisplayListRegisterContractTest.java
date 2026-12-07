@@ -6,6 +6,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.soutalab.facet.core.state.LightStateRegister;
+import org.soutalab.facet.vulkan.GlsmImmediateState;
 
 /**
  * The compiling-list register contract of the direct-GL display-list manager (G2-07,
@@ -18,6 +19,7 @@ import org.soutalab.facet.core.state.LightStateRegister;
 final class DisplayListRegisterContractTest {
 
     private static final int GL_COMPILE = 0x1300;
+    private static final int GL_COMPILE_AND_EXECUTE = 0x1301;
 
     private LightStateRegister register;
 
@@ -32,6 +34,8 @@ final class DisplayListRegisterContractTest {
         DisplayListManager.abortIfLeaked();
         DirectGlDispatcher.attachRegister(null);
         this.register.close();
+        GlsmImmediateState.current().discardCompileSave();
+        GlsmImmediateState.current().color(1.0f, 1.0f, 1.0f, 1.0f);
     }
 
     @Test
@@ -53,6 +57,39 @@ final class DisplayListRegisterContractTest {
         assertEquals(11, this.register.compilingListId());
         DisplayListManager.glEndList();
         assertEquals(0, this.register.compilingListId());
+    }
+
+    @Test
+    void compileListLeavesTheCallersColourCurrent() {
+        // Harvest C-03 (0.3 c08d23f5e): a GL_COMPILE list records its colour commands
+        // instead of executing them, so the colour current after glEndList is the
+        // caller's, not the list's last recorded one.
+        GlsmImmediateState state = GlsmImmediateState.current();
+        state.color(0.0f, 0.0f, 1.0f, 1.0f);
+        DisplayListManager.glNewList(21, GL_COMPILE);
+        state.color(1.0f, 0.0f, 0.0f, 1.0f);
+        DisplayListManager.glEndList();
+        assertEquals(0.0f, state.red());
+        assertEquals(1.0f, state.blue());
+    }
+
+    @Test
+    void compileAndExecuteKeepsItsColourAndConsumesTheSave() {
+        // GL_COMPILE_AND_EXECUTE is the spec's exception: its colour legitimately
+        // stays current. The snapshot must still be consumed, or the next compile's
+        // save would be dropped as a stale second arrival.
+        GlsmImmediateState state = GlsmImmediateState.current();
+        state.color(0.0f, 0.0f, 1.0f, 1.0f);
+        DisplayListManager.glNewList(22, GL_COMPILE_AND_EXECUTE);
+        state.color(1.0f, 0.0f, 0.0f, 1.0f);
+        DisplayListManager.glEndList();
+        assertEquals(1.0f, state.red());
+        state.color(0.0f, 1.0f, 0.0f, 1.0f);
+        DisplayListManager.glNewList(23, GL_COMPILE);
+        state.color(1.0f, 1.0f, 0.0f, 1.0f);
+        DisplayListManager.glEndList();
+        assertEquals(1.0f, state.green(), "the second compile restores its own caller's colour");
+        assertEquals(0.0f, state.blue());
     }
 
     @Test

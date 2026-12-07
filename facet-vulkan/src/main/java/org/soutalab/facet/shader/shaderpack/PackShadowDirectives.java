@@ -30,7 +30,7 @@ public class PackShadowDirectives {
 	private final boolean shouldRenderPlayer;
 	private final boolean shouldRenderBlockEntities;
 	private final boolean shouldRenderLightBlockEntities;
-	@Getter private final ShadowCullState cullingState;
+	private final boolean safeZoneRequested;
 	private final OptionalBoolean dhShadowEnabled;
 	private float nearPlane, farPlane;
 
@@ -85,7 +85,7 @@ public class PackShadowDirectives {
 		this.shouldRenderPlayer = properties.getShadowPlayer().orElse(false);
 		this.shouldRenderBlockEntities = properties.getShadowBlockEntities().orElse(true);
 		this.shouldRenderLightBlockEntities = properties.getShadowLightBlockEntities().orElse(false);
-		this.cullingState = properties.getShadowCulling();
+		this.safeZoneRequested = properties.isShadowSafeZoneRequested();
 		this.shadowEnabled = properties.getShadowEnabled();
 		this.dhShadowEnabled = properties.getDhShadowEnabled();
 
@@ -117,7 +117,7 @@ public class PackShadowDirectives {
 		this.shouldRenderPlayer = shadowDirectives.shouldRenderPlayer;
 		this.shouldRenderBlockEntities = shadowDirectives.shouldRenderBlockEntities;
 		this.shouldRenderLightBlockEntities = shadowDirectives.shouldRenderLightBlockEntities;
-		this.cullingState = shadowDirectives.cullingState;
+		this.safeZoneRequested = shadowDirectives.safeZoneRequested;
 		this.depthSamplingSettings = shadowDirectives.depthSamplingSettings;
 		this.colorSamplingSettings = shadowDirectives.colorSamplingSettings;
 		this.shadowEnabled = shadowDirectives.shadowEnabled;
@@ -150,6 +150,16 @@ public class PackShadowDirectives {
 
 	public float getVoxelDistance() {
 		return voxelDistance;
+	}
+
+	/**
+	 * Whether the pack's {@code shadow.culling} grammar asked for the safe
+	 * zone ({@code reversed} / {@code safe_zone} / {@code false}): the
+	 * compiler then arms the unified culling pass's safe-zone radius with
+	 * {@link #getVoxelDistance()}.
+	 */
+	public boolean isSafeZoneRequested() {
+		return safeZoneRequested;
 	}
 
 	public float getDistanceRenderMul() {

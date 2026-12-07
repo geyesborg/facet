@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * The window lowering's behaviour (pack conversion audit P0-4): a Lane 2
  * catalog program lowered through {@code translatePackWindow} carries its
- * per-draw supply in the native form - the eight draw fields leave the
+ * per-draw supply in the native form - the nine draw fields leave the
  * frame block (which keeps the plan's size and its frame members), their
  * references are redirected at the draw record by the header's defines, the
  * record array sits at set 0 binding 47, and the atlas sampler - the one
@@ -137,6 +137,78 @@ class PackWindowSupplyTranslationTest {
         }
     }
 
+    /**
+     * The entities shape: a fragment stage that declares {@code entityColor}
+     * and mixes toward it (the hurt flash, as BSL and Complementary spell
+     * it). The uniform is a per-draw value - one entity flashes while its
+     * neighbour does not - so on the window route it leaves the frame block
+     * with the other draw fields and its references land on the record's
+     * overlay member; the frame block's own entityColor slot was fed by
+     * nobody, which is why the flash never reached a pack frame at all.
+     */
+    private static final String ENTITY_FSH = """
+            #version 120
+            varying vec2 uv;
+            uniform sampler2D tex;
+            uniform vec4 iris_ColorModulator;
+            uniform vec4 entityColor;
+            uniform int frameCounter;
+            void main() {
+                vec4 c = texture2D(tex, uv) * iris_ColorModulator;
+                c.rgb = mix(c.rgb, entityColor.rgb, entityColor.a);
+                gl_FragColor = c + vec4(float(frameCounter) * 0.0);
+            }
+            """;
+
+    /** The plan layout of the entities shape: {@link #layout()}'s fields
+     * plus entityColor at its std140 seat (the vec4 after the int pair). */
+    private static PackUniformLayout entityLayout() {
+        return new PackUniformLayout(List.of(
+                new PackUniformLayout.UniformField("iris_ModelViewMatrix",
+                        PackUniformLayout.UniformType.MAT4, 0, 64),
+                new PackUniformLayout.UniformField("iris_ProjectionMatrix",
+                        PackUniformLayout.UniformType.MAT4, 64, 64),
+                new PackUniformLayout.UniformField("iris_ColorModulator",
+                        PackUniformLayout.UniformType.VEC4, 128, 16),
+                new PackUniformLayout.UniformField("renderStage",
+                        PackUniformLayout.UniformType.INT, 144, 4),
+                new PackUniformLayout.UniformField("frameCounter",
+                        PackUniformLayout.UniformType.INT, 148, 4),
+                new PackUniformLayout.UniformField("entityColor",
+                        PackUniformLayout.UniformType.VEC4, 160, 16)),
+                176);
+    }
+
+    @Test
+    void windowLoweringMovesEntityColorToTheDrawRecord() {
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result result = ModGlslTranslator.translatePackWindow(
+                    WINDOW_VSH, ENTITY_FSH, null, entityLayout());
+            assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+
+            assertTrue(result.fragment().contains(
+                            "#define entityColor facetDrawData[facetDrawIndex].overlay"),
+                    result.fragment());
+            String block = blockBody(result.fragment());
+            assertFalse(block.contains("entityColor"),
+                    "entityColor is still a frame block member:\n" + block);
+            assertTrue(result.uniforms().stream()
+                            .noneMatch(member -> member.name().equals("entityColor")),
+                    "entityColor survived in the lowered member list");
+
+            // And the pair compiles: the fragment's mix reads the record's
+            // overlay member through the define, in the readonly draw array.
+            PackSpirvCompiler.CompiledProgram compiled =
+                    PackSpirvCompiler.SHADERC.compileGraphicsWindowSupply(
+                            "gbuffers_entities", WINDOW_VSH, ENTITY_FSH, null,
+                            entityLayout());
+            assertNotNull(compiled, "the entityColor window compile produced no program");
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
     @Test
     void plainLoweringOfTheSameSourcesKeepsTheBlockShape() {
         ModPushConstantLimit.noteDevice(128);
@@ -151,6 +223,97 @@ class PackWindowSupplyTranslationTest {
                     "the plain lowering lost the per-draw member:\n" + block);
             assertFalse(result.fragment().contains("layout(set = 1"),
                     "the plain lowering moved the atlas sampler:\n" + result.fragment());
+        } finally {
+            ModPushConstantLimit.forgetDeviceForTest();
+        }
+    }
+
+    /**
+     * The fragment stage of an entities program whose item id the entity
+     * patcher localized: the plan layout still carries
+     * {@code currentRenderedItemId} as a draw field (other programs of the
+     * pack declare it as a uniform), but this stage declares it as a plain
+     * global it assigns itself. The header must not define that name - the
+     * define would expand inside the global's own declaration and its
+     * assignment - while the fields this program does carry as uniforms
+     * keep their record redirects. This is the shape that failed Run 4-2's
+     * Complementary compile at the declaration line.
+     */
+    private static final String LOCALIZED_ID_FSH = """
+            #version 120
+            varying vec2 uv;
+            uniform sampler2D tex;
+            uniform vec4 iris_ColorModulator;
+            uniform int renderStage;
+            uniform int frameCounter;
+            int currentRenderedItemId;
+            void main() {
+                currentRenderedItemId = 7;
+                vec4 c = texture2D(tex, uv) * iris_ColorModulator;
+                gl_FragColor = c + vec4(float(renderStage + frameCounter
+                        + currentRenderedItemId) * 0.0);
+            }
+            """;
+
+    /** The plan layout of the localized-id shape: the draw fields of
+     * {@link #layout()} plus the item id the program localized. */
+    private static PackUniformLayout localizedIdLayout() {
+        return new PackUniformLayout(List.of(
+                new PackUniformLayout.UniformField("iris_ModelViewMatrix",
+                        PackUniformLayout.UniformType.MAT4, 0, 64),
+                new PackUniformLayout.UniformField("iris_ProjectionMatrix",
+                        PackUniformLayout.UniformType.MAT4, 64, 64),
+                new PackUniformLayout.UniformField("iris_ColorModulator",
+                        PackUniformLayout.UniformType.VEC4, 128, 16),
+                new PackUniformLayout.UniformField("renderStage",
+                        PackUniformLayout.UniformType.INT, 144, 4),
+                new PackUniformLayout.UniformField("frameCounter",
+                        PackUniformLayout.UniformType.INT, 148, 4),
+                new PackUniformLayout.UniformField("currentRenderedItemId",
+                        PackUniformLayout.UniformType.INT, 152, 4)),
+                160);
+    }
+
+    @Test
+    void windowLoweringDoesNotDefineAFieldTheProgramSuppliesItself() {
+        ModPushConstantLimit.noteDevice(128);
+        try {
+            ModGlslTranslator.Result result = ModGlslTranslator.translatePackWindow(
+                    WINDOW_VSH, LOCALIZED_ID_FSH, null, localizedIdLayout());
+            assertNull(result.failure(), () -> "unexpected failure: " + result.failure());
+
+            // The localized name gets no define, in either stage, and its
+            // plain global and assignment survive verbatim.
+            for (String stage : new String[]{result.vertex(), result.fragment()}) {
+                assertFalse(stage.contains("#define currentRenderedItemId"),
+                        "the localized item id was defined at the draw record:\n" + stage);
+            }
+            assertTrue(result.fragment().contains("int currentRenderedItemId;"),
+                    "the localized global left the fragment body:\n" + result.fragment());
+            assertTrue(result.fragment().contains("currentRenderedItemId = 7;"),
+                    "the localized assignment left the fragment body:\n" + result.fragment());
+
+            // The fields this program carries as uniforms keep their
+            // redirects, and the record array is still declared.
+            assertTrue(result.fragment().contains(
+                            "#define renderStage facetDrawData[facetDrawIndex].renderStage"),
+                    result.fragment());
+            assertTrue(result.fragment().contains(
+                            "#define iris_ColorModulator"
+                                    + " facetDrawData[facetDrawIndex].colorModulator"),
+                    result.fragment());
+            assertTrue(result.fragment().contains(
+                            "layout(set = 0, binding = 47, std430) readonly buffer"
+                                    + " FacetDrawDataBuffer {"),
+                    "the draw record array is not declared:\n" + result.fragment());
+
+            // And the pair compiles: the localized global is the stage's own
+            // variable again, not a write into the readonly record array.
+            PackSpirvCompiler.CompiledProgram compiled =
+                    PackSpirvCompiler.SHADERC.compileGraphicsWindowSupply(
+                            "gbuffers_entities", WINDOW_VSH, LOCALIZED_ID_FSH, null,
+                            localizedIdLayout());
+            assertNotNull(compiled, "the localized-id window compile produced no program");
         } finally {
             ModPushConstantLimit.forgetDeviceForTest();
         }

@@ -12,7 +12,7 @@ package org.soutalab.facet.glcompat.streaming;
 
 import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
-import org.soutalab.facet.glcompat.debug.GLSMPerfDebug.FenceSource;
+import org.soutalab.facet.glcompat.debug.PerfSampler.FenceSource;
 import org.lwjgl.opengl.GL15;
 
 import java.nio.ByteBuffer;

@@ -7,6 +7,7 @@ layout(location = 2) in float v_FogDistance;
 layout(location = 3) flat in vec4 v_Matte;
 layout(location = 4) flat in vec4 v_FogColour;
 layout(location = 5) flat in vec4 v_FogParams;
+layout(location = 6) flat in float v_CombineAlphaRef;
 layout(location = 0) out vec4 fragColor;
 float facetFogAmount(float distance) {
     int mode = int(v_FogParams.w + 0.5) & 7;
@@ -21,6 +22,11 @@ float facetFogAmount(float distance) {
 void main() {
     vec4 colour = texture(u_Texture, v_TexCoord) * v_Color;
     if (v_Matte.x < 0.0) {
+        // The alpha test still applies under the combine (GREATER): the displaced reference arrives in
+        // v_CombineAlphaRef, and without this the transparent parts of a combine draw were tinted solid.
+        if (v_CombineAlphaRef > 0.0 && colour.a <= v_CombineAlphaRef) {
+            discard;
+        }
         colour.rgb = mix(colour.rgb, v_Matte.yzw, -v_Matte.x);
     } else if (v_Matte.x > 0.0 && colour.a < v_Matte.x) {
         discard;

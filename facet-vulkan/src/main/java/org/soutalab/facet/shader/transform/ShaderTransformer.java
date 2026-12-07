@@ -330,17 +330,27 @@ public class ShaderTransformer {
             Transformer transformer = entry.getValue();
             String header = prepatched.get(shaderType);
 
-            if (patchType == Patch.FACET_TERRAIN && shaderType == PatchShaderType.VERTEX) {
-                header += "\n" + FacetTerrainTransformer.terrainVertexHeader(parameters);
-            }
-
-            String finalHeader = header;
+            boolean isFacetTerrainVertex = patchType == Patch.FACET_TERRAIN && shaderType == PatchShaderType.VERTEX;
             StringBuilder formattedShaderBuilder = new StringBuilder();
 
-            transformer.mutateTree(tree -> {
-                GlslTransformHelpers.restoreReservedWordsInTree(tree);
-                formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
-            });
+            if (isFacetTerrainVertex) {
+                String baseHeader = header;
+                transformer.mutateTree(tree -> {
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    String bodyOnly = GlslTransformHelpers.getFormattedShader(tree, "");
+                    FacetTerrainFetch.FetchUsage usage = FacetTerrainFetch.detectUsage(
+                            bodyOnly, FacetTerrainTransformer.shadowPass(parameters));
+                    String fullHeader = baseHeader + "\n"
+                            + FacetTerrainTransformer.terrainVertexHeader(parameters, usage);
+                    formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, fullHeader));
+                });
+            } else {
+                String finalHeader = header;
+                transformer.mutateTree(tree -> {
+                    GlslTransformHelpers.restoreReservedWordsInTree(tree);
+                    formattedShaderBuilder.append(GlslTransformHelpers.getFormattedShader(tree, finalHeader));
+                });
+            }
 
             String formattedShader = hoistTransformedVersion(formattedShaderBuilder.toString(), shaderType.glShaderType);
             result.put(shaderType, formattedShader);

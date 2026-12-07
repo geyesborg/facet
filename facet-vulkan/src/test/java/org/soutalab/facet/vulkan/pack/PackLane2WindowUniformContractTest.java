@@ -74,13 +74,13 @@ class PackLane2WindowUniformContractTest {
                             + ": a draw's transform reaches every program reading the"
                             + " frame value (hunt L-E O-4)");
         }
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ModelViewMatrix\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_MODEL_VIEW,"),
                 "the per-draw model view no longer lands in its alias seat");
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ModelViewMatrixInverse\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_MODEL_VIEW_INVERSE,"),
                 "the per-draw model view inverse no longer lands in its alias seat");
-        assertTrue(patch.contains("writeNormalMatrix(record, \"iris_NormalMatrix\""),
+        assertTrue(patch.contains("writeNormalMatrix(record, OFF_NORMAL_MATRIX,"),
                 "the per-draw normal matrix no longer lands in its alias seat");
-        assertTrue(patch.contains("writeMatrix(record, \"iris_ProjectionMatrix\""),
+        assertTrue(patch.contains("writeMatrix(record, OFF_PROJECTION,"),
                 "the per-draw projection no longer lands in its alias seat");
         assertTrue(patch.contains("readMatrix(frame, \"shadowModelView\",")
                         && patch.contains("readMatrix(frame, \"gbufferModelViewInverse\"")
@@ -151,9 +151,42 @@ class PackLane2WindowUniformContractTest {
         String patch = bodyBetween(windows,
                 "private void patchUniforms(", "private void writeNormalMatrix(");
         assertTrue(patch.contains(
-                        "writeInt(record, \"currentRenderedItemId\", payload.renderedItemId())"),
+                        "writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, payload.renderedItemId())"),
                 "the window patch does not write the draw's captured rendered item id:"
                         + " the hand draws keep the frame block's -1");
+    }
+
+    // ------------------------------------------------------- entity overlay
+
+    /**
+     * The hurt flash's supply chain, seat by seat: both capture seats read
+     * the texture-environment combine constant into the draw constants'
+     * overlay, the model seat no longer hands that constant over as the
+     * draw's colour (the modulator's seat), and the window patch lands the
+     * overlay in the record's entityColor field. Break any seat and a hurt
+     * entity under a pack renders untinted while every other seat still
+     * looks fed - the shape of the original report.
+     */
+    @Test
+    void theHurtOverlayReachesTheDrawRecordsEntityColorSeat() throws IOException {
+        String windows = source("org/soutalab/facet/vulkan/pack/PackLane2Windows.java");
+        String patch = bodyBetween(windows,
+                "private void patchUniforms(", "private void writeNormalMatrix(");
+        assertTrue(patch.contains("writeVec4(record, OFF_ENTITY_COLOR,"),
+                "the window patch never lands the overlay in the entityColor seat");
+        assertTrue(patch.contains("payload.constants().overlay()"),
+                "the window patch does not read the captured overlay");
+        String model = source("org/soutalab/facet/vulkan/ModelReplay.java");
+        assertTrue(model.contains("lightmap, overlay"),
+                "the model capture seat does not hand its combine over as the overlay");
+        assertFalse(model.contains("? new float[]{combineColor[0], combineColor[1],"
+                        + " combineColor[2], combineColor[3]}"),
+                "the model capture seat is handing the combine over as the colour again");
+        String recorder = source("org/soutalab/facet/vulkan/Lane2ImmediateRecorder.java");
+        String capture = bodyBetween(recorder,
+                "private void facet$captureLane2Input(", "private boolean facet$holdForCapture()");
+        assertTrue(capture.contains("NativeTextureEnvironment.current().combinedColor()"),
+                "the immediate capture seat does not read the combine constant");
     }
 
     @Test

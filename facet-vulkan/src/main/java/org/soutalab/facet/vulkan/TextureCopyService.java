@@ -563,7 +563,8 @@ public final class TextureCopyService {
                         // executed, which is how "the corner holds text" was measured on schedules that had simply not
                         // run yet.
                         this.host.waitForIdle();
-                        int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height);
+                        int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, width, height,
+                                this.host.frameTarget().colorImageLayout());
                         if (probe != null && probe.length > 0) {
                             long sum = 0L;
                             int bright = 0;
@@ -600,7 +601,9 @@ public final class TextureCopyService {
                     String recorded = this.host.registry().blitInto(destName, commands, image,
                             sourceImageWidth, sourceImageHeight, x, y, width, height, xoffset, yoffset,
                             windowSource ? this.opaqueCopy : null,
-                            windowSource && facet$borrowedFrameImage(image));
+                            windowSource && facet$borrowedFrameImage(image),
+                            windowSource ? facet$readRestingLayout(image)
+                                    : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
                     if (recorded == null) {
                         // Relinquish the buffer before handing it off: a failed submit may already have disposed
                         // of it, and a later flush may fail after a batch has partly reached the GPU.
@@ -683,7 +686,8 @@ public final class TextureCopyService {
                 // coverage - and whether the region the probe showed unpainted is unpainted by the cube or painted by
                 // something else is exactly what a two-end diff decides.
                 for (int band : new int[] {0, this.host.targetHeight() - 256}) {
-                    int[] colorBox = readImageRectangle(this.host.frameTarget().colorImage(), 0, band, 256, 256);
+                    int[] colorBox = readImageRectangle(this.host.frameTarget().colorImage(), 0, band, 256, 256,
+                            this.host.frameTarget().colorImageLayout());
                     if (colorBox == null) {
                         continue;
                     }
@@ -713,8 +717,9 @@ public final class TextureCopyService {
         // texture and stays in GL order whichever route served the copy.
         boolean flippedSource = facet$borrowedFrameImage(image);
         int[] pixels = flippedSource
-                ? readImageRectangle(image, x, PresentFlip.flipY(sourceImageHeight, y, height), width, height)
-                : readImageRectangle(image, x, y, width, height);
+                ? readImageRectangle(image, x, PresentFlip.flipY(sourceImageHeight, y, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
         if (pixels != null && flippedSource) {
             PresentFlip.reverseRows(pixels, width, height);
         }
@@ -857,7 +862,8 @@ public final class TextureCopyService {
         if (VulkanGlTexture.mirrorDumpConfigured() && this.textureCopyReadbacks == 3 && this.host.frameTarget() != null) {
             int stageWidth = this.host.targetWidth();
             int stageHeight = this.host.targetHeight();
-            int[] stage = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, stageWidth, stageHeight);
+            int[] stage = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, stageWidth, stageHeight,
+                    this.host.frameTarget().colorImageLayout());
             if (stage != null) {
                 java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(stageWidth * stageHeight * 4);
                 try {
@@ -924,7 +930,8 @@ public final class TextureCopyService {
                 && (this.copiesThisPresent == 1 || this.copiesThisPresent == 7)) {
             int probeWidth = Math.min(256, this.host.targetWidth());
             int probeHeight = Math.min(256, this.host.targetHeight());
-            int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, probeWidth, probeHeight);
+            int[] probe = readImageRectangle(this.host.frameTarget().colorImage(), 0, 0, probeWidth, probeHeight,
+                            this.host.frameTarget().colorImageLayout());
             if (probe != null) {
                 java.nio.ByteBuffer rgba = org.lwjgl.system.MemoryUtil.memAlloc(probeWidth * probeHeight * 4);
                 try {
@@ -1259,8 +1266,9 @@ public final class TextureCopyService {
         // caller is owed. An owned image is in GL order already and reads straight through.
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height)
-                : readImageRectangle(image, x, y, width, height);
+                ? readImageRectangle(image, x, PresentFlip.flipY(extent[1], y, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, x, y, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
             return false;
         }
@@ -1320,16 +1328,45 @@ public final class TextureCopyService {
      * through a framebuffer and reads it back with {@code GL_BGRA}/{@code GL_UNSIGNED_INT_8_8_8_8} into a pack buffer,
      * then keeps those bytes as the tile's data - and this path answered only {@code 8_8_8_8_REV} at the screen's
      * extent, so the tile data stayed zero and the minimap drew black.
+     * <p>
+     * One name resolves even when the reverse record cannot place it: the main framebuffer's own colour
+     * texture, which the main identity's attachment record names. That read is the game's screenshot, and
+     * it can only mean the delivered frame, so the frame image answers it (the {@code FACET_GET_TEX_IMAGE_WINDOW}
+     * line) - the same serve-instead-of-refusing rule {@code facet$readPixels} carries for window reads.
      */
     public boolean facet$getTexImage(int textureName, int level, int format, int type, long address, long capacity) {
         boolean bgra = format == 0x80E1;
         boolean packedForward = type == 0x8035; // GL_UNSIGNED_INT_8_8_8_8: the first component in the high byte
         if (level != 0 || address == 0L || textureName <= 0 || (!bgra && format != 0x1908)
                 || (type != 0x8367 && type != 0x8035 && type != 0x1401)) {
+            noteGetTexImageRefusal("request-shape", textureName, level, format, type);
             return false;
         }
         long identity = this.host.identityForColorTexture(textureName);
         if (identity == Long.MIN_VALUE) {
+            // The delivered-frame fallback, the getTexImage half of the rule facet$readPixels already
+            // carries: a read of the game's own framebuffer colour texture can only mean the delivered
+            // frame, so when the reverse record cannot place the name but the main identity's own
+            // attachment record names this texture, the read resolves to the main identity and the
+            // frame image answers below - instead of the refusal that left ScreenShotHelper's buffer
+            // zeroed, which is the black F2 screenshot a player reported. The 0.3 line served this
+            // read (4915cabe7) and gave readPixels the same serve-instead-of-refusing rule
+            // (e523f4df4); the rewrite kept the serve and the readPixels half, and this route - the
+            // only one the game's screenshot takes - refused outright. A name the main record does
+            // not name keeps its refusal: it is some other texture, and the frame is not its picture.
+            long mainIdentity = this.host.mainTargetIdentity();
+            if (mainIdentity != Long.MIN_VALUE
+                    && textureName == this.host.framebufferColorTextureName(mainIdentity)) {
+                identity = mainIdentity;
+                this.getTexImageWindowFallbacks++;
+                if (this.getTexImageWindowFallbacks <= 4) {
+                    System.out.println("[Facet] FACET_GET_TEX_IMAGE_WINDOW texture=" + textureName
+                            + " served from the frame image");
+                }
+            }
+        }
+        if (identity == Long.MIN_VALUE) {
+            noteGetTexImageRefusal("no-identity", textureName, level, format, type);
             return false;
         }
         long image;
@@ -1340,12 +1377,14 @@ public final class TextureCopyService {
             image = glless == null ? 0L : glless.chainPairColorImage(identity);
         }
         if (image == 0L) {
+            noteGetTexImageRefusal("no-image", textureName, level, format, type);
             return false;
         }
         if (this.host.hasPendingImmediateWork()) {
             this.host.flushPendingBeforeGlDraw();
         }
         if (!this.host.waitForIdle()) {
+            noteGetTexImageRefusal("wait-for-idle", textureName, level, format, type);
             return false;
         }
         int width = this.host.targetWidth();
@@ -1361,15 +1400,21 @@ public final class TextureCopyService {
             }
         }
         if ((long) width * height * 4L > capacity) {
+            noteGetTexImageRefusal("capacity", textureName, level, format, type);
             return false;
         }
         int[] extent = ownedImageExtent(image);
-        if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) return false;
+        if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) {
+            noteGetTexImageRefusal("extent", textureName, level, format, type);
+            return false;
+        }
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
-                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height)
-                : readImageRectangle(image, 0, 0, width, height);
+                ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height,
+                        facet$readRestingLayout(image))
+                : readImageRectangle(image, 0, 0, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
+            noteGetTexImageRefusal("copy-read", textureName, level, format, type);
             return false;
         }
         if (borrowedRead) {
@@ -1398,6 +1443,30 @@ public final class TextureCopyService {
         }
         return true;
     }
+
+    /**
+     * Names a {@code facet$getTexImage} refusal's gate, bounded. Every gate above used to answer a
+     * refusal with silence: the caller's buffer simply stayed zeroed, which is the black PNG a player
+     * gets from F2 - the same silent shape {@code facet$readPixels}' refusal lines already exist to
+     * prevent. The gate name is the whole diagnosis: {@code no-identity} is a bound name the
+     * framebuffer record never filed as a colour attachment, {@code no-image} an identity whose
+     * target holds no image yet, {@code copy-read} an image the copy itself could not read.
+     */
+    private void noteGetTexImageRefusal(String gate, int textureName, int level, int format, int type) {
+        if (this.getTexImageRefusals >= 8) {
+            return;
+        }
+        this.getTexImageRefusals++;
+        System.out.println("[Facet] FACET_GET_TEX_IMAGE_REFUSED texture=" + textureName + " level=" + level
+                + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type)
+                + " gate=" + gate);
+    }
+
+    /** How many {@code glGetTexImage} refusals have been logged. */
+    private int getTexImageRefusals;
+
+    /** Reads of the main framebuffer's colour texture that the reverse record could not place and the frame image answered. */
+    private long getTexImageWindowFallbacks;
 
     /** How many {@code glGetTexImage} serves have been logged. */
     private int getTexImageServes;
@@ -1650,7 +1719,12 @@ public final class TextureCopyService {
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT),
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, toTransfer);
             org.lwjgl.vulkan.VK10.vkCmdCopyImageToBuffer(commands, depthImage,
                     org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, copy);
@@ -1670,7 +1744,12 @@ public final class TextureCopyService {
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, backToGeneral);
+                    (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT), 0, null, null, backToGeneral);
             this.host.context().endCommands(commands, "texture-copy");
             // endCommands waits on the submission's own fence: returning from it is the confirmation that the copy
             // into this buffer has completed, so the buffer may be freed. A throw - timeout, or a completion the driver
@@ -1698,7 +1777,35 @@ public final class TextureCopyService {
         }
     }
 
+    /**
+     * {@return the resting layout a read of {@code image} must name in its barrier pair}: the frame
+     * target's current colour image rests in its owner's tracked layout (the render layout since the
+     * frame colour image left GENERAL), every other image this service reads rests in GENERAL. A read
+     * that names GENERAL for the frame image does not merely mislabel the barrier: the restore barrier
+     * lands the image in GENERAL while the owner's record still names the render layout, and the next
+     * descriptor written from that record samples an image that is not in it
+     * (VUID-vkCmdDraw-None-09600, measured on the validation leg's screenshot capture, whose
+     * glReadPixels / glGetTexImage reads resolve to the frame image through this service).
+     */
+    private int facet$readRestingLayout(long image) {
+        return this.host.frameTarget() != null && image == this.host.frameTarget().colorImage()
+                ? this.host.frameTarget().colorImageLayout()
+                : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
+    }
+
+    /** Reads a colour image that rests in {@code VK_IMAGE_LAYOUT_GENERAL} (textures, chain pairs). */
     public int[] readImageRectangle(long image, int x, int y, int width, int height) {
+        return readImageRectangle(image, x, y, width, height,
+                org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    /**
+     * Same read for an image whose resting layout the caller names - the frame image rests in
+     * {@code GllessFrameTarget.COLOR_RENDER_LAYOUT}, and a barrier that claims GENERAL there is a
+     * layout-tracking validation error, not a stylistic difference (the depth read below carries the
+     * same caller-named form for the same reason).
+     */
+    public int[] readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
         // This read expands 4 bytes per pixel (the buffer below is w*h*4). An image the frame target owns
         // in a format class that is not a 4-byte UNORM (QUEUE 404: a chain pair in a float class) does not
         // have 4-byte pixels: reading it this way would return half the bytes with wrong values, which is
@@ -1794,7 +1901,7 @@ public final class TextureCopyService {
             org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer toTransfer =
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
             toTransfer.get(0).sType$Default()
-                    .oldLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL)
+                    .oldLayout(restingLayout)
                     .newLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
                     .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
@@ -1806,7 +1913,7 @@ public final class TextureCopyService {
                     .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                    (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT),
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, toTransfer);
             org.lwjgl.vulkan.VK10.vkCmdCopyImageToBuffer(commands, image,
                     org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, copy);
@@ -1814,7 +1921,7 @@ public final class TextureCopyService {
                     org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
             backToGeneral.get(0).sType$Default()
                     .oldLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-                    .newLayout(org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL)
+                    .newLayout(restingLayout)
                     .srcQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(org.lwjgl.vulkan.VK10.VK_QUEUE_FAMILY_IGNORED)
                     .image(image)
@@ -1826,7 +1933,7 @@ public final class TextureCopyService {
             BackendCallCounters.noteBarrier();
             org.lwjgl.vulkan.VK10.vkCmdPipelineBarrier(commands,
                     org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, null, null, backToGeneral);
+                    (org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_TRANSFER_BIT), 0, null, null, backToGeneral);
             this.host.context().endCommands(commands, "texture-copy");
             // endCommands waits on the submission's own fence: returning from it is the confirmation that the copy
             // into this buffer has completed, so the buffer may be freed. A throw - timeout, or a completion the driver

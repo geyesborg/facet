@@ -109,6 +109,20 @@ public final class VulkanGlTexture {
             org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorUploadLog", 24).intValue();
 
     /**
+     * Per-call budgets for a budgeted backlog drain (item 20): the level-0 bytes and the patch count one
+     * budgeted {@link #uploadFromGlTexture(int, int, boolean)} call may apply before it answers
+     * "not drained yet". The establishment seat is the only budgeted caller: a stitch at startup files
+     * every sprite upload as a backlog patch (37,713 in the recorded case), and applying them all in the
+     * first terrain frame was the world-join spike - the drain now advances by these slices across the
+     * pre-join and first world frames instead. At least one patch is always applied per call, so a single
+     * patch larger than the byte budget cannot stall the drain.
+     */
+    private static final long BACKLOG_DRAIN_BUDGET_BYTES =
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.backlogDrainBytes", 8L << 20).longValue();
+    private static final int BACKLOG_DRAIN_BUDGET_PATCHES =
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.backlogDrainPatches", 2048).intValue();
+
+    /**
      * The mirror image format. R8G8B8A8_UNORM is what the GL readback is converted to (see
      * {@link #readGlLevel0}) and what the interop bootstrap already proved importable on both APIs.
      */
@@ -382,6 +396,15 @@ public final class VulkanGlTexture {
      */
     private int deepestOwnLevel;
     /**
+     * Whether any level above a patch producer's depth holds defined content for this image: a chain
+     * generated here by the whole-image blit ({@link #recordMipChain}), or producer levels applied
+     * through a reach-setting path ({@link #setSamplerReach}). Reset with the other content facts when
+     * the image is recreated or destroyed. A mirror filled only by patches has this false, which is what
+     * keeps the default sampler reach - justified in its own comment by a generated chain - from
+     * governing content no chain was ever generated for.
+     */
+    private boolean mipChainDefined;
+    /**
      * Which levels a DirectGL guest wrote directly, one flag per level, through
      * {@link #uploadGuestMipLevel} (BH11-5). The patch path's provenance cannot
      * answer for these writes - a guest glTexImage2D at level 3 is not a patch,
@@ -455,6 +478,9 @@ public final class VulkanGlTexture {
      *       reaches;</li>
      *   <li>a mirror whose chain was generated here keeps {@link #SAMPLER_MAX_LOD_DEFAULT}, because a deeper read
      *       would sample averages no producer wrote (measured at 8.77% against 0.21-0.28%).</li>
+     *   <li>a mirror filled only by patches holds no level above the producer's depth and no generated
+     *       chain, so neither basis above applies to it: when its level-0 coverage completes, its reach
+     *       is set to the producer's depth (see {@link #lowerReachToPatchDepth}).</li>
      * </ul>
      * {@code GL_TEXTURE_MAX_LEVEL} is the ceiling when a GL context exists; under the stub the parameter is not
      * recorded, so the deepest captured level is the whole answer there.
@@ -1239,8 +1265,10 @@ public final class VulkanGlTexture {
     public static VulkanGlTexture shareExternalDepth(VulkanContext context, long image, long view, int width,
             int height, int declaredLayout, boolean nearestFilter, boolean nearestMinFilter,
             boolean wrapRepeatU, boolean wrapRepeatV, boolean compareEnable, int compareOp) {
+        int depthAspect = GllessFrameTarget.facet$depthAspectMask(
+                VulkanDepthFormat.chosen(context.physicalDevice()));
         return shareExternalInternal(context, image, view, width, height, declaredLayout,
-                VK_IMAGE_ASPECT_DEPTH_BIT, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV,
+                depthAspect, nearestFilter, nearestMinFilter, wrapRepeatU, wrapRepeatV,
                 compareEnable, compareOp);
     }
 
@@ -1580,6 +1608,13 @@ public final class VulkanGlTexture {
      */
     private static long fullUploadSkips;
     /**
+     * Backlog applications skipped because the filed content hash matched the hash of what the image already
+     * holds, so neither the queue drain nor the patch copies were paid. Counted apart from
+     * {@link #fullUploadSkips}: that one is the whole-record path's skip, this is the atlas backlog's - the
+     * F3+T re-stitch is the population, and the two numbers answer for different code.
+     */
+    private static long backlogUploadSkips;
+    /**
      * Where a full upload's wall time goes, so the 3.85 ms a call the census reports can be attributed.
      * <p>
      * The three parts are the only ones that can plausibly own it and they have different owners: {@code read} is the
@@ -1640,6 +1675,7 @@ public final class VulkanGlTexture {
                 .append(" bytes=").append(fullUploadBytes)
                 .append(" millis=").append(fullUploadNanos / 1000000L)
                 .append(" skips=").append(fullUploadSkips)
+                .append(" backlogSkips=").append(backlogUploadSkips)
                 .append(" parts[read=").append(fullUploadReadNanos / 1000000L)
                 .append(" hash=").append(fullUploadHashNanos / 1000000L)
                 .append(" copy=").append(fullUploadCopyNanos / 1000000L).append(']')
@@ -1721,7 +1757,31 @@ public final class VulkanGlTexture {
                 + reason + "; the mirror is left without content rather than filled with uninitialized memory");
     }
 
-    public void uploadFromGlTexture(int glTextureId, int glTextureTarget) {
+    /**
+     * Takes the captured content of a GL texture into this mirror, unbudgeted: the whole supply runs in
+     * this call, as it always has.
+     *
+     * @return whether the mirror holds the texture's current captured content after the call - the same
+     * answer the budgeted form gives; a fault refusal answers false, because nothing was supplied
+     */
+    public boolean uploadFromGlTexture(int glTextureId, int glTextureTarget) {
+        return uploadFromGlTexture(glTextureId, glTextureTarget, false);
+    }
+
+    /**
+     * The captured supply, optionally budgeted (item 20). A budgeted call whose level-0 record lives in
+     * the patch backlog applies at most {@link #BACKLOG_DRAIN_BUDGET_BYTES} /
+     * {@link #BACKLOG_DRAIN_BUDGET_PATCHES} of the backlog and answers false with the rest still pending:
+     * the applied serial is remembered ({@link #lastAppliedPatchSerial} and the capture store's consumed
+     * mark), so the next call resumes where this one stopped instead of starting over. The mip supply
+     * and the upload-serial commit run only on the call that finishes the drain, so a mirror the caller
+     * publishes on a true answer holds the whole supply, exactly as an unbudgeted call leaves it. Every
+     * other path (a whole captured record, an unchanged serial) is indivisible and answers true or
+     * throws as before, budgeted or not.
+     *
+     * @return whether the mirror holds the texture's current captured content after the call
+     */
+    boolean uploadFromGlTexture(int glTextureId, int glTextureTarget, boolean budgeted) {
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             org.soutalab.facet.vulkan.CrashBreadcrumbs.note(
                     org.soutalab.facet.vulkan.CrashBreadcrumbs.TEXTURE_UPLOAD, glTextureId,
@@ -1735,7 +1795,7 @@ public final class VulkanGlTexture {
             // presenting old pixels as the upload that just failed. The refusal is not remembered either: the
             // next ask retries the upload, which is the per-entry failure shape the stage-gate decision records
             // (see the item 432 record: no Stage is added for texture uploads).
-            return;
+            return false;
         }
         long facet$uploadStart = System.nanoTime();
         final int facet$uploadGlId = glTextureId;
@@ -1752,7 +1812,7 @@ public final class VulkanGlTexture {
         // MIN_VALUE, which matches no lastUploadSerial, so the first ask always proceeds.
         final long uploadSerial = VulkanTextureRegistry.captureStore().textureUploadSerial(glTextureId, 0);
         if (uploadSerial != Long.MIN_VALUE && uploadSerial == this.lastUploadSerial) {
-            return;
+            return true;
         }
         // A level's writes may live in the backlog rather than in one level-sized capture - the over-budget case - so
         // the "is there anything to read" question is the capture OR the backlog, and the capture-miss exception is
@@ -1785,6 +1845,35 @@ public final class VulkanGlTexture {
                     GL_TEXTURE_HEIGHT);
             if (extentW > 0 && extentH > 0
                     && (level == null || level.width != extentW || level.height != extentH)) {
+                // The backlog path's content-identity skip, the whole-record hash skip's equivalent for a level
+                // whose writes arrive as patches. The serial check at this method's head cannot see a re-stitch:
+                // a resource reload forgets the filed records and files every sprite again under new serials,
+                // so an atlas whose sprites all came back identical still pays the drain and the full patch
+                // application - at FTB atlas scale some 340 MB of copies concentrated into the frames right
+                // after the reload finishes. The filed content hash names the write sequence itself (record,
+                // then patches in serial order, each folded with its geometry), and this image keeps the fold
+                // of the sequence it was built from; equality means the filed bytes are already the image's
+                // bytes, so the drain, the copies and the patch application are all skipped and only the
+                // serials move. The mip application still runs: it is serial-gated per level, so it is a
+                // no-op for levels the reload re-filed identically and stays correct for one it did not.
+                long filedContentHash = VulkanTextureRegistry.captureStore()
+                        .textureFiledContentHash(glTextureId, 0);
+                if (filedContentHash != Long.MIN_VALUE && this.lastBacklogHashValid
+                        && filedContentHash == this.lastBacklogHash
+                        && extentW == this.width && extentH == this.height) {
+                    this.lastUploadSerial = uploadSerial;
+                    if (uploadSerial > this.lastAppliedPatchSerial) {
+                        this.lastAppliedPatchSerial = uploadSerial;
+                        VulkanTextureRegistry.captureStore().texturePatchesConsumed(glTextureId, 0,
+                                uploadSerial);
+                    }
+                    applyCapturedMipLevels(glTextureId, extentW, extentH);
+                    synchronized (VulkanGlTexture.class) {
+                        backlogUploadSkips++;
+                    }
+                    this.backlogLevelSerial = Long.MIN_VALUE;
+                    return true;
+                }
                 if (MIRROR_UPLOAD_LOGS < MIRROR_UPLOAD_LOG_LIMIT) {
                     MIRROR_UPLOAD_LOGS++;
                     System.out.println("[Facet] FACET_MIRROR_UPLOAD glTexture=" + glTextureId
@@ -1798,18 +1887,46 @@ public final class VulkanGlTexture {
                             + " serial=" + uploadSerial
                             + " (a whole-record re-supply; the census says which textures pay for it)");
                 }
+                // The fold of the writes this application adds to the image, kept beside lastBacklogHash: every
+                // write applied below - the record first, then the patches in serial order - folds in, so the
+                // result names the sequence the image's level 0 was built from, which is what the skip above
+                // compares the filed hash against. A fold whose history is unknown stays unknown: an image
+                // filled before its fold was kept, or by a patch filed without a hash, can prove nothing.
+                boolean foldKnown = this.lastBacklogHashValid;
+                long fold = foldKnown ? this.lastBacklogHash : TextureCaptureStore.CONTENT_HASH_SEED;
                 if (extentW != this.width || extentH != this.height) {
                     recreateImageResources(extentW, extentH);
+                    // The image was destroyed, so the writes below are its whole history: the fold restarts.
+                    fold = TextureCaptureStore.CONTENT_HASH_SEED;
+                    foldKnown = true;
                 }
                 long applied = this.lastAppliedPatchSerial;
-                // One command buffer and one submission for the whole drain (see patchBatch).
+                // One command buffer and coalesced multi-region copies for the whole drain (see patchBatch).
+                if (context.facet$textureUploadServiceOrNull() != null) {
+                    context.facet$drainTextureUploads();
+                }
                 this.patchBatching = true;
+                this.regionDeferring = true;
+                // A budgeted call (the establishment seat, item 20) applies one slice of the backlog and
+                // stops: the batch below is submitted as it stands, the applied serial is committed to the
+                // capture store, and the caller is answered "not drained" so it keeps the mirror
+                // unpublished and asks again next frame. The slice always applies at least one record, so
+                // an oversized single patch cannot stall the drain. An unbudgeted call loops to the end of
+                // the snapshot exactly as before.
+                boolean backlogDrained = true;
                 try {
-                if (level != null) {
+                long spentBytes = 0L;
+                int spentPatches = 0;
+                if (level != null && this.backlogLevelSerial != uploadSerial) {
                     int[] offset = this.patchOffsetScratch;
                     VulkanTextureRegistry.captureStore().textureUploadOffset(glTextureId, 0, offset);
                     uploadPatchedLevels(level.width, level.height, offset[0], offset[1],
                             singleSurface(level.pixels), 1, glTextureId);
+                    fold = TextureCaptureStore.mixContentHash(fold, TextureCaptureStore.patchContentHash(
+                            level.pixels, offset[0], offset[1], level.width, level.height));
+                    this.backlogLevelSerial = uploadSerial;
+                    spentBytes += (long) level.width * (long) level.height * BYTES_PER_PIXEL;
+                    spentPatches++;
                 }
                 java.util.List<TextureCaptureStore.PendingPatch> pending =
                         pendingPatches.isEmpty()
@@ -1820,11 +1937,25 @@ public final class VulkanGlTexture {
                     if (patch.serial <= applied) {
                         continue;
                     }
+                    if (budgeted && spentPatches > 0
+                            && (spentBytes >= BACKLOG_DRAIN_BUDGET_BYTES
+                                    || spentPatches >= BACKLOG_DRAIN_BUDGET_PATCHES)) {
+                        backlogDrained = false;
+                        break;
+                    }
                     uploadPatchedLevels(patch.width, patch.height, patch.x, patch.y,
                             singleSurface(patch.pixels), 1, glTextureId);
                     applied = Math.max(applied, patch.serial);
+                    if (patch.contentHashKnown) {
+                        fold = TextureCaptureStore.mixContentHash(fold, patch.contentHash);
+                    } else {
+                        foldKnown = false;
+                    }
+                    spentBytes += (long) patch.width * (long) patch.height * BYTES_PER_PIXEL;
+                    spentPatches++;
                 }
                 } finally {
+                    this.regionDeferring = false;
                     this.patchBatching = false;
                     submitPatchBatch();
                 }
@@ -1833,6 +1964,20 @@ public final class VulkanGlTexture {
                     VulkanTextureRegistry.captureStore().texturePatchesConsumed(glTextureId, 0,
                             applied);
                 }
+                // The fold commits even on a partial (budgeted) drain: it names the prefix sequence this
+                // image has actually absorbed, the continuation call resumes folding from it (the level
+                // record is not re-applied - backlogLevelSerial guards it - and already-applied patches
+                // are serial-skipped), and the skip check above compares against the filed sequence's
+                // full fold, so a prefix fold can never produce a false skip.
+                this.lastBacklogHash = fold;
+                this.lastBacklogHashValid = foldKnown;
+                if (!backlogDrained) {
+                    // The mip supply and the upload-serial commit wait for the finishing call: a mirror
+                    // published mid-drain would sample a level 0 its mips do not match, and committing
+                    // the serial here would make the next call read "unchanged" and never resume.
+                    return false;
+                }
+                this.backlogLevelSerial = Long.MIN_VALUE;
                 // The mip chain: the game's own per-level surfaces - the atlas's levels are uploaded level by
                 // level and each fits the capture budget even when level 0 does not - but the level-0 backlog
                 // path above is the only code that ever ran for this texture, so those captures never reached
@@ -1844,7 +1989,7 @@ public final class VulkanGlTexture {
                 if (level != null && !level.owned) {
                     recordCapturedFill(glTextureId, level);
                 }
-                return;
+                return true;
             }
             if (level == null) {
                 // Backlog patches exist for a level whose extent the stub never recorded: without the extent the
@@ -1870,7 +2015,7 @@ public final class VulkanGlTexture {
                 synchronized (VulkanGlTexture.class) {
                     fullUploadSkips++;
                 }
-                return;
+                return true;
             }
             dumpForDebugging(glTextureId, level);
             dumpSourcePixels(glTextureId, level);
@@ -1942,6 +2087,7 @@ public final class VulkanGlTexture {
                         fullUploadBytesByGlId.get(facet$uploadGlId) + facet$bytes);
             }
         }
+        return true;
     }
 
     /** {@return whether the image's storage is defined and it can be sampled} (audit A04). */
@@ -2019,7 +2165,7 @@ public final class VulkanGlTexture {
         // A patch writes into levels a queued shared-service upload may still be heading for:
         // the patch must land after the upload it patches, so the queue drains first - the same
         // discipline the deferred patch batch keeps against whole writes, one level up.
-        if (context.facet$textureUploadServiceOrNull() != null) {
+        if (!this.patchBatching && context.facet$textureUploadServiceOrNull() != null) {
             context.facet$drainTextureUploads();
         }
         if (levels == null || suppliedLevels <= 0 || levels.length < suppliedLevels) {
@@ -2244,6 +2390,23 @@ public final class VulkanGlTexture {
         if (this.fullContentArrived && this.deepestOwnLevel > 0) {
             setSamplerReach(this.deepestOwnLevel);
         }
+        if (this.fullContentArrived && this.deepestOwnLevel == 0 && !this.mipChainDefined
+                && this.samplerMaxLod > 0) {
+            // N07's case, acted on. The coverage above completed a mirror whose producer only ever
+            // supplied level 0, as patches: no chain was generated here (the whole-image path is the
+            // only place that generates one) and no captured or guest levels were applied, so level 1
+            // holds no producer's content - yet the default reach, whose stated basis is a generated
+            // chain, would let the sampler read it. The terrain atlas on the Amethyst route is filled
+            // exactly this way (announcement-skip establishment, depth-1 sprite patches; the run's
+            // FACET_MIRROR_PATCH census counts reachUnwritten growing per patch), and its grazing
+            // faces sampled the undefined level as flat near-white on Mali, where the readback route's
+            // unwritten levels read as zeros and darkened instead (the grass-seam-dots case the lane1
+            // reach contract was written for). The reach for patch-only content is the producer's own
+            // depth, 0 - the value the frontend contract already names for a shallow image. This is
+            // not the lowering setSamplerReach refuses: no reach was ever justified for this content,
+            // so nothing justified is shrunk; the default simply never applied to it.
+            lowerReachToPatchDepth();
+        }
         // The image no longer holds what the last full upload put there, so the hash identifying that content is stale. Without
         // this a later full upload of the same pixels is skipped as a duplicate and the patch survives in a texture that should
         // have been replaced wholesale (audit A06).
@@ -2381,6 +2544,7 @@ public final class VulkanGlTexture {
         }
         this.currentLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         this.lastBlitGeneration = this.generation;
+        this.mipChainDefined = true;
         for (int level = 1; level < this.mipLevels; level++) {
             MipLevelWriteCensus.noteWrite(level, (long) Math.max(1, this.width >> level)
                     * Math.max(1, this.height >> level) * BYTES_PER_PIXEL);
@@ -2505,6 +2669,26 @@ public final class VulkanGlTexture {
 
     /** The backlog serial this image has already written into itself; see {@link #uploadFromGlTexture}. */
     private long lastAppliedPatchSerial;
+    /**
+     * The fold ({@link TextureCaptureStore#mixContentHash}) of the filed write sequence this image's level 0
+     * was built from by the backlog application in {@link #uploadFromGlTexture}: the base record's hash, then
+     * each applied patch's own hash, in application order. Compared against the store's
+     * {@link TextureCaptureStore#textureFiledContentHash} for the same level: equality means the filed bytes
+     * are already this image's bytes, which is the whole-record hash skip's equivalent for the backlog path -
+     * the case a resource reload (F3+T) hits when the atlas is re-stitched sprite by sprite with every sprite
+     * identical and every serial new. Maintained only by that branch and dropped by
+     * {@link #invalidateUploadCache}, like {@link #lastPixelHash}; meaningful only when
+     * {@link #lastBacklogHashValid} is set, which an applied patch without a filed content hash clears.
+     */
+    private long lastBacklogHash;
+    /** Whether {@link #lastBacklogHash} names this image's current level-0 content; see its documentation. */
+    private boolean lastBacklogHashValid;
+    /**
+     * The level write serial whose captured record a budgeted backlog drain has already applied, so a
+     * continuation call does not write the same record again ahead of the remaining patches; reset when
+     * a drain completes, so the next drain for a newer serial applies its own record first again.
+     */
+    private long backlogLevelSerial = Long.MIN_VALUE;
     /** Per-level write serials already copied into this image; index = mip level. */
     private long[] appliedMipSerials;
 
@@ -2771,6 +2955,7 @@ public final class VulkanGlTexture {
     private void invalidateUploadCache() {
         this.lastPixelHashValid = false;
         this.lastUploadSerial = -1L;
+        this.lastBacklogHashValid = false;
     }
 
     /** Cache the accepted transfer, not the intent to perform one. GPU completion is the context's separate contract. */
@@ -3140,6 +3325,7 @@ public final class VulkanGlTexture {
         if (this.sampler != 0L) {
             final long retiredSampler = this.sampler;
             final VkDevice device = this.context.device();
+            this.context.noteImageViewRetired();
             VulkanRetireQueue.retire(device.address(), () -> org.lwjgl.vulkan.VK10.vkDestroySampler(device, retiredSampler, null));
             this.sampler = 0L;
         }
@@ -3163,6 +3349,10 @@ public final class VulkanGlTexture {
      * wrote - is served by the caller only ever passing a level it has content for.
      */
     private void setSamplerReach(int maxLod) {
+        // Every caller passes a level it has content for (the game's captured levels, a per-level
+        // upload, a patch that supplied its own chain), so reaching this method at all is the record
+        // that levels above a shallow patch's depth are defined for this image.
+        this.mipChainDefined = true;
         int wanted = Math.max(0, Math.min(maxLod, Math.max(1, this.mipLevels) - 1));
         if (wanted <= this.samplerMaxLod) {
             return;
@@ -3189,6 +3379,34 @@ public final class VulkanGlTexture {
         System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=" + wanted + " imageLevels=" + this.mipLevels
                 + " (the mirror holds the game's own levels 0.." + wanted + "; a generated chain keeps the default "
                 + SAMPLER_MAX_LOD_DEFAULT + ")");
+    }
+
+    /**
+     * Sets this mirror's reach to the patch producer's depth (level 0) when nothing ever defined a
+     * level above it; see the call in {@link #uploadPatchedLevels}. Mirrors {@link #setSamplerReach}'s
+     * sampler recreation and generation bump, so a descriptor keyed on the old sampler is rebuilt
+     * against the new one.
+     */
+    private void lowerReachToPatchDepth() {
+        int reachWas = this.samplerMaxLod;
+        this.samplerMaxLod = 0;
+        if (this.sampler != 0L) {
+            long createdSampler;
+            try {
+                createdSampler = createSamplerHandle();
+            } catch (RuntimeException failure) {
+                // As in setSamplerReach: leave the reach at the value the live sampler was built
+                // with, so the state never claims a clamp the sampler does not hold.
+                this.samplerMaxLod = reachWas;
+                throw failure;
+            }
+            retireSampler();
+            this.sampler = createdSampler;
+        }
+        this.generation++;
+        System.out.println("[Facet] FACET_SAMPLER_REACH glTextureReach=0 (patch-only supply: no"
+                + " generated chain and no producer levels above 0, so the default reach would"
+                + " sample an undefined level)");
     }
 
     /**
@@ -3299,6 +3517,7 @@ public final class VulkanGlTexture {
         releaseForeignImage();
         if (sampler != 0L) {
             final long retiredSampler = sampler;
+            context.noteImageViewRetired();
             VulkanRetireQueue.retire(context.device().address(), () -> vkDestroySampler(context.device(), retiredSampler, null));
             sampler = 0L;
         }
@@ -3403,7 +3622,7 @@ public final class VulkanGlTexture {
             // offset arithmetic lives in exactly one place, and `memory` stays 0 - the ownership record
             // is imageAllocation, which the destroy path releases back to the pool.
             SlabAllocator imageAllocator = context.facet$deviceLocalImageSlabs(requirements.memoryTypeBits());
-            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment());
+            imageAllocation = imageAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureImage");
             imageAllocator.bindImage(image, imageAllocation);
             if (org.soutalab.facet.vulkan.VulkanAllocationFault.shouldFail("VulkanGlTexture:afterBind")) {
                 // After the bind, so the cleanup has an image AND its memory to release. The two sites above fire
@@ -3454,6 +3673,7 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[this.mipLevels];
         this.levelLastWrite = new long[this.mipLevels];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         // Same for the coverage bitmap: a recreated image has no tiles written yet, and inheriting the old bitmap
         // would call a partially uploaded replacement complete on its first patch.
         this.level0Coverage = null;
@@ -3547,7 +3767,8 @@ public final class VulkanGlTexture {
             if (SAMPLER_DIAGNOSTICS) {
                 // What was actually handed to the driver, rather than what a configuration is called. The clamp's value is
                 // the variable every mip measurement has disagreed about, and this is the only place that knows it.
-                System.out.println("[Facet] FACET_SAMPLER size=" + this.width + "x" + this.height
+                System.out.println("[Facet] FACET_SAMPLER sampler=" + Long.toHexString(createdSampler)
+                        + " size=" + this.width + "x" + this.height
                         + " levels=" + this.mipLevels
                         + " minFilter=" + create.minFilter() + " magFilter=" + create.magFilter()
                         + " mipmapMode=" + create.mipmapMode()
@@ -3610,11 +3831,13 @@ public final class VulkanGlTexture {
         this.levelWrites = new long[0];
         this.levelLastWrite = new long[0];
         this.deepestOwnLevel = 0;
+        this.mipChainDefined = false;
         this.levelLayouts = new int[0];
         VkDevice device = context.device();
         if (view != 0L) {
             // Retired rather than destroyed: a command buffer recorded earlier may still name this view (audit S12).
             final long retiredView = view;
+            context.noteImageViewRetired();
             VulkanRetireQueue.retire(device.address(), () -> vkDestroyImageView(device, retiredView, null));
             view = 0L;
         }
@@ -3702,12 +3925,12 @@ public final class VulkanGlTexture {
     public String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null, false);
+                xoffset, yoffset, null, false, VK_IMAGE_LAYOUT_GENERAL);
     }
 
     String blitRectangleFrom(VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth, int sourceHeight,
             int sx, int sy, int width, int height, int xoffset, int yoffset, VulkanOpaqueCopy opaqueCopy,
-            boolean sourceFlipped) {
+            boolean sourceFlipped, int sourceLayout) {
         if (commandBuffer == null || sourceImage == VK_NULL_HANDLE) {
             return "no command buffer or no source image";
         }
@@ -3744,14 +3967,19 @@ public final class VulkanGlTexture {
                     VK_PIPELINE_STAGE_TRANSFER_BIT,
                     0, null, null, barrier);
 
-            // The source's availability: its layout stays GENERAL (VUID-vkCmdBlitImage-srcImageLayout-01398 allows
-            // it), but the colour attachment writes that filled it have to be visible to the transfer read.
+            // The source's availability: on the blit route its layout stays GENERAL
+            // (VUID-vkCmdBlitImage-srcImageLayout-01398 allows it), but the colour attachment writes that
+            // filled it have to be visible to the transfer read. On the opaque-copy route the descriptor
+            // declares GENERAL while the frame image actually rests in its render layout
+            // (COLOR_ATTACHMENT_OPTIMAL) - declaring GENERAL without transitioning is exactly
+            // VUID-vkCmdDraw-None-09600 - so this barrier performs the real transition from the caller's
+            // named resting layout, and the matching barrier below returns the image to it.
             VkImageMemoryBarrier.Buffer sourceBarrier = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
                     .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                     .image(sourceImage);
             sourceBarrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-            sourceBarrier.get(0).oldLayout(VK_IMAGE_LAYOUT_GENERAL)
+            sourceBarrier.get(0).oldLayout(opaqueCopy == null ? VK_IMAGE_LAYOUT_GENERAL : sourceLayout)
                     .newLayout(VK_IMAGE_LAYOUT_GENERAL)
                     .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
                     .dstAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT);
@@ -3793,8 +4021,11 @@ public final class VulkanGlTexture {
             }
 
             // The source can be rendered into again as soon as the game continues. Its next write must not race
-            // the transfer read (or the compute sampler read) just recorded above.
-            sourceBarrier.get(0).srcAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT)
+            // the transfer read (or the compute sampler read) just recorded above. On the opaque-copy route
+            // this barrier also returns the image from GENERAL to the resting layout it arrived in.
+            sourceBarrier.get(0).oldLayout(VK_IMAGE_LAYOUT_GENERAL)
+                    .newLayout(opaqueCopy == null ? VK_IMAGE_LAYOUT_GENERAL : sourceLayout)
+                    .srcAccessMask(opaqueCopy == null ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_SHADER_READ_BIT)
                     .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT);
             BackendCallCounters.noteBarrier();
             vkCmdPipelineBarrier(commandBuffer,
@@ -4025,7 +4256,11 @@ public final class VulkanGlTexture {
                         + " writes=" + levelWrites(level) + " behind=" + (levelBehind(level) ? "yes" : "no")
                         + " " + pixelSummary(read, levelWidth, levelHeight));
                 if ((long) levelWidth * levelHeight > MIRROR_DUMP_MAX_PIXELS) {
-                    // The numbers above are the measurement; a megapixel PNG would only cost the frame it measures.
+                    // Tile the level into 256x256 PNGs so an oversized level 0 (1024x512 = 524,288px) is still
+                    // directly readable texel by texel: the summary numbers cannot separate "the mirror's level 0
+                    // already holds smoothed texels" (supply side) from "the presentation stage smooths them", and
+                    // that separation is the open question of the held-item blur defect (LEG444 successor).
+                    writeMirrorTiles(read, levelWidth, levelHeight, glTextureId, level);
                     continue;
                 }
                 writePng(read, levelWidth, levelHeight,
@@ -4034,6 +4269,108 @@ public final class VulkanGlTexture {
                                 + Integer.toHexString(System.identityHashCode(this)) + ".png"));
             } finally {
                 MemoryUtil.memFree(read);
+            }
+        }
+    }
+
+    /**
+     * Dumps level 0 of THIS object's real Vulkan image (q-0448, defect-1 discrimination 6).
+     * <p>
+     * The mirror dump above reads whichever object the upload/capture path owns; LEG445 proved that object does
+     * not hold the real atlas (its gl13 level 0 contained no apple sprite at all), so a mirror texel can decide
+     * neither side. This entry is called on the exact texture object a hand/item descriptor was written for, and
+     * {@link #readMirrorLevel} copies that object's own {@code VkImage} through {@code vkCmdCopyImageToBuffer} -
+     * the device image itself, never a CPU-side mirror buffer. Files are named {@code realimg-...} so they can
+     * never be confused with mirror tiles. Gated by the mirror-dump directory plus
+     * {@code -Dfacet.vulkan.realImageDump=true}; the caller bounds it to once per texture.
+     */
+    void facet$dumpRealImageLevel0() {
+        if (!mirrorDumpConfigured()
+                || !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.realImageDump")) {
+            return;
+        }
+        if (levelLayout(0) != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
+            System.out.println("[Facet] FACET_REALIMG obj="
+                    + Integer.toHexString(System.identityHashCode(this)) + " skipped: layout is "
+                    + levelLayout(0));
+            return;
+        }
+        java.nio.ByteBuffer read = readMirrorLevel(0);
+        if (read == null) {
+            return;
+        }
+        try {
+            System.out.println("[Facet] FACET_REALIMG obj="
+                    + Integer.toHexString(System.identityHashCode(this)) + " size=" + this.width + "x" + this.height
+                    + " image=" + Long.toHexString(this.image) + " view=" + Long.toHexString(view())
+                    + " " + pixelSummary(read, this.width, this.height));
+            writeRealImageTiles(read, this.width, this.height);
+        } finally {
+            MemoryUtil.memFree(read);
+        }
+    }
+
+    /** Writes level-0 pixels as 256x256 {@code realimg-} tile PNGs (same tiling as the mirror dump). */
+    private void writeRealImageTiles(java.nio.ByteBuffer read, int levelWidth, int levelHeight) {
+        for (int tileY = 0; tileY * MIRROR_DUMP_TILE < levelHeight; tileY++) {
+            for (int tileX = 0; tileX * MIRROR_DUMP_TILE < levelWidth; tileX++) {
+                int tileWidth = Math.min(MIRROR_DUMP_TILE, levelWidth - tileX * MIRROR_DUMP_TILE);
+                int tileHeight = Math.min(MIRROR_DUMP_TILE, levelHeight - tileY * MIRROR_DUMP_TILE);
+                java.nio.ByteBuffer tile = MemoryUtil.memAlloc(tileWidth * tileHeight * BYTES_PER_PIXEL);
+                try {
+                    for (int row = 0; row < tileHeight; row++) {
+                        int src = ((tileY * MIRROR_DUMP_TILE + row) * levelWidth + tileX * MIRROR_DUMP_TILE)
+                                * BYTES_PER_PIXEL;
+                        java.nio.ByteBuffer slice = read.duplicate();
+                        slice.position(src);
+                        slice.limit(src + tileWidth * BYTES_PER_PIXEL);
+                        tile.put(slice);
+                    }
+                    tile.flip();
+                    writePng(tile, tileWidth, tileHeight,
+                            new java.io.File(MIRROR_DUMP_DIR, "realimg-" + levelWidth + "x" + levelHeight
+                                    + "-l0-tile" + tileX + "x" + tileY + "-obj"
+                                    + Integer.toHexString(System.identityHashCode(this)) + ".png"));
+                } finally {
+                    MemoryUtil.memFree(tile);
+                }
+            }
+        }
+    }
+
+    /** Tile edge for the oversized-level dump; 256x256 = 65,536px stays under {@link #MIRROR_DUMP_MAX_PIXELS}. */
+    private static final int MIRROR_DUMP_TILE = 256;
+
+    /**
+     * Writes one level's pixels as 256x256 tile PNGs, covering the whole level. Rows are copied out of the
+     * tightly packed RGBA8 readback (GL row order, row 0 at the bottom) without flipping, so a tile lines up
+     * row for row with the untiled dump of a smaller level.
+     */
+    private void writeMirrorTiles(java.nio.ByteBuffer read, int levelWidth, int levelHeight, int glTextureId,
+            int level) {
+        for (int tileY = 0; tileY * MIRROR_DUMP_TILE < levelHeight; tileY++) {
+            for (int tileX = 0; tileX * MIRROR_DUMP_TILE < levelWidth; tileX++) {
+                int tileWidth = Math.min(MIRROR_DUMP_TILE, levelWidth - tileX * MIRROR_DUMP_TILE);
+                int tileHeight = Math.min(MIRROR_DUMP_TILE, levelHeight - tileY * MIRROR_DUMP_TILE);
+                java.nio.ByteBuffer tile = MemoryUtil.memAlloc(tileWidth * tileHeight * BYTES_PER_PIXEL);
+                try {
+                    for (int row = 0; row < tileHeight; row++) {
+                        int src = ((tileY * MIRROR_DUMP_TILE + row) * levelWidth + tileX * MIRROR_DUMP_TILE)
+                                * BYTES_PER_PIXEL;
+                        java.nio.ByteBuffer slice = read.duplicate();
+                        slice.position(src);
+                        slice.limit(src + tileWidth * BYTES_PER_PIXEL);
+                        tile.put(slice);
+                    }
+                    tile.flip();
+                    writePng(tile, tileWidth, tileHeight,
+                            new java.io.File(MIRROR_DUMP_DIR, "mirror-gl" + glTextureId + "-" + levelWidth + "x"
+                                    + levelHeight + "-l" + level + "-tile" + tileX + "x" + tileY + "-n"
+                                    + this.mirrorDumps + "-obj"
+                                    + Integer.toHexString(System.identityHashCode(this)) + ".png"));
+                } finally {
+                    MemoryUtil.memFree(tile);
+                }
             }
         }
     }
@@ -4872,7 +5209,7 @@ public final class VulkanGlTexture {
             // an invalidate, and the mapping is the slab's persistent one - stagingAddress is the slab
             // mapping plus this allocation's offset, stable for the allocation's whole life.
             SlabAllocator stagingAllocator = context.facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment());
+            stagingAllocation = stagingAllocator.allocate(requirements.size(), requirements.alignment(), "glTextureStaging");
             stagingAllocator.bindBuffer(stagingBuffer, stagingAllocation);
             stagingMemory = stagingAllocation.deviceMemory();
             stagingAddress = stagingAllocator.mappedAddress(stagingAllocation);
@@ -4927,8 +5264,9 @@ public final class VulkanGlTexture {
         // so it goes to the queue first and its fence is the one the wait covers.
         submitPatchBatch();
         long capacity = Math.max(required, stagingCapacity);
-        if (stagingBuffer != 0L && capacity < STAGING_RING_MIN_BYTES) {
-            capacity = Math.max(required, Math.min(STAGING_RING_MIN_BYTES, stagingCapacity * 2L));
+        long targetRingMin = this.patchBatching ? STAGING_RING_BATCH_MIN_BYTES : STAGING_RING_MIN_BYTES;
+        if (stagingBuffer != 0L && capacity < targetRingMin) {
+            capacity = Math.max(required, Math.min(targetRingMin, stagingCapacity * 2L));
         }
         ensureStaging(capacity);
         stagingCursor = required;
@@ -4937,6 +5275,8 @@ public final class VulkanGlTexture {
 
     /** The size a frequently patched texture's staging ring grows to; see {@link #reserveStagingSlice(long)}. */
     private static final long STAGING_RING_MIN_BYTES = 1L << 20;
+    /** Larger staging ring cap while a patch batch (atlas stitch / animation pass) is open, reducing fence waits. */
+    private static final long STAGING_RING_BATCH_MIN_BYTES = 8L << 20;
 
     /**
      * Patch uploads recorded into one command buffer while a backlog drains.
@@ -5032,6 +5372,9 @@ public final class VulkanGlTexture {
     public boolean beginPatchBatch() {
         if (this.patchBatching) {
             return false;
+        }
+        if (context.facet$textureUploadServiceOrNull() != null) {
+            context.facet$drainTextureUploads();
         }
         this.patchBatching = true;
         this.regionDeferring = true;

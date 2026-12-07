@@ -1,214 +1,161 @@
 package org.soutalab.facet.glcompat.debug;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
 
+import java.util.Objects;
 
+import org.lwjgl.opengl.GL32;
+import org.soutalab.facet.glcompat.GlCapabilities;
 import org.soutalab.facet.glcompat.backend.DirectGlExecutor;
 import org.soutalab.facet.glcompat.hooks.GpuCheckpointType;
 import org.soutalab.facet.glcompat.hooks.GpuCommandRecorder;
-import org.lwjgl.opengl.GL32;
 
-/**
- * Maintains fixed per-thread, per-context rings of non-blocking GPU completion fences.
- */
+import static org.soutalab.facet.glcompat.hooks.GpuCheckpointType.*;
+
+/** Tracks asynchronous completion of selected GL commands using bounded, thread-owned storage. */
 public final class GpuCheckpointTracker {
     static final int CHECKPOINT_CAPACITY = 64;
     static final int CONTEXT_CAPACITY = 4;
     static final long OVERFLOW_CHECKPOINT_ID = -1L;
-    private static final ThreadLocal<State> STATE = ThreadLocal.withInitial(State::new);
+    private static final ThreadLocal<State> LOCAL = ThreadLocal.withInitial(State::new);
 
-    private GpuCheckpointTracker() {
-    }
+    private GpuCheckpointTracker() {}
 
-    /**
-     * Polls existing fences without waiting and inserts a new fence for the supplied command.
-     *
-     * @param recorder destination for checkpoint lifecycle breadcrumbs
-     * @param commandCode stable command or pass-boundary code
-     */
+    /** Retires ready checkpoints in order, then queues a fence for the current command if space allows. */
     public static void checkpoint(GpuCommandRecorder recorder, int commandCode) {
-        STATE.get().checkpoint(recorder, commandCode, org.soutalab.facet.glcompat.GlCapabilities.EMULATED_GL33, LwjglGpuSyncOperations.INSTANCE);
+        LOCAL.get().checkpoint(recorder, commandCode, GlCapabilities.EMULATED_GL33, NativeSync.INSTANCE);
     }
 
-    /**
-     * Fixed-capacity checkpoint state owned by one issuing thread.
-     */
     static final class State {
-        private final Object[] contexts = new Object[CONTEXT_CAPACITY];
-        private final int[] heads = new int[CONTEXT_CAPACITY];
-        private final int[] counts = new int[CONTEXT_CAPACITY];
-        private final boolean[] overflowRecorded = new boolean[CONTEXT_CAPACITY];
-        private final long[] syncs = new long[CONTEXT_CAPACITY * CHECKPOINT_CAPACITY];
-        private final long[] checkpointIds = new long[CONTEXT_CAPACITY * CHECKPOINT_CAPACITY];
-        private final int[] commandCodes = new int[CONTEXT_CAPACITY * CHECKPOINT_CAPACITY];
-        private long nextCheckpointId;
-        private boolean contextOverflowRecorded;
+        private final FenceQueue[] queues = new FenceQueue[CONTEXT_CAPACITY];
+        private long nextId;
+        private boolean contextOverflow;
 
-        /**
-         * Polls and issues a checkpoint using the ring assigned to the supplied context identity.
-         *
-         * @param recorder destination for lifecycle breadcrumbs
-         * @param commandCode stable command or pass-boundary code
-         * @param context current OpenGL context identity
-         * @param syncOperations non-blocking native sync operations
-         */
-        void checkpoint(
-            GpuCommandRecorder recorder,
-            int commandCode,
-            Object context,
-            GpuSyncOperations syncOperations
-        ) {
-            int contextSlot = findContextSlot(context);
-            if (contextSlot == -1) {
-                if (!contextOverflowRecorded) {
-                    contextOverflowRecorded = true;
-                    recorder.checkpoint(GpuCheckpointType.OVERFLOW, OVERFLOW_CHECKPOINT_ID, commandCode);
+        State() {
+            for (int i = 0; i < queues.length; i++) {
+                queues[i] = new FenceQueue();
+            }
+        }
+
+        void checkpoint(GpuCommandRecorder recorder, int commandCode, Object context, GpuSyncOperations sync) {
+            Objects.requireNonNull(recorder, "recorder");
+            boolean emit = recorder != GpuCommandRecorder.NO_OP;
+            FenceQueue queue = queueFor(context);
+            if (queue == null) {
+                if (!contextOverflow) {
+                    contextOverflow = true;
+                    if (emit) recorder.checkpoint(OVERFLOW, OVERFLOW_CHECKPOINT_ID, commandCode);
                 }
                 return;
             }
-            poll(recorder, contextSlot, syncOperations);
-            issue(recorder, commandCode, contextSlot, syncOperations);
+
+            queue.retire(sync, recorder, emit);
+            if (queue.size == CHECKPOINT_CAPACITY) {
+                if (!queue.overflow) {
+                    queue.overflow = true;
+                    if (emit) recorder.checkpoint(OVERFLOW, OVERFLOW_CHECKPOINT_ID, commandCode);
+                }
+                return;
+            }
+
+            long id = nextId++;
+            if (emit) recorder.checkpoint(FENCE_CALL_BEGIN, id, commandCode);
+            long handle = sync.fence();
+            if (emit) recorder.checkpoint(FENCE_CALL_RETURNED, id, commandCode);
+            if (handle == 0L) {
+                if (emit) recorder.checkpoint(FAILED, id, commandCode);
+                return;
+            }
+            queue.append(handle, id, commandCode);
+            if (emit) recorder.checkpoint(ISSUED, id, commandCode);
         }
 
-        private int findContextSlot(Object context) {
-            int reusableSlot = -1;
-            for (int slot = 0; slot < CONTEXT_CAPACITY; slot++) {
-                if (contexts[slot] == context) {
-                    return slot;
+        private FenceQueue queueFor(Object context) {
+            FenceQueue reusable = null;
+            for (FenceQueue queue : queues) {
+                if (queue.owner == context) {
+                    return queue;
                 }
-                if (reusableSlot == -1 && (contexts[slot] == null || counts[slot] == 0)) {
-                    reusableSlot = slot;
+                if (reusable == null && (queue.owner == null || queue.size == 0)) {
+                    reusable = queue;
                 }
             }
-            if (reusableSlot != -1) {
-                contexts[reusableSlot] = context;
-                heads[reusableSlot] = 0;
-                overflowRecorded[reusableSlot] = false;
-                contextOverflowRecorded = false;
+            if (reusable != null) {
+                reusable.owner = context;
+                reusable.head = 0;
+                reusable.overflow = false;
+                contextOverflow = false;
             }
-            return reusableSlot;
+            return reusable;
+        }
+    }
+
+    private static final class FenceQueue {
+        private final long[] handles = new long[CHECKPOINT_CAPACITY];
+        private final long[] ids = new long[CHECKPOINT_CAPACITY];
+        private final int[] commands = new int[CHECKPOINT_CAPACITY];
+        private Object owner;
+        private int head;
+        private int size;
+        private boolean overflow;
+
+        private void append(long handle, long id, int command) {
+            int tail = (head + size) % CHECKPOINT_CAPACITY;
+            handles[tail] = handle;
+            ids[tail] = id;
+            commands[tail] = command;
+            size++;
         }
 
-        private void poll(GpuCommandRecorder recorder, int contextSlot, GpuSyncOperations syncOperations) {
-            int offset = contextSlot * CHECKPOINT_CAPACITY;
-            int count = counts[contextSlot];
-            int head = heads[contextSlot];
-            while (count > 0) {
-                int index = offset + head;
-                long sync = syncs[index];
-                long checkpointId = checkpointIds[index];
-                int commandCode = commandCodes[index];
-                recorder.checkpoint(GpuCheckpointType.WAIT_CALL_BEGIN, checkpointId, commandCode);
-                GpuSyncStatus status = syncOperations.poll(sync);
-                recorder.checkpoint(waitResultType(status), checkpointId, commandCode);
+        private void retire(GpuSyncOperations sync, GpuCommandRecorder recorder, boolean emit) {
+            int slot = head;
+            int remaining = size;
+            while (remaining != 0) {
+                long handle = handles[slot];
+                long id = ids[slot];
+                int command = commands[slot];
+                if (emit) recorder.checkpoint(WAIT_CALL_BEGIN, id, command);
+                GpuSyncStatus status = sync.poll(handle);
+                if (emit) recorder.checkpoint(status.waitEvent, id, command);
                 if (status == GpuSyncStatus.PENDING) {
                     break;
                 }
-                recorder.checkpoint(GpuCheckpointType.DELETE_CALL_BEGIN, checkpointId, commandCode);
-                syncOperations.delete(sync);
-                recorder.checkpoint(GpuCheckpointType.DELETE_CALL_RETURNED, checkpointId, commandCode);
-                recorder.checkpoint(
-                    status == GpuSyncStatus.COMPLETED ? GpuCheckpointType.COMPLETED : GpuCheckpointType.FAILED,
-                    checkpointId,
-                    commandCode
-                );
-                head = (head + 1) % CHECKPOINT_CAPACITY;
-                count--;
-            }
-            heads[contextSlot] = head;
-            counts[contextSlot] = count;
-            if (count < CHECKPOINT_CAPACITY) {
-                overflowRecorded[contextSlot] = false;
-            }
-        }
 
-        private void issue(
-            GpuCommandRecorder recorder,
-            int commandCode,
-            int contextSlot,
-            GpuSyncOperations syncOperations
-        ) {
-            int count = counts[contextSlot];
-            if (count == CHECKPOINT_CAPACITY) {
-                if (!overflowRecorded[contextSlot]) {
-                    overflowRecorded[contextSlot] = true;
-                    recorder.checkpoint(GpuCheckpointType.OVERFLOW, OVERFLOW_CHECKPOINT_ID, commandCode);
+                if (emit) recorder.checkpoint(DELETE_CALL_BEGIN, id, command);
+                sync.delete(handle);
+                if (emit) {
+                    recorder.checkpoint(DELETE_CALL_RETURNED, id, command);
+                    recorder.checkpoint(status == GpuSyncStatus.COMPLETED ? COMPLETED : FAILED, id, command);
                 }
-                return;
+                slot = (slot + 1) % CHECKPOINT_CAPACITY;
+                remaining--;
             }
-
-            long checkpointId = nextCheckpointId++;
-            recorder.checkpoint(GpuCheckpointType.FENCE_CALL_BEGIN, checkpointId, commandCode);
-            long sync = syncOperations.fence();
-            recorder.checkpoint(GpuCheckpointType.FENCE_CALL_RETURNED, checkpointId, commandCode);
-            if (sync == 0L) {
-                recorder.checkpoint(GpuCheckpointType.FAILED, checkpointId, commandCode);
-                return;
+            head = slot;
+            size = remaining;
+            if (size < CHECKPOINT_CAPACITY) {
+                overflow = false;
             }
-            int index = contextSlot * CHECKPOINT_CAPACITY
-                + (heads[contextSlot] + count) % CHECKPOINT_CAPACITY;
-            syncs[index] = sync;
-            checkpointIds[index] = checkpointId;
-            commandCodes[index] = commandCode;
-            counts[contextSlot] = count + 1;
-            recorder.checkpoint(GpuCheckpointType.ISSUED, checkpointId, commandCode);
-        }
-
-        private static GpuCheckpointType waitResultType(GpuSyncStatus status) {
-            return switch (status) {
-                case PENDING -> GpuCheckpointType.WAIT_CALL_PENDING;
-                case COMPLETED -> GpuCheckpointType.WAIT_CALL_COMPLETED;
-                case FAILED -> GpuCheckpointType.WAIT_CALL_FAILED;
-            };
         }
     }
 
-    /**
-     * Supplies the three native sync operations needed by the fixed checkpoint state machine.
-     */
+    /** Adapter for the three fence operations used by the queue. */
     interface GpuSyncOperations {
-        /**
-         * Inserts a fence after all commands already submitted to the current context.
-         *
-         * @return native sync handle, or zero when fence creation failed
-         */
         long fence();
-
-        /**
-         * Polls a fence without waiting.
-         *
-         * @param sync native sync handle
-         * @return current completion status
-         */
         GpuSyncStatus poll(long sync);
-
-        /**
-         * Deletes a fence that completed or failed.
-         *
-         * @param sync native sync handle
-         */
         void delete(long sync);
     }
 
-    /**
-     * Normalizes native zero-timeout wait results for the fixed checkpoint state machine.
-     */
     enum GpuSyncStatus {
-        /** The fence is not signaled yet. */
-        PENDING,
-        /** The fence has completed. */
-        COMPLETED,
-        /** The driver reported a failed wait. */
-        FAILED
+        PENDING(WAIT_CALL_PENDING),
+        COMPLETED(WAIT_CALL_COMPLETED),
+        FAILED(WAIT_CALL_FAILED);
+
+        private final GpuCheckpointType waitEvent;
+
+        GpuSyncStatus(GpuCheckpointType waitEvent) {
+            this.waitEvent = waitEvent;
+        }
     }
 
-    private enum LwjglGpuSyncOperations implements GpuSyncOperations {
+    private enum NativeSync implements GpuSyncOperations {
         INSTANCE;
 
         @Override
@@ -219,16 +166,12 @@ public final class GpuCheckpointTracker {
         @Override
         public GpuSyncStatus poll(long sync) {
             int result = DirectGlExecutor.EXECUTOR.clientWaitSync(sync, 0, 0L);
-            if (result == GL32.GL_ALREADY_SIGNALED || result == GL32.GL_CONDITION_SATISFIED) {
-                return GpuSyncStatus.COMPLETED;
-            }
-            if (result == GL32.GL_TIMEOUT_EXPIRED) {
-                return GpuSyncStatus.PENDING;
-            }
-            if (result == GL32.GL_WAIT_FAILED) {
-                return GpuSyncStatus.FAILED;
-            }
-            throw new IllegalStateException("Unexpected glClientWaitSync result: " + result);
+            return switch (result) {
+                case GL32.GL_ALREADY_SIGNALED, GL32.GL_CONDITION_SATISFIED -> GpuSyncStatus.COMPLETED;
+                case GL32.GL_TIMEOUT_EXPIRED -> GpuSyncStatus.PENDING;
+                case GL32.GL_WAIT_FAILED -> GpuSyncStatus.FAILED;
+                default -> throw new IllegalStateException("Unexpected glClientWaitSync result: " + result);
+            };
         }
 
         @Override

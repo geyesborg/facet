@@ -4,6 +4,7 @@
 package org.soutalab.facet.vulkan.pack;
 
 import org.lwjgl.system.MemoryStack;
+import org.lwjgl.vulkan.KHRDriverProperties;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkComputePipelineCreateInfo;
 import org.lwjgl.vulkan.VkDevice;
@@ -17,16 +18,19 @@ import org.lwjgl.vulkan.VkPipelineMultisampleStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRasterizationStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineRenderingCreateInfo;
 import org.lwjgl.vulkan.VkPipelineShaderStageCreateInfo;
+import org.lwjgl.vulkan.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo;
 import org.lwjgl.vulkan.VkPipelineVertexInputStateCreateInfo;
 import org.lwjgl.vulkan.VkPipelineViewportStateCreateInfo;
 import org.lwjgl.vulkan.VkShaderModuleCreateInfo;
 import org.lwjgl.vulkan.VkVertexInputAttributeDescription;
 import org.lwjgl.vulkan.VkVertexInputBindingDescription;
+import org.soutalab.facet.core.FacetDebugFlags;
 import org.soutalab.facet.core.shader.AttachmentBlendSpec;
 import org.soutalab.facet.core.shader.BlendFactor;
 import org.soutalab.facet.core.shader.BlendOp;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DepthCompareOp;
+import org.soutalab.facet.shader.compiler.SpirvAnvOptimizer;
 import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.nio.LongBuffer;
@@ -59,6 +63,13 @@ final class PackPipelineFactory implements AutoCloseable {
      */
     static final int FRONT_FACE = VK_FRONT_FACE_CLOCKWISE;
 
+    /** Required subgroup size for heavy fullscreen fragment shaders on AMD RADV (RDNA2 Wave32). */
+    static final int RADV_WAVE32_SUBGROUP_SIZE = 32;
+    /** Minimum fragment SPIR-V word count before requesting RADV Wave32 subgroup size control. */
+    static final int RADV_WAVE32_MIN_FRAGMENT_WORDS = 2_500;
+    /** Probe name under {@code -Dfacet.debug.probes} for A/B toggling RADV fragment Wave32 (default on). */
+    static final String RADV_WAVE32_PROBE = "facet.pack.radvWave32";
+
     /** Everything a graphics pipeline is built from; the executor composes the cache key. */
     record GraphicsRequest(
             String cacheKey,
@@ -73,7 +84,68 @@ final class PackPipelineFactory implements AutoCloseable {
             boolean depthWrite,
             boolean cullBack,
             int topology,
-            DepthCompareOp depthCompareOp) {
+            DepthCompareOp depthCompareOp,
+            boolean fullscreenPass,
+            boolean depthBoundsTest,
+            float minDepthBounds,
+            float maxDepthBounds) {
+
+        GraphicsRequest(
+                String cacheKey,
+                int[] vertexWords,
+                int[] fragmentWords,
+                int[] geometryWords,
+                long pipelineLayout,
+                List<Integer> colorFormats,
+                int depthFormat,
+                BlendStateSpec blendSpec,
+                boolean depthTest,
+                boolean depthWrite,
+                boolean cullBack,
+                int topology,
+                DepthCompareOp depthCompareOp) {
+            this(cacheKey, vertexWords, fragmentWords, geometryWords, pipelineLayout,
+                    colorFormats, depthFormat, blendSpec, depthTest, depthWrite, cullBack,
+                    topology, depthCompareOp, false, false, 0.0f, 1.0f);
+        }
+    }
+
+    /**
+     * Pure-function gate for chaining {@code VkPipelineShaderStageRequiredSubgroupSizeCreateInfo}
+     * with {@code requiredSubgroupSize = 32} on a fragment stage.
+     *
+     * <p>Strictly restricted to AMD RADV ({@code VK_DRIVER_ID_MESA_RADV_KHR}) with Vulkan 1.3
+     * {@code subgroupSizeControl} enabled, {@code VK_SHADER_STAGE_FRAGMENT_BIT} present in
+     * {@code requiredSubgroupSizeStages} (VUID-VkPipelineShaderStageCreateInfo-pNext-02756),
+     * {@code minSubgroupSize <= 32 <= maxSubgroupSize}, and heavy fullscreen fragment shaders
+     * ({@code fragmentWords.length >= 2500}). Never fires on Intel or other drivers.
+     */
+    static boolean shouldRequestRadvFragmentWave32(
+            int driverId,
+            boolean subgroupSizeControlEnabled,
+            int requiredSubgroupSizeStages,
+            int minSubgroupSize,
+            int maxSubgroupSize,
+            boolean fullscreenPass,
+            int[] fragmentWords,
+            boolean probeEnabled) {
+        if (!probeEnabled || !fullscreenPass || fragmentWords == null) {
+            return false;
+        }
+        if (driverId != KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR) {
+            return false;
+        }
+        if (!subgroupSizeControlEnabled) {
+            return false;
+        }
+        if ((requiredSubgroupSizeStages & VK_SHADER_STAGE_FRAGMENT_BIT) == 0) {
+            return false;
+        }
+        if (minSubgroupSize <= 0 || minSubgroupSize > RADV_WAVE32_SUBGROUP_SIZE
+                || maxSubgroupSize < RADV_WAVE32_SUBGROUP_SIZE) {
+            return false;
+        }
+        return fragmentWords.length >= RADV_WAVE32_MIN_FRAGMENT_WORDS;
     }
 
     private final VulkanContext context;
@@ -152,6 +224,23 @@ final class PackPipelineFactory implements AutoCloseable {
                     + " (DepthCompareOp.DEFAULT where a program resolves no other value)"
                     + " and a missing one must fail here, not at the driver");
         }
+        if (request.depthBoundsTest()) {
+            if (depthFormat == VK_FORMAT_UNDEFINED) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' enables depthBoundsTest without a depth attachment format");
+            }
+            if (request.depthWrite()) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' enables depthBoundsTest with depthWrite=true; read-only Early-Z"
+                        + " requires depthWrite=false");
+            }
+            if (request.minDepthBounds() < 0.0f || request.maxDepthBounds() > 1.0f
+                    || request.minDepthBounds() > request.maxDepthBounds()) {
+                throw new IllegalArgumentException("pack pipeline request '" + request.cacheKey()
+                        + "' carries invalid depth bounds [" + request.minDepthBounds()
+                        + ", " + request.maxDepthBounds() + "]");
+            }
+        }
     }
 
     /**
@@ -228,6 +317,41 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     /**
+     * The vertex-storage gate, the same doctrine as
+     * {@link #validateClipCullUsage}: a request whose vertex-processing
+     * stages (vertex, plus geometry when the program carries one) declare a
+     * writable storage image or buffer - a storage descriptor without the
+     * {@code NonWritable} decoration - is refused here, in Java, when the
+     * device was created without {@code vertexPipelineStoresAndAtomics}
+     * enabled. Serving it anyway hands the driver a module its device does
+     * not serve: the validation layer answers
+     * VUID-RuntimeSpirv-NonWritable-06341 (four hits per fixture GPU in the
+     * Run 4-2 chain, Complementary's {@code voxel_img} / {@code puddle_img}
+     * vertex stores), and the unvalidated path is the device-lost family the
+     * same chain measured. The device fact arrives as a parameter - this
+     * gate touches no device, so it is unit-testable as it stands. Failing
+     * here rides the executor's existing program-fallback path; the process
+     * does not die.
+     */
+    static void validateVertexStorageWrites(GraphicsRequest request,
+            boolean vertexPipelineStoresAndAtomicsEnabled) {
+        if (vertexPipelineStoresAndAtomicsEnabled) {
+            return;
+        }
+        boolean writable = SpirvReflection.declaresWritableStorage(request.vertexWords())
+                || (request.geometryWords() != null
+                        && SpirvReflection.declaresWritableStorage(request.geometryWords()));
+        if (writable) {
+            throw new IllegalStateException("pack pipeline request '" + request.cacheKey()
+                    + "' declares a writable storage image or buffer in a vertex-processing"
+                    + " stage but the device was created without"
+                    + " vertexPipelineStoresAndAtomics enabled; creating the pipeline"
+                    + " would hand the driver a module its device does not serve"
+                    + " (VUID 06341 shape)");
+        }
+    }
+
+    /**
      * The blend spec a pipeline may actually be created with: the request's own
      * spec when the device was created with {@code independentBlend} enabled (or
      * the spec is already uniform across its attachments), and the spec
@@ -299,31 +423,67 @@ final class PackPipelineFactory implements AutoCloseable {
                 context.shaderClipDistanceEnabled(), context.shaderCullDistanceEnabled(),
                 context.maxClipDistances(), context.maxCullDistances(),
                 context.maxCombinedClipAndCullDistances());
+        validateVertexStorageWrites(request,
+                context.vertexPipelineStoresAndAtomicsEnabled());
         Long existing = pipelines.get(request.cacheKey());
         if (existing != null) {
             return existing;
         }
         VkDevice device = context.device();
         long vertexModule = shaderModule(request.vertexWords());
-        long fragmentModule = shaderModule(request.fragmentWords());
+        boolean hasFragment = request.fragmentWords() != null;
+        boolean hasGeometry = request.geometryWords() != null;
+        boolean anvOptAllowed = hasFragment && !FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false);
+        int[] effectiveFragmentWords = request.fragmentWords();
+        if (anvOptAllowed && context.isIntelGpu()) {
+            effectiveFragmentWords = SpirvAnvOptimizer.applyDontUnrollForHeavyLoops(
+                    effectiveFragmentWords, SpirvAnvOptimizer.HEAVY_LOOP_THRESHOLD);
+        }
+        long fragmentModule = hasFragment ? shaderModule(effectiveFragmentWords) : 0L;
+        boolean requestFragSimd16 = anvOptAllowed && context.intelFragmentSimd16Preferred()
+                && SpirvAnvOptimizer.shouldRequestSimd16(effectiveFragmentWords);
         SpirvReflection.ModuleInfo vertexInfo = SpirvReflection.reflect(request.vertexWords());
 
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            int stageCount = request.geometryWords() != null ? 3 : 2;
+            int stageCount = 1 + (hasFragment ? 1 : 0) + (hasGeometry ? 1 : 0);
             VkPipelineShaderStageCreateInfo.Buffer stages =
                     VkPipelineShaderStageCreateInfo.calloc(stageCount, stack);
-            stages.get(0)
+            int stageIdx = 0;
+            stages.get(stageIdx++)
                     .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                     .stage(VK_SHADER_STAGE_VERTEX_BIT)
                     .module(vertexModule)
                     .pName(stack.UTF8("main"));
-            stages.get(1)
-                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
-                    .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
-                    .module(fragmentModule)
-                    .pName(stack.UTF8("main"));
-            if (request.geometryWords() != null) {
-                stages.get(2)
+            if (hasFragment) {
+                VkPipelineShaderStageCreateInfo fragStage = stages.get(stageIdx++)
+                        .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
+                        .stage(VK_SHADER_STAGE_FRAGMENT_BIT)
+                        .module(fragmentModule)
+                        .pName(stack.UTF8("main"));
+                if (requestFragSimd16) {
+                    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroup =
+                            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.calloc(stack)
+                                    .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO)
+                                    .requiredSubgroupSize(16);
+                    fragStage.pNext(reqSubgroup.address());
+                } else if (shouldRequestRadvFragmentWave32(
+                        VulkanContext.driverId(),
+                        context.subgroupSizeControlEnabled(),
+                        context.requiredSubgroupSizeStages(),
+                        context.minSubgroupSize(),
+                        context.maxSubgroupSize(),
+                        request.fullscreenPass(),
+                        request.fragmentWords(),
+                        FacetDebugFlags.probeBool(RADV_WAVE32_PROBE, true))) {
+                    VkPipelineShaderStageRequiredSubgroupSizeCreateInfo reqSubgroupSize =
+                            VkPipelineShaderStageRequiredSubgroupSizeCreateInfo.calloc(stack)
+                                    .sType$Default()
+                                    .requiredSubgroupSize(RADV_WAVE32_SUBGROUP_SIZE);
+                    fragStage.pNext(reqSubgroupSize.address());
+                }
+            }
+            if (hasGeometry) {
+                stages.get(stageIdx)
                         .sType(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO)
                         .stage(VK_SHADER_STAGE_GEOMETRY_BIT)
                         .module(shaderModule(request.geometryWords()))
@@ -400,13 +560,16 @@ final class PackPipelineFactory implements AutoCloseable {
                     .sampleShadingEnable(false)
                     .rasterizationSamples(VK_SAMPLE_COUNT_1_BIT);
 
+            boolean useDepthBounds = request.depthBoundsTest() && context.depthBoundsEnabled();
             VkPipelineDepthStencilStateCreateInfo depthStencil =
                     VkPipelineDepthStencilStateCreateInfo.calloc(stack)
                             .sType(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO)
                             .depthTestEnable(request.depthTest())
                             .depthWriteEnable(request.depthWrite())
                             .depthCompareOp(depthCompareOp(request.depthCompareOp()))
-                            .depthBoundsTestEnable(false)
+                            .depthBoundsTestEnable(useDepthBounds)
+                            .minDepthBounds(useDepthBounds ? request.minDepthBounds() : 0.0f)
+                            .maxDepthBounds(useDepthBounds ? request.maxDepthBounds() : 1.0f)
                             .stencilTestEnable(false);
 
             int colorCount = request.colorFormats().size();
@@ -420,6 +583,14 @@ final class PackPipelineFactory implements AutoCloseable {
             VkPipelineColorBlendAttachmentState.Buffer blendAttachments =
                     VkPipelineColorBlendAttachmentState.calloc(colorCount, stack);
             for (int i = 0; i < colorCount; i++) {
+                if (!hasFragment) {
+                    // Depth-only prepass pipeline: disable all colour writes while keeping
+                    // colorAttachmentCount aligned with VkPipelineRenderingCreateInfo.
+                    blendAttachments.get(i)
+                            .blendEnable(false)
+                            .colorWriteMask(0);
+                    continue;
+                }
                 AttachmentBlendSpec spec = blendSpec != null
                         ? blendSpec.forAttachment(i)
                         : AttachmentBlendSpec.opaque();
@@ -508,9 +679,13 @@ final class PackPipelineFactory implements AutoCloseable {
                 .append(" program=").append(request.cacheKey())
                 .append(" device=[").append(PackPipelineCreationLog.deviceHeader(context)).append(']')
                 .append(" stages=[vs{hash=").append(PackPipelineCreationLog.spirvHash(request.vertexWords()))
-                .append(" words=").append(request.vertexWords().length).append(" entry=main}")
-                .append(" fs{hash=").append(PackPipelineCreationLog.spirvHash(request.fragmentWords()))
-                .append(" words=").append(request.fragmentWords().length).append(" entry=main}");
+                .append(" words=").append(request.vertexWords().length).append(" entry=main}");
+        if (request.fragmentWords() != null) {
+            line.append(" fs{hash=").append(PackPipelineCreationLog.spirvHash(request.fragmentWords()))
+                    .append(" words=").append(request.fragmentWords().length).append(" entry=main}");
+        } else {
+            line.append(" fs{none}");
+        }
         if (request.geometryWords() != null) {
             line.append(" gs{hash=").append(PackPipelineCreationLog.spirvHash(request.geometryWords()))
                     .append(" words=").append(request.geometryWords().length).append(" entry=main}");
@@ -571,7 +746,9 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     /** Binds a pipeline and the dynamic viewport/scissor for an extent. */
-    static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
+    static void bindGraphics(VkCommandBuffer cmd, MemoryStack stack, long pipeline,
+                             float vpX, float vpY, float vpW, float vpH, float minDepth,
+                             int scissorWidth, int scissorHeight) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // Every pipeline this factory creates declares VK_DYNAMIC_STATE_FRONT_FACE, so the
         // bind seat issues the baked base: a draw whose command buffer never saw the call
@@ -579,16 +756,20 @@ final class PackPipelineFactory implements AutoCloseable {
         // pass with a different truth - the final, whose face follows the present borrow -
         // re-issues it in PackFrameExecutor.applyFinalPresentFlip after this bind.
         vkCmdSetFrontFace(cmd, FRONT_FACE);
+        org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+        org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
+        viewport0.x(vpX).y(vpY).width(vpW).height(vpH).minDepth(minDepth).maxDepth(1f);
+        vkCmdSetViewport(cmd, 0, viewport);
+        org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
+        org.lwjgl.vulkan.VkRect2D scissor0 = scissor.get(0);
+        scissor0.offset().set(0, 0);
+        scissor0.extent().set(scissorWidth, scissorHeight);
+        vkCmdSetScissor(cmd, 0, scissor);
+    }
+
+    static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-            org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
-            viewport0.x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
-            vkCmdSetViewport(cmd, 0, viewport);
-            org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
-            org.lwjgl.vulkan.VkRect2D scissor0 = scissor.get(0);
-            scissor0.offset().set(0, 0);
-            scissor0.extent().set(width, height);
-            vkCmdSetScissor(cmd, 0, scissor);
+            bindGraphics(cmd, stack, pipeline, 0f, 0f, width, height, 0f, width, height);
         }
     }
 

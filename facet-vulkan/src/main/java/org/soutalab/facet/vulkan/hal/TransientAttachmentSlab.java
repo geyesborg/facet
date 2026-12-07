@@ -38,7 +38,7 @@ public final class TransientAttachmentSlab implements AutoCloseable {
     static final long FIRST_ALLOCATION_BYTES = 32L * 1024 * 1024;
 
     /** The backing-memory seam: the Vulkan implementation below, a recording fake in tests. */
-    interface Backing {
+    public interface Backing {
         long allocate(long bytes);
 
         void free(long handle);
@@ -85,7 +85,7 @@ public final class TransientAttachmentSlab implements AutoCloseable {
         });
     }
 
-    TransientAttachmentSlab(Backing backing) {
+    public TransientAttachmentSlab(Backing backing) {
         this.backing = backing;
     }
 
@@ -122,13 +122,18 @@ public final class TransientAttachmentSlab implements AutoCloseable {
     }
 
     public synchronized void release(Allocation allocation) {
+        if (allocation == null) {
+            return;
+        }
         for (Segment segment : this.segments) {
             if (segment.memory == allocation.memory()) {
                 segment.allocator.release(allocation.offset(), allocation.sizeBytes());
-                break;
+                if (this.liveAllocations > 0) {
+                    this.liveAllocations--;
+                }
+                return;
             }
         }
-        this.liveAllocations--;
     }
 
     /** Bytes of backing memory currently owned (0 while nothing was ever acquired). */

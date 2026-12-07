@@ -48,6 +48,17 @@ public final class LightGridBuilder {
     }
 
     /**
+     * Returns the empty-light grid origin for {@code centerX/Y/Z} without touching the GPU buffers,
+     * used when {@code lights} is empty and the UBO/mask buffers are already zeroed.
+     */
+    public static Result emptyResult(double centerX, double centerY, double centerZ) {
+        int originX = sectionFloor(centerX) - (CLUSTER_X / 2) * CELL_BLOCKS;
+        int originY = sectionFloor(centerY) - (CLUSTER_Y / 2) * CELL_BLOCKS;
+        int originZ = sectionFloor(centerZ) - (CLUSTER_Z / 2) * CELL_BLOCKS;
+        return new Result(0, originX, originY, originZ);
+    }
+
+    /**
      * Writes the UBO image into {@code ubo} (at least {@link #UBO_BYTES}) and the cluster masks
      * into {@code masks} (at least {@link #CLUSTER_MASK_BYTES}), both zeroed first. The grid origin
      * is the section boundary at or below {@code centerX/Y/Z} minus half the grid extent, so the
@@ -88,6 +99,10 @@ public final class LightGridBuilder {
                 break;
             }
             PointLight light = ranked[i];
+            if (!(light.radius() > 0.0f) || !Float.isFinite(light.radius())
+                    || !(light.intensity() > 0.0f) || !Float.isFinite(light.intensity())) {
+                continue;
+            }
             // A light occupies exactly one bit; cluster membership is recorded per cluster below by
             // setting this light's bit in every cluster it reaches. The bit index is the slot.
             int slot = placed;

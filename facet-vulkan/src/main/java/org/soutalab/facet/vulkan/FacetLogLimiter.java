@@ -19,13 +19,17 @@ import java.util.concurrent.atomic.AtomicLong;
  * Installed in front of whatever {@code System.out} is (Forge's tracing stream), so a dropped line never reaches the
  * stream's per-line caller lookup either.
  * <p>
- * Three tags are exempt ({@link #isUnlimited(String)}): the crash-breadcrumb dump, the pipeline-creation identity
- * line and the present heartbeat. Each is bounded by something other than this limit - the crumb ring itself
+ * Four tags are exempt ({@link #isUnlimited(String)}): the crash-breadcrumb dump, the pipeline-creation identity
+ * line, the present heartbeat and the terrain census. Each is bounded by something other than this limit - the crumb ring itself
  * (128 crumbs plus a header and a footer), the number of distinct pipeline states a session reaches, the
- * heartbeat's own thinning (the first three calls, then one line per 300 present calls) - and each is a line a
+ * heartbeat's own thinning (the first three calls, then one line per 300 present calls), the census' own
+ * one-second throttle while a world is set - and each is a line a
  * diagnosis reads at exactly the point the bound would cut it. The bound above measured exactly the failure
  * item 414 diagnosed for the dump: of 128 crumbs, the 16 the tag limit let through were all the loading screen's
- * repeated window operations, so the dump reached the log with its evidence already cut away.
+ * repeated window operations, so the dump reached the log with its evidence already cut away. The census
+ * measured the same failure on the 2026-12-03 Android run: its 16 admitted lines covered the first fifteen
+ * seconds in-world, and the silence after them was misread as the terrain setup path stopping - the census
+ * stopping was the limit, not the terrain (FIX-ANDROID-TERRAIN7-2026-12-03).
  * The exemption is a named set, not a prefix or a flag on the line, so no other tag can drift into it.
  */
 public final class FacetLogLimiter extends PrintStream {
@@ -61,19 +65,44 @@ public final class FacetLogLimiter extends PrintStream {
         Integer override = limitOverride;
         return override != null ? override.intValue() : LIMIT;
     }
+
+    /**
+     * Raised per-tag limits, for tags whose own bound sits above the global limit but is
+     * still a bound. The one entry is the menu-phase group census
+     * ({@code FACET_MENU_GROUP}): the recorder caps it at 512 lines
+     * ({@code Lane2ImmediateRecorder.MENU_GROUP_CENSUS_LIMIT}), and the global limit of 16
+     * cut it off inside the loading phase - in the 2026-12-07 FTB session every admitted
+     * line was a frame-0 loading group, so the menu phase the census exists for never
+     * reached the log (the failure item 414 diagnosed for the crumb dump, one tag over).
+     * The tag keeps a finite limit - raised to match the recorder's cap - rather than
+     * joining {@link #UNLIMITED_TAGS}: its volume is per group, not per second or per
+     * distinct state, so the finite pair (recorder cap, tag limit) is the bound, and
+     * raising the recorder cap without raising this re-creates the cut.
+     */
+    private static final Map<String, Integer> RAISED_TAG_LIMITS = Map.of("FACET_MENU_GROUP", 512);
+
+    /** {@return the line limit in force for one tag}: the global limit, or its raised limit where {@link #RAISED_TAG_LIMITS} names one. */
+    static int limitFor(String tag) {
+        Integer raised = tag == null ? null : RAISED_TAG_LIMITS.get(tag);
+        int global = limit();
+        return raised != null ? Math.max(global, raised.intValue()) : global;
+    }
     /**
      * Tags that always print, however many lines they reach: the breadcrumb dump (see the class comment), the
-     * pipeline-creation identity line and the present heartbeat. Creations are one per distinct pipeline state, not
+     * pipeline-creation identity line, the present heartbeat and the terrain census. Creations are one per distinct pipeline state, not
      * per frame, so that tag is bounded by the number of states a session reaches - and a creation the limit cut is
      * exactly the generation a device-loss diagnosis can no longer name (item 414: creations 39-45 sat behind
      * earlier lines of other tags' summaries, with no identity anywhere). The heartbeat is bounded by its own
      * thinning - the first three present calls, then one line per 300 - and the per-tag bound cut it at the same
      * call in every run: three early lines plus thirteen thinned ones exhaust the 16 at hookCalls=3900, after which
      * the present path's end state went unread for the rest of the session, which is the observation a
-     * present-freeze diagnosis reads (B2 freeze desk analysis, 2026-11-26).
+     * present-freeze diagnosis reads (B2 freeze desk analysis, 2026-11-26). The census is bounded by its own
+     * one-second throttle in setupTerrain and prints only while a world is set; the bound cut it at sixteen
+     * lines on the 2026-12-03 Android run and the resulting silence was misread as the terrain stopping.
      */
     private static final java.util.Set<String> UNLIMITED_TAGS = java.util.Set.of(
-            "FACET_CRUMB", "FACET_CRASH_BREADCRUMBS", "FACET_PIPELINE_CREATE", "FACET_PRESENT");
+            "FACET_CRUMB", "FACET_CRASH_BREADCRUMBS", "FACET_PIPELINE_CREATE", "FACET_PRESENT",
+            "FACET_TERRAIN_CENSUS");
     private static final Map<String, AtomicLong> COUNTS = new ConcurrentHashMap<String, AtomicLong>();
     private static volatile boolean summaryHookInstalled;
 
@@ -131,7 +160,7 @@ public final class FacetLogLimiter extends PrintStream {
         if (tag == null || isUnlimited(tag)) {
             return true;
         }
-        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limit();
+        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limitFor(tag);
     }
 
     @Override
@@ -160,7 +189,7 @@ public final class FacetLogLimiter extends PrintStream {
         long suppressed = 0;
         StringBuilder byTag = new StringBuilder();
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - limit();
+            long over = entry.getValue().get() - limitFor(entry.getKey());
             if (over > 0) {
                 suppressed += over;
                 if (byTag.length() > 0) {
@@ -181,7 +210,7 @@ public final class FacetLogLimiter extends PrintStream {
         int tags = 0;
         long suppressed = 0;
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - limit();
+            long over = entry.getValue().get() - limitFor(entry.getKey());
             if (over > 0) {
                 tags++;
                 suppressed += over;
@@ -192,7 +221,7 @@ public final class FacetLogLimiter extends PrintStream {
         }
         if (suppressed > 0) {
             System.err.println("[Facet] FACET_LOG_LIMIT suppressed " + suppressed + " lines in " + tags
-                    + " tags after " + limit() + " each (-Dfacet.debug.periodicLogs=true prints all):" + summary);
+                    + " tags past each tag's limit (-Dfacet.debug.periodicLogs=true prints all):" + summary);
         }
     }
 }

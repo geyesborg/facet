@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.io.IOException;
 import java.lang.reflect.Field;
@@ -48,11 +47,7 @@ class FrameBoundaryDrainOtherTargetsTest {
     private static final long OTHER_IDENTITY = 572879803L;
 
     private static Lane2ImmediateRecorder newBackendForDrainTest() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-        Lane2ImmediateRecorder backend =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
 
         setField(backend, "targetRegistry", new RenderTargetRegistry());
         setField(backend, "immediateStatistics", new ImmediateStatistics());
@@ -60,7 +55,7 @@ class FrameBoundaryDrainOtherTargetsTest {
         setField(backend, "fontBatch", new FontBatch());
         setField(backend, "immediateGroups", new ArrayList<ImmediateGroup>());
         setField(backend, "reports", new BackendDiagnostics());
-        // Unsafe allocation skips the field initializers, so the collections the boundary, the drain
+        // Unconstructed allocation skips the field initializers, so the collections the boundary, the drain
         // and the drop touch are installed by hand, as in FrameBoundaryServeBeforeDropTest.
         setField(backend, "postAcceptDroppedByFormat", new int[VulkanImmediateFormats.COUNT]);
         setField(backend, "unflushedTargetDroppedByTarget",
@@ -75,7 +70,7 @@ class FrameBoundaryDrainOtherTargetsTest {
         // boundary exists for (no snapshot since the boundary, no arena, not stalled, no command
         // state - which is also why a served window cannot open in this harness).
         setField(backend, "frame",
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class));
+                TestInstances.allocate(FrameCoordinator.class));
         return backend;
     }
 
@@ -94,11 +89,7 @@ class FrameBoundaryDrainOtherTargetsTest {
      */
     private static void queueGroup(Lane2ImmediateRecorder backend, long identity, int batches)
             throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-        VulkanDynamicMesh mesh =
-                (VulkanDynamicMesh) unsafe.allocateInstance(VulkanDynamicMesh.class);
+        VulkanDynamicMesh mesh = TestInstances.allocate(VulkanDynamicMesh.class);
         Field vertexCount = VulkanDynamicMesh.class.getDeclaredField("vertexCount");
         vertexCount.setAccessible(true);
         vertexCount.setInt(mesh, 1);
@@ -229,6 +220,40 @@ class FrameBoundaryDrainOtherTargetsTest {
         int bindBack = serveBody.indexOf("noteBind(boundIdentity, boundIsMain");
         assertTrue(bindIn >= 0 && flush > bindIn && finallyAt > flush && bindBack > finallyAt,
                 "the serve binds through noteBind, flushes, and restores the frame's bind in a finally");
+    }
+
+    /**
+     * The swap point's own drain (white loading screen, seat B): inside
+     * launchIntegratedServer's polling loop no frame boundary runs, so the frame-boundary
+     * flush the swap point performs is the only seat that can serve the loading screen's
+     * identity before its blit draws. The pin is the order inside that body: the drain of
+     * the other targets must precede the bound target's flush, because the blit the bound
+     * flush draws samples the mirror the drain's serve publishes.
+     */
+    @Test
+    void swapPointBoundaryDrainsOtherTargetsBeforeTheBoundFlush() throws IOException {
+        String coordinator = readCoordinator();
+        int body = coordinator.indexOf("void facet$flushPendingAtFrameBoundaryBody(");
+        assertTrue(body >= 0, "the swap-point boundary body seat is present");
+        int drain = coordinator.indexOf("facet$drainUnflushedTargetGroups()", body);
+        int boundFlush = coordinator.indexOf("this.funnel.flushPendingBeforeGlDraw();", body);
+        assertTrue(drain > body && boundFlush > drain,
+                "the swap-point boundary drains the other targets before the bound flush draws the blit");
+    }
+
+    private static String readCoordinator() throws IOException {
+        String repoRelative =
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/FrameCoordinator.java";
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return Files.readString(direct);
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return Files.readString(fromModule);
+        }
+        throw new IllegalStateException(
+                "cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
     }
 
     private static String readRecorder() throws IOException {

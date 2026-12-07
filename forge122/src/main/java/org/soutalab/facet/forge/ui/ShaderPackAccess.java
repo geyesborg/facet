@@ -8,6 +8,7 @@ import org.apache.logging.log4j.Logger;
 import org.soutalab.facet.core.frame.FrameContext;
 import org.soutalab.facet.core.shader.WorldPassEndFailures;
 import org.soutalab.facet.forge.ShaderFrameStateFeeder;
+import org.soutalab.facet.forge.ShadowFrustumCamera;
 import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
 import org.soutalab.facet.vulkan.pack.PackActivationMachine;
 import org.soutalab.facet.vulkan.pack.PackFrameEnvironment;
@@ -450,13 +451,13 @@ public final class ShaderPackAccess {
      * pending feed - a pass whose camera setup never ran keeps the previous
      * frame's shadow volume, and sweeping against it would supply casters for
      * a volume the shaders are not using) and the active pack's plan carries
-     * a shadow pass that asks for entity or block-entity casters. The capture
+     * a shadow pass that asks for block-entity casters. The capture
      * side of the gate (an open Lane 2 capture) is the caller's own read.
      *
      * @return the shadow viewpoint as a culling camera over the fed state, or
      *         null when the sweep must not run this pass
      */
-    public static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull() {
+    public static ShadowFrustumCamera shadowSupplyCameraOrNull() {
         return shadowSupplyCameraOrNull(false);
     }
 
@@ -470,11 +471,11 @@ public final class ShaderPackAccess {
      * @return the shadow viewpoint as a culling camera over the fed state, or
      *         null when the entity sweep must not run this pass
      */
-    public static net.minecraft.client.renderer.culling.ICamera shadowEntitySupplyCameraOrNull() {
+    public static ShadowFrustumCamera shadowEntitySupplyCameraOrNull() {
         return shadowSupplyCameraOrNull(true);
     }
 
-    private static net.minecraft.client.renderer.culling.ICamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
+    private static ShadowFrustumCamera shadowSupplyCameraOrNull(boolean entitiesOnly) {
         if (passFeedPending) {
             return null;
         }
@@ -489,21 +490,74 @@ public final class ShaderPackAccess {
         if (pack == null) {
             return null;
         }
-        boolean due = false;
-        for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
-                : pack.executionPlan().passes()) {
-            if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
-                    && (entitiesOnly ? shadow.renderEntities()
-                            : shadow.renderBlockEntities() || shadow.renderEntities())) {
-                due = true;
-                break;
-            }
-        }
-        if (!due) {
+        // Track 3: skip the shadow-only entity / block-entity supply sweep on frames where
+        // ShadowMapReuseController will reuse the cached shadow map (skipShadowForCacheReuse).
+        // This runs inside RenderGlobal.renderEntities after setupCameraTransform, setupTerrain,
+        // and updateChunks have completed, so frameState and terrainResidencyGeneration already
+        // match what PackFrameExecutor.executeFrame will observe at world-pass end.
+        if (rt.willReuseShadowThisFrame()) {
             return null;
         }
-        return org.soutalab.facet.forge.ShadowFrustumCamera.of(pack.frameState());
+        // D-1 (PERF-SCOUT5): the plan scan below is resolved through a per-mode
+        // cache. Every gate above still runs on every call, in the original
+        // order; only the scan is keyed. The camera itself is a fresh wrapper
+        // per call (its setPosition state is the caller's own), built over the
+        // feeder's cached frustum/pose.
+        // Equivalence with the original per-call scan: a compiled pack's
+        // execution plan is immutable for the pack instance's lifetime (every
+        // OrderedPass is a record with copied lists and final flags, and
+        // ShadowPass.entityCullDistance is a pure function of the pass'
+        // multiplier and the frame state's shadowDistance), so the first
+        // matching ShadowPass - and therefore the supply distance, or its
+        // absence - is a function of exactly (pack instance, entitiesOnly,
+        // state.shadowDistance). That is the whole key; a recompiled pack is a
+        // new instance and misses. Multiple ShadowPasses are handled exactly
+        // as the scan handled them: the cached value is the FIRST match's,
+        // stored per mode, never a merged or last-wins value.
+        float shadowDistance = pack.frameState().shadowDistance;
+        if (pack != cachedSupplyPack
+                || Float.compare(shadowDistance, cachedSupplyShadowDistance) != 0) {
+            cachedSupplyPack = pack;
+            cachedSupplyShadowDistance = shadowDistance;
+            cachedSupplyBeResolved = false;
+            cachedSupplyEntityResolved = false;
+        }
+        Float supplyDistance;
+        if (entitiesOnly ? cachedSupplyEntityResolved : cachedSupplyBeResolved) {
+            supplyDistance = entitiesOnly ? cachedSupplyEntityDistance : cachedSupplyBeDistance;
+        } else {
+            supplyDistance = null;
+            for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
+                    : pack.executionPlan().passes()) {
+                if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
+                        && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
+                    var state = pack.frameState();
+                    supplyDistance = shadow.entityCullDistance(state.shadowDistance);
+                    break;
+                }
+            }
+            if (entitiesOnly) {
+                cachedSupplyEntityResolved = true;
+                cachedSupplyEntityDistance = supplyDistance;
+            } else {
+                cachedSupplyBeResolved = true;
+                cachedSupplyBeDistance = supplyDistance;
+            }
+        }
+        if (supplyDistance == null) {
+            return null;
+        }
+        var state = pack.frameState();
+        return ShadowFrustumCamera.of(state, supplyDistance);
     }
+
+    // D-1 selection cache fields (see the gate above for the equivalence note).
+    private static org.soutalab.facet.shader.compiler.CompiledShaderPack cachedSupplyPack;
+    private static float cachedSupplyShadowDistance = Float.NaN;
+    private static boolean cachedSupplyBeResolved;
+    private static Float cachedSupplyBeDistance;
+    private static boolean cachedSupplyEntityResolved;
+    private static Float cachedSupplyEntityDistance;
 
     /**
      * The fog setup's return (hunt H1-09): the camera-setup feed above ran
@@ -527,6 +581,7 @@ public final class ShaderPackAccess {
             }
         }
         ShaderFrameStateFeeder.fillFog(rt.compiledPack().frameState());
+        ShaderFrameStateFeeder.noteFogSetupObserved();
     }
 
     /** Records a fog re-sample failure the mixin seat swallowed (cf. the camera feed). */
@@ -611,19 +666,24 @@ public final class ShaderPackAccess {
      * PackDirectives constructor's 600 / 200 / 10) - with the failure logged,
      * not swallowed (Q-3).
      */
+    private static final float[] SCRATCH_SMOOTHING_HALF_LIVES = new float[3];
+
     private static float[] packSmoothingHalfLives(
             org.soutalab.facet.shader.compiler.CompiledShaderPack compiled) {
         try {
             var directives = compiled.sourcePack().getProgramSet(compiled.dimensionName())
                     .getPackDirectives();
-            return new float[] {
-                    directives.getWetnessHalfLife(),
-                    directives.getDrynessHalfLife(),
-                    directives.getEyeBrightnessHalfLife()};
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = directives.getWetnessHalfLife();
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = directives.getDrynessHalfLife();
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = directives.getEyeBrightnessHalfLife();
+            return SCRATCH_SMOOTHING_HALF_LIVES;
         } catch (RuntimeException e) {
             LOGGER.warn("Failed to read smoothing half-lives for dimension '{}', "
                     + "falling back to the directive defaults", compiled.dimensionName(), e);
-            return new float[] {600.0f, 200.0f, 10.0f};
+            SCRATCH_SMOOTHING_HALF_LIVES[0] = 600.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[1] = 200.0f;
+            SCRATCH_SMOOTHING_HALF_LIVES[2] = 10.0f;
+            return SCRATCH_SMOOTHING_HALF_LIVES;
         }
     }
 
@@ -642,17 +702,28 @@ public final class ShaderPackAccess {
             synchronized (ShaderPackAccess.class) {
                 rt = runtime();
             }
+            // One seat snapshot for the whole pass end (E-3): the open flag, the
+            // swapchain targets and the frame id below all name the same seated
+            // frame, instead of three separately locked reads that a restamp or
+            // a frame boundary could tear apart.
+            ShaderPackRuntime.SeatSnapshot seat = ShaderPackRuntime.seatSnapshot();
             if (mc.world != null && mc.getRenderViewEntity() != null && rt.packActive()
-                    && ShaderPackRuntime.nativeFrameOpen()) {
+                    && seat.open()) {
                 org.soutalab.facet.vulkan.pack.Lane2CaptureSession session =
                         ShaderPackRuntime.seatCaptureSession();
                 PackFrameEnvironment.Lane2Windows lane2 = session != null
                         ? new org.soutalab.facet.vulkan.pack.PackLane2Windows(session)
                         : PackFrameEnvironment.Lane2Windows.NONE;
-                PackFrameEnvironment env = ShaderFrameStateFeeder.buildEnvironment(
-                        mc, rt.compiledPack().frameState(), passPartialTicks,
-                        ShaderPackRuntime.seatSwapchainTargets(), lane2);
-                FrameContext ctx = new FrameContext(ShaderPackRuntime.seatFrameId(),
+                PackFrameEnvironment env;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packEnvBuild");
+                try {
+                    env = ShaderFrameStateFeeder.buildEnvironment(
+                            mc, rt.compiledPack().frameState(), passPartialTicks,
+                            seat.swapchainTargets(), lane2);
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("packEnvBuild");
+                }
+                FrameContext ctx = new FrameContext(seat.frameId(),
                         mc.world.getWorldTime() > Integer.MAX_VALUE ? Integer.MAX_VALUE
                                 : (int) mc.world.getWorldTime(),
                         passPartialTicks);

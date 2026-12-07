@@ -25,7 +25,12 @@ import java.util.Locale;
  *     per-batch work including any flush it triggers;</li>
  * <li>{@code submit} - the frame-boundary submit, {@code facet$finishFrameBuffer};</li>
  * <li>{@code fence} - waits on frame fences, the renderer blocking on the GPU;</li>
- * <li>{@code slot} - waits for a frame slot's own previous submission, also the GPU;</li>
+ * <li>{@code slot} - the frame head's slot-reuse span <em>outside</em> the fence wait inside it (the
+ *     batched-submit flush and completion poll around the wait). The frame head subtracts the fence wait it
+ *     measured from the span it files here (see {@link #slotSpanOutsideFence}), because the span wraps the
+ *     wait: filing both whole subtracted the wait twice in the split and crushed {@code other} to zero on
+ *     exactly the GPU-bound scenes the split exists to explain (measured on UHD BSL: fence 26.1 ms of a
+ *     40.9 ms frame, {@code other} read 0.0 while ~13.8 ms of CPU work stood behind the double count);</li>
  * <li>{@code present} - the swap point, {@code facet$presentFrame};</li>
  * <li>{@code gpu} - the GPU's own duration for the frame's window passes, from the timestamp queries this flag
  *     turns on for them (0 when the queue cannot record timestamps);</li>
@@ -111,6 +116,8 @@ public final class FrameBudgetTimings {
     private static final long[] fenceRing = new long[CAPACITY];
     private static final long[] slotRing = new long[CAPACITY];
     private static final long[] presentRing = new long[CAPACITY];
+    private static final long[] acquireRing = new long[CAPACITY];
+    private static final long[] packRecordRing = new long[CAPACITY];
     private static final long[] gpuRing = new long[CAPACITY];
     private static final long[] terrainGpuRing = new long[CAPACITY];
     private static final long[] otherRing = new long[CAPACITY];
@@ -135,6 +142,8 @@ public final class FrameBudgetTimings {
     private static long currentFence;
     private static long currentSlot;
     private static long currentPresent;
+    private static long currentAcquire;
+    private static long currentPackRecord;
     /** The last measured GPU window time in this frame; a measurement, not a sum. */
     private static long currentGpu;
     /** The last measured GPU terrain-pass time in this frame; a measurement, not a sum. */
@@ -200,7 +209,28 @@ public final class FrameBudgetTimings {
         if (ENABLED) currentFence += nanos;
     }
 
-    /** Adds one frame-slot reuse wait: the client thread blocked on this slot's previous submission. */
+    /**
+     * The fence wait accumulated so far for the frame being built. The frame head reads it around its
+     * slot wait so the slot span it files can exclude the fence wait inside it (see {@link #addSlotWait}).
+     */
+    static long fenceWaitNanos() {
+        return currentFence;
+    }
+
+    /**
+     * {@return the slot-reuse span to file for a frame-head slot wait}: the whole span minus the fence
+     * wait measured inside it, floored at zero. The two buckets stay disjoint in the split this way; the
+     * fence wait is the {@code fence} bucket's, and the remainder is the flush and poll around it.
+     */
+    static long slotSpanOutsideFence(long slotSpanNanos, long fenceWaitDeltaNanos) {
+        return Math.max(0L, slotSpanNanos - fenceWaitDeltaNanos);
+    }
+
+    /**
+     * Adds one frame head's slot-reuse span outside the fence wait inside it: the client thread's work
+     * around the wait for this slot's previous submission (flushing the batch that submission rode in,
+     * polling the confirmations), never the wait itself - that is {@link #addFenceWait}'s.
+     */
     public static void addSlotWait(long nanos) {
         if (ENABLED) currentSlot += nanos;
     }
@@ -208,6 +238,16 @@ public final class FrameBudgetTimings {
     /** Adds the swap point's own time. */
     public static void addPresent(long nanos) {
         if (ENABLED) currentPresent += nanos;
+    }
+
+    /** Adds one swapchain image acquire wait ({@code vkAcquireNextImageKHR}). */
+    public static void addAcquireWait(long nanos) {
+        if (ENABLED) currentAcquire += nanos;
+    }
+
+    /** Adds one shader-pack seated frame recording span ({@code ShaderPackRuntime.recordFrame}). */
+    public static void addPackRecord(long nanos) {
+        if (ENABLED) currentPackRecord += nanos;
     }
 
     /**
@@ -372,7 +412,12 @@ public final class FrameBudgetTimings {
     private static final String[] WORLD_PASS_MEMBERS = {
             "terrain", "setupTerrain", "entities", "particles", "particlesLit", "sky", "flush",
             "clouds", "hand", "weather", "wpCamera", "wpChunks", "wpRenderLast",
-            "wpDestroyProgress", "wpWorldBorder"};
+            "wpDestroyProgress", "wpWorldBorder",
+            // q-facet-v040-0541: wpFog (setupFog whole) and wpAdapter (the backend's
+            // begin/endWorldPass dispatch at the pass boundaries) join the members, so
+            // the agera vanilla split's ~1.1-1.7 ms unnamed worldPass residual is priced
+            // at those two seams in the next leg instead of sitting in worldRest.
+            "wpFog", "wpAdapter"};
 
     private static final boolean PRESENT_INTERVAL = ENABLED
             || HarnessConfig.bool("presentInterval", false)
@@ -509,7 +554,7 @@ public final class FrameBudgetTimings {
     /** Files one frame's sample, prints the window's line when due, and resets the accumulators. */
     private static void file(long frameNanos) {
         long[] sample = split(frameNanos, currentRecord, currentBatch, currentSubmit, currentFence, currentSlot,
-                currentPresent, currentGpu, currentTerrainGpu);
+                currentPresent, currentAcquire, currentPackRecord, currentGpu, currentTerrainGpu);
         int slot = written % CAPACITY;
         frameRing[slot] = frameNanos;
         recordRing[slot] = currentRecord;
@@ -518,9 +563,11 @@ public final class FrameBudgetTimings {
         fenceRing[slot] = currentFence;
         slotRing[slot] = currentSlot;
         presentRing[slot] = currentPresent;
+        acquireRing[slot] = currentAcquire;
+        packRecordRing[slot] = currentPackRecord;
         gpuRing[slot] = currentGpu;
         terrainGpuRing[slot] = currentTerrainGpu;
-        otherRing[slot] = sample[9];
+        otherRing[slot] = sample[11];
         written++;
         currentRecord = 0L;
         currentBatch = 0L;
@@ -528,6 +575,8 @@ public final class FrameBudgetTimings {
         currentFence = 0L;
         currentSlot = 0L;
         currentPresent = 0L;
+        currentAcquire = 0L;
+        currentPackRecord = 0L;
         currentGpu = 0L;
         currentTerrainGpu = 0L;
         if (written % REPORT_EVERY_FRAMES == 0) {
@@ -688,6 +737,8 @@ public final class FrameBudgetTimings {
                 + " fence=" + triple(fenceRing, count)
                 + " slot=" + triple(slotRing, count)
                 + " present=" + triple(presentRing, count)
+                + " acquire=" + triple(acquireRing, count)
+                + " packRecord=" + triple(packRecordRing, count)
                 + " gpu=" + triple(gpuRing, count)
                 + " terrainGpu=" + triple(terrainGpuRing, count)
                 + " other=" + triple(otherRing, count) + "]"
@@ -745,6 +796,8 @@ public final class FrameBudgetTimings {
                 + " fence=" + triple(fenceRing, count)
                 + " slot=" + triple(slotRing, count)
                 + " present=" + triple(presentRing, count)
+                + " acquire=" + triple(acquireRing, count)
+                + " packRecord=" + triple(packRecordRing, count)
                 + " gpu=" + triple(gpuRing, count)
                 + " terrainGpu=" + triple(terrainGpuRing, count)
                 + " other=" + triple(otherRing, count) + "]"
@@ -781,6 +834,8 @@ public final class FrameBudgetTimings {
                 + " fence=" + ms(fenceRing[slot])
                 + " slot=" + ms(slotRing[slot])
                 + " present=" + ms(presentRing[slot])
+                + " acquire=" + ms(acquireRing[slot])
+                + " packRecord=" + ms(packRecordRing[slot])
                 + " gpu=" + ms(gpuRing[slot])
                 + " terrainGpu=" + ms(terrainGpuRing[slot])
                 + " other=" + ms(otherRing[slot]) + "]";
@@ -857,7 +912,7 @@ public final class FrameBudgetTimings {
 
     /**
      * {@return the frame's parts with {@code other} computed}, in this order: frame, record, batch, submit, fence,
-     * slot, present, gpu, terrainGpu, other.
+     * slot, present, acquire, packRecord, gpu, terrainGpu, other.
      * <p>
      * The subtraction lives here and {@link #file} consumes it, so the unit test asserts the production arithmetic
      * rather than a copy of it: {@code other} is a floor (a nesting span can only shrink it) and it must never be
@@ -866,11 +921,20 @@ public final class FrameBudgetTimings {
      * subtracting either would charge the same time twice.
      */
     static long[] split(long frameNanos, long recordNanos, long batchNanos, long submitNanos, long fenceNanos,
-            long slotNanos, long presentNanos, long gpuNanos, long terrainGpuNanos) {
-        long accounted = recordNanos + batchNanos + submitNanos + fenceNanos + slotNanos + presentNanos;
+            long slotNanos, long presentNanos, long acquireNanos, long packRecordNanos,
+            long gpuNanos, long terrainGpuNanos) {
+        long accounted = recordNanos + batchNanos + submitNanos + fenceNanos + slotNanos + presentNanos
+                + acquireNanos + packRecordNanos;
         long other = frameNanos - accounted;
         if (other < 0L) other = 0L;
         return new long[] {frameNanos, recordNanos, batchNanos, submitNanos, fenceNanos, slotNanos, presentNanos,
-                gpuNanos, terrainGpuNanos, other};
+                acquireNanos, packRecordNanos, gpuNanos, terrainGpuNanos, other};
+    }
+
+    /** Legacy 9-argument overload (zero {@code acquire} and {@code packRecord}) for callers/tests. */
+    static long[] split(long frameNanos, long recordNanos, long batchNanos, long submitNanos, long fenceNanos,
+            long slotNanos, long presentNanos, long gpuNanos, long terrainGpuNanos) {
+        return split(frameNanos, recordNanos, batchNanos, submitNanos, fenceNanos, slotNanos, presentNanos,
+                0L, 0L, gpuNanos, terrainGpuNanos);
     }
 }

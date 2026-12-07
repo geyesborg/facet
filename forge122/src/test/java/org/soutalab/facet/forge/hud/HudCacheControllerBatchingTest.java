@@ -1,0 +1,244 @@
+package org.soutalab.facet.forge.hud;
+
+import net.minecraftforge.client.event.RenderGameOverlayEvent;
+import net.minecraftforge.client.event.RenderGameOverlayEvent.ElementType;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Contract for {@link HudCacheController}'s consecutive cached-element batching on MISS frames:
+ * cached elements stay redirected across element boundaries without toggling back to main on
+ * every {@code Post} event, while Live elements and user-excluded elements strictly restore
+ * main-target recording before any non-cached draw can run. Since the 2026-12-07 ruling,
+ * {@code Post(ALL)} is itself cached: {@code beforePostAll()} keeps (or re-enters) the back
+ * face on MISS frames, {@code shouldSkipPostAll()} lets the mixin skip the bus post entirely
+ * on HIT frames, a POST_ALL/ALL exclusion returns it to Live, and {@code frameEnd} is the seat
+ * that always restores main-target recording.
+ */
+class HudCacheControllerBatchingTest {
+
+    private static final class RecordingBridge implements HudCacheController.RuntimeBridge {
+        boolean canSkip;
+        boolean rebuilding;
+        boolean redirectActive;
+        final List<Boolean> transitions = new ArrayList<>();
+        int frameEnds;
+        int composites;
+
+        @Override
+        public boolean canSkipCachedElements() {
+            return this.canSkip;
+        }
+
+        @Override
+        public boolean rebuilding() {
+            return this.rebuilding;
+        }
+
+        @Override
+        public void setRedirectToBackFace(boolean active) {
+            if (this.redirectActive != active) {
+                this.redirectActive = active;
+                this.transitions.add(active);
+            }
+        }
+
+        @Override
+        public void onFrameEnd(long guiNanos) {
+            this.frameEnds++;
+        }
+
+        @Override
+        public void compositeFrontIfReady() {
+            this.composites++;
+        }
+    }
+
+    private static RenderGameOverlayEvent.Pre pre(ElementType type) {
+        return new RenderGameOverlayEvent.Pre(new RenderGameOverlayEvent(0.0f, null), type) {
+            @Override
+            public boolean isCancelable() {
+                return true;
+            }
+        };
+    }
+
+    private static RenderGameOverlayEvent.Post post(ElementType type) {
+        return new RenderGameOverlayEvent.Post(new RenderGameOverlayEvent(0.0f, null), type);
+    }
+
+    @AfterEach
+    void clearExclusions() {
+        HudCacheController.setLiveExclusionsOverride(null);
+    }
+
+    @Test
+    void consecutiveCachedElementsBatchIntoSingleBackFaceWindow() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        controller.onOverlayPre(pre(ElementType.ALL));
+        assertFalse(bridge.redirectActive);
+
+        ElementType[] cachedRun = {
+                ElementType.BOSSHEALTH,
+                ElementType.HEALTH,
+                ElementType.ARMOR,
+                ElementType.FOOD,
+                ElementType.AIR,
+                ElementType.EXPERIENCE,
+                ElementType.CHAT
+        };
+        for (ElementType type : cachedRun) {
+            controller.onOverlayPre(pre(type));
+            assertTrue(bridge.redirectActive, type + " must draw into back face during rebuild");
+            controller.onOverlayPost(post(type));
+            assertTrue(bridge.redirectActive, "Post(" + type + ") must not split the back-face window");
+        }
+
+        assertEquals(List.of(true), bridge.transitions,
+                "7 consecutive cached elements must trigger only one redirect-on transition");
+
+        // Post(ALL) is cached by default: beforePostAll keeps the back face, the Post(ALL)
+        // event itself no longer restores main, and frameEnd is the restoring seat.
+        controller.beforePostAll();
+        assertTrue(bridge.redirectActive, "beforePostAll on a MISS frame must keep the back face");
+        controller.onOverlayPost(post(ElementType.ALL));
+        assertTrue(bridge.redirectActive, "Post(ALL) must not restore main-target recording");
+        controller.frameEnd(99L);
+        assertFalse(bridge.redirectActive, "frameEnd must restore main-target recording");
+        assertEquals(List.of(true, false), bridge.transitions);
+    }
+
+    @Test
+    void postAllSkipAndCaptureFollowTheDefaultAndExclusionContract() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Default (no exclusion): HIT skips Post(ALL) entirely, MISS captures into back face.
+        bridge.canSkip = true;
+        assertTrue(controller.shouldSkipPostAll(), "HIT frame must skip Post(ALL) by default");
+        bridge.canSkip = false;
+        bridge.rebuilding = true;
+        assertFalse(controller.shouldSkipPostAll());
+        controller.beforePostAll();
+        assertTrue(bridge.redirectActive, "MISS frame must capture Post(ALL) into the back face");
+
+        // Excluded via POST_ALL: Live - no skip, and beforePostAll returns to main.
+        HudCacheController.setLiveExclusionsOverride(List.of("POST_ALL"));
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPostAll(), "POST_ALL exclusion must disable the skip");
+        controller.beforePostAll();
+        assertFalse(bridge.redirectActive, "POST_ALL exclusion must draw Post(ALL) live on main");
+
+        // Excluded via ALL: same Live contract.
+        HudCacheController.setLiveExclusionsOverride(List.of("ALL"));
+        assertFalse(controller.shouldSkipPostAll(), "ALL exclusion must disable the skip");
+        bridge.rebuilding = true;
+        controller.beforePostAll();
+        assertFalse(bridge.redirectActive, "ALL exclusion must draw Post(ALL) live on main");
+    }
+
+    @Test
+    void refreshDueHonoursSub20HzIntervalsInsteadOfWorldTick() {
+        long t0 = 1_000_000_000L;
+        long ms = 1_000_000L;
+        assertTrue(HudCacheController.refreshDue(0L, t0, 10), "first frame must refresh");
+        assertFalse(HudCacheController.refreshDue(t0, t0 + 50 * ms, 10),
+                "10 Hz must not refresh at the 20 Hz world-tick boundary (50 ms)");
+        assertTrue(HudCacheController.refreshDue(t0, t0 + 100 * ms, 10),
+                "10 Hz must refresh at its own 100 ms interval");
+        assertTrue(HudCacheController.refreshDue(t0, t0 + 50 * ms, 20),
+                "default 20 Hz still refreshes at 50 ms (one tick)");
+        assertFalse(HudCacheController.refreshDue(t0, t0 + 49 * ms, 20));
+    }
+
+    @Test
+    void liveElementsAndExclusionsAlwaysRestoreMainTargetBeforeDrawing() {
+        HudCacheController.setLiveExclusionsOverride(List.of("HOTBAR"));
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Excluded element (HOTBAR) is Live -> stays on main.
+        controller.onOverlayPre(pre(ElementType.HOTBAR));
+        assertFalse(bridge.redirectActive);
+        controller.onOverlayPost(post(ElementType.HOTBAR));
+
+        // Cached element -> enters back face.
+        controller.onOverlayPre(pre(ElementType.HEALTH));
+        assertTrue(bridge.redirectActive);
+        controller.onOverlayPost(post(ElementType.HEALTH));
+
+        // Live element (CROSSHAIRS) -> exits back face before drawing.
+        controller.onOverlayPre(pre(ElementType.CROSSHAIRS));
+        assertFalse(bridge.redirectActive, "Live element CROSSHAIRS must never draw into back face");
+        controller.onOverlayPost(post(ElementType.CROSSHAIRS));
+        assertFalse(bridge.redirectActive);
+
+        // Next consecutive cached elements -> re-enter once and stay batched.
+        controller.onOverlayPre(pre(ElementType.FOOD));
+        assertTrue(bridge.redirectActive);
+        controller.onOverlayPost(post(ElementType.FOOD));
+        controller.onOverlayPre(pre(ElementType.EXPERIENCE));
+        assertTrue(bridge.redirectActive);
+        controller.onOverlayPost(post(ElementType.EXPERIENCE));
+
+        // Live element (DEBUG) -> exits back face.
+        controller.onOverlayPre(pre(ElementType.DEBUG));
+        assertFalse(bridge.redirectActive, "Live element DEBUG must never draw into back face");
+        controller.onOverlayPost(post(ElementType.DEBUG));
+
+        // Cached element at tail without Post(ALL) -> frameEnd must still restore main target.
+        controller.onOverlayPre(pre(ElementType.SUBTITLES));
+        assertTrue(bridge.redirectActive);
+        controller.onOverlayPost(post(ElementType.SUBTITLES));
+        controller.frameEnd(1234L);
+        assertFalse(bridge.redirectActive, "frameEnd must always restore main-target recording");
+        assertEquals(1, bridge.frameEnds);
+        assertEquals(1, bridge.composites);
+        assertEquals(List.of(true, false, true, false, true, false), bridge.transitions);
+    }
+
+    @Test
+    void hitFrameCancelsCachedElementsWithoutRedirecting() {
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.canSkip = true;
+        bridge.rebuilding = false;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        RenderGameOverlayEvent.Pre health = pre(ElementType.HEALTH);
+        controller.onOverlayPre(health);
+        assertTrue(health.isCanceled());
+        assertFalse(bridge.redirectActive);
+
+        RenderGameOverlayEvent.Pre crosshairs = pre(ElementType.CROSSHAIRS);
+        controller.onOverlayPre(crosshairs);
+        assertFalse(crosshairs.isCanceled());
+        assertFalse(bridge.redirectActive);
+        assertTrue(bridge.transitions.isEmpty());
+    }
+
+    @Test
+    void onOverlayPostRunsAtHighestPriorityBeforeModAllPostListeners() throws Exception {
+        Method postMethod = HudCacheController.class.getMethod("onOverlayPost", RenderGameOverlayEvent.Post.class);
+        SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
+        assertEquals(EventPriority.HIGHEST, annotation.priority(),
+                "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
+    }
+}

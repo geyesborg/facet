@@ -20,7 +20,6 @@ final class ModelReplay {
     // replay path pays exactly nothing for the receptacle.
 
     private org.soutalab.facet.core.shader.NonTerrainPackTarget packTarget;
-    private int handCaptureTraceCount;
 
     ModelReplay(Lane2ImmediateRecorder backend) {
         this.b = backend;
@@ -461,9 +460,24 @@ final class ModelReplay {
                 textureSampler = image.sampler();
             }
         }
-        float[] color = combineColor != null && combineColor.length >= 4
-                ? new float[]{combineColor[0], combineColor[1], combineColor[2], combineColor[3]}
-                : new float[]{1.0f, 1.0f, 1.0f, 1.0f};
+        // The colour constant is the current glColor, the same feed the native
+        // group path makes at this seat (facet$enqueueModelMesh's group colour):
+        // the window seat patches it into the record's colour modulator. The
+        // combine constant is NOT the colour: it is the entity overlay (the hurt
+        // flash / team colour), which the window seat patches into the record's
+        // entityColor field. This seat used to hand the combine over as the
+        // colour, so under a pack a hurt entity's modulator went (1,0,0,0.3) -
+        // a multiply that zeroes the green/blue channels and scales the alpha,
+        // not the mix toward red the fixed pipeline (and Iris's entityColor)
+        // performs - and a program that never reads the modulator showed no
+        // flash at all.
+        float[] color = b.colorMirrorHasValue
+                ? new float[]{b.immediateState.colorRed(), b.immediateState.colorGreen(),
+                        b.immediateState.colorBlue(), b.immediateState.colorAlpha()}
+                : null;
+        float[] overlay = combineColor != null && combineColor.length >= 4
+                ? combineColor
+                : null;
         float[] lightmap = lightCoord != null && lightCoord.length >= 2
                 ? new float[]{lightCoord[0], lightCoord[1]}
                 // Raw light space (0..240), as lightCoord itself travels in:
@@ -471,7 +485,7 @@ final class ModelReplay {
                 // FULL_BRIGHT_LIGHTMAP value.
                 : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
-                color, new float[]{0.0f, 0.0f}, lightmap);
+                color, new float[]{0.0f, 0.0f}, lightmap, overlay);
         // The batch seat's rule (diagnosis T1-1 (1e)) applies at this seat too:
         // a model submitted inside the block-entity section is a block entity
         // draw whatever phase surrounds it. Most vanilla TESRs (chests, signs,
@@ -490,22 +504,6 @@ final class ModelReplay {
                         : org.soutalab.facet.vulkan.FramePassTimings.blockEntitiesSectionActive()
                         ? org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.TESR
                         : org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.MODEL;
-        if (kind == org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind.HAND
-                && handCaptureTraceCount < 4) {
-            handCaptureTraceCount++;
-            float u0 = bytes.length >= 24 ? java.nio.ByteBuffer.wrap(bytes, 16, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat() : Float.NaN;
-            float v0 = bytes.length >= 24 ? java.nio.ByteBuffer.wrap(bytes, 20, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getFloat() : Float.NaN;
-            int col0 = bytes.length >= 16 ? java.nio.ByteBuffer.wrap(bytes, 12, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt() : 0;
-            System.out.println("[Facet] FACET_HAND_TRACE_CAPTURE #" + handCaptureTraceCount
-                    + " tex=" + texture + " whiteTex=" + b.whiteTextureId()
-                    + " texView=0x" + Long.toHexString(textureView)
-                    + " texSampler=0x" + Long.toHexString(textureSampler)
-                    + " blend=" + b.rasterState.blendEnabled()
-                    + " verts=" + vertexCount
-                    + " u0=" + u0 + " v0=" + v0 + " col0=0x" + Integer.toHexString(col0)
-                    + " combine=(" + color[0] + "," + color[1] + "," + color[2] + "," + color[3] + ")"
-                    + " lm=(" + lightmap[0] + "," + lightmap[1] + ")");
-        }
         return session.capture(
                 kind,
                 b.rasterState.blendEnabled(), texture != 0, texture, texture != 0,
@@ -520,8 +518,48 @@ final class ModelReplay {
                         textureView, textureSampler, b.facet$currentEntityId(), constants,
                         b.facet$currentEntityIsPlayer(), b.facet$currentRenderedItemId())) >= 0L;
     }
+    private static int handUvLogs;
+
+    /**
+     * q-0448: per-draw UV rectangle of a hand-section model mesh, read straight off the mesh's mapped
+     * vertices (ITEM layout: UV at the layout's uv offset), so the real-image readback tiles can be
+     * matched against the exact texel range the hand draw samples. Bounded; probe-gated.
+     */
+    private static void facet$noteHandUv(VulkanDynamicMesh mesh, int texture) {
+        if (mesh == null || mesh.isEmpty()
+                || !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.textureDiagnostics")) {
+            return;
+        }
+        if (handUvLogs >= 64) {
+            return;
+        }
+        VulkanDynamicMesh.Layout layout = mesh.layout();
+        if (layout == null || layout.uv < 0 || layout.stride <= 0) {
+            return;
+        }
+        long base = mesh.vertexAddress();
+        if (base == 0L) {
+            return;
+        }
+        float uMin = Float.MAX_VALUE, uMax = -Float.MAX_VALUE, vMin = Float.MAX_VALUE, vMax = -Float.MAX_VALUE;
+        int n = mesh.vertexCount();
+        for (int i = 0; i < n; i++) {
+            long at = base + (long) i * layout.stride + layout.uv;
+            float u = org.lwjgl.system.MemoryUtil.memGetFloat(at);
+            float v = org.lwjgl.system.MemoryUtil.memGetFloat(at + 4L);
+            uMin = Math.min(uMin, u); uMax = Math.max(uMax, u);
+            vMin = Math.min(vMin, v); vMax = Math.max(vMax, v);
+        }
+        handUvLogs++;
+        System.out.println("[Facet] FACET_HAND_UV texture=" + texture + " verts=" + n
+                + " u=[" + uMin + "," + uMax + "] v=[" + vMin + "," + vMax + "]");
+    }
+
     boolean facet$enqueueModelMesh(VulkanDynamicMesh mesh, int texture, int[] state, long key,
             float[] projection, float[] rawProjection, float[] modelView, int quads, float[] combineColor, float[] lightCoord) {
+        if (org.soutalab.facet.vulkan.FramePassTimings.handSectionActive()) {
+            facet$noteHandUv(mesh, texture);
+        }
         // The Lane 2 capture seat for the model bypass (Sol ruling): the mesh and
         // instance entries register into the capture here, before either fixed-path
         // route below takes them, so a model draw inside the capture zone reaches
@@ -740,7 +778,8 @@ final class ModelReplay {
         if (!instances.hasRoom()) {
             return false;
         }
-        long pass = b.uiRenderPass();
+        long targetKey = Lane2ImmediateRecorder.facet$immediateTargetKey(b.context.facet$frameColorFormat(),
+                1, VulkanDepthFormat.chosen());
         int[] viewport = b.currentGroupViewportValues;
         ImmediateGroup open = b.openModelRunGroup;
         boolean extend = open != null && !b.immediateGroups.isEmpty()
@@ -748,14 +787,14 @@ final class ModelReplay {
                 && b.currentImmediateMesh == null
                 && open.stateKey == key && open.target == target
                 && java.util.Arrays.equals(open.projection, projection) && !b.fog.movedFrom(open.fog)
-                && open.modelRun.pipeline.renderPass == pass
+                && open.modelRun.pipeline.targetKey == targetKey
                 && java.util.Arrays.equals(open.viewportValues, viewport)
                 && open.stamp != null && open.stamp.frameId == b.frame.frameId
                 && instances.sameBuffers(open.modelRun);
         if (!extend) {
             VulkanModelInstances.Pipeline pipeline;
             try {
-                pipeline = instances.pipelineFor(pass, key, b.facet$blendState(state), state[3] != 0, state[4] != 0,
+                pipeline = instances.pipelineFor(targetKey, key, b.facet$blendState(state), state[3] != 0, state[4] != 0,
                         state[5], b.facet$vkCompareOp(state[7]));
             } catch (RuntimeException | LinkageError error) {
                 System.out.println("[Facet] FACET_MODEL_INSTANCES pipeline failed: " + error);
@@ -895,7 +934,9 @@ final class ModelReplay {
                 || open.stateKey != cached.stateKey
                 || open.target != target
                 || open.modelRun == null
-                || open.modelRun.pipeline.renderPass != cached.renderPass
+                || open.modelRun.pipeline.targetKey != cached.targetKey
+                || cached.targetKey != Lane2ImmediateRecorder.facet$immediateTargetKey(
+                        b.context.facet$frameColorFormat(), 1, VulkanDepthFormat.chosen())
                 || open.stamp == null || open.stamp.frameId != b.frame.frameId
                 || !java.util.Arrays.equals(open.projection, projection)
                 || b.fog.movedFrom(open.fog)
@@ -960,7 +1001,7 @@ final class ModelReplay {
         probe.frameId = b.frame.frameId;
         probe.target = b.targetRegistry.currentIdentity();
         probe.pass = b;
-        probe.renderPass = open.modelRun.pipeline.renderPass;
+        probe.targetKey = open.modelRun.pipeline.targetKey;
         probe.quads = mesh.indexCount() / 6;
         probe.textureIndex = textureIndex;
         probe.lightmapIndex = lightmapIndex;

@@ -35,6 +35,120 @@ public final class TextureCaptureStore {
     private final it.unimi.dsi.fastutil.longs.Long2ObjectMap<TexCapture> texCaptures =
             new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
     /**
+     * LRU access order and incremental byte total for {@link #texCaptures}, bounded by
+     * {@link #MAX_TOTAL_CAPTURE_BYTES}. Previously {@code MAX_CAPTURE_BYTES} (64 MiB) was enforced
+     * only per texture level, allowing thousands of mod textures to accumulate unbounded off-heap
+     * memory. On overflow, oldest settled non-FBO captures are evicted first, then oldest non-FBO
+     * captures, keeping total off-heap capture memory structurally bounded.
+     */
+    static final long MAX_TOTAL_CAPTURE_BYTES = 128L * 1024L * 1024L;
+    private final it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet captureLru =
+            new it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet();
+    private long residentCaptureBytes;
+    private long evictedCaptures;
+    private long evictedCaptureBytes;
+
+    private void putCapture(long key, TexCapture capture) {
+        TexCapture prev = this.texCaptures.put(key, capture);
+        if (prev != null) {
+            this.residentCaptureBytes -= prev.data.capacity();
+        }
+        this.residentCaptureBytes += capture.data.capacity();
+        this.captureLru.addAndMoveToLast(key);
+        if (this.residentCaptureBytes > MAX_TOTAL_CAPTURE_BYTES) {
+            evictCapturesToBudget(key);
+        }
+        if (this.residentCaptureBytes < 0L) {
+            this.residentCaptureBytes = 0L;
+        }
+    }
+
+    private TexCapture removeCapture(long key) {
+        TexCapture removed = this.texCaptures.remove(key);
+        if (removed != null) {
+            this.captureLru.remove(key);
+            this.residentCaptureBytes -= removed.data.capacity();
+            if (this.residentCaptureBytes < 0L) {
+                this.residentCaptureBytes = 0L;
+            }
+        }
+        return removed;
+    }
+
+    private void evictCapturesToBudget(long protectKey) {
+        // Pass 1: evict oldest settled non-FBO captures first (already uploaded to a mirror).
+        synchronized (this.suppliedSerials) {
+            it.unimi.dsi.fastutil.longs.LongListIterator it = this.captureLru.iterator();
+            while (this.residentCaptureBytes > MAX_TOTAL_CAPTURE_BYTES && it.hasNext()) {
+                long candidateKey = it.nextLong();
+                if (candidateKey == protectKey) {
+                    continue;
+                }
+                TexCapture capture = this.texCaptures.get(candidateKey);
+                if (capture == null) {
+                    it.remove();
+                    continue;
+                }
+                if (!capture.gamePixels || capture.patched) {
+                    continue;
+                }
+                if (!this.suppliedSerials.containsKey(candidateKey)
+                        || this.suppliedSerials.get(candidateKey) != capture.serial) {
+                    continue;
+                }
+                int textureName = (int) (candidateKey >> 16);
+                if (FramebufferAttachmentTable.current().framebufferForColorTexture(textureName) != 0) {
+                    continue;
+                }
+                it.remove();
+                this.texCaptures.remove(candidateKey);
+                this.suppliedSerials.remove(candidateKey);
+                long cap = capture.data.capacity();
+                this.residentCaptureBytes -= cap;
+                this.evictedCaptures++;
+                this.evictedCaptureBytes += cap;
+            }
+        }
+        // Pass 2: if still over budget, evict oldest non-FBO captures regardless of settled status.
+        if (this.residentCaptureBytes > MAX_TOTAL_CAPTURE_BYTES) {
+            synchronized (this.suppliedSerials) {
+                it.unimi.dsi.fastutil.longs.LongListIterator it = this.captureLru.iterator();
+                while (this.residentCaptureBytes > MAX_TOTAL_CAPTURE_BYTES && it.hasNext()) {
+                    long candidateKey = it.nextLong();
+                    if (candidateKey == protectKey) {
+                        continue;
+                    }
+                    TexCapture capture = this.texCaptures.get(candidateKey);
+                    if (capture == null) {
+                        it.remove();
+                        continue;
+                    }
+                    int textureName = (int) (candidateKey >> 16);
+                    if (FramebufferAttachmentTable.current().framebufferForColorTexture(textureName) != 0) {
+                        continue;
+                    }
+                    it.remove();
+                    this.texCaptures.remove(candidateKey);
+                    this.suppliedSerials.remove(candidateKey);
+                    long cap = capture.data.capacity();
+                    this.residentCaptureBytes -= cap;
+                    this.evictedCaptures++;
+                    this.evictedCaptureBytes += cap;
+                }
+            }
+        }
+    }
+
+    /** {@return number of captured texture levels evicted under the total capture byte cap}. */
+    public long evictedCaptures() {
+        return this.evictedCaptures;
+    }
+
+    /** {@return total off-heap bytes reclaimed by capture eviction}. */
+    public long evictedCaptureBytes() {
+        return this.evictedCaptureBytes;
+    }
+    /**
      * The write serial each level's capture carried when {@link #textureUploadRgba8} last handed it to a
      * reader, keyed like {@link #texCaptures}. A level whose entry still equals its capture's serial at
      * release time is one a mirror has already taken in full and nothing has rewritten since - the pair of
@@ -118,6 +232,10 @@ public final class TextureCaptureStore {
      */
     public void clear() {
         this.texCaptures.clear();
+        this.captureLru.clear();
+        this.residentCaptureBytes = 0L;
+        this.evictedCaptures = 0L;
+        this.evictedCaptureBytes = 0L;
         this.texLevels.clear();
         this.targetFormatRequests.clear();
         this.suppliedSerials.clear();
@@ -135,7 +253,7 @@ public final class TextureCaptureStore {
         this.patchBranchLone = 0;
         this.patchBranchPaste = 0;
         this.texPatchBytes = 0L;
-        facet$announcedPending = false;
+        facet$announcedRemainingMask = 0;
         facet$announcedCaptureSkips = 0L;
     }
 
@@ -305,7 +423,7 @@ public final class TextureCaptureStore {
         }
         for (int level = 0; level <= maxLevel; level++) {
             long key = texLevelKey(name, level);
-            this.texCaptures.remove(key);
+            removeCapture(key);
             synchronized (this.suppliedSerials) {
                 this.suppliedSerials.remove(key);
             }
@@ -481,6 +599,17 @@ public final class TextureCaptureStore {
          */
         public final int x;
         public final int y;
+        /**
+         * The content hash of this capture's own pixels and geometry ({@link #patchContentHash}), carried only by
+         * backlog captures: one is computed as the patch is filed, because a backlog capture's bytes never change
+         * afterwards, so the value stays true for the capture's whole life. Records are hashed at query time
+         * instead ({@link #textureFiledContentHash}), because a patch can be pasted into a record in place and a
+         * filing-time value would silently go stale. Meaningful only when {@link #contentHashKnown} is set;
+         * a backlog capture filed without one makes the filed hash answer "unknown" rather than a guess.
+         */
+        public volatile long contentHash;
+        /** Whether {@link #contentHash} was computed for this capture; see its documentation. */
+        public volatile boolean contentHashKnown;
 
         TexCapture(int width, int height, ByteBuffer data, boolean gamePixels, long serial) {
             this(width, height, data, gamePixels, serial, 0, 0);
@@ -530,6 +659,34 @@ public final class TextureCaptureStore {
         if (isProxyTarget(target) || targetName == 0) {
             return;
         }
+        this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels);
+    }
+
+    /**
+     * The named (DSA) spelling of {@link #texImagePixels}: the EXT direct-state-access form
+     * {@code glTextureImage2DEXT(texture, target, level, internal, w, h, border, format, type, pixels)} names its
+     * texture instead of binding it, so the extent is filed under the name directly and the pixels land in the
+     * same capture the bound spelling fills. The {@code target} slot is the texture's own target (it selects the
+     * proxy check, nothing else - the name, not a binding, decides whose level this is).
+     */
+    public void texImageForName(TextureUploadContext stub, long[] c) {
+        this.texImageForName(stub, (int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], (int) c[5],
+                (int) c[6], (int) c[7], (int) c[8], c[9]);
+    }
+
+    /** The typed form of {@link #texImageForName(TextureUploadContext, long[])}: the transformer's route lands here. */
+    public void texImageForName(TextureUploadContext stub, int texture, int target, int level, int internal, int width,
+            int height, int border, int format, int type, long pixels) {
+        if (texture == 0 || isProxyTarget(target)) {
+            return;
+        }
+        stub.recordExtentForName(texture, level, internal, width, height);
+        this.fileTexImage(stub, texture, level, width, height, height, 1, format, type, pixels);
+    }
+
+    /** Files one whole image's converted pixels under {@code targetName}'s level: the shared tail of both spellings. */
+    private void fileTexImage(TextureUploadContext stub, int targetName, int level, int width, int height, int extentHeight,
+            int depth, int format, int type, long pixels) {
         if (!carriesPixels(pixels, stub.pixelUnpackBuffer())) {
             if (level == 0) {
                 GlsmNameLedger.current().addNullAllocated(targetName);
@@ -563,7 +720,7 @@ public final class TextureCaptureStore {
             return;
         }
         // Publishing a new record instead of rewriting the old one, so a reader polling the level sees one whole image.
-        this.texCaptures.put(stub.putTexLevelKey(targetName, level),
+        putCapture(stub.putTexLevelKey(targetName, level),
                 new TexCapture(width, extentHeight, rgba, true, this.texUploadSerial.incrementAndGet()));
         this.fullCaptures.incrementAndGet();
     }
@@ -627,7 +784,7 @@ public final class TextureCaptureStore {
         // allocateDirect promises storage, not zeroed storage: HotSpot can hand back recycled memory for a small
         // buffer, and a garbage surface is exactly the silently wrong atlas this path exists to prevent.
         MemoryUtil.memSet(memAddress(zeros), 0, bytes);
-        this.texCaptures.put(stub.putTexLevelKey(name, level),
+        putCapture(stub.putTexLevelKey(name, level),
                 new TexCapture(width, height, zeros, false, this.texUploadSerial.incrementAndGet()));
         this.undefinedExtents.incrementAndGet();
     }
@@ -673,23 +830,46 @@ public final class TextureCaptureStore {
      * and the upload it announces are adjacent statements in the same method, so no other upload can intervene, and a
      * token that does not match is dropped rather than left for a later call. A refused announcement never sets one.
      */
-    private static int facet$announcedLevel;
     private static int facet$announcedX;
     private static int facet$announcedY;
     private static int facet$announcedWidth;
     private static int facet$announcedHeight;
-    private static boolean facet$announcedPending;
+    /** Bitmask of mip levels (0..29) armed for skip by the last announcement. */
+    private static int facet$announcedRemainingMask;
     /** Patches whose capture the announcement made unnecessary; the count is the saving, not a loss. */
     private static long facet$announcedCaptureSkips;
 
-    /** Arms the one-shot skip for the patch an announcement just applied. See the fields above. */
+    /** Arms the one-shot skip for a single level of the patch an announcement just applied. */
     public static void facet$noteAnnouncedPatch(int level, int x, int y, int width, int height) {
-        facet$announcedLevel = level;
-        facet$announcedX = x;
-        facet$announcedY = y;
-        facet$announcedWidth = width;
-        facet$announcedHeight = height;
-        facet$announcedPending = true;
+        if (level < 0 || level >= 30) {
+            facet$announcedRemainingMask = 0;
+            return;
+        }
+        facet$announcedX = x << level;
+        facet$announcedY = y << level;
+        facet$announcedWidth = width << level;
+        facet$announcedHeight = height << level;
+        facet$announcedRemainingMask = 1 << level;
+    }
+
+    /**
+     * Arms the skip for mip levels {@code 0 .. appliedLevels-1} of the patch an announcement just applied.
+     * {@code TextureUtil.uploadTextureMipmap} issues one {@code glTexSubImage2D} per mip level at
+     * {@code (x >> level, y >> level, width >> level, height >> level)}; arming only level 0 let levels 1..4
+     * fall through into redundant RGBA8 conversions and off-heap {@code texPatchBacklog} allocations for every
+     * sprite in a 250-mod atlas stitch and every animated sprite tick.
+     */
+    public static void facet$noteAnnouncedPatchLevels(int appliedLevels, int baseX, int baseY, int baseWidth, int baseHeight) {
+        if (appliedLevels <= 0) {
+            facet$announcedRemainingMask = 0;
+            return;
+        }
+        int clamped = Math.min(appliedLevels, 30);
+        facet$announcedX = baseX;
+        facet$announcedY = baseY;
+        facet$announcedWidth = baseWidth;
+        facet$announcedHeight = baseHeight;
+        facet$announcedRemainingMask = (1 << clamped) - 1;
     }
 
     /** {@return how many captures the announcement made unnecessary} */
@@ -703,15 +883,20 @@ public final class TextureCaptureStore {
         if (isProxyTarget(target)) {
             return;
         }
-        if (facet$announcedPending) {
-            boolean announced = facet$announcedLevel == level && facet$announcedX == xOffset
-                    && facet$announcedY == yOffset && facet$announcedWidth == width
-                    && facet$announcedHeight == height;
-            facet$announcedPending = false;
+        int mask = facet$announcedRemainingMask;
+        if (mask != 0) {
+            int bit = (level >= 0 && level < 30) ? (1 << level) : 0;
+            boolean announced = (mask & bit) != 0
+                    && (facet$announcedX >> level) == xOffset
+                    && (facet$announcedY >> level) == yOffset
+                    && (facet$announcedWidth >> level) == width
+                    && (facet$announcedHeight >> level) == height;
             if (announced) {
+                facet$announcedRemainingMask = mask & ~bit;
                 facet$announcedCaptureSkips++;
                 return;
             }
+            facet$announcedRemainingMask = 0;
         }
         // The stub's half of an upload: the format conversion and the write into the captured level. Inside the tick
         // this is the animated sprite's patch, and it is the second conversion of the same pixels the announcement
@@ -786,8 +971,14 @@ public final class TextureCaptureStore {
                         pending = new java.util.ArrayList<TexCapture>();
                         this.texPatchBacklog.put(stub.putTexLevelKey(name, level), pending);
                     }
-                    pending.add(new TexCapture(width, height, patch, true,
-                            this.texUploadSerial.incrementAndGet(), x, y));
+                    TexCapture backlogPatch = new TexCapture(width, height, patch, true,
+                            this.texUploadSerial.incrementAndGet(), x, y);
+                    // Hashed as it is filed, over the same bytes the conversion just wrote: a backlog capture
+                    // never changes afterwards, so this one pass is what lets the mirror later prove a whole
+                    // re-filed backlog identical without reading it again (textureFiledContentHash).
+                    backlogPatch.contentHash = patchContentHash(patch, x, y, width, height);
+                    backlogPatch.contentHashKnown = true;
+                    pending.add(backlogPatch);
                     this.texPatchBytes += patch.remaining();
                     this.subCaptures.incrementAndGet();
                     return;
@@ -796,7 +987,7 @@ public final class TextureCaptureStore {
                 MemoryUtil.memSet(memAddress(surface), 0, pixels2 * 4L);
                 existing = new TexCapture(extent[0], extent[1], surface, false,
                         this.texUploadSerial.incrementAndGet());
-                this.texCaptures.put(stub.putTexLevelKey(name, level), existing);
+                putCapture(stub.putTexLevelKey(name, level), existing);
                 this.undefinedExtents.incrementAndGet();
                 this.patchBranchSurface++;
             }
@@ -809,7 +1000,7 @@ public final class TextureCaptureStore {
             TexCapture lone = new TexCapture(width, height, patch, true,
                     this.texUploadSerial.incrementAndGet(), x, y);
             lone.patched = true;
-            this.texCaptures.put(stub.putTexLevelKey(name, level), lone);
+            putCapture(stub.putTexLevelKey(name, level), lone);
             this.subCaptures.incrementAndGet();
             this.patchBranchLone++;
             return;
@@ -896,6 +1087,12 @@ public final class TextureCaptureStore {
         if (!isProxyTarget(target) && c[7] != 0L) {
             this.unconvertedUploads.incrementAndGet();
         }
+    }
+
+    /** The typed form of {@link #compressedTexImage(TextureUploadContext, long[])}: the transformer's route lands here. */
+    public void compressedTexImage(TextureUploadContext stub, int target, int level, int internal, int width, int height,
+            int border, int imageSize, long data) {
+        this.compressedTexImage(stub, new long[] { target, level, internal, width, height, border, imageSize, data });
     }
 
     /**
@@ -1100,6 +1297,98 @@ public final class TextureCaptureStore {
         return pending != null && !pending.isEmpty();
     }
 
+    /** The FNV-1a offset basis: the fold of an empty write sequence, and the seed every content hash starts from. */
+    public static final long CONTENT_HASH_SEED = 1469598103934665603L;
+    /** The FNV-1a prime every content hash step multiplies by; the same pair {@code VulkanGlTexture.hashUploadSlice} uses. */
+    private static final long CONTENT_HASH_PRIME = 1099511628211L;
+
+    /**
+     * Folds one more write into a running content hash. Order is part of the value on purpose: the writes that
+     * build a level compose in serial order, so the fold of a sequence is a name for that sequence, and two
+     * different orders that happen to leave the same pixels answer different hashes - a missed skip, never a
+     * wrong one.
+     */
+    public static long mixContentHash(long fold, long part) {
+        return (fold ^ part) * CONTENT_HASH_PRIME;
+    }
+
+    /**
+     * {@return the content hash of one region write}: the FNV-1a digest of its RGBA8 bytes - eight bytes a step
+     * from the buffer's memory, the same digest {@code VulkanGlTexture.hashUploadSlice} computes - folded with
+     * the region it writes, so the same pixels at a different position are a different write. The buffer is read
+     * from index 0 for exactly {@code width * height * 4} bytes and is neither moved nor modified.
+     */
+    public static long patchContentHash(java.nio.ByteBuffer pixels, int x, int y, int width, int height) {
+        long bytes = (long) width * (long) height * 4L;
+        long hash = CONTENT_HASH_SEED;
+        int base = pixels.position();
+        int i = 0;
+        if (pixels.isDirect()) {
+            long address = MemoryUtil.memAddress(pixels);
+            for (; i + 8 <= bytes; i += 8) {
+                hash = (hash ^ MemoryUtil.memGetLong(address + i)) * CONTENT_HASH_PRIME;
+            }
+        }
+        for (; i < bytes; i++) {
+            hash = (hash ^ (pixels.get(base + i) & 0xFF)) * CONTENT_HASH_PRIME;
+        }
+        long geometry = ((long) x << 48) ^ ((long) y << 32) ^ ((long) width << 16) ^ (long) height;
+        return mixContentHash(hash, geometry);
+    }
+
+    /**
+     * {@return the content hash of the level's filed base record alone}, folded from the seed: the value a mirror
+     * restarts its own fold from when it applies the record. {@link #CONTENT_HASH_SEED} itself when the level has
+     * no record - the record contributes nothing - and {@link Long#MIN_VALUE} when a record exists but holds no
+     * game pixels, because the mirror path refuses such a record rather than applying it, so no fold may claim
+     * it. Computed from the record's current bytes on every call: a record can be pasted into in place, and the
+     * records this answers for are patch-sized (an extent-sized record takes the mirror's whole-record path,
+     * which has its own hash), so the pass is over a patch, not a level.
+     */
+    public long textureBaseContentHash(int textureName, int level) {
+        TexCapture capture = this.texCaptures.get(texLevelKey(textureName, level));
+        if (capture == null) {
+            return CONTENT_HASH_SEED;
+        }
+        if (!capture.gamePixels) {
+            return Long.MIN_VALUE;
+        }
+        return mixContentHash(CONTENT_HASH_SEED,
+                patchContentHash(capture.data, capture.x, capture.y, capture.width, capture.height));
+    }
+
+    /**
+     * {@return a hash naming the level's filed content exactly as the mirror's backlog application would build
+     * it}: the base record's fold, then every backlog patch's own content hash folded in serial order - the same
+     * sequence, in the same order, the extent branch of {@code VulkanGlTexture.uploadFromGlTexture} applies.
+     * {@link Long#MIN_VALUE} when the answer is not known: nothing is filed for the level, the record holds no
+     * game pixels, or a backlog capture was filed without a content hash. A mirror compares this against the
+     * fold of the writes it has itself applied; equality means the filed bytes are already the image's bytes,
+     * which is what lets a re-stitched atlas whose sprites came back identical skip its re-supply.
+     */
+    public long textureFiledContentHash(int textureName, int level) {
+        long key = texLevelKey(textureName, level);
+        TexCapture capture = this.texCaptures.get(key);
+        java.util.List<TexCapture> pending = this.texPatchBacklog.get(key);
+        boolean hasBacklog = pending != null && !pending.isEmpty();
+        if (capture == null && !hasBacklog) {
+            return Long.MIN_VALUE;
+        }
+        long fold = textureBaseContentHash(textureName, level);
+        if (fold == Long.MIN_VALUE) {
+            return Long.MIN_VALUE;
+        }
+        if (hasBacklog) {
+            for (TexCapture patch : pending) {
+                if (!patch.contentHashKnown) {
+                    return Long.MIN_VALUE;
+                }
+                fold = mixContentHash(fold, patch.contentHash);
+            }
+        }
+        return fold;
+    }
+
     /**
      * A read-only view of one backlog patch: the level region it covers and the write serial it carries.
      * Pixels come back as a read-only duplicate positioned at 0, same rule as {@link #textureUploadRgba8}.
@@ -1111,6 +1400,10 @@ public final class TextureCaptureStore {
         public final int height;
         public final long serial;
         public final java.nio.ByteBuffer pixels;
+        /** The capture's own content hash ({@link #patchContentHash}); meaningful only when {@link #contentHashKnown}. */
+        public final long contentHash;
+        /** Whether {@link #contentHash} was computed when the patch was filed. */
+        public final boolean contentHashKnown;
 
         PendingPatch(TexCapture capture) {
             this.x = capture.x;
@@ -1118,6 +1411,8 @@ public final class TextureCaptureStore {
             this.width = capture.width;
             this.height = capture.height;
             this.serial = capture.serial;
+            this.contentHash = capture.contentHash;
+            this.contentHashKnown = capture.contentHashKnown;
             java.nio.ByteBuffer view = capture.data.duplicate();
             view.clear();
             this.pixels = view.asReadOnlyBuffer();
@@ -1456,7 +1751,7 @@ public final class TextureCaptureStore {
                 if (FramebufferAttachmentTable.current().framebufferForColorTexture(textureName) != 0) {
                     continue;
                 }
-                this.texCaptures.remove(key);
+                removeCapture(key);
                 this.suppliedSerials.remove(key);
                 levels++;
                 bytes += capture.data.capacity();

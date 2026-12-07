@@ -53,8 +53,10 @@ void main() {
         v_TexCoord = a_TexCoord;
     }
     vec3 rgb = a_Color.rgb * r.colour.rgb;
+    v_Combine = r.combine;
     if (r.indices.w != 0) {
-        vec3 n = normalize(a_Normal);
+        float nLen2 = dot(a_Normal, a_Normal);
+        vec3 n = nLen2 > 1e-12 ? a_Normal * inversesqrt(nLen2) : vec3(0.0);
         vec3 lit = r.ambient.rgb
                 + r.diffuse0.rgb * max(dot(n, r.light0Dir.xyz), 0.0)
                 + r.diffuse1.rgb * max(dot(n, r.light1Dir.xyz), 0.0);
@@ -63,11 +65,16 @@ void main() {
         // exceeds 1 on a face both lights reach (0.4 + 0.6 + 0.6 at most), and unclamped it drew the first-person arm
         // x1.16 brighter than Celeritas. The light map modulates after the clamp, as unit 1 does.
         rgb = clamp(rgb * lit, 0.0, 1.0) * lightmap;
+        // Vanilla's combine INTERPOLATE sits on unit 1 and unit 2 modulates the whole result with the light
+        // map, so the interpolate constant is attenuated by the light level too: (0.7 * tex * primary +
+        // 0.3 * constant) * lightmap. The fragment stage mixes after v_Color already carries the light map,
+        // so the constant must be attenuated here, where the sample is: unattenuated it stayed at full
+        // strength in darkness and the hurt flash glowed (0.3 red against a near-black body).
+        v_Combine = vec4(r.combine.rgb * lightmap, r.combine.w);
     }
     v_Color = vec4(rgb, a_Color.a * r.colour.a);
     v_AlphaFunction = r.indices.z;
     v_Texture = r.indices.x;
-    v_Combine = r.combine;
     v_AlphaRef = r.texB.w;
     vec4 eye = r.modelView * vec4(a_Position, 1.0);
     int selector = int(runState.fogParams.w + 0.5);

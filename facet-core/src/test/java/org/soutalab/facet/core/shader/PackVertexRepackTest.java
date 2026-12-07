@@ -723,4 +723,63 @@ class PackVertexRepackTest {
                 PackVertexRepack.GL_QUADS, attributes, 0, NONE,
                 MemorySegment.ofArray(new byte[Math.toIntExact(needed) - 1]), 0L));
     }
+
+    @Test
+    void repackIntoReusableArrayMatchesTheArrayFormBitForBit() {
+        // Issue #444: the caller-owned byte[] form must produce exactly the array
+        // form's bytes - including the TANGENT seat, whose per-triangle frame is
+        // now computed once per triangle into scratch - so a hot caller can keep
+        // one buffer across draws instead of allocating per draw.
+        float[][] uv = {{0f, 0f}, {0f, 1f}, {1f, 1f}, {1f, 0f}};
+        byte[] source = upFaceQuad(uv);
+        List<PackVertexRepack.Attribute> attributes =
+                List.of(VERTEX4, COLOR4, UV0, TANGENT4);
+        var result = PackVertexRepack.repackExpanded(source, 4, 4,
+                PackVertexRepack.GL_QUADS, attributes, 7, NONE);
+        assertNotNull(result);
+        byte[] target = new byte[Math.toIntExact(PackVertexRepack.expandedByteSize(
+                PackVertexRepack.GL_QUADS, 4, attributes)) + 8];
+        int written = PackVertexRepack.repackExpandedInto(source, 4, 4,
+                PackVertexRepack.GL_QUADS, attributes, 7, NONE, target, 8);
+        assertEquals(result.vertexCount(), written);
+        assertArrayEquals(result.vertices(),
+                java.util.Arrays.copyOfRange(target, 8, target.length),
+                "the reusable-array write differs from the array form");
+        // A target one byte short is refused, exactly like the segment form.
+        assertEquals(-1, PackVertexRepack.repackExpandedInto(source, 4, 4,
+                PackVertexRepack.GL_QUADS, attributes, 7, NONE,
+                new byte[target.length - 9], 8));
+    }
+
+    @Test
+    void repeatedRepackCallsDoNotLeakThreadLocalScratchAcrossDraws() {
+        var mid = new PackVertexRepack.Attribute("mc_midTexCoord", 2,
+                PackVertexRepack.Scalar.FLOAT);
+        List<PackVertexRepack.Attribute> fullAttrs =
+                List.of(VERTEX4, COLOR4, UV0, mid, TANGENT4, ENTITY_UINT);
+        float[][] uvA = {{0f, 0f}, {0f, 1f}, {1f, 1f}, {1f, 0f}};
+        float[][] uvB = {{0.5f, 0.25f}, {0.5f, 0.75f}, {0.25f, 0.75f}, {0.25f, 0.25f}};
+        byte[] quadA = upFaceQuad(uvA);
+        byte[] quadB = upFaceQuad(uvB);
+
+        var expectedA = PackVertexRepack.repackExpanded(quadA, 4, 4,
+                PackVertexRepack.GL_QUADS, fullAttrs, 101, NONE);
+        var expectedB = PackVertexRepack.repackExpanded(quadB, 4, 4,
+                PackVertexRepack.GL_QUADS, fullAttrs, 202, NONE);
+        assertNotNull(expectedA);
+        assertNotNull(expectedB);
+
+        byte[] targetA = new byte[expectedA.vertices().length];
+        byte[] targetB = new byte[expectedB.vertices().length];
+        for (int iter = 0; iter < 4; iter++) {
+            assertEquals(6, PackVertexRepack.repackExpandedInto(quadA, 4, 4,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 101, NONE,
+                    MemorySegment.ofArray(targetA), 0L));
+            assertArrayEquals(expectedA.vertices(), targetA, "iter " + iter + " quadA");
+            assertEquals(6, PackVertexRepack.repackExpandedInto(quadB, 4, 4,
+                    PackVertexRepack.GL_QUADS, fullAttrs, 202, NONE,
+                    MemorySegment.ofArray(targetB), 0L));
+            assertArrayEquals(expectedB.vertices(), targetB, "iter " + iter + " quadB");
+        }
+    }
 }

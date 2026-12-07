@@ -117,7 +117,7 @@ class ForgeBlockFaceDataAtlasRescueTest {
         ForgeBlockFaceData.resetRescueCensus();
         ForgeBlockFaceData.correctMisdeclaredSprites(index, meta, poolUvs(),
                 atlasUvsOf(belt), new IntArrayList(new int[]{0}), (u, v) -> belt);
-        assertEquals(index.indexFor(belt), meta.get(0));
+        assertEquals(index.indexFor(belt), meta.getInt(0));
         // candidates, noFiniteUv, registered, fallbackUnavailable, fallbackRejected, rescued
         assertArrayEquals(new int[]{1, 0, 0, 0, 0, 1}, ForgeBlockFaceData.rescueCensusSnapshot());
     }
@@ -131,7 +131,7 @@ class ForgeBlockFaceDataAtlasRescueTest {
         ForgeBlockFaceData.resetRescueCensus();
         ForgeBlockFaceData.correctMisdeclaredSprites(index, meta, poolUvs(),
                 atlasUvsOf(belt), new IntArrayList(new int[]{0}), (u, v) -> null);
-        assertEquals(0, meta.get(0));
+        assertEquals(0, meta.getInt(0));
         assertArrayEquals(new int[]{1, 0, 0, 1, 0, 0}, ForgeBlockFaceData.rescueCensusSnapshot());
     }
 
@@ -159,7 +159,7 @@ class ForgeBlockFaceDataAtlasRescueTest {
         ForgeBlockFaceData.resetRescueCensus();
         ForgeBlockFaceData.correctMisdeclaredSprites(index, meta, poolUvs(),
                 atlasUvs, new IntArrayList(new int[]{0}), (u, v) -> belt);
-        assertEquals(0, meta.get(0));
+        assertEquals(0, meta.getInt(0));
         assertArrayEquals(new int[]{1, 0, 0, 0, 1, 0}, ForgeBlockFaceData.rescueCensusSnapshot());
     }
 
@@ -176,7 +176,7 @@ class ForgeBlockFaceDataAtlasRescueTest {
                 (u, v) -> {
                     throw new AssertionError("the atlas must not be consulted");
                 });
-        assertEquals(index.indexFor(declared), meta.get(0));
+        assertEquals(index.indexFor(declared), meta.getInt(0));
         assertArrayEquals(new int[]{1, 0, 1, 0, 0, 0}, ForgeBlockFaceData.rescueCensusSnapshot());
     }
 

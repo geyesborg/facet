@@ -27,10 +27,12 @@ public final class DirectGlFrameBridge {
                              boolean stencilAttached) {
     }
 
-    private record Frame(VkCommandBuffer commandBuffer, ActiveRenderTargets targets, MainImages images) {
+    private record Frame(VkCommandBuffer commandBuffer, ActiveRenderTargets targets, MainImages images,
+                         long generation) {
     }
 
     private static volatile Frame frame;
+    private static long nextGeneration = 1L;
 
     private static volatile VulkanDirectGlSink converterSink;
 
@@ -44,7 +46,13 @@ public final class DirectGlFrameBridge {
 
     /** Publishes the open frame and the images needed for transfers. */
     public static void bindFrame(VkCommandBuffer buffer, ActiveRenderTargets targets, MainImages images) {
-        frame = new Frame(buffer, targets, images);
+        frame = new Frame(buffer, targets, images, nextGeneration++);
+    }
+
+    /** Monotonic identifier of the currently bound frame recording, or 0 when unbound. */
+    static long frameGeneration() {
+        Frame current = frame;
+        return current == null ? 0L : current.generation();
     }
 
     /** Withdraws the frame at its boundary. */
@@ -71,6 +79,19 @@ public final class DirectGlFrameBridge {
         VulkanDirectGlSink sink = converterSink;
         if (sink != null && buffer != null) {
             sink.closeHeldMainRendering(buffer);
+        }
+    }
+
+    /**
+     * K-7: the recording-begin companion to {@link #closeConverterRendering}. The
+     * frame owner calls this immediately after it begins a new recording of the
+     * unified buffer, so the converter sink's dynamic-state ledger starts the
+     * recording empty even when the buffer's address is unchanged across the reset.
+     */
+    public static void invalidateConverterDynamicState() {
+        VulkanDirectGlSink sink = converterSink;
+        if (sink != null) {
+            sink.invalidateDynamicStateLedger();
         }
     }
 

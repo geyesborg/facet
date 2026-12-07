@@ -46,17 +46,6 @@ class MaskedClearContractTest {
         assertEquals(0x4100, FramebufferClearState.effectiveClearMask(0x4100));
     }
 
-    @Test
-    void theMaskedFormNeedsAKnownAttachmentCount() {
-        // A chain-pair pass answers its own count; a count of 0 is "unknown" and refuses
-        // the masked form (the seat falls back to the native clear rather than building a
-        // pipeline against the wrong attachment set). Every other window pass is a
-        // one-colour frame pass by construction.
-        assertEquals(3, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(true, 3));
-        assertEquals(0, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(true, 0));
-        assertEquals(1, Lane2ImmediateRecorder.facet$maskedClearAttachmentCount(false, 0));
-    }
-
     // ------------------------------------------------------------ (b) partial mask writes only its channels
 
     @Test
@@ -143,6 +132,48 @@ class MaskedClearContractTest {
             assertEquals(0xF, stub.lastMainChannelMask());
         } finally {
             raster.colorMask(savedMask);
+            stub.consumePending();
+        }
+    }
+
+    @Test
+    void theLiveReadsAnswerTheNextClearWhileTheSnapshotStillAnswersThePrevious() {
+        // The carried seat (facet$carryMainClearInQueue) runs inside the guest's glClear,
+        // BEFORE the clear is recorded - and issue() is what refreshes the snapshot. So at
+        // that seat the snapshot still answers the previous main clear, while the live
+        // reads answer the clear being carried. #740 fixed the depth half of this; C-11
+        // extends the same live read to the colour and the channel mask.
+        FramebufferClearState stub = FramebufferClearState.current();
+        NativeRasterState raster = NativeRasterState.current();
+        int savedMask = raster.colorMask();
+        float[] savedColour = new float[4];
+        stub.clearColor(savedColour);
+        stub.consumePending();
+        try {
+            raster.colorMask(0x1);
+            stub.clearColor(0.1F, 0.2F, 0.3F, 0.4F);
+            stub.issue(0x4000, 0, true);
+
+            // The guest re-aims colour and mask for the next clear; that clear has not
+            // been recorded yet, so issue() has not run for it.
+            raster.colorMask(0x8);
+            stub.clearColor(0.9F, 0.8F, 0.7F, 0.6F);
+
+            float[] snapshot = new float[4];
+            stub.mainClearValues(snapshot);
+            assertArrayEquals(new float[] {0.1F, 0.2F, 0.3F, 0.4F}, snapshot, 0.0F,
+                    "the snapshot still answers the previous main clear");
+            assertEquals(0x1, stub.lastMainChannelMask());
+
+            float[] live = new float[4];
+            stub.clearColor(live);
+            assertArrayEquals(new float[] {0.9F, 0.8F, 0.7F, 0.6F}, live, 0.0F,
+                    "the live colour is the clear now being issued");
+            assertEquals(0x8, raster.colorMask(),
+                    "the live channel mask is the mask this clear was issued under");
+        } finally {
+            raster.colorMask(savedMask);
+            stub.clearColor(savedColour[0], savedColour[1], savedColour[2], savedColour[3]);
             stub.consumePending();
         }
     }

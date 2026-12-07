@@ -44,11 +44,12 @@ public final class Std140UniformPacker {
                    PackStageSlice slice);
     }
 
-    private record BoundField(UniformField field, FieldWriter writer) {
+    private record BoundField(UniformField field, FieldWriter writer, boolean stageDependent) {
     }
 
     private final PackUniformLayout layout;
-    private final List<BoundField> boundFields;
+    private final BoundField[] boundFields;
+    private final BoundField[] stageDependentFields;
     private final CustomUniforms customUniforms;
     /**
      * The harvested extra members no writer supplies (R-218): neither a
@@ -58,22 +59,27 @@ public final class Std140UniformPacker {
      * declared members read defined zeros instead of supplied values.
      */
     private final List<String> unsuppliedUniforms;
-    private final float[] matScratch = new float[16];
     /**
      * The frame the stareval custom uniforms were last evaluated for (hunt H1-07):
-     * {@link #writeFrame} runs once per stage slice - three times per frame - and an
-     * unconditional {@code updateAll()} per write made {@code smooth(...)} converge
-     * three times too fast and handed each slice a different {@code smooth()} /
-     * {@code random()} value for the same frame. Evaluation is a frame-level act:
-     * the first slice write of a frame evaluates, the rest write the same cached
-     * values. Frame ids are non-negative ({@link FrameContext}), so -1 is "never".
+     * {@link #writeFrame} runs once per frame (with secondary slices patched via
+     * {@link #patchStageSlice}); an unconditional {@code updateAll()} per write would make
+     * {@code smooth(...)} converge too fast or hand different {@code smooth()} /
+     * {@code random()} values within the same frame. Frame ids are non-negative
+     * ({@link FrameContext}), so -1 is "never".
      */
     private long customUniformsFrameId = -1L;
 
     private Std140UniformPacker(PackUniformLayout layout, List<BoundField> boundFields,
                                 CustomUniforms customUniforms, List<String> unsuppliedUniforms) {
         this.layout = layout;
-        this.boundFields = List.copyOf(boundFields);
+        this.boundFields = boundFields.toArray(new BoundField[0]);
+        List<BoundField> sliced = new ArrayList<>();
+        for (BoundField bf : boundFields) {
+            if (bf.stageDependent) {
+                sliced.add(bf);
+            }
+        }
+        this.stageDependentFields = sliced.toArray(new BoundField[0]);
         this.customUniforms = customUniforms;
         this.unsuppliedUniforms = List.copyOf(unsuppliedUniforms);
     }
@@ -131,6 +137,37 @@ public final class Std140UniformPacker {
         for (BoundField bf : boundFields) {
             bf.writer.write(packUniformUbo, bf.field.offsetBytes(), ctx, state, slice);
         }
+    }
+
+    /**
+     * Populates {@code targetSliceUbo} for a secondary stage slice ({@link PackStageSlice#SHADOW}
+     * or {@link PackStageSlice#FULLSCREEN}) by copying the already-packed
+     * {@link PackStageSlice#GBUFFER} block and overwriting only the stage-dependent matrix/vector
+     * fields (V040-FINAL-PLAN §2.2 P0: single full uniform pack per frame).
+     */
+    public void patchStageSlice(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
+                                FrameContext ctx, ShaderFrameState state, PackStageSlice slice) {
+        Objects.requireNonNull(targetSliceUbo, "targetSliceUbo");
+        Objects.requireNonNull(baseGbufferUbo, "baseGbufferUbo");
+        Objects.requireNonNull(ctx, "ctx");
+        Objects.requireNonNull(state, "state");
+        Objects.requireNonNull(slice, "slice");
+        int blockSize = layout.blockSizeBytes();
+        if (targetSliceUbo.byteSize() < blockSize || baseGbufferUbo.byteSize() < blockSize) {
+            throw new IllegalArgumentException("packUniformUbo size smaller than layout blockSizeBytes "
+                    + blockSize);
+        }
+        if (targetSliceUbo != baseGbufferUbo) {
+            MemorySegment.copy(baseGbufferUbo, 0L, targetSliceUbo, 0L, blockSize);
+        }
+        for (BoundField bf : stageDependentFields) {
+            bf.writer.write(targetSliceUbo, bf.field.offsetBytes(), ctx, state, slice);
+        }
+    }
+
+    /** Number of stage-dependent fields patched by {@link #patchStageSlice}. */
+    int stageDependentFieldCount() {
+        return stageDependentFields.length;
     }
 
     /**
@@ -504,12 +541,12 @@ public final class Std140UniformPacker {
         b.addMat4Sliced("iris_ProjectionMatrix", (c, s, slice) -> stageProjection(s, slice));
         b.addMat4Sliced("iris_ProjectionMatrixInverse",
                 (c, s, slice) -> stageProjectionInverse(s, slice));
-        b.addMat3Sliced("iris_NormalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
+        b.addNormalMatrixSliced("iris_NormalMatrix");
         b.addMat4("iris_LightmapTextureMatrix", (c, s) -> LIGHTMAP_TEXTURE_MATRIX);
         b.addMat4("iris_TextureMatrix", (c, s) -> IDENTITY_MATRIX);
         b.addMat4("textureMatrix", (c, s) -> IDENTITY_MATRIX);
-        b.addMat3Sliced("normalMatrix", (c, s, slice) -> normalMatrixOf(s, slice));
-        b.addVec3Sliced("cameraUp", (c, s, slice) -> cameraUpOf(s, slice));
+        b.addNormalMatrixSliced("normalMatrix");
+        b.addCameraUpSliced("cameraUp");
 
         // Members the yardstick packs declare that the standard set above did
         // not carry until the full census (SOL2-PACK-UBO-2026-11-30): each has
@@ -689,14 +726,57 @@ public final class Std140UniformPacker {
         };
     }
 
-    /** The GL normal matrix of a stage's model view: the inverse-transpose of its upper 3x3. */
-    private static Matrix3f normalMatrixOf(ShaderFrameState s, PackStageSlice slice) {
-        return new Matrix3f(stageModelViewInverse(s, slice)).transpose();
+    /** Zero-allocation std140 mat4 write directly from JOML column-major Matrix4fc elements. */
+    private static void writeMat4(MemorySegment seg, int off, Matrix4fc m) {
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, m.m00());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4L, m.m01());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8L, m.m02());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 12L, m.m03());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 16L, m.m10());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 20L, m.m11());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 24L, m.m12());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 28L, m.m13());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 32L, m.m20());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 36L, m.m21());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 40L, m.m22());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 44L, m.m23());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 48L, m.m30());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 52L, m.m31());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 56L, m.m32());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 60L, m.m33());
     }
 
-    /** A stage camera's world-space up axis: view-space up carried back through its inverse view. */
-    private static Vector3f cameraUpOf(ShaderFrameState s, PackStageSlice slice) {
-        return new Matrix3f(stageModelViewInverse(s, slice)).getColumn(1, new Vector3f());
+    /** Zero-allocation std140 mat3 write: three vec3 columns, each in a 16-byte column stride. */
+    private static void writeMat3(MemorySegment seg, int off, Matrix3fc m) {
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, m.m00());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4L, m.m01());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8L, m.m02());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 16L, m.m10());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 20L, m.m11());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 24L, m.m12());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 32L, m.m20());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 36L, m.m21());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 40L, m.m22());
+    }
+
+    /** Zero-allocation std140 write of the GL normal matrix (transpose of upper 3x3 of inverse view). */
+    private static void writeNormalMatrix(MemorySegment seg, int off, Matrix4fc inv) {
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, inv.m00());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4L, inv.m10());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8L, inv.m20());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 16L, inv.m01());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 20L, inv.m11());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 24L, inv.m21());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 32L, inv.m02());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 36L, inv.m12());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 40L, inv.m22());
+    }
+
+    /** Zero-allocation std140 write of camera up axis (column 1 of upper 3x3 of inverse view). */
+    private static void writeCameraUp(MemorySegment seg, int off, Matrix4fc inv) {
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, inv.m10());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4L, inv.m11());
+        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 8L, inv.m12());
     }
 
     public static int std140Alignment(UniformType type) {
@@ -796,22 +876,26 @@ public final class Std140UniformPacker {
         }
 
         private void register(String name, UniformType type, FieldWriter writer) {
-            registerSized(name, type, std140Alignment(type), std140Size(type), writer);
+            registerSized(name, type, std140Alignment(type), std140Size(type), 0, writer, false);
         }
 
-        private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
-                                   FieldWriter writer) {
-            registerSized(name, type, alignmentBytes, sizeBytes, 0, writer);
+        private void registerSliced(String name, UniformType type, FieldWriter writer) {
+            registerSized(name, type, std140Alignment(type), std140Size(type), 0, writer, true);
         }
 
         private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
                                    int arrayLength, FieldWriter writer) {
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, writer, false);
+        }
+
+        private void registerSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
+                                   int arrayLength, FieldWriter writer, boolean stageDependent) {
             if (fields.containsKey(name)) {
                 return;
             }
             int offset = alignUp(cursor, alignmentBytes);
             UniformField uf = new UniformField(name, type, offset, sizeBytes, arrayLength);
-            fields.put(name, new BoundField(uf, writer));
+            fields.put(name, new BoundField(uf, writer, stageDependent));
             cursor = offset + sizeBytes;
         }
 
@@ -874,50 +958,42 @@ public final class Std140UniformPacker {
         }
 
         public Builder addMat4(String name, FrameMat4Fn fn) {
-            register(name, UniformType.MAT4, (seg, off, c, s, slice) -> {
-                float[] tmp = new float[16];
-                fn.apply(c, s).get(tmp);
-                for (int i = 0; i < 16; i++) {
-                    seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + i * 4, tmp[i]);
-                }
-            });
+            register(name, UniformType.MAT4, (seg, off, c, s, slice) ->
+                    writeMat4(seg, off, fn.apply(c, s)));
             return this;
         }
 
         /** A mat4 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
         public Builder addMat4Sliced(String name, FrameMat4SliceFn fn) {
-            register(name, UniformType.MAT4, (seg, off, c, s, slice) -> {
-                float[] tmp = new float[16];
-                fn.apply(c, s, slice).get(tmp);
-                for (int i = 0; i < 16; i++) {
-                    seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + i * 4, tmp[i]);
-                }
-            });
+            registerSliced(name, UniformType.MAT4, (seg, off, c, s, slice) ->
+                    writeMat4(seg, off, fn.apply(c, s, slice)));
             return this;
         }
 
         /** A mat3 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
         public Builder addMat3Sliced(String name, FrameMat3SliceFn fn) {
-            register(name, UniformType.MAT3, (seg, off, c, s, slice) -> {
-                Matrix3fc m = fn.apply(c, s, slice);
-                // std140 mat3: three vec3 columns, each in a 16-byte column stride.
-                float[][] columns = {
-                        {m.m00(), m.m01(), m.m02()},
-                        {m.m10(), m.m11(), m.m12()},
-                        {m.m20(), m.m21(), m.m22()}};
-                for (int col = 0; col < 3; col++) {
-                    for (int row = 0; row < 3; row++) {
-                        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED,
-                                off + col * 16L + row * 4L, columns[col][row]);
-                    }
-                }
-            });
+            registerSliced(name, UniformType.MAT3, (seg, off, c, s, slice) ->
+                    writeMat3(seg, off, fn.apply(c, s, slice)));
+            return this;
+        }
+
+        /** Stage-sliced GL normal matrix (transpose of upper 3x3 of stage inverse model-view). */
+        public Builder addNormalMatrixSliced(String name) {
+            registerSliced(name, UniformType.MAT3, (seg, off, c, s, slice) ->
+                    writeNormalMatrix(seg, off, stageModelViewInverse(s, slice)));
+            return this;
+        }
+
+        /** Stage-sliced camera up axis (column 1 of stage inverse model-view). */
+        public Builder addCameraUpSliced(String name) {
+            registerSliced(name, UniformType.VEC3, (seg, off, c, s, slice) ->
+                    writeCameraUp(seg, off, stageModelViewInverse(s, slice)));
             return this;
         }
 
         /** A vec3 whose value depends on the stage slice being written (see {@link PackStageSlice}). */
         public Builder addVec3Sliced(String name, FrameVec3SliceFn fn) {
-            register(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
+            registerSliced(name, UniformType.VEC3, (seg, off, c, s, slice) -> {
                 Vector3fc v = fn.apply(c, s, slice);
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off, v.x());
                 seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED, off + 4, v.y());
@@ -927,20 +1003,8 @@ public final class Std140UniformPacker {
         }
 
         public Builder addMat3(String name, FrameMat3Fn fn) {
-            register(name, UniformType.MAT3, (seg, off, c, s, slice) -> {
-                Matrix3fc m = fn.apply(c, s);
-                // std140 mat3: three vec3 columns, each in a 16-byte column stride.
-                float[][] columns = {
-                        {m.m00(), m.m01(), m.m02()},
-                        {m.m10(), m.m11(), m.m12()},
-                        {m.m20(), m.m21(), m.m22()}};
-                for (int col = 0; col < 3; col++) {
-                    for (int row = 0; row < 3; row++) {
-                        seg.set(ValueLayout.JAVA_FLOAT_UNALIGNED,
-                                off + col * 16L + row * 4L, columns[col][row]);
-                    }
-                }
-            });
+            register(name, UniformType.MAT3, (seg, off, c, s, slice) ->
+                    writeMat3(seg, off, fn.apply(c, s)));
             return this;
         }
 
@@ -952,11 +1016,8 @@ public final class Std140UniformPacker {
          */
         public Builder addZeroSized(String name, UniformType type, int alignmentBytes, int sizeBytes,
                                     int arrayLength) {
-            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
-                for (int i = 0; i < sizeBytes; i++) {
-                    seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
-                }
-            });
+            registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) ->
+                    seg.asSlice(off, sizeBytes).fill((byte) 0));
             return this;
         }
 
@@ -978,9 +1039,7 @@ public final class Std140UniformPacker {
                                         int sizeBytes, int arrayLength, float[] values) {
             Objects.requireNonNull(values, "values");
             registerSized(name, type, alignmentBytes, sizeBytes, arrayLength, (seg, off, c, s, slice) -> {
-                for (int i = 0; i < sizeBytes; i++) {
-                    seg.set(ValueLayout.JAVA_BYTE, off + i, (byte) 0);
-                }
+                seg.asSlice(off, sizeBytes).fill((byte) 0);
                 int components = ExtraUniform.componentsOf(type);
                 int elements = Math.max(arrayLength, 1);
                 int elementStride = arrayLength > 0 ? sizeBytes / arrayLength : sizeBytes;

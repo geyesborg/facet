@@ -1,6 +1,7 @@
 package org.soutalab.facet.vulkan;
 
 import java.awt.image.BufferedImage;
+import java.util.function.BiFunction;
 import java.util.function.BooleanSupplier;
 import org.soutalab.facet.harness.HarnessConfig;
 
@@ -54,6 +55,13 @@ public final class LoadingScreenSurface {
      * Presents one of Forge's loading frames through {@code swapchain}. The caller (the window backend)
      * owns the readiness guards - window-backend state, GPU stall, swapchain rebuild; this method assumes
      * a live swapchain.
+     * <p>
+     * The present is the swapchain's loading entry ({@link VulkanSwapchain#presentLoadingImage}), not the
+     * game frame's: the blit scales the laid-out image over the whole swapchain extent, and the live
+     * surface extent is re-asked on every loading present, so a window still settling into its real size
+     * (fullscreen applied at the end of {@code Minecraft.init()}, a tiling compositor's pane) rebuilds the
+     * swapchain for the next splash frame instead of leaving the stale-extent picture clipped at the
+     * window's edge for up to eight throttled presents.
      *
      * @param colors background, barBorder, bar, barBackground, memoryGood, memoryWarn, memoryLow (RGB)
      * @return the size the frame was laid out and presented at
@@ -86,7 +94,22 @@ public final class LoadingScreenSurface {
             swapchain.requestPresentedImageDump(java.nio.file.Paths.get(directory, "forge-loading-progress.png"));
             this.dumped = true;
         }
-        swapchain.presentImage(image.image(), image.samplingLayout(), size[0], size[1]);
+        swapchain.presentLoadingImage(image.image(), image.samplingLayout(), size[0], size[1]);
+        return size;
+    }
+
+    int[] presentCustom(VulkanContext context, VulkanSwapchain swapchain, int width, int height,
+            BiFunction<Integer, Integer, BufferedImage> renderer, boolean progressStarted) {
+        int[] size = layoutSize(width, height, swapchain.width(), swapchain.height());
+        BufferedImage frame = renderer.apply(size[0], size[1]);
+        if (frame == null) return null;
+        if (this.screen == null) this.screen = new NativeLoadingScreen(context);
+        VulkanGlTexture image = this.screen.upload(frame);
+        if (!this.dumped && FRAME_DUMP_DIR != null && DUMP_LOADING_PROGRESS && progressStarted) {
+            swapchain.requestPresentedImageDump(java.nio.file.Paths.get(FRAME_DUMP_DIR, "cls-loading-progress.png"));
+            this.dumped = true;
+        }
+        swapchain.presentLoadingImage(image.image(), image.samplingLayout(), size[0], size[1]);
         return size;
     }
 

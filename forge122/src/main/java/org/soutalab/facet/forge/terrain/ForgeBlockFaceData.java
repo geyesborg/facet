@@ -11,10 +11,12 @@ import net.minecraft.block.BlockBreakable;
 import net.minecraft.block.BlockLeaves;
 import net.minecraft.block.BlockLiquid;
 import net.minecraft.block.material.Material;
+import net.minecraft.block.state.BlockStateContainer;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.block.model.IBakedModel;
+import net.minecraft.client.renderer.block.model.WeightedBakedModel;
 import net.minecraft.client.renderer.color.BlockColors;
 import net.minecraft.client.renderer.color.IBlockColor;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -24,10 +26,14 @@ import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.EnumFacing;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.MathHelper;
 import net.minecraft.world.IBlockAccess;
+import net.minecraftforge.common.property.ExtendedBlockState;
+import net.minecraftforge.common.property.IExtendedBlockState;
 import net.minecraftforge.registries.IRegistryDelegate;
 import org.soutalab.facet.forge.mixin.terrain.BlockColorsAccessor;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -98,6 +104,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     };
 
     private final AtlasSpriteIndex sprites;
+    private final TerrainCtm terrainCtm;
     private final List<IBlockState> states;
     private final Map<IBlockState, Integer> stateIds;
     private final boolean[] resolvesActual;
@@ -119,6 +126,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] noGreedy;
     private final short[] mcEntity;
     private final float[] aoValue;
+    private final boolean[] modelAo;
     private final boolean[] translucent;
     private final byte[] lightEmission;
     private final int[] faceTexture;       // [state * 6 + dir]
@@ -132,19 +140,89 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final AtomicLong BLOCK_COLOR_REGISTRATIONS = new AtomicLong();
     private long blockColorRegistration;
     private int blockColorMapSize; // handler-map size the array above was computed against; -1 = map unread
-    private final int[] generalOffset;     // per state, into the quad pool
-    private final int[] generalCount;
-    private final float[] quadPositions;   // pool: 12 floats per quad
-    private final int[] quadMeta;          // pool: texture, normalPacked, tintIndex, shade|(alpha<<8) per quad
-    private final int[] quadUvs;           // pool: 4 packed Q1.15 UV words per quad
-    private final byte[] quadCullFaces;    // pool: cull facing per quad (TerrainDirs index, -1 = none)
+    private final boolean[] dynamicModel;  // per state: model reads the extended state (R-143)
+    private final Tables tables;
+    private final org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings;
+    private final byte[] rowPopulated;     // 0 = unbuilt, 1 = built on demand
+    private final java.util.concurrent.atomic.AtomicReferenceArray<StateQuads> stateQuads;
+    private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet quadLru =
+            new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
+    private long residentQuadBytes;
+    private long currentEpoch;
+    private long populatedRowsCount;
+    private long evictedQuadRowsCount;
+    // FACET_BAKE_CENSUS accumulation (q-facet-shadow-0042): the lazy build has no
+    // eager pool to total at build() time, so populateStateRow adds each state's
+    // quad count and its markDuplicateQuads result into these counters the first
+    // time the state is populated. bakeCensusCounted is deliberately separate
+    // from rowPopulated: eviction clears rowPopulated and the state is later
+    // re-populated, but its quads must count toward the census only once.
+    private long bakeCensusTotalQuads;
+    private long bakeCensusDuplicateQuads;
+    private final boolean[] bakeCensusCounted;
+    private long bakeCensusLastPrintedPopulatedRows;
 
-    private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables) {
+    /** Populated-row cadence at which populateStateRow re-prints the bake census line. */
+    static final long BAKE_CENSUS_REPRINT_ROWS = 1000L;
+
+    /**
+     * Structural upper bound on resident general-quad arrays across all lazily populated states.
+     * When exceeded, cold states not touched within {@link #EVICT_EPOCH_GRACE} lookups are evicted
+     * oldest-first and transparently re-populated on demand if seen again.
+     */
+    static final long MAX_RESIDENT_QUAD_BYTES = 64L * 1024L * 1024L;
+    static final long EVICT_EPOCH_GRACE = 256L;
+
+    /** Reusable client-thread scratch buffers for on-demand single-state {@link #populateStateRow}. */
+    private final FloatArrayList rowPositions = new FloatArrayList();
+    private final IntArrayList rowMeta = new IntArrayList();
+    private final IntArrayList rowUvs = new IntArrayList();
+    private final FloatArrayList rowAtlasUvs = new FloatArrayList();
+    private final IntArrayList rowNeedsCorrection = new IntArrayList();
+    private final ByteArrayList rowCullFaces = new ByteArrayList();
+    private final ByteArrayList rowLayerFaces = new ByteArrayList();
+    private final IntArrayList rowTintScratch = new IntArrayList();
+
+    /** Immutable per-state general quad slice, published lock-free to mesher workers. */
+    private static final class StateQuads {
+        final float[] positions;
+        final int[] meta;
+        final int[] uvs;
+        final byte[] cullFaces;
+        final byte[] layerFaces;
+        final byte[] duplicates;
+        final int count;
+        final int approxBytes;
+        volatile long lastUsedEpoch;
+
+        StateQuads(float[] positions, int[] meta, int[] uvs, byte[] cullFaces, byte[] layerFaces,
+                   byte[] duplicates, int count, long epoch) {
+            this.positions = positions;
+            this.meta = meta;
+            this.uvs = uvs;
+            this.cullFaces = cullFaces;
+            this.layerFaces = layerFaces;
+            this.duplicates = duplicates;
+            this.count = count;
+            this.approxBytes = positions.length * 4 + meta.length * 4 + uvs.length * 4
+                    + cullFaces.length + layerFaces.length + duplicates.length + 128;
+            this.lastUsedEpoch = epoch;
+        }
+    }
+
+    private ForgeBlockFaceData(AtlasSpriteIndex sprites, Tables tables,
+                               @org.jetbrains.annotations.Nullable
+                               org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         this.sprites = sprites;
+        this.tables = tables;
+        this.packSettings = packSettings;
         this.states = tables.statesList;
         this.stateIds = tables.stateIds;
         this.resolvesActual = tables.resolvesActual;
         this.stateCount = tables.size;
+        this.rowPopulated = new byte[tables.size];
+        this.bakeCensusCounted = new boolean[tables.size];
+        this.stateQuads = new java.util.concurrent.atomic.AtomicReferenceArray<>(tables.size);
         this.air = tables.air;
         this.fullCube = tables.fullCube;
         this.occludes = tables.occludes;
@@ -162,6 +240,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.noGreedy = tables.noGreedy;
         this.mcEntity = tables.mcEntity;
         this.aoValue = tables.aoValue;
+        this.modelAo = tables.modelAo;
         this.translucent = tables.translucent;
         this.lightEmission = tables.lightEmission;
         this.faceTexture = tables.faceTexture;
@@ -174,12 +253,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.columnTintCacheable = tables.columnTintCacheable;
         this.blockColorMapSize = tables.blockColorMapSize;
         this.blockColorRegistration = tables.blockColorRegistration;
-        this.generalOffset = tables.generalOffset;
-        this.generalCount = tables.generalCount;
-        this.quadPositions = tables.quadPositions;
-        this.quadMeta = tables.quadMeta;
-        this.quadUvs = tables.quadUvs;
-        this.quadCullFaces = tables.quadCullFaces;
+        this.dynamicModel = tables.dynamicModel;
+        this.terrainCtm = CtmAtlas.bind(sprites, this);
     }
 
     /**
@@ -226,7 +301,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * than failing the build.
      */
     static boolean resolvesActualState(Block block) {
-        for (String name : new String[]{"getActualState", "func_176221_a"}) {
+        for (String name : new String[]{"func_176221_a", "getActualState"}) {
             try {
                 java.lang.reflect.Method method = block.getClass().getMethod(name,
                         IBlockState.class, IBlockAccess.class, BlockPos.class);
@@ -241,14 +316,263 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     /**
+     * Whether the state's baked model can read a per-cell extended state: the state
+     * renders through the block-model path AND either:
+     * <ul>
+     *   <li>the block's state container is an {@link ExtendedBlockState} declaring at
+     *   least one unlisted property (the structural Forge signal), or</li>
+     *   <li>defensively probing {@code Block.getExtendedState(state, STUB_ACCESS, BlockPos.ORIGIN)}
+     *   returns a distinct {@link IExtendedBlockState} instance (e.g. a wrapper injected
+     *   by a connected-textures mod such as CTM whose block uses a plain
+     *   {@link BlockStateContainer} with no unlisted properties), or</li>
+     *   <li>the baked model (including any weighted variant) belongs to CTM and
+     *   needs the extended state from the live world.</li>
+     * </ul>
+     * The render-type gate keeps TESR-only and invisible states on their own paths -
+     * their models are never consulted by the game either - and fluid states on the
+     * fluid path, whose surfaces Facet synthesises rather than bakes. The probe is
+     * the fallback for models without a known need for live context.
+     */
+    static boolean isDynamicModelState(IBlockState state, IBakedModel model) {
+        if (state.getRenderType() != EnumBlockRenderType.MODEL) {
+            return false;
+        }
+        BlockStateContainer container = state.getBlock().getBlockState();
+        if (container instanceof ExtendedBlockState
+                && !((ExtendedBlockState) container).getUnlistedProperties().isEmpty()) {
+            return true;
+        }
+        return isCtmContextModel(model) || returnsDistinctExtendedState(state);
+    }
+
+    private static boolean isCtmContextModel(IBakedModel model) {
+        if (model == null) {
+            return false;
+        }
+        for (Class<?> type = model.getClass(); type != null; type = type.getSuperclass()) {
+            if (type.getName().startsWith("team.chisel.ctm.")) {
+                return true;
+            }
+        }
+        if (model instanceof WeightedBakedModel weighted) {
+            for (WeightedBakedModel.WeightedModel variant : weighted.models) {
+                if (isCtmContextModel(variant.model)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean returnsDistinctExtendedState(IBlockState state) {
+        try {
+            IBlockState extended = state.getBlock().getExtendedState(
+                    state, STUB_ACCESS, BlockPos.ORIGIN);
+            return extended != null && extended != state && extended instanceof IExtendedBlockState;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * The dense table id of a registered block state, or -1 when the state is not one
      * of the table's rows - a state assembled outside the registry's valid-state lists
      * (a mod's actual state carrying unlisted properties, say). Callers degrade to the
      * stored state's row for those, never to air.
      */
     public int idOfState(IBlockState state) {
-        Integer id = stateIds.get(state);
-        return id == null ? -1 : id;
+        Integer boxed = stateIds.get(state);
+        if (boxed == null) {
+            return -1;
+        }
+        int id = boxed.intValue();
+        ensurePopulated(id);
+        return id;
+    }
+
+    /**
+     * Ensures state {@code id}'s face table row and general quads are populated on demand.
+     * Called on the client thread from {@link #idOfState(IBlockState)} before any snapshot
+     * referencing {@code id} is handed to background mesher workers.
+     */
+    private void ensurePopulated(int id) {
+        if (id < 0 || id >= stateCount) {
+            return;
+        }
+        long epoch = ++currentEpoch;
+        if (rowPopulated[id] != 0) {
+            StateQuads existing = stateQuads.get(id);
+            if (existing != null) {
+                existing.lastUsedEpoch = epoch;
+                synchronized (quadLru) {
+                    quadLru.addAndMoveToLast(id);
+                }
+            }
+            return;
+        }
+        populateStateRow(id, epoch);
+    }
+
+    private synchronized void populateStateRow(int id, long epoch) {
+        if (rowPopulated[id] != 0) {
+            return;
+        }
+        IBlockState state = states.get(id);
+        if (state == null) {
+            tables.air[id] = true;
+            rowPopulated[id] = 1;
+            return;
+        }
+        // Reset per-face defaults in case this row was previously evicted and is being rebuilt.
+        int faceBase = id * 6;
+        for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+            tables.faceTexture[faceBase + dir] = 0;
+            tables.faceCell[faceBase + dir] = 0;
+            tables.faceTintIndices[faceBase + dir] = -1;
+            tables.faceAlpha[faceBase + dir] = (byte) 0xFF;
+            tables.faceGeneral[faceBase + dir] = false;
+        }
+        tables.tintIndices[id] = null;
+        tables.generalOffset[id] = 0;
+        tables.generalCount[id] = 0;
+
+        rowPositions.clear();
+        rowMeta.clear();
+        rowUvs.clear();
+        rowAtlasUvs.clear();
+        rowNeedsCorrection.clear();
+        rowCullFaces.clear();
+        rowLayerFaces.clear();
+
+        fillRow(tables, sprites, id, state, rowPositions, rowMeta, rowUvs, rowAtlasUvs,
+                rowNeedsCorrection, rowCullFaces, rowLayerFaces, packSettings);
+        if (!rowNeedsCorrection.isEmpty()) {
+            correctMisdeclaredSprites(sprites, rowMeta, rowUvs, rowAtlasUvs, rowNeedsCorrection);
+        }
+
+        int quadCount = tables.generalCount[id];
+        int duplicateCount = 0;
+        StateQuads builtQuads = null;
+        if (quadCount > 0) {
+            float[] pos = rowPositions.toFloatArray();
+            int[] meta = rowMeta.toIntArray();
+            int[] uvs = rowUvs.toIntArray();
+            byte[] cull = rowCullFaces.toByteArray();
+            byte[] layer = rowLayerFaces.toByteArray();
+            byte[] dup = new byte[quadCount];
+            if (quadCount >= 2) {
+                SpecialFaceCullRules.markDuplicateQuads(pos, meta, uvs, cull, layer, 0, quadCount, dup);
+            }
+            duplicateCount = countMarked(dup);
+            builtQuads = new StateQuads(pos, meta, uvs, cull, layer, dup, quadCount, epoch);
+            stateQuads.set(id, builtQuads);
+        } else {
+            stateQuads.set(id, null);
+        }
+        // The bake census counts this state once, on its first population only:
+        // a state evicted under the resident byte cap and later re-populated
+        // rebuilds the same quads, and counting them again would inflate the
+        // total past the number of distinct quads that exist.
+        if (!bakeCensusCounted[id]) {
+            bakeCensusCounted[id] = true;
+            bakeCensusTotalQuads += quadCount;
+            bakeCensusDuplicateQuads += duplicateCount;
+        }
+
+        tables.neighborBrightness[id] = state.useNeighborBrightness();
+        rowTintScratch.clear();
+        if (tables.fullCube[id]) {
+            for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
+                addTintIndex(rowTintScratch, tables.faceTintIndices[faceBase + dir]);
+            }
+        }
+        if (builtQuads != null) {
+            for (int q = 0; q < builtQuads.count; q++) {
+                addTintIndex(rowTintScratch, builtQuads.meta[q * 4 + 2]);
+            }
+        }
+        if (!rowTintScratch.isEmpty()) {
+            tables.tintIndices[id] = rowTintScratch.toIntArray();
+        }
+        rowPopulated[id] = 1;
+        populatedRowsCount++;
+        // Population is lazy, so the build-time census line only ever carries
+        // the eagerly populated probe states. Re-print the accumulated line on
+        // a coarse cadence as rows populate, so a leg log's later lines carry
+        // the real totals (the last line is within one cadence of the final
+        // count, and the exact totals stay readable via the accessors below).
+        if (populatedRowsCount - bakeCensusLastPrintedPopulatedRows >= BAKE_CENSUS_REPRINT_ROWS) {
+            bakeCensusLastPrintedPopulatedRows = populatedRowsCount;
+            System.out.println(bakeCensusLine());
+        }
+
+        if (builtQuads != null) {
+            residentQuadBytes += builtQuads.approxBytes;
+            synchronized (quadLru) {
+                quadLru.addAndMoveToLast(id);
+                evictColdQuadRowsLocked(id, epoch);
+            }
+        }
+    }
+
+    private void evictColdQuadRowsLocked(int protectId, long epoch) {
+        while (residentQuadBytes > MAX_RESIDENT_QUAD_BYTES && !quadLru.isEmpty()) {
+            int oldestId = quadLru.firstInt();
+            if (oldestId == protectId) {
+                break;
+            }
+            StateQuads oldest = stateQuads.get(oldestId);
+            if (oldest == null) {
+                quadLru.removeFirstInt();
+                continue;
+            }
+            if (epoch - oldest.lastUsedEpoch < EVICT_EPOCH_GRACE) {
+                break;
+            }
+            quadLru.removeFirstInt();
+            stateQuads.set(oldestId, null);
+            tables.generalCount[oldestId] = 0;
+            rowPopulated[oldestId] = 0;
+            residentQuadBytes -= oldest.approxBytes;
+            evictedQuadRowsCount++;
+        }
+    }
+
+    /** {@return current resident bytes held in lazily populated per-state general quad arrays}. */
+    public long residentQuadBytes() {
+        return residentQuadBytes;
+    }
+
+    /** {@return number of states populated on demand since this table was built}. */
+    public long populatedRowsCount() {
+        return populatedRowsCount;
+    }
+
+    /** {@return number of cold state quad rows evicted under the resident quad byte cap}. */
+    public long evictedQuadRowsCount() {
+        return evictedQuadRowsCount;
+    }
+
+    /**
+     * {@return total general quads across every state populated so far, each state
+     * counted once on its first population (the FACET_BAKE_CENSUS total)}. Written
+     * under the {@code populateStateRow} lock; read on the client thread.
+     */
+    public long bakeCensusTotalQuads() {
+        return bakeCensusTotalQuads;
+    }
+
+    /** {@return signed-duplicate quads across every state populated so far, counted as above}. */
+    public long bakeCensusDuplicateQuads() {
+        return bakeCensusDuplicateQuads;
+    }
+
+    /** The FACET_BAKE_CENSUS line over the totals accumulated so far. */
+    public String bakeCensusLine() {
+        return org.soutalab.facet.impl.model.ModelBakePolicy.censusLine(
+                bakeCensusTotalQuads, bakeCensusDuplicateQuads,
+                org.soutalab.facet.impl.model.ModelPhaseTrace.lastBakeNanos(),
+                org.soutalab.facet.impl.model.ModelPhaseTrace.lastModelTotalNanos());
     }
 
     /**
@@ -281,6 +605,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         tables.size = states.size();
         tables.allocate();
         tables.statesList = states;
+        tables.ctmGeneralRules = CtmAtlas.rulesRequiringGeneral(sprites);
         tables.stateIds = denseStateIds(states);
         // The per-state dynamic flag (R-184): one reflection probe per block, shared by
         // its states - the scanner's cell loop reads only this flat array.
@@ -294,79 +619,79 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             }
             tables.resolvesActual[id] = dynamic;
         }
-        // The pool accumulators are primitive buffers, not boxed lists (R-354): the
-        // values are only ever appended in quad order and read back by index, and in
-        // a large modpack the boxed form's build-time peak - one Float/Integer object
-        // per value on top of the reference array - measured about 1.4G against the
-        // finished tables' about 0.21G and OOM-killed the first terrain setup
-        // (HPROF-RETENTION-ANALYSIS-2026-12-02). The primitive form holds the same
-        // values in the same order at 4 B (1 B for cullFaces) per value.
-        FloatArrayList positions = new FloatArrayList();
-        IntArrayList meta = new IntArrayList();
-        IntArrayList uvs = new IntArrayList();
-        FloatArrayList atlasUvs = new FloatArrayList();
-        IntArrayList needsCorrection = new IntArrayList();
-        ByteArrayList cullFaces = new ByteArrayList();
-        // The escape census counts inside fillRow, so its reset precedes the loop
-        // (the rescue census below counts after the loop and resets there instead).
+        // Lazy on-demand table build: instead of eagerly calling getModelForState/getQuads on
+        // all 100k-500k+ block states across a 250-mod pack (which defeats VintageFix's dynamic
+        // model baking and retains hundreds of MB of unused quads permanently), build only the
+        // lightweight state index and block-level flags here. Each state's baked row and quads
+        // are populated on demand on the client thread the first time a chunk references that
+        // state, under a bounded LRU resident byte cap (MAX_RESIDENT_QUAD_BYTES).
         resetAxisCellEscapeCensus();
         resetPoolQuadCensus();
-        for (int id = 0; id < tables.size; id++) {
-            IBlockState state = states.get(id);
-            if (state == null) {
-                tables.air[id] = true;
-                continue;
-            }
-            fillRow(tables, sprites, id, state, positions, meta, uvs, atlasUvs, needsCorrection, cullFaces,
-                    packSettings);
-        }
         resetRescueCensus();
-        correctMisdeclaredSprites(sprites, meta, uvs, atlasUvs, needsCorrection);
-        printRescueCensus();
-        printAxisCellEscapeCensus();
-        printPoolQuadCensus();
-        tables.quadPositions = positions.toFloatArray();
-        tables.quadMeta = meta.toIntArray();
-        tables.quadUvs = uvs.toIntArray();
-        tables.quadCullFaces = cullFaces.toByteArray();
-        // Resolve only the distinct model tint indices used by this state; the
-        // section scanner reads the finished rows without walking model quads.
-        IntArrayList indices = new IntArrayList();
-        for (int id = 0; id < tables.size; id++) {
-            IBlockState state = states.get(id);
-            if (state == null) {
-                continue;
-            }
-            tables.neighborBrightness[id] = state.useNeighborBrightness();
-            indices.clear();
-            if (tables.fullCube[id]) {
-                for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
-                    addTintIndex(indices, tables.faceTintIndices[id * 6 + dir]);
-                }
-            }
-            for (int q = 0; q < tables.generalCount[id]; q++) {
-                addTintIndex(indices, tables.quadMeta[(tables.generalOffset[id] + q) * 4 + 2]);
-            }
-            if (!indices.isEmpty()) {
-                tables.tintIndices[id] = indices.toIntArray();
-            }
-        }
-        printOccludesCensus(tables);
-        // R-112 (Neon ruling Q11): in the same precompute pass, classify each state by
-        // whether its tint may be shared down a column. The classification reads the
-        // live handler registry once here; the scanner's cell loop then branches on
-        // this flat array alone (an O(1) read, no map lookup, no class test).
         tables.blockColorRegistration = BLOCK_COLOR_REGISTRATIONS.get();
         Map<IRegistryDelegate<Block>, IBlockColor> handlers = liveBlockColorMap();
         tables.columnTintCacheable = computeColumnTintCacheable(states, handlers);
         tables.blockColorMapSize = handlers == null ? -1 : handlers.size();
-        return new ForgeBlockFaceData(sprites, tables);
+        ForgeBlockFaceData data = new ForgeBlockFaceData(sprites, tables, packSettings);
+        // Eagerly populate AIR (id 0) and the six fixed occludes-census probe blocks so
+        // FACET_OCCLUDES_CENSUS prints the exact live rows immediately at table build.
+        data.ensurePopulated(AIR);
+        Block[] probes = {net.minecraft.init.Blocks.LEAVES, net.minecraft.init.Blocks.GLASS,
+                net.minecraft.init.Blocks.ICE, net.minecraft.init.Blocks.WATER,
+                net.minecraft.init.Blocks.STONE, net.minecraft.init.Blocks.STONE_SLAB};
+        for (Block probe : probes) {
+            Integer probeId = tables.stateIds.get(probe.getDefaultState());
+            if (probeId != null) {
+                data.ensurePopulated(probeId.intValue());
+            }
+        }
+        printOccludesCensus(tables);
+        // At this point only AIR and the occludes probes are populated, so this
+        // line carries their totals; populateStateRow re-prints the line with
+        // the accumulated real totals as lazy population grows.
+        System.out.println(data.bakeCensusLine());
+        return data;
     }
 
     private static void addTintIndex(IntArrayList indices, int tintIndex) {
         if (tintIndex != -1 && !indices.contains(tintIndex)) {
             indices.add(tintIndex);
         }
+    }
+
+    /**
+     * The number of set bytes in a mask (the census's duplicate count). A plain loop: the mask is
+     * read once per state population, and {@code Long.bitCount} on a byte array would need the
+     * same walk.
+     */
+    private static int countMarked(byte[] mask) {
+        int count = 0;
+        for (byte value : mask) {
+            if (value != 0) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * The #429 section 10 signed-duplicate mask over the quad pool (one byte per pool quad),
+     * computed once at table build from the finished pool: every state's quad range is walked
+     * by {@link SpecialFaceCullRules#markDuplicateQuads}. A state whose range is unset (no
+     * pooled quads) contributes nothing, and the mask is empty when the pool is.
+     */
+    private static byte[] computeDuplicateQuads(Tables tables) {
+        byte[] duplicate = new byte[tables.quadMeta.length / 4];
+        for (int id = 0; id < tables.size; id++) {
+            int count = tables.generalCount[id];
+            if (count < 2) {
+                continue;
+            }
+            SpecialFaceCullRules.markDuplicateQuads(tables.quadPositions, tables.quadMeta,
+                    tables.quadUvs, tables.quadCullFaces, tables.quadLayerFaces,
+                    tables.generalOffset[id], count, duplicate);
+        }
+        return duplicate;
     }
 
     /**
@@ -949,7 +1274,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static void fillRow(Tables t, AtlasSpriteIndex sprites, int id, IBlockState state,
                                 FloatList positions, IntList meta, IntList uvs,
                                 FloatList atlasUvs, IntList needsCorrection,
-                                ByteList cullFaces,
+                                ByteList cullFaces, ByteList layerFaces,
                                 @org.jetbrains.annotations.Nullable
                                 org.soutalab.facet.shader.block_rendering.BlockRenderingSettings packSettings) {
         Block block = state.getBlock();
@@ -993,6 +1318,20 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         boolean opaqueCube = opaque && fullBox;
         IBakedModel model = modelFor(state);
+        t.dynamicModel[id] = isDynamicModelState(state, model);
+        // The model's AO opt-out ("ambientocclusion": false - the door and trapdoor
+        // templates and kin): vanilla renders such a model through the flat lighter,
+        // so the mesher's corner fields must take the flat form for this state (see
+        // BlockFaceData.modelAmbientOcclusion). A dynamic model's flag is a function
+        // of its per-cell inputs and is never queried here (the R-143 discipline);
+        // those states keep the AO-on default the array was filled with.
+        if (model != null && !t.dynamicModel[id]) {
+            try {
+                t.modelAo[id] = model.isAmbientOcclusion(state);
+            } catch (Throwable ignored) {
+                t.modelAo[id] = true;
+            }
+        }
         // Axis-path eligibility (NEON-G1-DEPTH-RULING section 3.2 Step 3, honouring the
         // NEON-UV-RULING section 5.3 routing invariant): leaves and glass-like blocks
         // are never opaque cubes, so the opaque test alone routed them to the general
@@ -1005,7 +1344,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // doesSideBlockRendering (see occludesFrom) - leaves occlude only
         // once applySolidify surrounds them (the mesher sets those bits itself).
         boolean fullCube = opaqueCube;
-        if (!fullCube && fullBox && model != null
+        if (!fullCube && fullBox && model != null && !t.dynamicModel[id]
                 && (block instanceof BlockLeaves || block instanceof BlockBreakable)
                 && modelIsFullCubeFaces(model, state)) {
             fullCube = true;
@@ -1031,15 +1370,49 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             // either way; the row keeps the model == null shape (no faces, no pool).
             return;
         }
+        if (t.dynamicModel[id]) {
+            // R-143: this state's quads are a function of the extended state, which
+            // the plain registry state used here does not carry - pooling them would
+            // bake whatever the model answers without its per-cell inputs (the IE
+            // conveyor bakes the missing sprite for want of the belt entity). The
+            // pool range stays empty and the axis path must not see the state
+            // either (its face textures were never recorded and would read sprite
+            // 0); the scanner captures each cell's quads from the extended state
+            // into the snapshot instead (see captureDynamicCell).
+            //
+            // The model must not be queried AT ALL here, not even for the tint
+            // indices: a dynamic model may cache the first list it builds under a
+            // key that does not capture its per-cell inputs, and a build-time call
+            // - made with no world and no tile entity - then poisons every later
+            // call, the capture included. Measured on the compat-ie acceptance
+            // leg: IE's ModelConveyor.modelCache held exactly one entry, the
+            // variant built by this table's first plain-state call (a degenerate
+            // belt of vertical loop sheets), while the same model asked with a
+            // cell's extended state after a cache clear bakes the true flat belt.
+            // The tint-index set is therefore discovered at capture time, from
+            // the captured records themselves (see noteDynamicTintIndices).
+            t.fullCube[id] = false;
+            return;
+        }
         if (t.fullCube[id]) {
             t.generalOffset[id] = meta.size() / 4;
             int written = 0;
+            // Faces that escape into the general pool follow the same
+            // 1 quad = 1 record invariant (QuadDedup): this path fetches no
+            // unculled list, so a side-ignoring model's quad would otherwise
+            // be recorded once per facing it escapes under. The first
+            // escaping facing keeps the record; the later facings still mark
+            // faceGeneral, which only states the face is not on the axis
+            // board.
+            QuadDedup dedup = new QuadDedup();
             for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
                 List<BakedQuad> quads = safeQuads(model, state, EnumFacing.VALUES[dir]);
                 if (quads.isEmpty()) {
                     continue;
                 }
-                if (faceRoutesToAxisInGrid(quads, dir, sprites)) {
+                if (faceRoutesToAxisInGrid(quads, dir, sprites)
+                        && (t.ctmGeneralRules.isEmpty() || !CtmAtlas.requiresGeneral(t.ctmGeneralRules,
+                                String.valueOf(block.getRegistryName()), quads.get(0).getSprite().getIconName(), dir))) {
                     BakedQuad quad = quads.get(0);
                     TextureAtlasSprite sprite = quad.getSprite();
                     t.faceTexture[id * 6 + dir] = sprites.indexFor(sprite);
@@ -1054,8 +1427,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                     // escapes by the same door (BH14-1, see faceRoutesToAxisInGrid).
                     t.faceGeneral[id * 6 + dir] = true;
                     for (BakedQuad quad : quads) {
-                        if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                                cullFaces, dir)) {
+                        if (dedup.firstOccurrence(quad)
+                                && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                                cullFaces, dir, layerFaces)) {
                             written++;
                         }
                     }
@@ -1073,9 +1447,18 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         // mesher can drop a quad the neighbour in that direction fully hides.
         List<BakedQuad> all = new ArrayList<>();
         List<Integer> allCull = new ArrayList<>();
+        // The same 1 quad = 1 record invariant as the dynamic capture
+        // (QuadDedup): a non-dynamic model may ignore the getQuads side
+        // argument just as the conveyor does, and pooled copies would race
+        // in depth exactly like the captured ones did. The per-facing face
+        // textures below are recorded from each list regardless - they are
+        // per-facing table entries, not quad records.
+        QuadDedup dedup = new QuadDedup();
         for (BakedQuad quad : safeQuads(model, state, null)) {
-            all.add(quad);
-            allCull.add(-1);
+            if (dedup.firstOccurrence(quad)) {
+                all.add(quad);
+                allCull.add(-1);
+            }
         }
         for (EnumFacing facing : EnumFacing.VALUES) {
             List<BakedQuad> quads = safeQuads(model, state, facing);
@@ -1093,8 +1476,10 @@ public final class ForgeBlockFaceData implements BlockFaceData {
                 t.faceCell[id * 6 + dir] = sprites.cellFor(sprite);
             }
             for (BakedQuad quad : quads) {
-                all.add(quad);
-                allCull.add(facing.getIndex());
+                if (dedup.firstOccurrence(quad)) {
+                    all.add(quad);
+                    allCull.add(facing.getIndex());
+                }
             }
         }
         t.generalOffset[id] = meta.size() / 4;
@@ -1105,7 +1490,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         for (int qi = 0; qi < all.size(); qi++) {
             BakedQuad quad = all.get(qi);
             if (appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
-                    cullFaces, allCull.get(qi))) {
+                    cullFaces, allCull.get(qi), layerFaces)) {
                 written++;
                 if (liquid && quad.getSprite() != null
                         && "missingno".equals(quad.getSprite().getIconName())) {
@@ -1217,7 +1602,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             return false;
         }
         TextureAtlasSprite sprite = quads.get(0).getSprite();
-        if (!sprites.cellOutOfGrid(sprite)) {
+        if (sprites.fitsAxisCell(sprite)) {
             return true;
         }
         axisCellEscapeFaces++;
@@ -1234,10 +1619,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      * {@link #CANONICAL_EPSILON}. The consumer side applies the matching per-face flip
      * as a pure function of (axis, negativeFacing) - the classification and the shader
      * are the two halves of one contract (Neon A-1 orientation ruling, 2026-11-29). A
-     * quad with no usable UV element counts as canonical (there is no partial UV to
-     * lose); a quad whose declared sprite is missing or degenerate does not (its UVs
-     * cannot be trusted to the cell path), and neither does a quad whose corner
-     * positions cannot be read (the correspondence cannot be verified).
+     * quad whose UV element cannot be read, whose declared sprite is missing or
+     * degenerate, or whose corner positions cannot be read does not qualify and escapes
+     * to the general pool (the correspondence cannot be verified).
      */
     static boolean hasCanonicalFullSpriteUv(BakedQuad quad, int dir) {
         TextureAtlasSprite sprite = quad.getSprite();
@@ -1251,7 +1635,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         }
         float[] uv = new float[8];
         if (!extractAtlasUvs(quad, uv)) {
-            return true;
+            return false;
         }
         float[] pos = new float[12];
         if (!extractPositions(quad, pos)) {
@@ -1588,11 +1972,70 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     private static List<BakedQuad> safeQuads(IBakedModel model, IBlockState state, EnumFacing facing) {
+        return safeQuads(model, state, facing, 0L);
+    }
+
+    private static List<BakedQuad> safeQuads(IBakedModel model, IBlockState state, EnumFacing facing, long seed) {
         try {
-            List<BakedQuad> quads = model.getQuads(state, facing, 0L);
+            List<BakedQuad> quads = model.getQuads(state, facing, seed);
             return quads == null ? List.of() : quads;
         } catch (Throwable ignored) {
             return List.of();
+        }
+    }
+
+    /**
+     * Tracks the quads one model scan (the unculled list plus the six facing
+     * lists of one state) has already taken, so each quad is recorded exactly
+     * once - the "1 quad = 1 record" invariant of DIAG-AO-BELT3-2026-12-04
+     * section 6. A well-behaved model files each quad under exactly one list,
+     * but a model that ignores the {@code getQuads} side argument (the IE
+     * {@code ModelConveyor} is the measured case) answers the same quad in
+     * every list, and the scan used to record it seven times, once per list,
+     * each copy tagged with its fetching list's cull face. The copies are the
+     * same geometry at the same depth, so the terrain depth test
+     * (LESS_OR_EQUAL, later copies win) let the last surviving copy decide
+     * the pixel, while the copy carrying the quad's true layer - the unculled
+     * one, whose layerFace the lighter form computes - sat first in record
+     * order and could never survive: PR #492 corrected its record and no
+     * pixel moved. The first occurrence wins (the null-priority form, 案A of
+     * the diagnosis): the unculled copy is also the one vanilla never culls,
+     * so keeping it preserves vanilla's guarantee that the quad is drawn,
+     * where keeping the declared-face list's copy instead would subject the
+     * quad to this table's per-face culling, which vanilla applies only to
+     * the facing lists' own draws, never to the unculled draw.
+     * <p>
+     * Two quads are the same quad when they are the same instance, or when
+     * every field {@link #appendQuad} reads agrees: vertex data, format,
+     * sprite, declared face, tint index and the diffuse-lighting flag. The
+     * scan of one state holds few quads, so the distinct list is scanned
+     * linearly; the tracker lives for one scan only.
+     */
+    static final class QuadDedup {
+        private final IdentityHashMap<BakedQuad, Boolean> instances = new IdentityHashMap<>();
+        private final ArrayList<BakedQuad> distinct = new ArrayList<>();
+
+        /** True the first time a quad is seen in this scan, false for every repeat. */
+        boolean firstOccurrence(BakedQuad quad) {
+            if (instances.put(quad, Boolean.TRUE) != null) {
+                return false;
+            }
+            for (BakedQuad seen : distinct) {
+                if (sameQuadData(seen, quad)) {
+                    return false;
+                }
+            }
+            distinct.add(quad);
+            return true;
+        }
+
+        private static boolean sameQuadData(BakedQuad a, BakedQuad b) {
+            return a.getFace() == b.getFace()
+                    && a.getSprite() == b.getSprite()
+                    && a.getTintIndex() == b.getTintIndex()
+                    && a.shouldApplyDiffuseLighting() == b.shouldApplyDiffuseLighting()
+                    && a.getFormat() == b.getFormat()
+                    && Arrays.equals(a.getVertexData(), b.getVertexData());
         }
     }
 
@@ -1615,7 +2058,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     static boolean appendQuad(FloatList positions, IntList meta, IntList uvs,
                                       FloatList atlasUvs, IntList needsCorrection,
                                       AtlasSpriteIndex sprites, BakedQuad quad,
-                                      ByteList cullFaces, int cullFace) {
+                                      ByteList cullFaces, int cullFace,
+                                      ByteList layerFaces) {
         int[] vertexData = quad.getVertexData();
         VertexFormat format = quad.getFormat();
         int positionOffset = -1;
@@ -1717,7 +2161,53 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         recordPoolQuad(quad, needsCorrection.size() > correctionMark ? "flagged" : "plain",
                 hasUv, censusCentroidU, censusCentroidV);
         cullFaces.add((byte) cullFace);
+        layerFaces.add((byte) vanillaLayerFace(quad, positions, poolIndex));
         return true;
+    }
+
+    /**
+     * The AO layer choice for one quad, following the GL reference's actual
+     * lighter - Forge's {@code VertexLighterFlat}/{@code VertexLighterSmoothAo}
+     * (the light pipeline is enabled by default and is what renders modded
+     * models in the reference). The lighter shifts every vertex by half a cell
+     * along its normal before sampling - the {@code isFullCube} guard on that
+     * shift is commented out in the Forge source - and the smooth lighter
+     * interpolates the 3x3x3 light matrix at the shifted position, so a planar
+     * quad's light leans into the cell its declared face points at, whatever
+     * the quad's height inside its own cell and whatever the state's shape
+     * flags say. Facet's discrete form takes that face's cell outright, the
+     * same approximation the facing-quad rule (L-1a form (b)) already makes.
+     * Returns the declared face's {@link TerrainDirs} index for a planar quad
+     * (the axis' min equals its max over the four corners), -1 otherwise -
+     * including a quad with no declared face at all (the cross/plant form,
+     * whose flat own-cell layer is the 2026-11-29 synthesis ruling's
+     * section 4-1 shape).
+     * <p>
+     * The earlier form reproduced vanilla {@code AmbientOcclusionFace} shape
+     * bit0 instead (planar AND flush-or-full-cube) and never fired for the IE
+     * conveyor belt top quad: the belt is planar at y=0.13 (not flush) and
+     * {@code BlockConveyor} marks every meta not-normal-block, so its
+     * {@code isFullCube()} is false - while the GL reference lit the same quad
+     * from the cell above through the lighter shift above (diagnosis
+     * DIAG-AO-BELT-2026-12-04). {@code positions} is the record list the quad
+     * was just appended to, at record index {@code poolIndex}.
+     * Package-private for the contract test.
+     */
+    static int vanillaLayerFace(BakedQuad quad, FloatList positions, int poolIndex) {
+        EnumFacing face = quad.getFace();
+        if (face == null) {
+            return -1;
+        }
+        int dir = face.getIndex();
+        int axis = TerrainDirs.AXIS[dir];
+        float min = Float.POSITIVE_INFINITY;
+        float max = Float.NEGATIVE_INFINITY;
+        for (int c = 0; c < 4; c++) {
+            float v = positions.getFloat(poolIndex * 12 + c * 3 + axis);
+            min = Math.min(min, v);
+            max = Math.max(max, v);
+        }
+        return min == max ? dir : -1;
     }
 
     /**
@@ -1856,6 +2346,25 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public TerrainCtm terrainCtm() {
+        return terrainCtm;
+    }
+
+    String ctmBlockName(int id) {
+        var name = states.get(id).getBlock().getRegistryName();
+        return name == null ? "" : name.toString();
+    }
+
+    int ctmMetadata(int id) {
+        IBlockState state = states.get(id);
+        return state.getBlock().getMetaFromState(state);
+    }
+
+    Material ctmMaterial(int id) {
+        return states.get(id).getMaterial();
+    }
+
+    @Override
     public int faceTexture(int state, int dir) {
         return state >= 0 && state < stateCount ? faceTexture[state * 6 + dir] : 0;
     }
@@ -1945,33 +2454,409 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public boolean modelAmbientOcclusion(int state) {
+        return state >= 0 && state < stateCount ? modelAo[state] : true;
+    }
+
+    @Override
     public boolean isTranslucent(int state) {
         return state >= 0 && state < stateCount && translucent[state];
     }
 
     @Override
     public int generalQuadCount(int state) {
-        return state >= 0 && state < stateCount ? generalCount[state] : 0;
+        if (state < 0 || state >= stateCount) {
+            return 0;
+        }
+        StateQuads quads = stateQuads.get(state);
+        return quads == null ? 0 : quads.count;
+    }
+
+    @Override
+    public boolean generalQuadDuplicate(int state, int quadIndex) {
+        if (state < 0 || state >= stateCount || quadIndex < 0) {
+            return false;
+        }
+        StateQuads quads = stateQuads.get(state);
+        return quads != null && quadIndex < quads.duplicates.length && quads.duplicates[quadIndex] != 0;
+    }
+
+    @Override
+    public boolean isDynamicModel(int state) {
+        return state >= 0 && state < stateCount && dynamicModel[state];
     }
 
     @Override
     public void readGeneralQuad(int state, int quadIndex, ModelQuadView out) {
-        int poolIndex = generalOffset[state] + quadIndex;
-        System.arraycopy(quadPositions, poolIndex * 12, out.positions, 0, 12);
-        out.textureIndex = quadMeta[poolIndex * 4];
-        out.normalPacked = quadMeta[poolIndex * 4 + 1];
-        out.tintIndex = quadMeta[poolIndex * 4 + 2];
-        int shadeWord = quadMeta[poolIndex * 4 + 3];
+        StateQuads quads = stateQuads.get(state);
+        if (quads == null || quadIndex < 0 || quadIndex >= quads.count) {
+            return;
+        }
+        System.arraycopy(quads.positions, quadIndex * 12, out.positions, 0, 12);
+        out.textureIndex = quads.meta[quadIndex * 4];
+        out.normalPacked = quads.meta[quadIndex * 4 + 1];
+        out.tintIndex = quads.meta[quadIndex * 4 + 2];
+        int shadeWord = quads.meta[quadIndex * 4 + 3];
         out.shade = shadeWord & 0xFF;
         out.alpha = (shadeWord >>> 8) & 0xFF;
         out.noGreedyWhenPack = noGreedy[state];
-        System.arraycopy(quadUvs, poolIndex * 4, out.uvPacked, 0, 4);
-        out.cullFace = quadCullFaces[poolIndex];
+        System.arraycopy(quads.uvs, quadIndex * 4, out.uvPacked, 0, 4);
+        out.cullFace = quads.cullFaces[quadIndex];
+        out.layerFace = quads.layerFaces[quadIndex];
     }
 
-    /** Distinct baked tint indices for this state, or null when its model is untinted. */
+    // ---------------------------------------------------------------------------------------------
+    // The dynamic-model capture (R-143): per-cell quads for extended-state models
+    // ---------------------------------------------------------------------------------------------
+
+    // One cell's converted records, reused across captures. Capture runs inside the
+    // scanner's fill, which is render-thread only, so the scratch is single-owner
+    // exactly like the scanner's own working set.
+    private final FloatArrayList dynPositions = new FloatArrayList();
+    private final IntArrayList dynMeta = new IntArrayList();
+    private final IntArrayList dynUvs = new IntArrayList();
+    private final FloatArrayList dynAtlasUvs = new FloatArrayList();
+    private final IntArrayList dynNeedsCorrection = new IntArrayList();
+    private final ByteArrayList dynCullFaces = new ByteArrayList();
+    private final ByteArrayList dynLayerFaces = new ByteArrayList();
+
+    // The capture's cost share, published for the driver's setup-statistics line:
+    // fills accumulate into the statics and the driver drains them beside the tint
+    // totals, so a leg log prices the per-cell getQuads calls directly.
+    private static long dynCaptureCellsTotal;
+    private static long dynCaptureQuadsTotal;
+    private static long dynCaptureNanosTotal;
+
+    /**
+     * The setup-statistics segment for the dynamic-model capture since the last
+     * drain ({@code dynCells} / {@code dynQuads} / {@code dynMs}), or the empty
+     * string when no dynamic cell was captured in the window; resets the totals.
+     */
+    static String drainDynamicCaptureStats() {
+        if (dynCaptureCellsTotal == 0L) {
+            return "";
+        }
+        String segment = "dynCells=" + dynCaptureCellsTotal
+                + " dynQuads=" + dynCaptureQuadsTotal
+                + " dynMs=" + String.format(java.util.Locale.ROOT, "%.3f",
+                        dynCaptureNanosTotal / 1_000_000.0);
+        dynCaptureCellsTotal = 0L;
+        dynCaptureQuadsTotal = 0L;
+        dynCaptureNanosTotal = 0L;
+        return segment;
+    }
+
+    /**
+     * Appends a model's quads for one state to local record lists, in the pool's
+     * general-path order and cull tagging: the unculled (null-facing) list first
+     * with cull face -1, then each facing's list tagged with that facing's index.
+     * The per-quad conversion is {@link #appendQuad} itself - the same conversion
+     * the pool build runs - so a captured record is indistinguishable from a
+     * pooled one. A quad a side-ignoring model answers in several lists is
+     * recorded once, at its first (unculled) occurrence - see {@link QuadDedup}.
+     * Package-private for the contract test.
+     */
+    static int appendModelQuads(IBakedModel model, IBlockState state, long seed, AtlasSpriteIndex sprites,
+                                FloatList positions, IntList meta, IntList uvs,
+                                FloatList atlasUvs, IntList needsCorrection,
+                                ByteList cullFaces, ByteList layerFaces) {
+        int written = 0;
+        QuadDedup dedup = new QuadDedup();
+        for (BakedQuad quad : safeQuads(model, state, null, seed)) {
+            if (dedup.firstOccurrence(quad)
+                    && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                    cullFaces, -1, layerFaces)) {
+                written++;
+            }
+        }
+        for (EnumFacing facing : EnumFacing.VALUES) {
+            for (BakedQuad quad : safeQuads(model, state, facing, seed)) {
+                if (dedup.firstOccurrence(quad)
+                        && appendQuad(positions, meta, uvs, atlasUvs, needsCorrection, sprites, quad,
+                        cullFaces, facing.getIndex(), layerFaces)) {
+                    written++;
+                }
+            }
+        }
+        return written;
+    }
+
+    /**
+     * Captures one dynamic-model cell's quads into the snapshot: resolves the
+     * extended state against the live world (the step the per-state pool build
+     * cannot take), asks the model for its quads with that state, converts them
+     * with the pool's own conversion and stores the records on the snapshot.
+     * Called from the scanner's fill for inner cells of dynamic states only.
+     * A block whose extended-state assembly throws keeps the stored state - the
+     * capture then bakes what the pool would have baked - and a missing model
+     * captures nothing, the same degradation the pool build applies.
+     */
+    public void captureDynamicCell(WorldSectionSnapshot snapshot, int cellIndex, int stateId,
+                                   IBlockState state, IBlockAccess world, BlockPos pos) {
+        long started = System.nanoTime();
+        IBlockState extended = state;
+        try {
+            IBlockState resolved = state.getBlock().getExtendedState(state, world, pos);
+            if (resolved != null) {
+                extended = resolved;
+            }
+        } catch (Throwable ignored) {
+            // The stored state stands (see the javadoc).
+        }
+        // The model resolves from the STORED state, never the extended one -
+        // the vanilla contract in BlockRendererDispatcher.renderBlock: the
+        // model comes from getModelForState(actualState), whose baked-model
+        // store is keyed by registry state instances, and the extended state
+        // is passed only as the getQuads argument. Resolving from the extended
+        // state misses that store and lands on the missing model (measured on
+        // the R-143 acceptance leg: every capture returned the missing model's
+        // 6 quads).
+        IBakedModel model = modelFor(state);
+        int written = 0;
+        if (model != null) {
+            dynPositions.clear();
+            dynMeta.clear();
+            dynUvs.clear();
+            dynAtlasUvs.clear();
+            dynNeedsCorrection.clear();
+            dynCullFaces.clear();
+            dynLayerFaces.clear();
+            // Match BlockModelRenderer's variant selection for the same cell on every face.
+            long seed = model instanceof WeightedBakedModel ? MathHelper.getPositionRandom(pos) : 0L;
+            written = appendModelQuads(model, extended, seed, sprites, dynPositions, dynMeta,
+                    dynUvs, dynAtlasUvs, dynNeedsCorrection, dynCullFaces, dynLayerFaces);
+            if (written > 0) {
+                // The same post-pass the pool build runs, over the cell's local
+                // lists (its indices are list-relative by construction). Its
+                // census counters are the build's - a capture-time increment is
+                // folded into the totals the next build's reset discards, which
+                // is acceptable: the census speaks for the pool, not the capture.
+                correctMisdeclaredSprites(sprites, dynMeta, dynUvs, dynAtlasUvs,
+                        dynNeedsCorrection);
+                snapshot.setDynamicCellQuads(cellIndex, dynPositions, dynMeta, dynUvs,
+                        dynCullFaces, dynLayerFaces);
+                // The state's tint-index set is discovered here, from the
+                // captured records - the table build must not query the model
+                // for it (see the fillRow bypass), and each record carries its
+                // quad's own tint index, so the set is exact for this variant.
+                noteDynamicTintIndices(stateId, dynMeta, written);
+            }
+        }
+        dynCaptureCellsTotal++;
+        dynCaptureQuadsTotal += written;
+        dynCaptureNanosTotal += System.nanoTime() - started;
+    }
+
+    // One block entity's converted records, reused across captures (the scanner's
+    // fill is single-owner, exactly like the dynamic capture's scratch above).
+    private final FloatArrayList bePositions = new FloatArrayList();
+    private final IntArrayList beMeta = new IntArrayList();
+    private final IntArrayList beUvs = new IntArrayList();
+    private final ByteArrayList beCullFaces = new ByteArrayList();
+    private final ByteArrayList beLayerFaces = new ByteArrayList();
+
+    /**
+     * Captures one static block entity's baked quads into the snapshot and records
+     * the outcome in the producer's store (#429 section 2, PERF-BUG-HUNT C-3).
+     * Called from the scanner's fill for inner cells that hold a tile entity. A
+     * baked plan's quads are converted with the block-entity record conversion
+     * ({@link #appendBeQuadRecord}) and stored on the snapshot; a decline writes
+     * no records and is recorded in the store with zero quads, so the geometry
+     * source can never claim geometry this capture did not produce.
+     */
+    public void captureStaticBlockEntity(WorldSectionSnapshot snapshot, int cellIndex,
+                                         net.minecraft.tileentity.TileEntity tileEntity,
+                                         net.minecraft.world.IBlockAccess world,
+                                         BlockPos pos) {
+        StaticBeBaker.Plan plan = StaticBeBaker.plan(tileEntity, world);
+        if (plan == null) {
+            return;
+        }
+        if (!plan.baked()) {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+            return;
+        }
+        bePositions.clear();
+        beMeta.clear();
+        beUvs.clear();
+        beCullFaces.clear();
+        beLayerFaces.clear();
+        for (StaticBeModelHarvest.Quad quad : plan.quads()) {
+            appendBeQuadRecord(bePositions, beMeta, beUvs, beCullFaces, beLayerFaces,
+                    sprites, quad, plan.sprite());
+        }
+        int written = beCullFaces.size();
+        if (written > 0) {
+            snapshot.setBeCellQuads(cellIndex, bePositions, beMeta, beUvs,
+                    beCullFaces, beLayerFaces, plan.cutout());
+            StaticBeBaker.STORE.putBaked(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), written, plan.signature());
+        } else {
+            StaticBeBaker.STORE.putDecline(pos.getX(), pos.getY(), pos.getZ(),
+                    plan.kind(), plan.signature());
+        }
+    }
+
+    /**
+     * The record conversion for one harvested block-entity quad: the pool layout
+     * {@link #appendQuad} writes for baked-model quads, with the differences the
+     * harvest already settled - positions are block-local, UVs are sprite-local
+     * (the harvested texture fractions of the model's own texture, whose whole
+     * image is the sprite), the normal is the model's face normal, and the quad
+     * carries no tint index, the GL standard-lighting shade of its normal
+     * ({@link #beGlShadeByte}) and full alpha, and no culling or layer facing
+     * (its light is its own cell's flat form, like an internal model quad).
+     */
+    static void appendBeQuadRecord(FloatList positions, IntList meta, IntList uvs,
+                                   ByteList cullFaces, ByteList layerFaces,
+                                   AtlasSpriteIndex sprites,
+                                   StaticBeModelHarvest.Quad quad,
+                                   net.minecraft.client.renderer.texture.TextureAtlasSprite sprite) {
+        float[] pos = quad.positions();
+        for (int k = 0; k < 12; k++) {
+            positions.add(pos[k]);
+        }
+        meta.add(sprites.indexFor(sprite));
+        meta.add(quad.normalPacked());
+        meta.add(-1);
+        meta.add(beGlShadeByte(quad.normalPacked()) | (255 << 8));
+        float[] uv = quad.uvs();
+        for (int c = 0; c < 4; c++) {
+            uvs.add(org.soutalab.facet.core.geometry.GeneralQuad.packUv(
+                    uv[c * 2], uv[c * 2 + 1]));
+        }
+        cullFaces.add((byte) -1);
+        layerFaces.add((byte) -1);
+    }
+
+    /**
+     * The directional shade byte of one harvested block-entity quad: the diffuse
+     * factor the GL fixed-function pipeline multiplies into the quad when the
+     * game's own tile-entity renderer draws the same model. That draw does NOT
+     * pass through the terrain lighter ({@link #diffuseShadeByte}'s model): the
+     * harvested quads come from {@code ModelBase} part trees, and
+     * {@code TileEntityRendererDispatcher.render} draws them under
+     * {@code RenderHelper.enableStandardItemLighting()} with the vertex colour
+     * set to white and the brightness supplied separately by the lightmap - the
+     * split this record mirrors (the cell light is the record's light form; this
+     * byte is only the directional factor). The standard-lighting setup is, from
+     * the game's own {@code RenderHelper} source:
+     * <ul>
+     *   <li>light-model ambient 0.4, taken by the material through
+     *   {@code GL_AMBIENT_AND_DIFFUSE} colour material with the white vertex
+     *   colour;</li>
+     *   <li>two directional lights, diffuse 0.6 each, ambient and specular 0,
+     *   in the directions {@code normalize(0.2, 1, -0.7)} (light 0) and
+     *   {@code normalize(-0.2, 1, 0.7)} (light 1);</li>
+     *   <li>the resulting colour is clamped to [0, 1] by GL.</li>
+     * </ul>
+     * So the factor of a unit normal n is
+     * {@code min(0.4 + 0.6 * max(n . L0, 0) + 0.6 * max(n . L1, 0), 1)}: up faces
+     * saturate to 255, down faces sit at the ambient floor 102, north/south at
+     * 189 and west/east at 127. GL stores the light directions in eye space at
+     * enable time; the dispatcher enables lighting before applying the entity's
+     * own transform, and this bake holds one static byte per quad, so the
+     * directions are taken in the model's frame - the same frame the harvested
+     * normals live in. Writing 255 unconditionally (the previous behaviour) lit
+     * every harvested face as if it faced the sky: chest and shulker-box sides
+     * and undersides rendered at full brightness where the game's draw shades
+     * them to roughly one half and 0.4 respectively.
+     */
+    static int beGlShadeByte(int normalPacked) {
+        float nx = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 0);
+        float ny = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 10);
+        float nz = org.soutalab.facet.core.geometry.GeneralQuad.unpackNormalComponent(normalPacked, 20);
+        // The unpacked normal is the packed form of a unit vector; renormalise so
+        // the quantisation steps cannot push a dot product past its true value.
+        double invLength = 1.0 / Math.sqrt((double) nx * nx + (double) ny * ny + (double) nz * nz);
+        nx = (float) (nx * invLength);
+        ny = (float) (ny * invLength);
+        nz = (float) (nz * invLength);
+        double invLightLength = 1.0 / Math.sqrt(0.2 * 0.2 + 1.0 + 0.7 * 0.7);
+        double l0x = 0.2 * invLightLength;
+        double l0y = invLightLength;
+        double l0z = -0.7 * invLightLength;
+        double diffuse = 0.4
+                + 0.6 * Math.max(nx * l0x + ny * l0y + nz * l0z, 0.0)
+                + 0.6 * Math.max(-nx * l0x + ny * l0y - nz * l0z, 0.0);
+        return Math.round((float) Math.min(diffuse, 1.0) * 255.0f);
+    }
+
+    /**
+     * Tint-index sets of dynamic-model states, discovered at capture time: the
+     * table build cannot know them (it must not query a dynamic model at all -
+     * see the fillRow bypass), so each capture publishes the indices its own
+     * records carry and {@link #stateTintIndices} serves the union. The union
+     * is per state, not per variant: resolving an index a given cell's quads
+     * do not use costs one colour lookup and stores an unused extra tint,
+     * while missing one would render that cell's tinted quads white.
+     */
+    private final java.util.concurrent.ConcurrentHashMap<Integer, int[]> dynamicTintSets =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Folds one capture's record tint indices into the state's discovered set. */
+    private void noteDynamicTintIndices(int stateId, IntArrayList meta, int quads) {
+        if (stateId < 0) {
+            return;
+        }
+        IntArrayList found = null;
+        for (int q = 0; q < quads; q++) {
+            int tintIndex = meta.getInt(q * 4 + 2);
+            if (tintIndex != -1) {
+                if (found == null) {
+                    found = new IntArrayList();
+                }
+                if (!found.contains(tintIndex)) {
+                    found.add(tintIndex);
+                }
+            }
+        }
+        if (found == null) {
+            return;
+        }
+        synchronized (dynamicTintSets) {
+            int[] merged = unionTintIndices(dynamicTintSets.get(stateId), found);
+            if (merged != null) {
+                dynamicTintSets.put(stateId, merged);
+            }
+        }
+    }
+
+    /**
+     * The union of a state's already-discovered tint indices with one capture's:
+     * the merged array, or null when the capture adds nothing new.
+     */
+    static int[] unionTintIndices(int[] existing, IntArrayList found) {
+        IntArrayList merged = new IntArrayList();
+        if (existing != null) {
+            for (int tintIndex : existing) {
+                merged.add(tintIndex);
+            }
+        }
+        boolean added = false;
+        for (int k = 0; k < found.size(); k++) {
+            int tintIndex = found.getInt(k);
+            if (!merged.contains(tintIndex)) {
+                merged.add(tintIndex);
+                added = true;
+            }
+        }
+        return added ? merged.toIntArray() : null;
+    }
+
+    /**
+     * Distinct baked tint indices for this state, or null when its model is
+     * untinted. Dynamic-model states answer from the capture-time discoveries
+     * (null until a first cell of the state has been captured); every other
+     * state's set is precomputed at build from its pooled records.
+     */
     int[] stateTintIndices(int state) {
-        return state >= 0 && state < stateCount ? tintIndices[state] : null;
+        if (state < 0 || state >= stateCount) {
+            return null;
+        }
+        int[] baked = tintIndices[state];
+        return baked != null ? baked : dynamicTintSets.get(state);
     }
 
     /**
@@ -1982,6 +2867,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
      */
     public boolean stateUsesColumnTintCache(int state) {
         return state >= 0 && state < stateCount && columnTintCacheable[state];
+    }
+
+    /** Epoch token that changes whenever {@link #columnTintCacheable} is refreshed. */
+    long columnTintCacheEpoch() {
+        return blockColorRegistration ^ ((long) blockColorMapSize << 32);
     }
 
     /**
@@ -2022,6 +2912,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private static final class Tables {
         int size;
         List<IBlockState> statesList;
+        List<org.soutalab.facet.core.mcpatcher.ScannedCtmRule> ctmGeneralRules = List.of();
         Map<IBlockState, Integer> stateIds;
         boolean[] resolvesActual;
         boolean[] air;
@@ -2057,12 +2948,16 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean[] columnTintCacheable;
         int blockColorMapSize;
         long blockColorRegistration;
+        boolean[] dynamicModel;
+        boolean[] modelAo;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
         int[] quadMeta;
         int[] quadUvs;
         byte[] quadCullFaces;
+        byte[] quadLayerFaces;
+        byte[] quadDuplicates;
 
         void allocate() {
             resolvesActual = new boolean[size];
@@ -2096,6 +2991,9 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             faceGeneral = new boolean[size * 6];
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
+            dynamicModel = new boolean[size];
+            modelAo = new boolean[size];
+            java.util.Arrays.fill(modelAo, true);
             generalOffset = new int[size];
             generalCount = new int[size];
         }

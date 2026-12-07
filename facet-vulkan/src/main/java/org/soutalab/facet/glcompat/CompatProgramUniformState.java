@@ -1,21 +1,11 @@
 package org.soutalab.facet.glcompat;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
-
 
 import org.soutalab.facet.glcompat.states.GenerationTrackedState;
 
 /**
- * Records compat uniform locations and successful uploads for one linked OpenGL program.
- *
- * <p>Uniform values belong to a program object. Keeping the uploaded generations beside that program preserves valid
- * uploads when rendering returns to a program after another program was active.</p>
+ * Tracks the locations and uploaded revisions for a single link. Each program
+ * retains its own uniform values across binds, so the same source revision can
+ * be current in one program and still need an upload in another.
  */
 final class CompatProgramUniformState extends GenerationTrackedState {
 
@@ -27,16 +17,16 @@ final class CompatProgramUniformState extends GenerationTrackedState {
     private static final int LIGHTING = 5;
     private static final int CLIP_PLANE = 6;
 
-    private final int[] locations;
+    private final int[] linkedLocations;
     private volatile boolean valid = true;
 
     CompatProgramUniformState(int[] locations) {
-        super(7);
-        this.locations = locations;
+        super(CLIP_PLANE + 1);
+        linkedLocations = locations;
     }
 
     int[] getLocations() {
-        return locations;
+        return linkedLocations;
     }
 
     boolean isValid() {
@@ -47,66 +37,65 @@ final class CompatProgramUniformState extends GenerationTrackedState {
         valid = false;
     }
 
-    boolean needsModelViewUpload(int generation) {
-        return needsUpload(MODEL_VIEW, generation);
+    private void recordUpload(int category, int revision) {
+        if (valid) {
+            markUploaded(category, revision);
+        }
     }
 
-    void markModelViewUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(MODEL_VIEW, generation);
+    boolean needsModelViewUpload(int revision) {
+        return needsUpload(MODEL_VIEW, revision);
     }
 
-    boolean needsProjectionUpload(int generation) {
-        return needsUpload(PROJECTION, generation);
+    void markModelViewUploaded(int revision) {
+        recordUpload(MODEL_VIEW, revision);
     }
 
-    void markProjectionUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(PROJECTION, generation);
+    boolean needsProjectionUpload(int revision) {
+        return needsUpload(PROJECTION, revision);
     }
 
-    boolean needsTextureMatrixUpload(int generation) {
-        return needsUpload(TEXTURE_MATRIX, generation);
+    void markProjectionUploaded(int revision) {
+        recordUpload(PROJECTION, revision);
     }
 
-    void markTextureMatrixUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(TEXTURE_MATRIX, generation);
+    boolean needsTextureMatrixUpload(int revision) {
+        return needsUpload(TEXTURE_MATRIX, revision);
     }
 
-    boolean needsFragmentUpload(int generation) {
-        return needsUpload(FRAGMENT, generation);
+    void markTextureMatrixUploaded(int revision) {
+        recordUpload(TEXTURE_MATRIX, revision);
     }
 
-    void markFragmentUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(FRAGMENT, generation);
+    boolean needsFragmentUpload(int revision) {
+        return needsUpload(FRAGMENT, revision);
     }
 
-    boolean needsColorUpload(int generation) {
-        return needsUpload(COLOR, generation);
+    void markFragmentUploaded(int revision) {
+        recordUpload(FRAGMENT, revision);
     }
 
-    void markColorUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(COLOR, generation);
+    boolean needsColorUpload(int revision) {
+        return needsUpload(COLOR, revision);
     }
 
-    boolean needsLightingUpload(int generation) {
-        return needsUpload(LIGHTING, generation);
+    void markColorUploaded(int revision) {
+        recordUpload(COLOR, revision);
     }
 
-    void markLightingUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(LIGHTING, generation);
+    boolean needsLightingUpload(int revision) {
+        return needsUpload(LIGHTING, revision);
     }
 
-    boolean needsClipPlaneUpload(int generation) {
-        return needsUpload(CLIP_PLANE, generation);
+    void markLightingUploaded(int revision) {
+        recordUpload(LIGHTING, revision);
     }
 
-    void markClipPlaneUploaded(int generation) {
-        if (!valid) return;
-        markUploaded(CLIP_PLANE, generation);
+    boolean needsClipPlaneUpload(int revision) {
+        return needsUpload(CLIP_PLANE, revision);
+    }
+
+    void markClipPlaneUploaded(int revision) {
+        recordUpload(CLIP_PLANE, revision);
     }
 }

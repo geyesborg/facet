@@ -12,6 +12,7 @@ import java.nio.ShortBuffer;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.joml.Matrix4f;
 import org.soutalab.facet.core.glcompat.ComputeProgramHandle;
@@ -239,8 +240,13 @@ final class DirectGlProgramStore {
 
     public void deleteProgram(int program) {
         DirectGlRecords.Program rec = this.programs.remove(program);
-        if (rec != null && rec.sinkHandle != 0L && this.shell.sink() != null) {
-            this.shell.sink().shaderOps().destroyProgram(rec.sinkHandle);
+        if (rec != null && this.shell.sink() != null) {
+            if (rec.sinkHandle != 0L) {
+                this.shell.sink().shaderOps().destroyProgram(rec.sinkHandle);
+            }
+            if (rec.altSinkHandle != 0L) {
+                this.shell.sink().shaderOps().destroyProgram(rec.altSinkHandle);
+            }
         }
         if (this.currentProgram == program) {
             this.currentProgram = 0;
@@ -267,6 +273,8 @@ final class DirectGlProgramStore {
     void forgetSinkIdentities() {
         for (DirectGlRecords.Program rec : this.programs.values()) {
             rec.sinkHandle = 0L;
+            rec.altSinkHandle = 0L;
+            rec.altCompileFailed = false;
         }
     }
 
@@ -303,6 +311,57 @@ final class DirectGlProgramStore {
             return true;
         } catch (RuntimeException | LinkageError failure) {
             return false;
+        }
+    }
+
+    /**
+     * R-287 F1': returns the sink program handle matching the live {@code ClipControlState}
+     * depth mode. Most programs link and draw in the same mode and take {@code rec.sinkHandle}
+     * directly; when a program was linked under one mode (e.g. FP2 linking at startup under
+     * {@code GL_NEGATIVE_ONE_TO_ONE}) and later draws under {@code GL_ZERO_TO_ONE}, this
+     * lazily compiles and caches the opposite remap variant in {@code rec.altSinkHandle} so
+     * the shader's clip-depth remap honors draw-time {@code glClipControl} state.
+     */
+    long activeGraphicsSinkHandle(DirectGlRecords.Program rec) {
+        if (rec.sinkHandle == 0L && !ensureProgramInSink(rec)) {
+            return 0L;
+        }
+        boolean wantZeroToOne = org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+        if (wantZeroToOne == rec.linkedZeroToOne || rec.compiled == null || rec.compiled.compute()) {
+            return rec.sinkHandle;
+        }
+        if (rec.altSinkHandle != 0L) {
+            return rec.altSinkHandle;
+        }
+        if (rec.altCompileFailed || this.shell.sink() == null || rec.linkedFragmentSource == null) {
+            return rec.sinkHandle;
+        }
+        try {
+            DirectGlShaderCompiler.CompiledProgram alt = DirectGlShaderCompiler.compileProgram(
+                    rec.linkedVertexSource, rec.linkedFragmentSource, rec.linkedGeometrySource);
+            if (!alt.ok()) {
+                rec.altCompileFailed = true;
+                return rec.sinkHandle;
+            }
+            long handle = this.shell.sink().shaderOps().createProgram(alt.bundle());
+            if (handle == 0L) {
+                rec.altCompileFailed = true;
+                return rec.sinkHandle;
+            }
+            this.shell.sink().shaderOps().registerProgramAttribs(handle, attribDescs(alt));
+            this.shell.sink().shaderOps().registerProgramResources(handle,
+                    alt.samplers().size(), alt.fragmentOutputs());
+            this.shell.sink().shaderOps().registerProgramSamplers(handle, samplerDimsOf(alt));
+            this.shell.sink().shaderOps().registerProgramBlocks(handle, blockDescs(alt));
+            if (rec.uniformBlock != null && rec.uniformBlock.capacity() > 0) {
+                this.shell.sink().shaderOps().uploadUniforms(handle, MemorySegment.ofBuffer(rec.uniformBlock));
+            }
+            rec.altSinkHandle = handle;
+            return handle;
+        } catch (RuntimeException | LinkageError failure) {
+            rec.altCompileFailed = true;
+            return rec.sinkHandle;
         }
     }
 
@@ -359,6 +418,7 @@ final class DirectGlProgramStore {
         if (rec == null) {
             return;
         }
+        boolean wasLinked = rec.linked;
         rec.linked = false;
         rec.failed = false;
         rec.validateStatus = -1;
@@ -380,6 +440,42 @@ final class DirectGlProgramStore {
                 case GL_COMPUTE_SHADER -> computeSource = shader.source;
                 default -> unsupportedStage = shader.type;
             }
+        }
+        boolean linkZeroToOne = org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE;
+        // Identical-source relink fast path (DS-4 / q-0173): when the attached shader sources
+        // and clip-control depth mode match the previous successful link and the sink handle is
+        // still live, reuse the compiled SPIR-V and sink program while still resetting GL
+        // link-time state (validateStatus, uniform values, sampler units, pre-link attrib binds).
+        if (wasLinked
+                && unsupportedStage == 0
+                && rec.compiled != null
+                && rec.compiled.ok()
+                && rec.linkedZeroToOne == linkZeroToOne
+                && (this.shell.sink() == null || rec.sinkHandle != 0L)
+                && Objects.equals(vertexSource, rec.linkedVertexSource)
+                && Objects.equals(fragmentSource, rec.linkedFragmentSource)
+                && Objects.equals(geometrySource, rec.linkedGeometrySource)
+                && Objects.equals(computeSource, rec.linkedComputeSource)) {
+            rec.linked = true;
+            var samplers = rec.compiled.samplers();
+            for (int i = 0; i < rec.samplerUnits.length && i < samplers.size(); i++) {
+                rec.samplerUnits[i] = samplers.get(i).initialUnit();
+            }
+            rec.attribLocations.clear();
+            for (org.soutalab.facet.vulkan.shader.ModGlslTranslator.Attribute attribute
+                    : rec.compiled.attributes()) {
+                Integer override = rec.preLinkAttribLocations.get(attribute.name());
+                rec.attribLocations.put(attribute.name(),
+                        override != null ? override : attribute.location());
+            }
+            if (rec.uniformBlock != null) {
+                for (int i = 0, n = rec.uniformBlock.capacity(); i < n; i++) {
+                    rec.uniformBlock.put(i, (byte) 0);
+                }
+            }
+            rec.uniformsDirty = true;
+            return;
         }
         DirectGlShaderCompiler.CompiledProgram compiled;
         if (unsupportedStage != 0) {
@@ -415,7 +511,10 @@ final class DirectGlProgramStore {
                 // shader modules in the sink until shutdown, one orphaned
                 // program per relink.
                 long replaced = rec.sinkHandle;
+                long replacedAlt = rec.altSinkHandle;
                 rec.sinkHandle = created;
+                rec.altSinkHandle = 0L;
+                rec.altCompileFailed = false;
                 created = 0L;
                 if (replaced != 0L) {
                     try {
@@ -424,6 +523,13 @@ final class DirectGlProgramStore {
                         // Retiring the replaced program must not fail a link
                         // that already succeeded; the sink's shutdown sweep
                         // still owns whatever it could not retire here.
+                    }
+                }
+                if (replacedAlt != 0L) {
+                    try {
+                        this.shell.sink().shaderOps().destroyProgram(replacedAlt);
+                    } catch (RuntimeException | LinkageError ignored) {
+                        // Same retirement rule as the primary handle above.
                     }
                 }
             } catch (RuntimeException | LinkageError failure) {
@@ -443,6 +549,14 @@ final class DirectGlProgramStore {
             }
         }
         rec.compiled = compiled;
+        if (compiled.ok()) {
+            rec.linkedZeroToOne = linkZeroToOne;
+            rec.linkedVertexSource = vertexSource;
+            rec.linkedFragmentSource = fragmentSource;
+            rec.linkedGeometrySource = geometrySource;
+            rec.linkedComputeSource = computeSource;
+            rec.altCompileFailed = false;
+        }
         if (compiled.ok()) {
             rec.linked = true;
             rec.uniformLocations.clear();
@@ -1243,7 +1357,11 @@ final class DirectGlProgramStore {
             return;
         }
         if (this.shell.sink() != null && rec.sinkHandle != 0L) {
-            this.shell.sink().shaderOps().uploadUniforms(rec.sinkHandle, MemorySegment.ofBuffer(rec.uniformBlock));
+            MemorySegment seg = MemorySegment.ofBuffer(rec.uniformBlock);
+            this.shell.sink().shaderOps().uploadUniforms(rec.sinkHandle, seg);
+            if (rec.altSinkHandle != 0L) {
+                this.shell.sink().shaderOps().uploadUniforms(rec.altSinkHandle, seg);
+            }
             rec.uniformsDirty = false;
         }
     }

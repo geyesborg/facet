@@ -18,7 +18,14 @@ version = rootProject.version
 java {
     withSourcesJar()
     toolchain {
-        languageVersion.set(JavaLanguageVersion.of(8))
+        // Java 25 since the preS7 unification (S7 prep, final form 2026-12-02): the tree's
+        // language-level floor is 25 - the current LTS, for build and runtime alike - and every
+        // compile task below emits release 25 as well, so this declaration and the emitted level
+        // agree. The 8 this replaces survived only as the project default for tasks with no
+        // explicit compiler/launcher of their own. RFG 2.0.4 runs Gradle itself on JDK 25
+        // (build-1122/settings.gradle.kts) and resolves the toolchains its Minecraft preparation
+        // needs independently of this declaration.
+        languageVersion.set(JavaLanguageVersion.of(25))
     }
 }
 
@@ -139,16 +146,16 @@ dependencies {
     annotationProcessor("org.projectlombok:lombok:${lombokVersion}")
 
     // HarnessConfig moved from :common to :facet-core in the v0.4.0 S1-a stage. The harnessJar
-    // artifact carries it at release 21, which this module's 21 compiler can read.
+    // artifact carries it at release 25, the tree floor, like every other module's classes.
     implementation(project(":facet-core", configuration = "harnessJar")) {
         isTransitive = false
     }
     // The v0.4.0 S2-a stage puts :facet-core's own release-25 contract classes on this module's
     // classpath after all: the zero-based terrain mesher (org.soutalab.facet.forge.terrain)
     // produces the core geometry contracts (PackedAxisQuad / GeneralQuad / SectionDesc) directly.
-    // This module's compiler is the JDK 25 javac (see the S1-a compiler swap), which reads
-    // release-25 class files while still emitting release 21; the game JVM is Java 25+, so the
-    // embedded classes load as they are. The mainJar artifact carries the main source set only,
+    // This module's compiler is the JDK 25 javac (see the S1-a compiler swap) and it emits
+    // release 25 as well (the tree floor since the preS7 unification); the game JVM is Java 25+,
+    // so the embedded classes load as they are. The mainJar artifact carries the main source set only,
     // so no class arrives twice (the harness classes come from the harnessJar above).
     implementation(project(":facet-core", configuration = "mainJar")) {
         isTransitive = false
@@ -187,15 +194,15 @@ dependencies {
     modCompileOnly("maven.modrinth:fluidlogged-api:3.0.6")
 }
 
-// Release 21, not Java 8 with newer syntax: the mod runs on Cleanroom only, whose JVM is 21+, and the Vulkan module it
-// embeds was already release 21. The Java 8 API ceiling only cost the code the platform's own library.
-// Since the v0.4.0 S1-a stage the embedded :facet-vulkan jar is release 25 (class file 69), which a
-// 21 compiler's class reader refuses outright ("wrong version 69.0, should be 65.0") - so the compiler
-// is the 25 toolchain while options.release stays 21: a 25 javac under --release 21 still emits 65
-// bytecode against the 21 API ceiling and reads the 69 classes on the classpath (measured on the
-// agera gate). The output contract of this module does not move; only the reader widened.
+// Release 25, not Java 8 with newer syntax: the mod runs on Cleanroom only, whose JVM is
+// Java 25+, and the tree's language-level floor is 25 (the current LTS; preS7 unification,
+// final form 2026-12-02) for build and runtime alike. The Java 8 API ceiling only cost the
+// code the platform's own library. Since the v0.4.0 S1-a stage the embedded :facet-vulkan jar
+// is release 25 (class file 69), which a 21 compiler's class reader refuses outright
+// ("wrong version 69.0, should be 65.0") - so the compiler is the 25 toolchain; it now emits
+// release 25 too, where this module previously emitted 21 under the same compiler.
 tasks.named<JavaCompile>("compileJava") {
-    options.release = 21
+    options.release = 25
 
     javaCompiler = javaToolchains.compilerFor {
         languageVersion = JavaLanguageVersion.of(25)
@@ -351,7 +358,7 @@ dependencies {
     add(validation.compileOnlyConfigurationName, "com.google.code.gson:gson:2.10.1")
 }
 tasks.named<JavaCompile>(validation.compileJavaTaskName) {
-    options.release = 21
+    options.release = 25
     // 25 compiler for the same reason as compileJava above: the classpath carries release-25 classes.
     javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
 }
@@ -401,12 +408,13 @@ dependencies {
     "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     // The terrain store tests drive the store through :facet-vulkan's host-backed slab
     // fixture (HostSlabSpace, in its test-fixtures sources since legacy-zero slice 6
-    // retired it from production sources). This module compiles at release 21, where the
-    // FFM surface the fixture names is still preview, so the fixture cannot be copied
-    // into these sources; and the fixtures' standard Gradle variant carries :facet-vulkan's
-    // JVM 25 attribute, which this module's 21 request cannot resolve - so the fixtures
-    // jar is consumed through the named testFixturesEmbed configuration, the same shape
-    // as modEmbed / mainJar / harnessJar above. Test classpath only; ships nowhere.
+    // retired it from production sources). The fixture is consumed through the named
+    // testFixturesEmbed configuration, the same shape as modEmbed / mainJar / harnessJar
+    // above: this wiring was adopted when this module compiled at release 21 and could
+    // neither resolve the fixtures' JVM 25 variant nor compile the fixture's FFM surface
+    // (final only from Java 22); at the tree's release-25 floor both obstacles are gone,
+    // and the named configuration remains the delivery shape. Test classpath only; ships
+    // nowhere.
     "testImplementation"(project(":facet-vulkan", configuration = "testFixturesEmbed")) { isTransitive = false }
     // The feeder's static initialiser allocates its GL matrix buffers through LWJGL,
     // which Cleanroom supplies at runtime and the main source set therefore only
@@ -439,16 +447,14 @@ dependencies {
     "testRuntimeOnly"("org.lwjgl:lwjgl:$lwjglTestVersion:$lwjglTestNatives")
 }
 tasks.named<JavaCompile>("compileTestJava") {
-    options.release = 21
+    options.release = 25
     javaCompiler = javaToolchains.compilerFor {
         languageVersion = JavaLanguageVersion.of(25)
     }
 }
-// The test classes are release 21 like the main ones, but a Test task launches on the
-// project toolchain (Java 8, kept for RFG) unless told otherwise - an 8 JVM cannot load
-// class file 65.0 and the suite dies before running a single test. The launcher is 25
-// since S1-a: the suite's classpath reaches the release-25 :facet-vulkan classes
-// through the main source set, and a 21 JVM cannot load class file 69 either.
+// The test classes are release 25 like the main ones. A Test task launches on the project
+// toolchain unless told otherwise; the launcher is pinned to 25 explicitly so the suite's
+// JVM is the floor JVM even if the project default ever moves.
 tasks.named<Test>("test") {
     javaLauncher.set(javaToolchains.launcherFor {
         languageVersion.set(JavaLanguageVersion.of(25))

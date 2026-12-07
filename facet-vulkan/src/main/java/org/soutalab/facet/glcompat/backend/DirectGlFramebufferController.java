@@ -99,9 +99,9 @@ final class DirectGlFramebufferController {
             return;
         }
         int drawFramebuffer = boundFramebufferId(GL_DRAW_FRAMEBUFFER);
-        boolean mainTarget = drawFramebuffer == 0 || boundDrawIsGameMainTarget(drawFramebuffer);
-        long target = mainTarget ? 0L : ensureSinkFramebuffer(drawFramebuffer);
-        if (mainTarget || target != 0) {
+        boolean isMain = drawFramebuffer == 0 || boundDrawIsGameMainTarget(drawFramebuffer);
+        long target = isMain ? 0L : ensureSinkFramebuffer(drawFramebuffer);
+        if (isMain || target != 0L) {
             this.shell.sink().framebufferOps().clearFramebuffer(target, new ClearSpec(aspects, r, g, b, a,
                     Math.clamp(depth, 0.0f, 1.0f), stencil, this.shell.stateTracker.enabledCaps.contains(GL_SCISSOR_TEST),
                     this.shell.stateTracker.scissor[0], this.shell.stateTracker.scissor[1], this.shell.stateTracker.scissor[2], this.shell.stateTracker.scissor[3]));
@@ -372,7 +372,7 @@ final class DirectGlFramebufferController {
             return GL_FRAMEBUFFER_COMPLETE; // the default framebuffer is always complete
         }
         boolean any = !rec.textureAttachments.isEmpty() || !rec.renderbufferAttachments.isEmpty();
-        return any && rec.width > 0 ? GL_FRAMEBUFFER_COMPLETE
+        return any && rec.width > 0 && rec.height > 0 ? GL_FRAMEBUFFER_COMPLETE
                 : GL_FRAMEBUFFER_INCOMPLETE_MISSING_ATTACHMENT;
     }
 
@@ -504,13 +504,13 @@ final class DirectGlFramebufferController {
         switch (type) {
             case 0x8033: // GL_UNSIGNED_SHORT_4_4_4_4
             case 0x8034: // GL_UNSIGNED_SHORT_5_5_5_1
-            case 0x8D99: // GL_UNSIGNED_SHORT_5_6_5
+            case 0x8363: // GL_UNSIGNED_SHORT_5_6_5
                 bytesPerPixel = 2L;
                 break;
             case 0x8035: // GL_UNSIGNED_INT_8_8_8_8
             case 0x8367: // GL_UNSIGNED_INT_8_8_8_8_REV
-            case 0x8368: // GL_UNSIGNED_INT_10_10_10_2
-            case 0x8D9F: // GL_UNSIGNED_INT_2_10_10_10_REV
+            case 0x8036: // GL_UNSIGNED_INT_10_10_10_2
+            case 0x8368: // GL_UNSIGNED_INT_2_10_10_10_REV
                 bytesPerPixel = 4L;
                 break;
             default:
@@ -518,13 +518,15 @@ final class DirectGlFramebufferController {
                 switch (format) {
                     case 0x1906: // GL_ALPHA
                     case 0x1902: // GL_DEPTH_COMPONENT
-                    case 0x1802: // GL_STENCIL_INDEX
-                    case 0x8D94: // GL_RED
-                    case 0x8227: // GL_RG_INTEGER (component count only; the integer formats share it)
+                    case 0x1901: // GL_STENCIL_INDEX
+                    case 0x1903: // GL_RED
+                    case 0x8D94: // GL_RED_INTEGER
+                    case 0x1909: // GL_LUMINANCE
                         components = 1;
                         break;
-                    case 0x8228: // GL_RG
-                    case 0x1901: // GL_LUMINANCE_ALPHA
+                    case 0x8227: // GL_RG
+                    case 0x8228: // GL_RG_INTEGER
+                    case 0x190A: // GL_LUMINANCE_ALPHA
                     case 0x84F9: // GL_DEPTH_STENCIL
                         components = 2;
                         break;
@@ -643,12 +645,12 @@ final class DirectGlFramebufferController {
         // sink reads that as a point with no image, refused only if a routing names it.
         int highestPoint = -1;
         for (int attachment : rec.textureAttachments.keySet()) {
-            if (attachment >= GL_COLOR_ATTACHMENT0) {
+            if (attachment >= GL_COLOR_ATTACHMENT0 && attachment < GL_COLOR_ATTACHMENT0 + 32) {
                 highestPoint = Math.max(highestPoint, attachment - GL_COLOR_ATTACHMENT0);
             }
         }
         for (int attachment : rec.renderbufferAttachments.keySet()) {
-            if (attachment >= GL_COLOR_ATTACHMENT0) {
+            if (attachment >= GL_COLOR_ATTACHMENT0 && attachment < GL_COLOR_ATTACHMENT0 + 32) {
                 highestPoint = Math.max(highestPoint, attachment - GL_COLOR_ATTACHMENT0);
             }
         }
@@ -658,7 +660,8 @@ final class DirectGlFramebufferController {
             long sinkId = sinkTextureId(entry.getValue());
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = sinkId;
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0) {
+            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0
+                    && entry.getKey() < GL_COLOR_ATTACHMENT0 + 32) {
                 colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = sinkId;
             }
         }
@@ -669,7 +672,8 @@ final class DirectGlFramebufferController {
             }
             if (entry.getKey() == GL_DEPTH_ATTACHMENT || entry.getKey() == GL_DEPTH_STENCIL_ATTACHMENT) {
                 depthSinkId = sinkRenderbufferTextureId(rb);
-            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0) {
+            } else if (entry.getKey() >= GL_COLOR_ATTACHMENT0
+                    && entry.getKey() < GL_COLOR_ATTACHMENT0 + 32) {
                 colorSinkIds[entry.getKey() - GL_COLOR_ATTACHMENT0] = sinkRenderbufferTextureId(rb);
             }
         }

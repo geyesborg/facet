@@ -14,15 +14,20 @@ public final class FacetDebugFlags {
 
     /**
      * Hard upper bound on distinct direct {@code -Dfacet.*} JVM system properties in {@code src/main}.
-     * Pinned at the measured tree state of 2026-12-03 (52 direct reads plus the probes switch
-     * itself in {@link #REGISTERED_PROPERTIES}): the R-287 dump instruments had added four
-     * unregistered direct reads ({@code indirectGateDump}/{@code lightLevelDump} and their
-     * limits) that the contract test never caught, because the scan reads other modules'
-     * sources - not task inputs - so the test only re-runs when facet-core itself changes.
-     * The ceiling's bite is the registration requirement, and it applies to every new
-     * direct read from here.
+     * The ceiling is not a hand-picked number: since the ruling of 2026-12-05
+     * (ELON-RULINGS-2026-12-05, Elon-sweep judgement item C2/D2) it is derived from the
+     * current registered count by the fixed formula
+     * {@code ceil(registered / 16) * 16 + 16}, and
+     * {@code FacetDebugFlagsContractTest} pins this literal to that formula. Manual
+     * raises are abolished: registering a key past a 16-key boundary moves the ceiling
+     * mechanically, and the basis (the registered count at the time) is recorded here.
+     * Current basis: 81 registered keys -> ceil(81 / 16) * 16 + 16 = 112.
+     * (History: pinned at 70 at the measured tree state of 2026-12-05 (G5 Phase 7),
+     * then hand-raised to 72 the same day for the quickbench corpus capture switches,
+     * q-facet-v040-0198 — the ungrounded raise that motivated this rule — and to 73
+     * for {@code facet.vulkan.shadowUpdateInterval}, #429-9.)
      */
-    public static final int MAX_DIRECT_PROPERTIES = 53;
+    public static final int MAX_DIRECT_PROPERTIES = 112;
 
     /** Single consolidated property for opt-in internal diagnostic probes ({@code k1,k2=val}). */
     public static final String PROBES_PROPERTY = "facet.debug.probes";
@@ -37,19 +42,35 @@ public final class FacetDebugFlags {
             // Operational & user-facing switches
             "facet.allowCompetitors",
             "facet.dynamicLights",
+            "facet.luxColoredLights",
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
+            "facet.vulkan.asyncPresent",
+            "facet.vulkan.asyncPresentWaitBoundMillis",
+            "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
+            "facet.vulkan.presentTransferOnly",
+            "facet.vulkan.packShadowRebuildBudget",
+            "facet.vulkan.packShadowRebuildCap",
+            "facet.vulkan.packShadowRebuildTargetMicros",
+            "facet.vulkan.shadowCache",
+            "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
             "facet.lane1.hiZ",
+            "facet.pack.noFp16",
             "facet.terrain.greedy",
+            "facet.pack.fp16TypeLevel",
+            "facet.shaderc.slotWaitMs",
             "facet.shaderc.timeoutMs",
             "facet.spirvCache.dir",
             "facet.spirvCache.enabled",
+            "facet.pack.gpuVertexRepack",
+            "facet.pack.repackCachePersistent",
             // Active test / script / verification-traps switches
             "facet.debug.bindlessSlotDump",
+            "facet.debug.drawDiagnostics",
             "facet.debug.faceTableWatch",
             "facet.debug.flickerArm",
             "facet.debug.flickerDump",
@@ -74,8 +95,11 @@ public final class FacetDebugFlags {
             "facet.debug.packAttachmentReadbackPoints",
             "facet.debug.packAttachmentReadbackRegions",
             "facet.debug.packAttachmentReadbackTargets",
+            "facet.debug.perfSampler",
             "facet.debug.periodicLogs",
             "facet.debug.quadCensusSections",
+            "facet.quickbench.capture",
+            "facet.quickbench.captureMax",
             "facet.debug.skipDrawCalls",
             "facet.glless.census",
             "facet.vulkan.atlasReadback",
@@ -87,7 +111,26 @@ public final class FacetDebugFlags {
             "facet.vulkan.passSplit",
             "facet.vulkan.presentMarker",
             "facet.vulkan.recordsDedicatedPool",
-            "facet.vulkan.terrainToBoundTarget"
+            "facet.vulkan.terrainToBoundTarget",
+            "facet.vulkan.terrainCensusLog",
+            // External leg / script switches read through named constants
+            // Harness master switch: owned by HarnessConfig (harness sourceset) and read
+            // directly in src/main by FramePassTimings' switch-latch fingerprint (F-2).
+            "facet.validation",
+            "facet.debug.atlasPoisonCells",
+            "facet.debug.atlasPoisonRepeat",
+            "facet.debug.lane1SinkTrace",
+            "facet.debug.lane4DisableBayerFade",
+            "facet.debug.lane4DisableOverlapDiscard",
+            "facet.debug.ltCacheProbe",
+            "facet.debug.packRepackGrowthLog",
+            "facet.debug.sampledTexelCapture",
+            "facet.patch.census",
+            "facet.patch.file",
+            "facet.vulkan.atlasWriteJournal",
+            "facet.vulkan.depthFormat",
+            "facet.vulkan.diagnostics",
+            "facet.vulkan.hideExternalFdExtensions"
     );
 
     private FacetDebugFlags() {

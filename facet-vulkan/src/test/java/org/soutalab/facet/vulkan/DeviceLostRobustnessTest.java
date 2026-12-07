@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -48,6 +49,11 @@ class DeviceLostRobustnessTest {
     /**
      * The settle itself: the absorbed result returns false (every caller already reads false as "release
      * nothing") and the throw survives for the results the rule does not absorb, in that order.
+     * <p>
+     * Structural exception (docs/test-contracts.md): settleGpu issues
+     * {@code vkDeviceWaitIdle} on a live device and its branch is driven by that
+     * call's result, so the seat cannot be executed without a device. The rule
+     * it consults is the pure function executed above.
      */
     @Test
     void theSettleConsultsTheRuleBeforeItsThrow() throws IOException {
@@ -56,9 +62,9 @@ class DeviceLostRobustnessTest {
         int settleStart = source.indexOf("boolean settleGpu(String reason)");
         assertTrue(settleStart >= 0, "settleGpu is declared");
         String settle = source.substring(settleStart, settleStart + 6000);
-        int rule = settle.indexOf("facet$settleReportsDeviceLoss(result)");
+        int rule = settle.indexOf("facet$settleWaitOutcome(result)");
         int throwSite = settle.indexOf("throw new IllegalStateException(\"settleGpu(\"");
-        assertTrue(rule >= 0, "settleGpu consults the device-loss rule on a failed wait");
+        assertTrue(rule >= 0, "settleGpu consults the settle-wait outcome rule on a failed wait");
         assertTrue(throwSite > rule, "the throw remains, after the rule, for results the rule does not absorb");
         String absorbed = settle.substring(rule, throwSite);
         assertTrue(absorbed.contains("return false"),
@@ -77,6 +83,14 @@ class DeviceLostRobustnessTest {
      * RenderGlobal's sky draw after window renderer creation had failed closed, a designed state
      * whose failure is already reported at the creation seat. It is a counted skip now, checked
      * before any submission happens.
+     * <p>
+     * Execution split (docs/test-contracts.md): the no-backend case is executed by
+     * {@code FacetNativeDrawNoBackendTest} in forge122 (no backend installed is the
+     * test JVM's natural state). The stalled and live-refusal branches stay a
+     * structural exception here: the entry gates on
+     * {@code instanceof VulkanBackendAdapter}, an adapter cannot be constructed
+     * without a device, and a plain {@code FacetBackend} fake never reaches these
+     * branches - so no device-free execution can drive them.
      */
     @Test
     void theNativeDrawEntrySkipsWhileStalledAndOnLiveRefusals() throws IOException {
@@ -95,12 +109,8 @@ class DeviceLostRobustnessTest {
                         + "and the frame continues degraded (the excursion never takes a stalled refusal)");
         assertFalse(source.contains("native VertexBuffer draw refused"),
                 "no refusal throw remains: a refusal degrades to the counted skip (DP-02)");
-        int noBackend = source.indexOf("NativeDrawSkipCensus.noteNoBackendSkip()");
-        int submit = source.indexOf("submitRetainedGeometry");
-        assertTrue(noBackend >= 0 && noBackend < submit,
-                "the no-backend case is a counted skip, checked ahead of the submission");
         assertFalse(source.contains("throw new IllegalStateException"),
-                "no throw remains in the entry: backend absence degrades like every refusal");
+                "no throw remains in the entry: every refusal degrades to a counted skip");
     }
 
     /** Test working directories differ between the module gate and a repo-root run; both shapes are tried. */
@@ -114,5 +124,73 @@ class DeviceLostRobustnessTest {
             return fromModule;
         }
         throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+
+    /**
+     * The settle itself, executed: success proceeds, the absorbed result is the device-loss report (the
+     * call site reads it as "note the stall, return false, release nothing"), and the throw survives for
+     * every result the rule does not absorb. The decision function is consulted for every result, so the
+     * rule-before-throw order the grep used to pin is the function's own structure.
+     */
+    @Test
+    void theSettleDecidesProceedAbsorbOrThrowPerResult() {
+        assertEquals(FrameCoordinator.facet$SettleWaitOutcome.PROCEED,
+                FrameCoordinator.facet$settleWaitOutcome(VK10.VK_SUCCESS),
+                "a successful wait proceeds to the settle's confirmation bookkeeping");
+        assertEquals(FrameCoordinator.facet$SettleWaitOutcome.ABSORB_DEVICE_LOSS,
+                FrameCoordinator.facet$settleWaitOutcome(VK10.VK_ERROR_DEVICE_LOST),
+                "the device-loss report is absorbed: false return, nothing released");
+        assertEquals(FrameCoordinator.facet$SettleWaitOutcome.THROW,
+                FrameCoordinator.facet$settleWaitOutcome(VK10.VK_TIMEOUT),
+                "a timeout keeps the throw");
+        assertEquals(FrameCoordinator.facet$SettleWaitOutcome.THROW,
+                FrameCoordinator.facet$settleWaitOutcome(VK10.VK_ERROR_OUT_OF_DEVICE_MEMORY),
+                "out-of-memory keeps the throw");
+        assertEquals(FrameCoordinator.facet$SettleWaitOutcome.THROW,
+                FrameCoordinator.facet$settleWaitOutcome(VK10.VK_ERROR_INITIALIZATION_FAILED),
+                "an initialization failure keeps the throw");
+        // The two pure functions agree: absorption is exactly the device-loss rule, nothing wider.
+        for (int result : new int[] {VK10.VK_SUCCESS, VK10.VK_TIMEOUT, VK10.VK_ERROR_DEVICE_LOST,
+                VK10.VK_ERROR_OUT_OF_DEVICE_MEMORY, VK10.VK_ERROR_INITIALIZATION_FAILED}) {
+            assertEquals(FrameCoordinator.facet$settleReportsDeviceLoss(result),
+                    FrameCoordinator.facet$settleWaitOutcome(result)
+                            == FrameCoordinator.facet$SettleWaitOutcome.ABSORB_DEVICE_LOSS,
+                    "absorption and the device-loss rule coincide for result " + result);
+        }
+    }
+
+    /**
+     * The native draw entry's refusal decision, executed over its input space: the stall latch decides
+     * first (a counted stalled skip, never the excursion - there is no live frame to borrow), the
+     * shutter's exit is provenance-scoped to the program owner's own buffer with a frame open, and
+     * every other refusal - including a shutter refusal of the game's own buffers, an unclassified
+     * buffer, or the owner's buffer with no frame open - is the counted refused skip. No outcome throws:
+     * the entry's callers hold no catch, which is the propagation shape both crash reports took.
+     */
+    @Test
+    void theNativeDrawRefusalDecisionCoversItsInputSpace() {
+        // Stall first, whatever the other facts are.
+        assertEquals(NativeDrawRefusal.Outcome.STALLED_SKIP,
+                NativeDrawRefusal.decide(true, false, DrawProvenance.VANILLA, false));
+        assertEquals(NativeDrawRefusal.Outcome.STALLED_SKIP,
+                NativeDrawRefusal.decide(true, true, DrawProvenance.MOD, true),
+                "even a shutter-shaped refusal is a stalled skip while the latch is up");
+        // The excursion: shutter refusal, owner's own buffer, frame open - all three required.
+        assertEquals(NativeDrawRefusal.Outcome.EXCURSION,
+                NativeDrawRefusal.decide(false, true, DrawProvenance.MOD, true));
+        assertEquals(NativeDrawRefusal.Outcome.REFUSED_SKIP,
+                NativeDrawRefusal.decide(false, true, DrawProvenance.MOD, false),
+                "no frame open: the owner's own buffer takes the counted skip (ruling #19233)");
+        assertEquals(NativeDrawRefusal.Outcome.REFUSED_SKIP,
+                NativeDrawRefusal.decide(false, true, DrawProvenance.VANILLA, true),
+                "the game's own buffers are never excused to the converter route");
+        assertEquals(NativeDrawRefusal.Outcome.REFUSED_SKIP,
+                NativeDrawRefusal.decide(false, true, DrawProvenance.UNKNOWN, true),
+                "an unclassified buffer takes the vanilla-safe side");
+        // A plain live-backend refusal is the counted skip.
+        assertEquals(NativeDrawRefusal.Outcome.REFUSED_SKIP,
+                NativeDrawRefusal.decide(false, false, DrawProvenance.MOD, true));
+        assertEquals(NativeDrawRefusal.Outcome.REFUSED_SKIP,
+                NativeDrawRefusal.decide(false, false, DrawProvenance.VANILLA, false));
     }
 }

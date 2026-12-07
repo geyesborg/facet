@@ -62,6 +62,55 @@ public record SectionDesc(
     /** {@link #midBlockBase()} value while no mid-block column exists for the section. */
     public static final int NO_MID_BLOCK = -1;
 
+    /**
+     * Bit mask in {@link #flags()} for the 15 undirected face pairs of the 6-face section
+     * visibility graph (faces 0..5 in {@code EnumFacing} / {@code TerrainDirs} order:
+     * DOWN=0, UP=1, NORTH=2, SOUTH=3, WEST=4, EAST=5).
+     */
+    public static final int VIS_PAIR_MASK = 0x7FFF;
+
+    /**
+     * Bit in {@link #flags()} marking that the mesher baked the section visibility graph and
+     * sky-exposure bit into {@code flags}. Descriptors without this bit set are treated
+     * conservatively as fully transparent ({@link #VIS_PAIR_MASK}) and sky-exposed.
+     */
+    public static final int FLAG_VISIBILITY_BAKED = 1 << 15;
+
+    /**
+     * Bit in {@link #flags()} marking that at least one cell in the section's 18&sup3; padded
+     * neighbourhood carries non-zero sky light (or the dimension has no sky light).
+     */
+    public static final int FLAG_SKY_EXPOSED = 1 << 16;
+
+    /**
+     * Returns the bit index (0..14) in {@link #flags()} for the unordered face pair
+     * {@code (faceA, faceB)} where {@code faceA != faceB} and both lie in {@code 0..5}.
+     */
+    public static int visibilityPairBit(int faceA, int faceB) {
+        int lo = Math.min(faceA, faceB);
+        int hi = Math.max(faceA, faceB);
+        return (lo * (11 - lo)) / 2 + (hi - lo - 1);
+    }
+
+    /**
+     * Whether a ray entering a section through {@code inFace} can exit through {@code outFace}
+     * without hitting an opaque block, according to {@code flags}.
+     */
+    public static boolean canSeeThrough(int flags, int inFace, int outFace) {
+        if ((flags & FLAG_VISIBILITY_BAKED) == 0 || inFace == outFace) {
+            return true;
+        }
+        return (flags & (1 << visibilityPairBit(inFace, outFace))) != 0;
+    }
+
+    /**
+     * Whether the section is sky-exposed (or has unbaked visibility flags, which are kept
+     * conservatively for shadow rendering).
+     */
+    public static boolean isSkyExposed(int flags) {
+        return (flags & FLAG_VISIBILITY_BAKED) == 0 || (flags & FLAG_SKY_EXPOSED) != 0;
+    }
+
     public static final MemoryLayout LAYOUT = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("sectionX"),
             ValueLayout.JAVA_INT.withName("sectionY"),

@@ -1,7 +1,6 @@
 package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -19,24 +18,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class FlushPendingBeforeGlDrawTest {
 
     private static Lane2ImmediateRecorder newBackendForFlushTest() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        Unsafe unsafe = (Unsafe) theUnsafe.get(null);
-        Lane2ImmediateRecorder backend =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder backend = TestInstances.allocate(Lane2ImmediateRecorder.class);
 
         setField(backend, "targetRegistry", new RenderTargetRegistry());
         setField(backend, "immediateStatistics", new ImmediateStatistics());
         setField(backend, "fontBatch", new FontBatch());
         setField(backend, "immediateGroups", new ArrayList<ImmediateGroup>());
-        // Unsafe allocation skips the field initializers, so the arrays the flush path touches are
+        // Unconstructed allocation skips the field initializers, so the arrays the flush path touches are
         // installed by hand: the per-format post-accept drop row is one of them since the drawpath
         // audit (DP-10) wired it at the replacement-drop seat below.
         setField(backend, "postAcceptDroppedByFormat", new int[VulkanImmediateFormats.COUNT]);
         // E7: the frame state (frameId and friends) lives on the FrameCoordinator the funnel
         // points at; the flush path reads the current frame id through it.
         setField(backend, "frame",
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class));
+                TestInstances.allocate(FrameCoordinator.class));
         return backend;
     }
 

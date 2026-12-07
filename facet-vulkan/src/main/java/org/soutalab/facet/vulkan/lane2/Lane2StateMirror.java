@@ -30,6 +30,15 @@ import org.soutalab.facet.core.state.RenderStateKey;
  */
 public final class Lane2StateMirror {
 
+    /**
+     * Set for the duration of a {@code Project.gluPerspective} call by
+     * GluProjectionMixin (HEAD sets, RETURN clears): while it is set, the
+     * call's own trailing {@code glMultMatrix} must not be re-applied to this
+     * mirror by the R-287 ZERO_TO_ONE propagation in DirectGlCaptureEntry -
+     * the mixin's HEAD hook already fed the mirror the same frustum.
+     */
+    public static final ThreadLocal<Boolean> GLU_PERSPECTIVE_ACTIVE = new ThreadLocal<>();
+
     // GL constants, as ABI values: this class deliberately does not take an LWJGL dependency
     // for a dozen stable numbers.
     public static final int GL_ZERO = 0;

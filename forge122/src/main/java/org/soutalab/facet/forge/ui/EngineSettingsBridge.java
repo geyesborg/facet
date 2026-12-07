@@ -35,7 +35,16 @@ public final class EngineSettingsBridge {
         applyRecordsRing(config);
         applyPacing(config);
         applyTerrain(config);
+        applyLod(config);
+        applyHudCache(config);
         applyDebug(config);
+    }
+
+    /** HUD cache (ruling §2.2): opt-in toggle, bounded refresh rate, user Live exclusions. */
+    public static void applyHudCache(FacetConfig config) {
+        org.soutalab.facet.forge.hud.HudCacheController.setEnabledOverride(config.performance.useHudCache);
+        org.soutalab.facet.forge.hud.HudCacheController.setRefreshHzOverride(config.performance.hudCacheRefreshHz);
+        org.soutalab.facet.forge.hud.HudCacheController.setLiveExclusionsOverride(config.performance.hudCacheLiveExclusions);
     }
 
     /** The diagnostics section: overlay, log gates, timing instruments, validation. */
@@ -88,5 +97,13 @@ public final class EngineSettingsBridge {
         FacetTerrainDriver.setMeshBuilderSettings(
                 config.performance.chunkBuilderThreads,
                 MesherOptions.packOff(leafMode, config.terrain.greedyMeshing));
+    }
+
+    /** Lane 4 distant LOD settings: enable switch, LOD distance, CPU cache limit. */
+    public static void applyLod(FacetConfig config) {
+        org.soutalab.facet.forge.lod.FacetLodDriver.configure(
+                config.lod.lodEnabled,
+                config.lod.lodDistanceChunks,
+                config.lod.lodCacheLimitMiB);
     }
 }

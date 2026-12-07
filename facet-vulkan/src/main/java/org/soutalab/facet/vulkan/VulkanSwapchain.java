@@ -50,14 +50,51 @@ import static org.lwjgl.vulkan.VK10.*;
 public final class VulkanSwapchain {
     /** Startup constants: create() runs once per window, but the properties cannot change mid-run. */
     /**
-     * Transfer-only swapchain image usage (issue #422 (a)) is never requested. It was the composite
-     * fallback path's shape, in effect only while direct present could be opted out of; direct
-     * present is the only present form (stage 8 removed the opt-out, and with it the transfer-only
-     * property's only reader), and it renders into the swapchain image, which requires
-     * colour-attachment usage. The selection function keeps the parameter: its contract still
-     * covers the transfer-only shape.
+     * The system property that overrides the transfer-only present decision:
+     * {@code facet.vulkan.presentTransferOnly} - {@code "true"} forces the transfer-only shape on
+     * any driver, {@code "false"} forbids it on any driver, and anything else (including unset)
+     * leaves the decision to {@link #presentTransferOnlyFor(String, int)}'s automatic rule. Read
+     * at swapchain creation, not class load: the automatic rule needs the live device's driver,
+     * which does not exist yet when this class is initialised.
      */
-    private static final boolean PRESENT_TRANSFER_ONLY = false;
+    static final String PRESENT_TRANSFER_ONLY_PROPERTY = "facet.vulkan.presentTransferOnly";
+
+    /**
+     * {@return whether this swapchain generation should be created with transfer-only image
+     * usage} - the issue #422 (a) remainder, restored in the current architecture's shape.
+     * <p>
+     * In the 0.3 line the transfer-only shape was the global default, because that line's only
+     * present form wrote swapchain images by blit and clear, never as colour attachments, so
+     * requesting {@code COLOR_ATTACHMENT} bought displayable DCC compression metadata on RDNA3
+     * proprietary drivers for nothing and the {@code UNDEFINED -> TRANSFER_DST} presents collided
+     * with it. The current line's default present form is the direct present, which renders
+     * straight into the swapchain image and therefore requires colour-attachment usage - so the
+     * 0.3 global default cannot be restored as-is without deleting the direct present on every
+     * driver, including the RADV and Intel drivers the 0.3 legs themselves measured clean. The
+     * automatic rule is therefore scoped to the seat the finding names: the AMD proprietary
+     * driver ({@code VK_DRIVER_ID_AMD_PROPRIETARY_KHR}, the RDNA3 DCC seat). On that driver the
+     * generation is created transfer-only, no views are created for it
+     * ({@link #imageViewsWanted(int)}), the borrow gate refuses to lend its images as render
+     * targets ({@code PresentSwapchain}'s transfer-only bypass), and every frame takes the
+     * composed blit present - the 0.3 present shape, on exactly the driver that needs it. An
+     * unidentified driver ({@code driverId < 0}, queried before the device contract ran) keeps
+     * the direct shape: the seat is a named driver, not a guess.
+     */
+    static boolean presentTransferOnlyFor(String propertyValue, int driverId) {
+        if ("true".equalsIgnoreCase(propertyValue)) {
+            return true;
+        }
+        if ("false".equalsIgnoreCase(propertyValue)) {
+            return false;
+        }
+        return driverId == org.lwjgl.vulkan.KHRDriverProperties.VK_DRIVER_ID_AMD_PROPRIETARY_KHR;
+    }
+
+    /** As {@link #presentTransferOnlyFor(String, int)}, for the live device and property. */
+    private static boolean presentTransferOnly() {
+        return presentTransferOnlyFor(System.getProperty(PRESENT_TRANSFER_ONLY_PROPERTY),
+                VulkanContext.driverId());
+    }
     private static final boolean ASSUME_NO_PRESENT_SUPPORT =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.assumeNoPresentSupport");
     private final VulkanContext context;
@@ -503,8 +540,13 @@ public final class VulkanSwapchain {
     /** Direct presents whose diagnostics stage threw and was stepped over so the present could still run. */
     private long presentDiagnosticsFailures;
     private float lastPresentedMean = -1.0f;
-    /** The harness's {@code presentReadback} reads the presented image back and records its mean. */
-    private static final boolean PRESENT_READBACK = HarnessConfig.bool("presentReadback", true);
+    /**
+     * The harness's {@code presentReadback} reads the presented image back and records its mean.
+     * Opt-in only (q-facet-v040-0535): the readback costs a buffer, two barriers and a submit/wait on
+     * every present, so a default of true taxed every harness leg's measurement. A leg that wants the
+     * mean sets {@code presentReadback=true} in the harness file or via {@code -Dfacet.vulkan.presentReadback=true}.
+     */
+    private static final boolean PRESENT_READBACK = HarnessConfig.bool("presentReadback", false);
     /** {@code -Dfacet.debug.flickerSample=true}: compare two consecutive presented frames for temporal flicker. */
     private static final boolean FLICKER_SAMPLE = DebugProps.bool("facet.debug.flickerSample");
     private int[] flickerPrevious;
@@ -963,6 +1005,8 @@ public final class VulkanSwapchain {
     public static final class CreationOutcome {
         /** Set when the attempt stopped because the surface pins a 0x0 extent (a minimised window). */
         public boolean awaitingSurfaceSize;
+        /** Set when the attempt stopped because the window is still in use (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR). */
+        public boolean windowInUse;
     }
 
     /**
@@ -1018,7 +1062,7 @@ public final class VulkanSwapchain {
             // be re-initialised against.
             return buildForSurface(context, window, reusedSurface, "reused-surface", width, height, reasons, outcome);
         }
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, outcome);
         if (attempt == null) {
             return null;
         }
@@ -1044,7 +1088,7 @@ public final class VulkanSwapchain {
      * reason appended when no surface could be created; the caller owns a returned surface.
      */
     private static SurfaceAttempt createSurfaceAttempt(VulkanContext context, long window,
-                                                       List<String> reasons) {
+                                                       List<String> reasons, CreationOutcome outcome) {
         if (FacetWindow.sdl()) {
             String compositor = FacetWindow.sdlCompositor();
             String where = compositor == null ? "sdl" : compositor.toLowerCase(java.util.Locale.ROOT);
@@ -1196,7 +1240,9 @@ public final class VulkanSwapchain {
                     // only fail, and SDL's error would not name the missing extension. When the
                     // property is absent (a launcher whose SDL does not surface it) this branch
                     // falls through to the SDL_Vulkan_CreateSurface call below, which is SDL's own
-                    // Android backend path.
+                    // Android backend path. The creation itself lives in createAndroidSurface: SDL
+                    // connected this window to EGL at window-creation time, and that branch carries
+                    // the release-and-retry for the in-use result the connection produces.
                     if (!context.hasInstanceExtension("VK_KHR_surface")
                             || !context.hasInstanceExtension("VK_KHR_android_surface")) {
                         reasons.add("Android presentation requires enabled VK_KHR_surface and "
@@ -1208,16 +1254,12 @@ public final class VulkanSwapchain {
                             : org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
                                     "SDL.window.android.window", 0L);
                     if (androidWindow != 0L) {
-                        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
-                                .sType$Default().window(androidWindow);
-                        int result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(
-                                context.instance(), create, null, handle);
-                        if (result != VK_SUCCESS) {
-                            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult "
-                                    + result);
+                        long created = createAndroidSurface(context, androidWindow, properties, stack, handle,
+                                reasons, outcome);
+                        if (created == VK_NULL_HANDLE) {
                             return null;
                         }
-                        return new SurfaceAttempt(handle.get(0), "android-raw");
+                        return new SurfaceAttempt(created, "android-raw");
                     }
                 }
                 if (!org.lwjgl.sdl.SDLVulkan.SDL_Vulkan_CreateSurface(sdlWindow, context.instance(), null, handle)) {
@@ -1284,6 +1326,141 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * The release decision for {@link #createAndroidSurface}, pure so the contract test can pin it:
+     * SDL's EGL surface is released whenever the first creation answered
+     * {@code VK_ERROR_NATIVE_WINDOW_IN_USE_KHR} - the one result that names the window's existing
+     * connection as the blocker - and the window property reports an EGL surface handle. There is
+     * deliberately no "already released" suppression. Across an Android surface recreation cycle
+     * (the surface-lost path: the system tears the window's surface down and creates it again) SDL
+     * attaches a fresh EGL surface to the window, and the property cannot tell that surface from
+     * the stale handle of the one destroyed earlier: the 2026-12-03 12:51 run reported the same
+     * handle for the surface destroyed at startup and for the holder that then blocked every one
+     * of the 123 recreation attempts, because the first version of this decision latched after its
+     * first success and answered "not-needed" for the rest of the process. Releasing a stale
+     * handle is harmless - eglDestroySurface answers EGL_FALSE with EGL_BAD_SURFACE and nothing
+     * changes, which the release summary reports honestly as destroy=0 - while releasing a
+     * re-attached live surface is the only way the recreation can proceed. Any other failure keeps
+     * the EGL surface: it is not what stands in the way, and destroying the window layer's surface
+     * over an unrelated failure would trade a named refusal for a stranger one.
+     */
+    static boolean androidEglReleaseApplies(int firstResult, long sdlEglSurface) {
+        return firstResult == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR && sdlEglSurface != 0L;
+    }
+
+    /**
+     * {@return whether a creation that stopped on the in-use result is a wait for the window rather
+     * than a refused creation}. The distinction is the one {@code awaitingSurfaceSize} already draws
+     * for a surface pinning a 0x0 extent: a wait must not feed the creation escalation, because the
+     * state it names clears by itself. After a surface-lost drop the recreation's own teardown has
+     * released everything this process holds on the window - the dropped swapchain's surface is
+     * destroyed by the recreation teardown (see {@link #deleteForSurfaceRecreation()}), and the EGL
+     * release has answered for SDL's surface - so an in-use result that remains names the window
+     * itself still being torn down by the system, which is the state the 2026-12-03 15:03 run met:
+     * the app paused, the surface was lost, and all 124 recreation attempts inside the same second
+     * answered VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with the EGL release reporting destroy=0 (SDL's
+     * surface already dead), until the escalation crashed the process before the window could come
+     * back. Before any surface was lost the same result is a refusal: at startup it names a holder
+     * the release exists to clear, and a holder that survives the release is a defect to surface,
+     * not a state to wait out.
+     */
+    static boolean creationWaitsForWindow(boolean windowInUse, boolean surfaceRecreationPending) {
+        return windowInUse && surfaceRecreationPending;
+    }
+
+    /**
+     * Creates the Android surface for the window's ANativeWindow, releasing SDL's EGL surface
+     * first when that is what blocks creation.
+     * <p>
+     * SDL creates an EGLSurface on the ANativeWindow at window-creation time whenever the window
+     * carries SDL_WINDOW_OPENGL - SDL_androidwindow.c says so in as many words: "Do not create
+     * EGLSurface for Vulkan window since it will then make the window incompatible with
+     * vkCreateAndroidSurfaceKHR". The loader's window always carries that flag (its GL context is
+     * created with the window), so on Android the native window reaches this branch already
+     * connected to EGL, and vkCreateAndroidSurfaceKHR answers VK_ERROR_NATIVE_WINDOW_IN_USE_KHR
+     * on every attempt (measured on device: the BH-19 probe and all 166 swapchain attempts of the
+     * 2026-12-03 12:07 run). The GL surface is dead weight in this build - every GL entry point is
+     * answered by the GL-less layer and the window-layer swap/make-current are guarded - so when
+     * the in-use result names it as the blocker, this branch unbinds and destroys it through SDL's
+     * own EGL entry points and retries the creation once. The release is attempted on every
+     * in-use answer, not only the first: a surface loss recreates the window's surface and SDL
+     * re-attaches its EGL surface with it, so a recreation attempt meets the same blocker the
+     * startup attempt did (measured on device, 2026-12-03 12:51 run). The FACET_SURFACE_ANDROID
+     * line records each step's own result, so a run where the window is still in use after a
+     * release that reports destroy=1 names a different holder than SDL's EGL surface instead of
+     * guessing.
+     *
+     * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended
+     */
+    private static long createAndroidSurface(VulkanContext context, long androidWindow, int properties,
+                                             MemoryStack stack, LongBuffer handle, List<String> reasons,
+                                             CreationOutcome outcome) {
+        long sdlEglSurface = org.lwjgl.sdl.SDLProperties.SDL_GetPointerProperty(properties,
+                "SDL.window.android.surface", 0L);
+        VkAndroidSurfaceCreateInfoKHR create = VkAndroidSurfaceCreateInfoKHR.calloc(stack)
+                .sType$Default().window(androidWindow);
+        int firstResult = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+        int result = firstResult;
+        String release = "not-needed";
+        String retry = "none";
+        if (androidEglReleaseApplies(firstResult, sdlEglSurface)) {
+            release = releaseSdlEglSurface(sdlEglSurface);
+            result = KHRAndroidSurface.vkCreateAndroidSurfaceKHR(context.instance(), create, null, handle);
+            retry = Integer.toString(result);
+        }
+        System.out.println("[Facet] FACET_SURFACE_ANDROID nativeWindow=0x" + Long.toHexString(androidWindow)
+                + " sdlEglSurface=0x" + Long.toHexString(sdlEglSurface)
+                + " firstResult=" + firstResult + " eglRelease=" + release + " retryResult=" + retry);
+        if (result != VK_SUCCESS) {
+            if (result == VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) {
+                // The release above has answered for SDL's EGL surface, so a still-in-use window
+                // is held by the window's own state; the caller classifies it through
+                // creationWaitsForWindow (a wait while a surface recreation is pending).
+                outcome.windowInUse = true;
+            }
+            reasons.add("vkCreateAndroidSurfaceKHR on SDL's ANativeWindow failed with VkResult " + result);
+            return VK_NULL_HANDLE;
+        }
+        return handle.get(0);
+    }
+
+    /**
+     * Unbinds and destroys the EGLSurface SDL created for the Android window, through the EGL
+     * entry points SDL itself loaded (SDL_EGL_GetProcAddress), so the calls land in the same EGL
+     * implementation that holds the surface. Returns a one-line summary of each call's own result
+     * and EGL error for the FACET_SURFACE_ANDROID line; a step that cannot be taken is named in the
+     * summary rather than thrown, because the surface creation that follows is the caller's
+     * verdict to make. SDL keeps its own (now stale) copy of the handle and destroys it again at
+     * window teardown, where eglDestroySurface answers EGL_BAD_SURFACE and is ignored - the same
+     * shape as any double-destroy EGL absorbs.
+     */
+    private static String releaseSdlEglSurface(long eglSurface) {
+        long destroySurface = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglDestroySurface");
+        long makeCurrent = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglMakeCurrent");
+        long getError = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetError");
+        long display = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetCurrentDisplay();
+        if (display == 0L) {
+            long getDisplay = org.lwjgl.sdl.SDLVideo.SDL_EGL_GetProcAddress("eglGetDisplay");
+            if (getDisplay != 0L) {
+                display = org.lwjgl.system.JNI.callPP(0L, getDisplay); // EGL_DEFAULT_DISPLAY
+            }
+        }
+        if (display == 0L || destroySurface == 0L || makeCurrent == 0L) {
+            return "unavailable(display=0x" + Long.toHexString(display)
+                    + " destroySurface=0x" + Long.toHexString(destroySurface)
+                    + " makeCurrent=0x" + Long.toHexString(makeCurrent) + ")";
+        }
+        // Unbind first: a surface still current on this thread is only marked for deletion by
+        // eglDestroySurface, and the native window stays connected until the deletion lands.
+        int unbound = org.lwjgl.system.JNI.callPPPPI(display, 0L, 0L, 0L, makeCurrent);
+        int unbindError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        int destroyed = org.lwjgl.system.JNI.callPPI(display, eglSurface, destroySurface);
+        int destroyError = getError != 0L ? org.lwjgl.system.JNI.callI(getError) : -1;
+        return "display=0x" + Long.toHexString(display)
+                + " unbind=" + unbound + " unbindEglError=" + unbindError
+                + " destroy=" + destroyed + " destroyEglError=" + destroyError;
+    }
+
+    /**
      * Creates a surface for the window without building a swapchain, for the BH-19 present probe at
      * device-selection time. The caller owns the returned surface and destroys it with
      * {@code vkDestroySurfaceKHR} once selection has read its answers.
@@ -1291,7 +1468,7 @@ public final class VulkanSwapchain {
      * @return the surface handle, or {@code VK_NULL_HANDLE} with the reason appended to {@code reasons}
      */
     static long createProbeSurface(VulkanContext context, long window, List<String> reasons) {
-        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons);
+        SurfaceAttempt attempt = createSurfaceAttempt(context, window, reasons, new CreationOutcome());
         return attempt == null ? VK_NULL_HANDLE : attempt.surface;
     }
 
@@ -1639,6 +1816,80 @@ public final class VulkanSwapchain {
         return presentResult;
     }
 
+    /**
+     * The loading screen's present (its only caller is {@link LoadingScreenSurface}): the same scaled blit
+     * as {@link #presentImage} - the pre-recorded blit stretches the source image over the whole swapchain
+     * extent ({@link #presentBlitDestinationOffsets}), never a 1:1 lower-left-anchored copy - plus the one
+     * check the game path deliberately throttles, run unthrottled here.
+     * <p>
+     * Inside {@code facet$presentImage} the surface-extent check runs once every eight presents and at
+     * most once per 100 ms: right for a path that presents hundreds of times a second, wrong for the
+     * splash, which presents about ten times a second while the window is still settling into its real
+     * size (the settings-file fullscreen is applied only at the end of {@code Minecraft.init()}, and a
+     * tiling compositor can hand the window a different size than the one the first swapchain was built
+     * from). A stale extent there lasted up to eight splash presents, and the frame shown in the meantime
+     * was the older, differently-sized picture, its overflow clipped at the window's edge - the reported
+     * launch whose Mojang logo, progress text and memory bar ran off the right edge of a tiled (sway)
+     * window. So after the present this entry asks the surface for its live extent on every loading
+     * present (one capabilities query, the price the game path declined to pay per frame) and a
+     * difference raises the sticky rebuild verdict, so the caller's next ensure rebuilds the swapchain
+     * and the very next splash frame is laid out at - and blitted over - the window's real extent. This
+     * runs on every loading present, not just the first: the second reported photo shows the resize
+     * arriving mid-load (at the CCL ModelLoading step) with the picture still clipped afterwards, so a
+     * one-shot extent fix at the first present would not have closed the report. The game frame's
+     * present keeps the throttled check; its semantics are unchanged.
+     */
+    public String presentLoadingImage(long sourceImage, int sourceLayout, int width, int height) {
+        String presentResult = presentImage(sourceImage, sourceLayout, width, height);
+        facet$noteLoadingExtentDrift();
+        return presentResult;
+    }
+
+    /**
+     * Raises the sticky rebuild verdict when the surface's live extent has moved away from this
+     * swapchain's, for the loading present's unthrottled check. The fresh extent is decided by the same
+     * pure decision creation uses ({@link SwapchainCreateArguments#extentOf}, fed the cached window
+     * framebuffer size), so "what a fresh swapchain would get" cannot disagree here with what creation
+     * would build. A failed query or an unusable answer records nothing: the throttled in-present check
+     * and the caller's ensure remain the fallback, exactly as when this entry did not exist.
+     */
+    private void facet$noteLoadingExtentDrift() {
+        if (this.swapchain == VK_NULL_HANDLE) {
+            return;
+        }
+        int[] fresh = liveSurfaceExtent();
+        if (loadingExtentDiffers(fresh[0], fresh[1], this.width, this.height)) {
+            this.outOfDate = true;
+            this.acquireOutOfDate++;
+            facet$noteRebuildNeeded("the loading present found the surface extent changed to "
+                    + fresh[0] + "x" + fresh[1]);
+        }
+    }
+
+    /**
+     * {@return whether a live surface extent disagrees with the swapchain's}: only a usable (positive)
+     * fresh extent can disagree - a zero or negative answer is a query failure or a minimised window,
+     * neither of which is a resize.
+     */
+    static boolean loadingExtentDiffers(int freshWidth, int freshHeight, int swapchainWidth,
+            int swapchainHeight) {
+        return freshWidth > 0 && freshHeight > 0
+                && (freshWidth != swapchainWidth || freshHeight != swapchainHeight);
+    }
+
+    /** {@return the extent a fresh swapchain would be given right now, or {0, 0} when it cannot be asked}. */
+    private int[] liveSurfaceExtent() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            SwapchainCreateArguments.Surface offer = surfaceOffer(stack);
+            if (offer == null) {
+                return new int[] {0, 0};
+            }
+            int[] drawable = CopyReadSide.cachedWindowFramebufferSize();
+            int[] extent = SwapchainCreateArguments.extentOf(offer, drawable[0], drawable[1]);
+            return new int[] {extent[0], extent[1]};
+        }
+    }
+
     private long presentCalls;
     private long presentNanos;
     private long presentWorstNanos;
@@ -1682,9 +1933,11 @@ public final class VulkanSwapchain {
                 + " preRecordedBlitRecords=" + this.preRecordedBlitRecords
                 + " transitionBatchedJoins=" + this.transitionBatchedJoins
                 + " transitionSoloFlushes=" + this.transitionSoloFlushes
+                + " foldedPresentTransitions=" + this.foldedPresentTransitions
                 + " preRecordedTransitionPresents=" + this.preRecordedTransitionPresents
                 + " abandonedAcquisitions=" + this.abandonedAcquisitions
-                + " renderFinishedReplacements=" + this.renderFinishedReplacements;
+                + " renderFinishedReplacements=" + this.renderFinishedReplacements
+                + " " + this.context.facet$asyncPresentTimingSummary();
     }
 
     private void facet$notePresentTime(long nanos) {
@@ -1997,7 +2250,7 @@ public final class VulkanSwapchain {
         if (fromLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
             return 0;
         }
-        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
             return 1;
         }
         if (fromLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR) {
@@ -2044,7 +2297,7 @@ public final class VulkanSwapchain {
             if (vkAllocateCommandBuffers(this.context.device(), alloc, handles) != VK_SUCCESS) {
                 return VK_NULL_HANDLE;
             }
-            int[] layouts = {VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            int[] layouts = {VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
             this.preRecordedPresentTransitions = new long[bufferCount];
             this.preRecordedPresentTransitionBuffers = new VkCommandBuffer[bufferCount];
@@ -2067,8 +2320,10 @@ public final class VulkanSwapchain {
 
     /**
      * Records one final transition: {@code fromLayout -> VK_IMAGE_LAYOUT_PRESENT_SRC_KHR} on one swapchain
-     * image. Out of GENERAL the barrier flushes the union of accesses a frame may leave pending in that
-     * layout (the same union the frame target's own barriers carry); out of UNDEFINED or PRESENT_SRC there
+     * image. Out of the render layout ({@code COLOR_ATTACHMENT_OPTIMAL}, where the frame image rests) the
+     * barrier flushes only the colour-attachment accesses a frame can leave pending in that layout, at the
+     * attachment-output stage they complete in - in GENERAL the source stage had to be ALL_COMMANDS, because
+     * any stage could have written there; out of UNDEFINED or PRESENT_SRC there
      * is nothing of ours to flush - the acquire semaphore the frame's submissions waited on is the ordering
      * fact for the presentation engine's side.
      *
@@ -2084,10 +2339,9 @@ public final class VulkanSwapchain {
         }
         int srcAccess = 0;
         int srcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-        if (fromLayout == VK_IMAGE_LAYOUT_GENERAL) {
-            srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
-                    | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
-            srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        if (fromLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL) {
+            srcAccess = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+            srcStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         }
         VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
         barrier.get(0).sType$Default()
@@ -2196,6 +2450,9 @@ public final class VulkanSwapchain {
         this.lastPresentSubmitDone = false;
         this.lastPresentSucceeded = false;
         this.outOfDate = false;
+        // Consume any non-success verdicts reported asynchronously by the submit/present worker for THIS
+        // swapchain generation; verdicts from an already-retired generation are discarded cleanly.
+        facet$consumeAsyncPresentVerdicts();
         if (this.swapchain == VK_NULL_HANDLE || target == null) {
             return "present image: no swapchain or no frame target for the direct present";
         }
@@ -2224,37 +2481,58 @@ public final class VulkanSwapchain {
                 return "present image: could not create the render-finished semaphore";
             }
             int restingLayout = target.colorImageLayout();
-            VkCommandBuffer transition = preRecordedPresentTransitionBuffer(imageIndex, restingLayout);
-            if (transition == null) {
-                abandonAcquiredImage("the direct present transition could not be recorded from layout "
-                        + restingLayout);
-                target.releasePresentBorrow();
-                return "present image: could not record the direct present transition from layout "
-                        + restingLayout;
-            }
             // Consume-on-read: the semaphore comes back only when the frame's submissions did not already
-            // wait the borrow's acquire, in which case this submission is the first to touch the image and
-            // takes the wait itself (the external entry compacts the null handle away otherwise).
+            // wait the borrow's acquire, in which case the fallback transition submission takes the wait.
             long unconsumedAcquire = target.presentAcquireSemaphore();
+            boolean foldedIntoFrame = restingLayout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                    && unconsumedAcquire == VK_NULL_HANDLE
+                    && this.context.facet$attachPresentSignalToLastPending(renderFinished);
+            VkCommandBuffer transition = null;
+            if (!foldedIntoFrame) {
+                transition = preRecordedPresentTransitionBuffer(imageIndex, restingLayout);
+                if (transition == null) {
+                    abandonAcquiredImage("the direct present transition could not be recorded from layout "
+                            + restingLayout);
+                    target.releasePresentBorrow();
+                    return "present image: could not record the direct present transition from layout "
+                            + restingLayout;
+                }
+            }
+            boolean syncDiagnosticsDue = FLICKER_SAMPLE || PRESENT_READBACK
+                    || !this.pendingDumpPaths.isEmpty() || this.presentTraces < 3;
             long submitStartedNanos = System.nanoTime();
             String submitError;
             try {
-                // S5-D1: the transition no longer submits alone. It joins the frame's batched deferred
-                // ledger as an external entry - this swapchain's own buffer, borrowed for this one
-                // submission - and this flush is the frame's one vkQueueSubmit: the frame entries the
-                // boundary held for this present, any swap-point drain entries, and the transition
-                // (wait: the unconsumed acquire; signal: renderFinished) in queue order. The enqueue
-                // happens only here, after every gate and borrow check above has passed, so the acquire
-                // signal's production stays adjacent to its consumption.
-                boolean joined = this.context.facet$submitDeferredExternal(transition,
-                        unconsumedAcquire == VK_NULL_HANDLE ? null : new long[] {unconsumedAcquire},
-                        unconsumedAcquire == VK_NULL_HANDLE
-                                ? null : new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT},
-                        new long[] {renderFinished});
-                if (joined) {
+                if (foldedIntoFrame) {
                     this.transitionBatchedJoins++;
+                    this.foldedPresentTransitions++;
                 } else {
-                    this.transitionSoloFlushes++;
+                    // Fallback when the frame did not fold the transition (e.g. solo flush or
+                    // unconsumed acquire): enqueue the pre-recorded transition as an external entry.
+                    // VulkanContext.planSubmitGroupsInto still coalesces [wait-only, signal-only]
+                    // into ONE VkSubmitInfo when it joins a batch.
+                    // Scalar fast path (PERF-SCOUT6 E-2): one wait at most (the unconsumed acquire,
+                    // VK_NULL_HANDLE when there is none) and one signal - no one-element arrays here.
+                    boolean joined = this.context.facet$submitDeferredExternal(transition,
+                            unconsumedAcquire, renderFinished);
+                    if (joined) {
+                        this.transitionBatchedJoins++;
+                    } else {
+                        this.transitionSoloFlushes++;
+                    }
+                }
+                if (!syncDiagnosticsDue && this.context.facet$canAsyncPresent()) {
+                    // Async direct-present path: pre-allocate timeline value on render thread and hand
+                    // vkQueueSubmit + vkQueuePresentKHR to the single-threaded FIFO worker.
+                    this.presentCount++;
+                    this.lastPresentedImageIndex = imageIndex;
+                    this.context.facet$enqueueAsyncBatchAndPresent(this.swapchain, borrowed, renderFinished);
+                    presentSubmitNanos += System.nanoTime() - submitStartedNanos;
+                    presentStageCalls++;
+                    target.releasePresentBorrow();
+                    this.lastPresentSubmitDone = true;
+                    this.lastPresentSucceeded = true;
+                    return "present image: direct image " + imageIndex + " (async)";
                 }
                 this.context.facet$flushBatchedSubmits();
                 submitError = null;
@@ -2929,6 +3207,20 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return the present blit's destination offsets as {x0, y0, x1, y1}}: always the whole swapchain
+     * extent, so the blit scales the source image onto the entire presented image - a source smaller
+     * than the extent is enlarged to fill it, a larger one is shrunk, and equal sizes make the scaling
+     * the identity. The blit is never a 1:1 lower-left-anchored copy: that was the GL composite's shape,
+     * and under it a frame whose size disagreed with the swapchain (every transitional frame while the
+     * window settles, the loading screen's stale-extent frames among them) showed only the part that
+     * overlapped, the rest clipped at the window's edge. Pinned by
+     * {@code LoadingPresentExtentContractTest}.
+     */
+    static int[] presentBlitDestinationOffsets(int swapchainWidth, int swapchainHeight) {
+        return new int[] {0, 0, swapchainWidth, swapchainHeight};
+    }
+
+    /**
      * Records one pre-recorded present blit buffer for swapchain image {@code imageIndex}.
      * <p>
      * With {@code initVariant} set, an opaque-black clear of the destination is inserted right after the
@@ -2963,8 +3255,9 @@ public final class VulkanSwapchain {
         region.get(0).srcOffsets().get(1).set(srcOffsets[2], srcOffsets[3], 1);
         region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
-        region.get(0).dstOffsets().get(0).set(0, 0, 0);
-        region.get(0).dstOffsets().get(1).set(this.width, this.height, 1);
+        int[] dstOffsets = presentBlitDestinationOffsets(this.width, this.height);
+        region.get(0).dstOffsets().get(0).set(dstOffsets[0], dstOffsets[1], 0);
+        region.get(0).dstOffsets().get(1).set(dstOffsets[2], dstOffsets[3], 1);
         if (PRESENT_MARKER) {
             transitionToTransferDst(stack, commands, this.images[imageIndex]);
             org.lwjgl.vulkan.VkClearColorValue marker = org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
@@ -3004,19 +3297,21 @@ public final class VulkanSwapchain {
             }
         }
         if (waitCount > 0) {
-            long[] waits = new long[waitCount];
-            int[] stages = new int[waitCount];
+            // Compact straight into the stack buffers (PERF-SCOUT6 E-2): the heap arrays this used to
+            // stage through were per-call garbage on the present path.
+            LongBuffer waits = stack.mallocLong(waitCount);
+            IntBuffer stages = stack.mallocInt(waitCount);
             int slot = 0;
             for (long semaphore : waitSemaphores) {
                 if (semaphore != VK_NULL_HANDLE) {
-                    waits[slot] = semaphore;
-                    stages[slot] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                    waits.put(slot, semaphore);
+                    stages.put(slot, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
                     slot++;
                 }
             }
-            submit.waitSemaphoreCount(waits.length)
-                    .pWaitSemaphores(stack.longs(waits))
-                    .pWaitDstStageMask(stack.ints(stages));
+            submit.waitSemaphoreCount(waitCount)
+                    .pWaitSemaphores(waits)
+                    .pWaitDstStageMask(stages);
         }
         int signalCount = 0;
         if (signalSemaphores != null) {
@@ -3027,15 +3322,15 @@ public final class VulkanSwapchain {
             }
         }
         if (signalCount > 0) {
-            long[] signals = new long[signalCount];
+            LongBuffer signals = stack.mallocLong(signalCount);
             int slot = 0;
             for (long semaphore : signalSemaphores) {
                 if (semaphore != VK_NULL_HANDLE) {
-                    signals[slot] = semaphore;
+                    signals.put(slot, semaphore);
                     slot++;
                 }
             }
-            submit.pSignalSemaphores(stack.longs(signals));
+            submit.pSignalSemaphores(signals);
         }
         this.context.facet$flushBatchedSubmits();
         int result = vkQueueSubmit(this.context.queue(), submit, VK_NULL_HANDLE);
@@ -3133,8 +3428,51 @@ public final class VulkanSwapchain {
         return "preserve";
     }
 
+    /** Direct presents whose layout transition was folded directly into the frame command buffer. */
+    private long foldedPresentTransitions;
+
+    /**
+     * Applies any non-success verdicts produced asynchronously by the submit/present worker that
+     * match this swapchain generation. Verdicts from an earlier, already-retired generation are
+     * discarded cleanly so a stale out-of-date never triggers a spurious rebuild.
+     */
+    private void facet$consumeAsyncPresentVerdicts() {
+        java.util.List<AsyncPresentSubmitter.Verdict> verdicts = this.context.facet$drainAsyncPresentVerdicts();
+        if (verdicts.isEmpty()) {
+            return;
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            for (AsyncPresentSubmitter.Verdict v : verdicts) {
+                if (v.submitFailure != null) {
+                    facet$notePresentDeviceLost("async direct present submit");
+                    continue;
+                }
+                if (v.swapchainHandle != this.swapchain) {
+                    continue;
+                }
+                int asyncPresented = v.presentResult;
+                if (asyncPresented == VK_SUBOPTIMAL_KHR || asyncPresented == VK_ERROR_OUT_OF_DATE_KHR) {
+                    this.outOfDate = true;
+                    if (asyncPresented == VK_ERROR_OUT_OF_DATE_KHR) {
+                        facet$noteRebuildNeeded("the async direct present reported the swapchain out of date");
+                    }
+                }
+                if (asyncPresented == VK_ERROR_SURFACE_LOST_KHR) {
+                    this.surfaceLost = true;
+                }
+                if (asyncPresented == VK_ERROR_DEVICE_LOST) {
+                    facet$notePresentDeviceLost("the async direct present");
+                }
+                if (presentWaitSemaphoreStranded(asyncPresented) && v.renderFinishedSemaphore != VK_NULL_HANDLE) {
+                    replaceRenderFinishedSemaphore(stack, v.renderFinishedSemaphore);
+                }
+            }
+        }
+    }
+
     /** Drains the queue before cleanup; a drain that is not confirmed idle is reported and the caller keeps its handles. */
     private boolean drainForCleanup(String what) {
+        this.context.facet$awaitAsyncPresentIdle();
         int result = vkQueueWaitIdle(this.context.queue());
         String decision = cleanupDecision(result);
         if ("preserve".equals(decision)) {
@@ -3202,6 +3540,32 @@ public final class VulkanSwapchain {
     }
 
     public void delete() {
+        delete(false);
+    }
+
+    /**
+     * The surface-lost teardown: the form of {@link #delete()} the recreation path must use, because
+     * its contract differs from cleanup's. The drain decision still gates everything a pending
+     * submission may reference - the semaphores, the views and the pre-recorded blits are preserved
+     * on an unconfirmed drain exactly as #368 requires - but the swapchain and its surface are
+     * destroyed regardless of the drain's answer. On this path preserving them is not a safe
+     * state: the caller discards this wrapper and recreates from the window, so a surface that
+     * outlives the drop stays connected to the native window behind a discarded reference, and
+     * every recreation attempt is refused VK_ERROR_NATIVE_WINDOW_IN_USE_KHR with nothing left
+     * that could ever release it. The pair is safe to destroy on a lost surface:
+     * VK_ERROR_SURFACE_LOST_KHR is the presentation engine's own statement that it has disengaged
+     * from the surface - the present that returned it was the last one the engine accepted on it -
+     * and submissions reference the images, the views and the semaphores, never the swapchain or
+     * the surface; only presents do. The wait's non-success, non-device-lost results are memory
+     * errors of the wait call itself, which has no timeout and answers success whenever the queue
+     * is actually idle, so they do not evidence work still running against a surface the system
+     * has already torn down.
+     */
+    public void deleteForSurfaceRecreation() {
+        delete(true);
+    }
+
+    private void delete(boolean surfaceRecreation) {
         // The lending contract ends with the generation, drained or not: a handle lent from these images must
         // never be presented after this object starts tearing them down (lanechat #8830).
         if (this.context.presentEngine() != null) {
@@ -3211,47 +3575,50 @@ public final class VulkanSwapchain {
         // queue before the drain below - the drain only waits for submitted work, and the images,
         // views and transition pool destroyed past it are what the held entries name.
         facet$flushBatchedBeforeDestroy();
-        if (!drainForCleanup("delete")) {
+        boolean drained = drainForCleanup("delete");
+        if (!drained && !surfaceRecreation) {
             // The queue could not be confirmed idle: destroying the pool, the semaphores or the views would free objects
             // a pending submission may still reference. They are held instead (#368), which is a leak at a moment the
             // device is already not answering, and never a use-after-free.
             return;
         }
-        if (!this.freshSemaphorePool.isEmpty()) {
-            for (Long semaphore : this.freshSemaphorePool) {
-                vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+        if (drained) {
+            if (!this.freshSemaphorePool.isEmpty()) {
+                for (Long semaphore : this.freshSemaphorePool) {
+                    vkDestroySemaphore(this.context.device(), semaphore.longValue(), null);
+                }
+                this.freshSemaphorePool.clear();
             }
-            this.freshSemaphorePool.clear();
-        }
-        if (this.renderFinishedSemaphores != null) {
-            for (long semaphore : this.renderFinishedSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.renderFinishedSemaphores != null) {
+                for (long semaphore : this.renderFinishedSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.renderFinishedSemaphores = null;
             }
-            this.renderFinishedSemaphores = null;
-        }
-        if (this.acquireSemaphores != null) {
-            for (long semaphore : this.acquireSemaphores) {
-                vkDestroySemaphore(this.context.device(), semaphore, null);
+            if (this.acquireSemaphores != null) {
+                for (long semaphore : this.acquireSemaphores) {
+                    vkDestroySemaphore(this.context.device(), semaphore, null);
+                }
+                this.acquireSemaphores = null;
+                this.acquireSemaphoreOwnerImage = null;
+                this.acquireSemaphoreCursor = 0;
             }
-            this.acquireSemaphores = null;
-            this.acquireSemaphoreOwnerImage = null;
-            this.acquireSemaphoreCursor = 0;
-        }
-        if (this.acquireSemaphore != VK_NULL_HANDLE) {
-            // The queue is drained first: the semaphore may still be referenced by a pending present.
-            vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
-            this.acquireSemaphore = VK_NULL_HANDLE;
-        }
-        for (long view : this.views) {
-            if (view != VK_NULL_HANDLE) {
-                vkDestroyImageView(this.context.device(), view, null);
+            if (this.acquireSemaphore != VK_NULL_HANDLE) {
+                // The queue is drained first: the semaphore may still be referenced by a pending present.
+                vkDestroySemaphore(this.context.device(), this.acquireSemaphore, null);
+                this.acquireSemaphore = VK_NULL_HANDLE;
             }
+            for (long view : this.views) {
+                if (view != VK_NULL_HANDLE) {
+                    vkDestroyImageView(this.context.device(), view, null);
+                }
+            }
+            this.views = new long[0];
+            this.images = new long[0];
+            // The per-image initialization flags live and die with the images they describe (item 515).
+            this.imageInitialized = null;
+            this.imageInitializationFailed = null;
         }
-        this.views = new long[0];
-        this.images = new long[0];
-        // The per-image initialization flags live and die with the images they describe (item 515).
-        this.imageInitialized = null;
-        this.imageInitializationFailed = null;
         if (this.swapchain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(this.context.device(), this.swapchain, null);
             this.swapchain = VK_NULL_HANDLE;
@@ -3263,7 +3630,9 @@ public final class VulkanSwapchain {
             // (bughunt LANE-05 #2).
             this.surface = VK_NULL_HANDLE;
         }
-        discardPreRecorded();
+        if (drained) {
+            discardPreRecorded();
+        }
     }
 
     /**
@@ -3325,23 +3694,36 @@ public final class VulkanSwapchain {
 
     private boolean queryMatchesSurfaceExtent(int framebufferWidth, int framebufferHeight) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkSurfaceCapabilitiesKHR capabilities = VkSurfaceCapabilitiesKHR.calloc(stack);
-            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.context.physicalDevice(), this.surface,
-                    capabilities) != VK_SUCCESS) {
+            SwapchainCreateArguments.Surface offer = surfaceOffer(stack);
+            if (offer == null) {
                 return true;
             }
             // The same pure decision the creation path uses, so "would a fresh swapchain get this extent" cannot
             // disagree with "what extent does a fresh swapchain get".
-            SwapchainCreateArguments.Surface offer = new SwapchainCreateArguments.Surface();
-            offer.currentExtentWidth = Integer.toUnsignedLong(capabilities.currentExtent().width());
-            offer.currentExtentHeight = Integer.toUnsignedLong(capabilities.currentExtent().height());
-            offer.minExtentWidth = capabilities.minImageExtent().width();
-            offer.minExtentHeight = capabilities.minImageExtent().height();
-            offer.maxExtentWidth = capabilities.maxImageExtent().width();
-            offer.maxExtentHeight = capabilities.maxImageExtent().height();
             int[] extent = SwapchainCreateArguments.extentOf(offer, framebufferWidth, framebufferHeight);
             return extent[0] == this.width && extent[1] == this.height;
         }
+    }
+
+    /**
+     * {@return the surface's current offer (its pinned extent when it has one, and its extent limits), or
+     * null when the capabilities query failed}. The one reader of the raw capabilities for the extent
+     * decisions, so the cached per-frame check and the loading present's live check cannot drift apart.
+     */
+    private SwapchainCreateArguments.Surface surfaceOffer(MemoryStack stack) {
+        VkSurfaceCapabilitiesKHR capabilities = VkSurfaceCapabilitiesKHR.calloc(stack);
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.context.physicalDevice(), this.surface,
+                capabilities) != VK_SUCCESS) {
+            return null;
+        }
+        SwapchainCreateArguments.Surface offer = new SwapchainCreateArguments.Surface();
+        offer.currentExtentWidth = Integer.toUnsignedLong(capabilities.currentExtent().width());
+        offer.currentExtentHeight = Integer.toUnsignedLong(capabilities.currentExtent().height());
+        offer.minExtentWidth = capabilities.minImageExtent().width();
+        offer.minExtentHeight = capabilities.minImageExtent().height();
+        offer.maxExtentWidth = capabilities.maxImageExtent().width();
+        offer.maxExtentHeight = capabilities.maxImageExtent().height();
+        return offer;
     }
 
     private boolean createSwapchain(int requestedWidth, int requestedHeight, List<String> reasons) {
@@ -3514,11 +3896,22 @@ public final class VulkanSwapchain {
             surfaceOfferValues.minExtentHeight = capabilities.minImageExtent().height();
             surfaceOfferValues.maxExtentWidth = capabilities.maxImageExtent().width();
             surfaceOfferValues.maxExtentHeight = capabilities.maxImageExtent().height();
+            surfaceOfferValues.supportedTransforms = capabilities.supportedTransforms();
+            surfaceOfferValues.currentTransform = capabilities.currentTransform();
+            // The Android answer is the runtime's, not the surface attempt's platform name: a swapchain
+            // rebuilt on a reused surface is named "reused-surface" here, and the pre-transform rule must
+            // not silently revert on exactly the rebuilds an orientation change produces. androidRuntime()
+            // is the same detection instance creation used to enable VK_KHR_android_surface.
+            surfaceOfferValues.androidSurface = VulkanContext.androidRuntime();
             surfaceOfferValues.formats = offeredFormats;
-            // The last argument is directPresent: direct present is the only present form (stage 8).
+            // The transfer-only argument is the live #422 (a) decision (see presentTransferOnlyFor):
+            // false on every driver but the AMD proprietary one, where the generation is created
+            // transfer-only and the composed present serves it. The last argument is
+            // preferFrameFormat: a direct-present generation in the frame's own format is the
+            // only one whose images the frame may borrow as its render target.
             SwapchainCreateArguments.Result choice =
                     SwapchainCreateArguments.select(surfaceOfferValues, requestedWidth, requestedHeight,
-                            desiredImageCount(), PRESENT_TRANSFER_ONLY, true);
+                            desiredImageCount(), presentTransferOnly(), true);
             if (choice.refusal != null) {
                 // The one classification the caller acts on: a pinned 0x0 extent is a wait, carried on the
                 // outcome rather than in the reason text, so the creation escalation never has to re-read
@@ -3541,6 +3934,8 @@ public final class VulkanSwapchain {
                     + " minExtent=" + surfaceOfferValues.minExtentWidth + "x" + surfaceOfferValues.minExtentHeight
                     + " maxExtent=" + surfaceOfferValues.maxExtentWidth + "x" + surfaceOfferValues.maxExtentHeight
                     + " transform=0x" + Integer.toHexString(capabilities.currentTransform())
+                    + " supportedTransforms=0x" + Integer.toHexString(capabilities.supportedTransforms())
+                    + " preTransform=0x" + Integer.toHexString(choice.preTransform)
                     + " presentModesOffered=[" + this.presentModesOffered + "]"
                     + " offeredFormats=" + availableFormats;
             this.reconciliation = choice.describe();
@@ -3572,7 +3967,10 @@ public final class VulkanSwapchain {
                     .imageSharingMode(VK_SHARING_MODE_EXCLUSIVE)
                     .queueFamilyIndexCount(0)
                     .pQueueFamilyIndices(stack.mallocInt(1))
-                    .preTransform(capabilities.currentTransform())
+                    // The pure function's decision (BH-18's seat), not the raw capability: on the Android
+                    // path this is IDENTITY when the surface offers it, so the compositor - not a
+                    // declaration the unrotated frame cannot honour - carries the surface's rotation.
+                    .preTransform(choice.preTransform)
                     .compositeAlpha(compositeAlpha)
                     .presentMode(this.presentMode)
                     .clipped(true)

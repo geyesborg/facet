@@ -18,8 +18,43 @@ final class VulkanOpaqueCopy {
     private int maxWidth, maxHeight;
     private Scratch scratch;
 
+    static final int MAX_SOURCE_BINDINGS = 8;
+
+    static final class BindingTable {
+        final long[] sourceImages = new long[MAX_SOURCE_BINDINGS];
+        final long[] sourceViews = new long[MAX_SOURCE_BINDINGS];
+        final long[] sourceGenerations = new long[MAX_SOURCE_BINDINGS];
+        final long[] sets = new long[MAX_SOURCE_BINDINGS];
+        int count;
+
+        long find(long sourceImage, long sourceView, long sourceGeneration) {
+            for (int i = 0; i < count; i++) {
+                if (sourceImages[i] == sourceImage
+                        && sourceViews[i] == sourceView
+                        && sourceGenerations[i] == sourceGeneration) {
+                    return sets[i];
+                }
+            }
+            return 0L;
+        }
+
+        boolean hasRoom() {
+            return count < MAX_SOURCE_BINDINGS;
+        }
+
+        void add(long sourceImage, long sourceView, long sourceGeneration, long set) {
+            int i = count++;
+            sourceImages[i] = sourceImage;
+            sourceViews[i] = sourceView;
+            sourceGenerations[i] = sourceGeneration;
+            sets[i] = set;
+        }
+    }
+
     private static final class Scratch {
-        long image, memory, view, pool, set, sourceImage, sourceView, sourceGeneration;
+        long image, memory, view, pool;
+        long activeSet, activeSourceImage;
+        final BindingTable bindings = new BindingTable();
         int width, height;
     }
 
@@ -103,16 +138,28 @@ final class VulkanOpaqueCopy {
                 || width > 65535 * 8 || height > 65535 * 8) {
             throw new IllegalArgumentException("unsupported opaque-copy extent " + width + "x" + height);
         }
-        if (this.scratch != null && this.scratch.width == width && this.scratch.height == height
-                && this.scratch.sourceImage == sourceImage && this.scratch.sourceView == sourceView
-                && this.scratch.sourceGeneration == sourceGeneration) return;
+        VkDevice device = this.context.device();
+        Scratch existing = this.scratch;
+        if (existing != null && existing.width == width && existing.height == height) {
+            long cachedSet = existing.bindings.find(sourceImage, sourceView, sourceGeneration);
+            if (cachedSet != 0L) {
+                existing.activeSet = cachedSet;
+                existing.activeSourceImage = sourceImage;
+                return;
+            }
+            if (existing.bindings.hasRoom()) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    long boundSet = allocateAndUpdateBinding(device, existing.pool, existing.view, sourceView, stack);
+                    existing.bindings.add(sourceImage, sourceView, sourceGeneration, boundSet);
+                    existing.activeSet = boundSet;
+                    existing.activeSourceImage = sourceImage;
+                    return;
+                }
+            }
+        }
         Scratch next = new Scratch();
         next.width = width;
         next.height = height;
-        next.sourceImage = sourceImage;
-        next.sourceView = sourceView;
-        next.sourceGeneration = sourceGeneration;
-        VkDevice device = this.context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             LongBuffer handle = stack.mallocLong(1);
             VkImageCreateInfo imageInfo = VkImageCreateInfo.calloc(stack).sType$Default().imageType(VK_IMAGE_TYPE_2D)
@@ -136,26 +183,16 @@ final class VulkanOpaqueCopy {
             check(vkCreateImageView(device, viewInfo, null, handle), "create opaque-copy view");
             next.view = handle.get(0);
             VkDescriptorPoolSize.Buffer poolSize = VkDescriptorPoolSize.calloc(2, stack);
-            poolSize.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(1);
-            poolSize.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(1);
+            poolSize.get(0).type(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).descriptorCount(MAX_SOURCE_BINDINGS);
+            poolSize.get(1).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).descriptorCount(MAX_SOURCE_BINDINGS);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack).sType$Default()
-                    .maxSets(1).pPoolSizes(poolSize);
+                    .maxSets(MAX_SOURCE_BINDINGS).pPoolSizes(poolSize);
             check(vkCreateDescriptorPool(device, poolInfo, null, handle), "create opaque-copy descriptor pool");
             next.pool = handle.get(0);
-            VkDescriptorSetAllocateInfo setInfo = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
-                    .descriptorPool(next.pool).pSetLayouts(stack.longs(this.setLayout));
-            check(vkAllocateDescriptorSets(device, setInfo, handle), "allocate opaque-copy descriptor");
-            next.set = handle.get(0);
-            VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
-            image.get(0).imageView(next.view).imageLayout(VK_IMAGE_LAYOUT_GENERAL);
-            VkDescriptorImageInfo.Buffer source = VkDescriptorImageInfo.calloc(1, stack);
-            source.get(0).imageView(sourceView).sampler(this.sampler).imageLayout(VK_IMAGE_LAYOUT_GENERAL);
-            VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(2, stack);
-            write.get(0).sType$Default().dstSet(next.set).dstBinding(0).descriptorCount(1)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).pImageInfo(image);
-            write.get(1).sType$Default().dstSet(next.set).dstBinding(1).descriptorCount(1)
-                    .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).pImageInfo(source);
-            vkUpdateDescriptorSets(device, write, null);
+            long boundSet = allocateAndUpdateBinding(device, next.pool, next.view, sourceView, stack);
+            next.bindings.add(sourceImage, sourceView, sourceGeneration, boundSet);
+            next.activeSet = boundSet;
+            next.activeSourceImage = sourceImage;
         } catch (RuntimeException | LinkageError error) {
             if (!this.context.facet$isDeviceLost()) destroyScratch(next);
             throw error;
@@ -165,11 +202,37 @@ final class VulkanOpaqueCopy {
         if (old != null) VulkanRetireQueue.retire(this.context.device().address(), () -> destroyScratch(old));
     }
 
-    /** Source is GENERAL and destination is TRANSFER_DST. Ends with scratch in GENERAL. */
+    private long allocateAndUpdateBinding(VkDevice device, long pool, long scratchView, long sourceView, MemoryStack stack) {
+        LongBuffer handle = stack.mallocLong(1);
+        VkDescriptorSetAllocateInfo setInfo = VkDescriptorSetAllocateInfo.calloc(stack).sType$Default()
+                .descriptorPool(pool).pSetLayouts(stack.longs(this.setLayout));
+        check(vkAllocateDescriptorSets(device, setInfo, handle), "allocate opaque-copy descriptor");
+        long set = handle.get(0);
+        VkDescriptorImageInfo.Buffer image = VkDescriptorImageInfo.calloc(1, stack);
+        image.get(0).imageView(scratchView).imageLayout(VK_IMAGE_LAYOUT_GENERAL);
+        VkDescriptorImageInfo.Buffer source = VkDescriptorImageInfo.calloc(1, stack);
+        source.get(0).imageView(sourceView).sampler(this.sampler).imageLayout(VK_IMAGE_LAYOUT_GENERAL);
+        VkWriteDescriptorSet.Buffer write = VkWriteDescriptorSet.calloc(2, stack);
+        write.get(0).sType$Default().dstSet(set).dstBinding(0).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_STORAGE_IMAGE).pImageInfo(image);
+        write.get(1).sType$Default().dstSet(set).dstBinding(1).descriptorCount(1)
+                .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER).pImageInfo(source);
+        vkUpdateDescriptorSets(device, write, null);
+        return set;
+    }
+
+    /**
+     * Source is GENERAL and destination is TRANSFER_DST. Ends with scratch in GENERAL.
+     * The binding-1 descriptor declares GENERAL for the source, so the caller must actually
+     * transition the source to GENERAL before this record and back to its resting layout after
+     * it (the frame image rests in COLOR_ATTACHMENT_OPTIMAL; declaring GENERAL without the
+     * transition is VUID-vkCmdDraw-None-09600). {@code VulkanGlTexture.blitRectangleFrom}
+     * performs that transition pair on this route.
+     */
     void record(VkCommandBuffer command, long source, int sx, int sy, long destination, int dx, int dy,
             int width, int height, int sourceHeight, boolean sourceFlipped, MemoryStack stack) {
         Scratch s = this.scratch;
-        if (s == null || s.width != width || s.height != height || s.sourceImage != source) {
+        if (s == null || s.width != width || s.height != height || s.activeSourceImage != source || s.activeSet == 0L) {
             throw new IllegalStateException("scratch or source not ready");
         }
         VkImageMemoryBarrier.Buffer b = VkImageMemoryBarrier.calloc(1, stack).sType$Default()
@@ -179,13 +242,13 @@ final class VulkanOpaqueCopy {
         // All of the scratch is overwritten. UNDEFINED discards prior content, but prior writes still need a
         // memory dependency: a layout transition can itself access memory even when the old content is discarded.
         b.get(0).oldLayout(VK_IMAGE_LAYOUT_UNDEFINED).newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                .srcAccessMask(VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT)
+                .srcAccessMask(0)
                 .dstAccessMask(VK_ACCESS_SHADER_WRITE_BIT);
         BackendCallCounters.noteBarrier();
-        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 0, null, null, b);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipeline);
-        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout, 0, stack.longs(s.set), null);
+        vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_COMPUTE, this.pipelineLayout, 0, stack.longs(s.activeSet), null);
         // A flipped source (the borrowed present image, P21) stores display-order rows:
         // srcHeight + flipY let the shader fetch the GL rectangle's rows mirrored, so the
         // scratch - and the mirror copied out of it - stays in GL order.

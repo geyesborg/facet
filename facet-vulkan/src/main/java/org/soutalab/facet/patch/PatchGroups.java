@@ -206,6 +206,7 @@ public final class PatchGroups {
         group("entities", "entities", true,
               "range limiting, the light cache and some TESRs return to the vanilla path; the design marks this group as still to be audited, so it stays essential until that read is done",
               "core.EntityItemRangeMixin",
+              "core.EntityTypeRangeMixin",
               "core.EntityLightCacheMixin",
               "core.WorldCombinedLightMixin",
               "core.EntityPlayerMPMixin",
@@ -252,7 +253,8 @@ public final class PatchGroups {
         group("particles", "particles", false,
               "particles fall back to the generic recording through the GL stub (unmeasured)",
               "core.ParticleMixin",
-              "core.ParticleManagerMixin"
+              "core.ParticleManagerMixin",
+              "core.ParticleSpawnThrottleMixin"
         );
         group("sky", "sky and weather", false,
               "cloud cellisation and the pack weather-particle suppression stop (unmeasured)",
@@ -268,7 +270,7 @@ public final class PatchGroups {
               "core.ShaderUniformAccessor"
         );
         group("tweaks", "speed and diagnostics", false,
-              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement and the options screen override disappear; the drawn picture is expected to be unchanged, which makes this the first injection candidate",
+              "the light epoch, tick timing, the watch observation, the funnel summary print, the EnumFacing.getFacingFromVector replacement and the options screen override disappear, and resource-pack selections stored in the 1.13+ file/ form stop being canonicalised at settings load, so those packs silently do not apply; apart from that selection healing the drawn picture is expected to be unchanged, which makes this the first injection candidate",
               "core.WorldLightEpochMixin",
               "core.MinecraftTickTimingMixin",
               "core.MinecraftTickSplitMixin",
@@ -281,11 +283,20 @@ public final class PatchGroups {
               "core.IntegratedServerShutdownMixin",
               "core.crash.SplashProgressCallableMixin",
               "core.MixinDirection",
-              "features.options.MixinGuiOptions"
+              "features.options.MixinGuiOptions",
+              "features.options.MixinGameSettingsResourcePackNames"
         );
         group("compat_littletiles", "LittleTiles compat (form A)", false,
               "LittleTiles structures stop presenting: without the token redirect their tile-entity buffer caches are never built, and the terrain driver's direct consumption of them has nothing to consume; every other mod and all vanilla terrain are untouched",
               "compat.LittleTilesRenderingThreadMixin"
+        );
+        group("compat_mcpatcher", "MCPatcher pack features", false,
+              "pack Custom Colors, CIT armor textures, Random Entities and CEM entity-model animations stop applying and blocks, armor and mobs fall back to the vanilla colours, textures and poses; vanilla rendering and all other pack features are untouched",
+              "mcpatcher.BlockColorsCustomColorsMixin",
+              "mcpatcher.ItemCitArmorMixin",
+              "mcpatcher.RenderRandomEntitiesMixin",
+              "mcpatcher.RenderLivingBaseCemMixin",
+              "mcpatcher.ModelBaseCemMixin"
         );
     }
 }

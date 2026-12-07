@@ -23,6 +23,24 @@ public interface PackTerrainDriver {
     /** Makes the main view the culling input for this frame. The pose supplies the frustum origin. */
     void prepareMainView(CameraPose cam, FrustumPlanes frustum, long frameId);
 
+    /**
+     * Supplies the main view's Vulkan clip-space view-projection matrix (column-major 16 floats)
+     * so Everything Culling (shared Hi-Z occlusion for Lane 1 & Lane 2) can run inside shader
+     * packs using {@code depthtex0}.
+     */
+    default void prepareMainViewProj(float[] viewProj16) {
+    }
+
+    /**
+     * Builds the shared Hi-Z depth pyramid from the pack's finalized {@code depthtex0} image
+     * for the next frame's Everything Culling dispatch.
+     */
+    default boolean recordPackHiZBuild(long commandBufferHandle, long depthImage,
+                                       int width, int height, int depthFormat,
+                                       int depthLayout, int frameSlot) {
+        return false;
+    }
+
     /** Makes the shadow view the culling input for the shadow stage. The pose supplies the frustum origin. */
     void prepareShadowView(CameraPose shadowCam, FrustumPlanes shadowFrustum, float shadowDistance, long frameId);
 
@@ -40,9 +58,9 @@ public interface PackTerrainDriver {
     }
 
     /**
-     * Installs the pack's shadow-pass culling directives for this frame (the plan's
-     * {@link ShadowCulling}: the {@code shadow.culling} mode, the {@code frustum.culling}
-     * switch and the reversed mode's safe-zone radius). The executor calls this once per
+     * Installs the pack's shadow-pass culling for this frame (the plan's
+     * {@link ShadowCulling}: the single safe-zone radius the pack's
+     * {@code shadow.culling} grammar folds into). The executor calls this once per
      * frame ahead of the shadow stage, alongside {@link #prepareShadowView}. Drivers whose
      * culling seat does not consume the directives leave the default no-op.
      */
@@ -62,6 +80,16 @@ public interface PackTerrainDriver {
      */
     void recordTerrainDrawsInScope(VulkanCommandStream cmd, TerrainPassKind kind,
                                    TerrainStageProgram program);
+
+    /**
+     * Whether the shadow view has at least one visible translucent terrain section
+     * ({@link TerrainPassKind#SHADOW_TRANSLUCENT}) to draw this frame (PR-A).
+     * Defaults to {@code true} so drivers without an upfront visibility check keep
+     * the full shadow snapshot path.
+     */
+    default boolean hasShadowTranslucentSections() {
+        return true;
+    }
 
     /**
      * The terrain lane's fetch buffers for one frame slot, for the pack executor to write
@@ -104,11 +132,44 @@ public interface PackTerrainDriver {
     }
 
     /**
+     * Dispatches main-view and shadow-view GPU frustum culling together in a single compute
+     * batch (V040-FINAL-PLAN §2.2 P1 DualCull): shares one TRANSFER -> COMPUTE barrier across
+     * all counter/bit resets and one COMPUTE -> DRAW_INDIRECT barrier across both indirect
+     * outputs so main and shadow compute dispatches overlap on the GPU without an intervening
+     * barrier. Defaults to sequential single-view dispatches for drivers without a fused path.
+     */
+    default void recordDualCullDispatch(long nativeCommandBuffer, int frameSlot) {
+        recordMainCullDispatch(nativeCommandBuffer, frameSlot);
+        recordShadowCullDispatch(nativeCommandBuffer, frameSlot);
+    }
+
+    /**
      * Hands every block entity inside the shadow frustum to the sink, for the non-terrain lane to
      * draw into the shadow pass (gap G-7: this collection is explicit because the predecessor
      * design dropped these entities silently). Uses the origin installed by {@link #prepareShadowView}.
      */
     void gatherShadowBlockEntities(FrustumPlanes shadowFrustum, BlockEntitySink sink);
+
+    /**
+     * Monotonic residency generation of the terrain section store, bumped on every section
+     * upload or removal (block edits, mesh rebuilds, chunk loads/unloads). Negative when the
+     * driver does not track residency generations.
+     */
+    default long terrainResidencyGeneration() {
+        return -1L;
+    }
+
+    /**
+     * Whether any terrain section uploaded or removed since {@code sinceGeneration} lies
+     * within {@code radiusBlocks} of {@code (camX, camY, camZ)}. Drivers without spatial
+     * dirty tracking conservatively return {@code true} whenever the generation changed.
+     */
+    default boolean hasTerrainChangeWithin(long sinceGeneration,
+                                           double camX, double camY, double camZ,
+                                           double radiusBlocks) {
+        long current = terrainResidencyGeneration();
+        return sinceGeneration < 0L || current < 0L || current != sinceGeneration;
+    }
 
     /** A one-line human summary of the driver's state, for the F3 panel and telemetry. */
     String diagnosticsSummary();

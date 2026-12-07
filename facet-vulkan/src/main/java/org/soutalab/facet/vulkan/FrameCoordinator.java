@@ -23,8 +23,6 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
-import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkSubmitInfo;
 import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 import java.nio.ByteBuffer;
@@ -60,6 +58,21 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     Lane2ImmediateRecorder funnel;
     PresentSwapchain presentSwapchain;
     VulkanBackendAdapter owner;
+
+    /**
+     * Cached factory passed to {@link ShaderPackRuntime#beginNativeFrame} so each frame avoids
+     * allocating a capturing lambda closure.
+     */
+    private final java.util.function.Function<VulkanContext, org.soutalab.facet.core.shader.PackTerrainDriver> terrainDriverFactory =
+            ctx -> this.owner.facet$lane1().terrainDriver();
+
+    /**
+     * Frame-begin completed timeline value confirmed by {@link #waitForSlot(int)} (or -1 when unset),
+     * shared across bindless release draining and completed-slot polling within the same
+     * {@link #beginFrame(boolean)} to avoid redundant {@code vkGetSemaphoreCounterValue} ioctls.
+     */
+    private long frameConfirmedTimelineValue = -1L;
+    private boolean inBeginFramePoll;
 
     /**
      * The one live coordinator, for the seats that must read the pack window without an
@@ -129,8 +142,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 this.vanillaPostContext = null;
             });
         }
-        return executor.run(context, this.commandBuffer, this.frameSlot, this.funnel.frameTarget,
+        VanillaPostOutcome outcome = executor.run(context, this.commandBuffer, this.frameSlot, this.funnel.frameTarget,
                 this.funnel.targetRegistry, this.vanillaPostPublications, specs);
+        if (outcome == VanillaPostOutcome.EXECUTED && this.funnel != null) {
+            // Each executed pass binds a FullscreenPassPipeline (VIEWPORT/SCISSOR dynamic
+            // only) into this frame's unified command buffer and issues its viewport
+            // outside the funnel's trackers, mid-frame: the same foreign-bind invalidation
+            // as the HUD composite seat (VUID-07841's mechanism). The funnel's own draws
+            // resume in this buffer after the chain, so its dedup trackers reset here
+            // before they can dedup a re-issue against a stale record.
+            this.funnel.facet$resetDynamicStateTrackers();
+        }
+        return outcome;
     }
 
     public static boolean isBundledVanillaPostChain(java.util.List<VanillaPostPassSpec> specs) {
@@ -878,46 +901,65 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         this.commandBuffer = this.slotCommandBuffers[this.frameSlot];
         this.fence = this.slotFences[this.frameSlot];
         this.commandState = this.slotCommandStates[this.frameSlot];
-        if (this.scheduler.isPending(this.frameSlot)) {
-            long waitStart = System.nanoTime();
-            // This slot's own previous submission is still in flight: only this one blocks the reset below. Every
-            // submission older than it has completed by the queue's own ordering, which is what the sequence watermark
-            // records after a successful wait.
-            this.scheduler.noteSlotReuseWait(this.frameSlot);
-            if (!waitForSlot(this.frameSlot)) {
-                this.noteStalled();
-                this.submissionStatistics.noteStalledStops();
-                this.reports.record("gpu stalled: frame slot " + this.frameSlot + " did not complete; drawing is refused from here");
-                throw new IllegalStateException("pending frame slot command buffer did not complete");
-            }
-            long waitNanos = System.nanoTime() - waitStart;
-            this.slotWaitNanos += waitNanos;
-            FrameBudgetTimings.addSlotWait(waitNanos);
-            if (waitNanos > 50_000_000L) {
-                System.out.println("[Facet] FACET_SLOT_WAIT millis=" + (waitNanos / 1_000_000L)
-                        + " slot=" + this.frameSlot + " frame=" + this.frameId);
-            }
-        }
-        if (this.submissionPending) {
-            // Confirmation, not a drain: whatever has completed frees what its sequence covers, and whatever is
-            // still in flight is paid for by the next user of ITS slot - never by this recording. The queue-wide
-            // wait that used to sit here is the stall this branch removes: it stopped the render thread on every
-            // begin until the whole device was idle again.
-            int confirmed = facet$pollCompletedSlots();
-            if (confirmed > 0 && !this.funnel.facet$recordingOpen()
-                    && this.scheduler.completedSubmitSequence() >= this.scheduler.submitSequence()) {
-                this.submissionPending = false;
-                // Nothing is in flight: the same "device genuinely idle" statement the drain used to establish, so
-                // the retire queue may flush here (audit S12) and any off-target copy recorded for the previous
-                // frame has certainly completed.
-                int drained = VulkanRetireQueue.flushFor(this.context.device().address());
-                if (drained > 0) {
-                    this.submissionStatistics.addRetiredFlushes(drained);
+        this.frameConfirmedTimelineValue = -1L;
+        this.inBeginFramePoll = true;
+        try {
+            if (this.scheduler.isPending(this.frameSlot)) {
+                long waitStart = System.nanoTime();
+                long fenceWaitBefore = FrameBudgetTimings.fenceWaitNanos();
+                // This slot's own previous submission is still in flight: only this one blocks the reset below. Every
+                // submission older than it has completed by the queue's own ordering, which is what the sequence watermark
+                // records after a successful wait.
+                this.scheduler.noteSlotReuseWait(this.frameSlot);
+                if (!waitForSlot(this.frameSlot)) {
+                    this.noteStalled();
+                    this.submissionStatistics.noteStalledStops();
+                    this.reports.record("gpu stalled: frame slot " + this.frameSlot + " did not complete; drawing is refused from here");
+                    throw new IllegalStateException("pending frame slot command buffer did not complete");
+                }
+                long waitNanos = System.nanoTime() - waitStart;
+                this.slotWaitNanos += waitNanos;
+                // The budget's slot bucket is the span around the fence wait (the batch flush and the
+                // completion poll), not the wait itself: waitForSlot already filed the wait under the
+                // fence bucket, and filing the whole span here as well subtracted it twice in the budget
+                // split, crushing the CPU remainder to zero on GPU-bound scenes (UHD BSL: fence 26.1 ms
+                // of a 40.9 ms frame, other read 0.0). The boundary split above keeps the whole span -
+                // it reports the wait, not a remainder.
+                FrameBudgetTimings.addSlotWait(FrameBudgetTimings.slotSpanOutsideFence(waitNanos,
+                        FrameBudgetTimings.fenceWaitNanos() - fenceWaitBefore));
+                if (waitNanos > 50_000_000L) {
+                    System.out.println("[Facet] FACET_SLOT_WAIT millis=" + (waitNanos / 1_000_000L)
+                            + " slot=" + this.frameSlot + " frame=" + this.frameId);
                 }
             }
-            // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
-            // in flight from reporting fiction.
-            updateTimings();
+            if (this.submissionPending) {
+                // Confirmation, not a drain: whatever has completed frees what its sequence covers, and whatever is
+                // still in flight is paid for by the next user of ITS slot - never by this recording. The queue-wide
+                // wait that used to sit here is the stall this branch removes: it stopped the render thread on every
+                // begin until the whole device was idle again.
+                int confirmed = facet$pollCompletedSlots();
+                if (confirmed > 0 && !this.funnel.facet$recordingOpen()
+                        && this.scheduler.completedSubmitSequence() >= this.scheduler.submitSequence()) {
+                    this.submissionPending = false;
+                    // Nothing is in flight: the same "device genuinely idle" statement the drain used to establish, so
+                    // the retire queue may flush here (audit S12) and any off-target copy recorded for the previous
+                    // frame has certainly completed.
+                    int drained = VulkanRetireQueue.flushFor(this.context.device().address());
+                    if (drained > 0) {
+                        this.submissionStatistics.addRetiredFlushes(drained);
+                    }
+                }
+                // The confirmed submissions' timestamps are readable now; the availability bit keeps whatever is still
+                // in flight from reporting fiction.
+                updateTimings();
+            } else if (this.timingReadback.pendingCount() > 0) {
+                // Drain any confirmed snapshot left queued after an earlier idle drain before this
+                // frame slot resets its query range below.
+                updateTimingsBody();
+            }
+        } finally {
+            this.inBeginFramePoll = false;
+            this.frameConfirmedTimelineValue = -1L;
         }
         if (this.funnel.drawRecords != null) {
             // The records store's frame boundary for this slot: its previous submission has
@@ -950,6 +992,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // buffer could elide its push and be drawn with whatever the previous recording left, which is the shape
             // of a draw that is issued, counted and leaves no pixels. The sky plane is exactly that first draw.
             VulkanPushCache.SHARED.invalidate();
+            // K-7: the converter sink's dynamic-state ledger has the same shape - it is
+            // keyed by the buffer's address, which this reused buffer keeps across the
+            // reset - so the recording-begin seat invalidates it explicitly too, rather
+            // than leaving the elision's safety to the bracket-reopen discipline alone.
+            DirectGlFrameBridge.invalidateConverterDynamicState();
             this.commandState.begin();
             // A fresh recording begins: a new recording epoch (INV-2c).
             this.funnel.recordingEpoch++;
@@ -988,7 +1035,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             if (seatTargets != null) {
                 org.soutalab.facet.vulkan.pack.ShaderPackRuntime.beginNativeFrame(
                         this.context, this.commandBuffer, seatTargets,
-                        ctx -> this.owner.facet$lane1().terrainDriver(), this.frameId,
+                        this.terrainDriverFactory, this.frameId,
                         this.frameSlot, this);
             }
             // The coordinator's frame opens at the same point (plan 2.2 template pick).
@@ -1082,8 +1129,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                         this.statisticsDroppedSamples += unread;
                     }
                 }
-                vkCmdResetQueryPool(this.commandBuffer, this.statisticsPool,
-                        this.frameSlot * STATS_PER_SLOT, STATS_PER_SLOT);
+                if (shouldResetStatisticsQueryPool(TerrainStatisticsReport.enabled(), written,
+                        this.statisticsSlotReset[this.frameSlot])) {
+                    vkCmdResetQueryPool(this.commandBuffer, this.statisticsPool,
+                            this.frameSlot * STATS_PER_SLOT, STATS_PER_SLOT);
+                    this.statisticsSlotReset[this.frameSlot] = true;
+                }
                 this.statisticsSlotCounts[this.frameSlot] = 0;
                 this.statisticsSlotConsumed[this.frameSlot] = 0;
             }
@@ -1220,7 +1271,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             int[] stageArray = null;
             long[] signalArray = null;
             if (waitArray != null) {
-                stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+                stageArray = new int[] {
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+                };
             }
             try {
                 if (this.funnel.immediateWindowBusy && !this.recordedImmediateGroups.isEmpty() && this.failImmediateSubmits > 0) {
@@ -1296,8 +1349,50 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         // MAX-reduction pyramid build into this bracket (D8-a).
         markStage(Stage.HIZ_BUILD);
         this.facet$recordHiZBuild();
+        var hiZReduction = this.hiZReduction;
+        this.hiZReduction = null;
         // The batched path ends the buffer here rather than in submit(), so the frame's GPU-time pair closes here too.
         this.recordFrameEndTimestamp();
+        // Fold the direct-present swapchain image transition directly into the frame's own command buffer
+        // before vkEndCommandBuffer so direct present needs only ONE command buffer and ONE VkSubmitInfo
+        // (eliminating the separate SIMULTANEOUS_USE_BIT transition buffer on the hot path).
+        int layoutBeforePresentFold = -1;
+        GllessFrameTarget foldedTarget = null;
+        if (!SKIP_PRESENT && this.funnel.frameTarget instanceof GllessFrameTarget gllessTarget
+                && gllessTarget.hasLivePresentBorrow()) {
+            int restingLayout = gllessTarget.colorImageLayout();
+            if (restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                    || restingLayout == VK_IMAGE_LAYOUT_UNDEFINED) {
+                long borrowedImage = gllessTarget.colorImage();
+                if (borrowedImage != VK_NULL_HANDLE) {
+                    try (MemoryStack stack = MemoryStack.stackPush()) {
+                        int srcAccess = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT)
+                                : 0;
+                        int srcStage = restingLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                                ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                                : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                        org.lwjgl.vulkan.VkImageMemoryBarrier.Buffer barrier =
+                                org.lwjgl.vulkan.VkImageMemoryBarrier.calloc(1, stack);
+                        barrier.get(0).sType$Default()
+                                .srcAccessMask(srcAccess)
+                                .dstAccessMask(0)
+                                .oldLayout(restingLayout)
+                                .newLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)
+                                .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
+                                .image(borrowedImage);
+                        barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
+                        BackendCallCounters.noteBarrier();
+                        vkCmdPipelineBarrier(this.commandBuffer, srcStage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                                0, null, null, barrier);
+                    }
+                    layoutBeforePresentFold = restingLayout;
+                    foldedTarget = gllessTarget;
+                    gllessTarget.noteColorImageLayout(org.lwjgl.vulkan.KHRSwapchain.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+                }
+            }
+        }
         // Direct present path: when the frame renders into a borrowed swapchain image, the first
         // submission that touches it waits on the borrow's acquire semaphore - the presentation
         // engine's release of the image is the one ordering fact queue order cannot give. The wait/done
@@ -1307,7 +1402,9 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         int[] stageArray = null;
         long[] signalArray = null;
         if (waitArray != null) {
-            stageArray = new int[] {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+            stageArray = new int[] {
+                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT
+            };
         }
         try {
             check(vkEndCommandBuffer(this.commandBuffer), "vkEndCommandBuffer(frame)");
@@ -1334,12 +1431,18 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             }
             this.facet$submitSlotDeferred(this.commandBuffer, waitArray, stageArray, signalArray);
         } catch (RuntimeException | Error failure) {
+            if (foldedTarget != null && layoutBeforePresentFold >= 0) {
+                foldedTarget.noteColorImageLayout(layoutBeforePresentFold);
+            }
             // The submission never reached the queue, so the borrow's acquire wait consumed
             // above is still owed: hand it back (BH1-2), as on the direct submit path.
             if (waitArray != null) {
                 this.funnel.frameTarget.facet$restorePresentAcquireWait();
             }
             throw failure;
+        }
+        if (hiZReduction != null) {
+            this.context.facet$afterHiZSeedSubmit(hiZReduction);
         }
         facet$noteSubmissionBookkeeping();
     }
@@ -1470,6 +1573,9 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     int failImmediateSubmits;
 
+    /** Frame-boundary flush failures so far; the first few records carry the stack (see the catch). */
+    int frameBoundaryFlushFailures;
+
 
     /** Restricted to the small validation scene, so retry is exercised after a real batch was accepted. */
     public void injectImmediateSubmitFailure(int count) {
@@ -1587,12 +1693,19 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     final int[] statisticsSlotConsumed = new int[FRAME_SLOTS];
 
-    /** Per-slot, per-query snapshots taken at record time: the pass, its logical draws, sections and charge. */
+    /** Per-slot flag tracking whether that slot's slice of {@link #statisticsPool} is currently reset and clean. */
+    final boolean[] statisticsSlotReset = new boolean[FRAME_SLOTS];
+
+    /**
+     * Returns whether a slot's slice of {@link #statisticsPool} requires {@code vkCmdResetQueryPool} at frame begin.
+     * Skips the reset when statistics collection is disabled and no query was written in the slot's previous recording.
+     */
+    static boolean shouldResetStatisticsQueryPool(boolean statsEnabled, int writtenInPrevRecording, boolean slotReset) {
+        return writtenInPrevRecording > 0 || (statsEnabled && !slotReset);
+    }
+
+    /** Per-slot, per-query snapshots taken at record time: the pass and its charge. */
     final String[][] statisticsSlotPasses = new String[FRAME_SLOTS][STATS_PER_SLOT];
-
-    final long[][] statisticsSlotDraws = new long[FRAME_SLOTS][STATS_PER_SLOT];
-
-    final long[][] statisticsSlotSections = new long[FRAME_SLOTS][STATS_PER_SLOT];
 
     final long[][] statisticsSlotCharges = new long[FRAME_SLOTS][STATS_PER_SLOT];
 
@@ -1642,9 +1755,34 @@ public void setLastFrameReachedQueue(boolean reached) {
 
     float timestampPeriod = 1.0f;
 
+    /** Bitmask for {@code VkQueueFamilyProperties.timestampValidBits} (e.g. 36-bit on Intel Gen9.5). */
+    long timestampMask = ~0L;
 
     // The GPU pass timings are reported by GpuPassTimingReport, which owns the format and the interval.
     boolean timestampsUsable;
+
+    /** Returns the unsigned bitmask for a queue family's {@code timestampValidBits}. */
+    public static long timestampMaskForBits(long validBits) {
+        if (validBits <= 0L) {
+            return 0L;
+        }
+        return validBits >= 64L ? ~0L : (1L << validBits) - 1L;
+    }
+
+    /**
+     * Computes an unsigned wrap-safe timestamp delta in ticks under {@code mask}.
+     * Rejects backward or corrupt timestamps whose unsigned delta reaches half the counter range.
+     *
+     * @return non-negative tick delta, or {@code -1L} when invalid
+     */
+    public static long timestampDeltaTicks(long start, long end, long mask) {
+        if (mask == 0L) {
+            return -1L;
+        }
+        long delta = (end - start) & mask;
+        long halfRange = (mask >>> 1) + 1L;
+        return Long.compareUnsigned(delta, halfRange) >= 0 ? -1L : delta;
+    }
 
     /**
      * Forces the no-timestamp path, so the behaviour on a device whose queue cannot record timestamps can be measured
@@ -1931,6 +2069,28 @@ public void setLastFrameReachedQueue(boolean reached) {
     void facet$flushPendingAtFrameBoundaryBody(long flushStartedNanos) {
         this.funnel.fog.tracePeriodically(this.frameId);
         try {
+            // The present-point drain for targets other than the bound one (white loading screen,
+            // WHITESCREEN-DIAG-2026-12-04 seat B; verdict WHITESCREEN-LEG-VERDICTS-2026-12-04).
+            // The loading screen renders into its own framebuffer and then blits that framebuffer's
+            // colour texture onto the default target; the blit samples the off-target's published
+            // mirror, and the mirror is only filled when the off-target's queued window is served.
+            // Inside launchIntegratedServer's polling loop no frame lifecycle runs - neither
+            // captureWorldSnapshot nor facet$frameBoundary is reached - so the only seat that can
+            // serve the loading identity's window before the blit draws is this swap point, and it
+            // must run BEFORE the bound target's flush below: served after it, the blit has already
+            // sampled the still-empty mirror and presented a white quad for that cycle. The drain
+            // is the same BH-15 serve the frame boundaries use (a pass of the target's own, through
+            // the registry's bind seat, the frame's bind restored), and it is a no-op when no other
+            // target has queued groups, so a normal frame's boundary is unchanged apart from the
+            // other targets' groups being served at the swap point of the frame that accepted them
+            // instead of at the next frame boundary. Its failure degrades to the pre-drain
+            // behaviour for this cycle and is recorded, rather than taking the whole boundary
+            // flush (and its finishFrameBuffer) down with it.
+            try {
+                this.funnel.facet$drainUnflushedTargetGroups();
+            } catch (RuntimeException | LinkageError error) {
+                this.reports.record("present-point target drain failed: " + error);
+            }
             // The boundary's own flush is the frame-end trigger for the window census.
             this.funnel.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_FRAME_END;
             this.funnel.flushPendingBeforeGlDraw();
@@ -2011,7 +2171,17 @@ public void setLastFrameReachedQueue(boolean reached) {
             }
         } catch (RuntimeException | LinkageError error) {
             // A failed flush must not stop the frame: the queued work keeps its owner and the next boundary retries.
-            this.reports.record("frame-boundary flush failed: " + error);
+            // The first three failures record the full stack: a message-only record left the PR #502
+            // regression's seat unreadable from its log (an AIOOBE naming no array, every frame from
+            // frame 1), and an unbounded stack per frame would exhaust the bounded report log instead.
+            this.frameBoundaryFlushFailures++;
+            if (this.frameBoundaryFlushFailures <= 3) {
+                java.io.StringWriter trace = new java.io.StringWriter();
+                error.printStackTrace(new java.io.PrintWriter(trace));
+                this.reports.record("frame-boundary flush failed: " + error + "\n" + trace);
+            } else {
+                this.reports.record("frame-boundary flush failed: " + error);
+            }
         } finally {
             this.presentSwapchain.swapPointFlushNanos += System.nanoTime() - flushStartedNanos;
         }
@@ -2089,201 +2259,213 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.timestampPool == 0 || !this.timestampsUsable) {
             return;
         }
-        // The state a readback may consume is a confirmed submission's snapshot, never the live
-        // accumulators: at this point in the frame those describe the newest recorded frame, whose
-        // submission has usually not completed - which is why this method used to file zero for
-        // every frame (see TerrainTimingReadback). Nothing confirmed yet, nothing to read; the
-        // snapshot waits, and the terrain column keeps its filed zero for the frame rather than a
-        // sum measured against a submission that has not run.
-        TerrainTimingReadback.Snapshot snapshot =
-                this.timingReadback.peekReadable(this.scheduler.completedSubmitSequence());
-        if (snapshot == null) {
-            return;
-        }
-        boolean consumed = false;
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            int queries = (snapshot.immediateTimed || snapshot.frameTimed)
-                    ? TIMESTAMP_SLOTS : snapshot.passSlots * 2;
-            LongBuffer data = stack.mallocLong(queries * 2);
-            int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool, snapshot.poolBase,
-                    queries, data, Long.BYTES * 2, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-            if (result != VK_SUCCESS && result != VK_NOT_READY) {
-                // The snapshot stays queued, as the live state used to stay uncleared: the next
-                // begin retries the read, unless a newer confirmation drops it as overwritten.
-                FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
-                        this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
-                return;
-            }
-            consumed = true;
-            long terrainGpuNanos = 0L;
-            java.util.Map<String, Long> framePackNanos = new java.util.LinkedHashMap<>();
-            java.util.Map<String, Long> frameNativeNanos = new java.util.LinkedHashMap<>();
-            for (int slot = 0; slot < snapshot.passSlots; slot++) {
-                long startAvailable = data.get((slot * 2 * 2) + 1);
-                long endAvailable = data.get((slot * 2 * 2) + 3);
-                if (startAvailable == 0 || endAvailable == 0) {
-                    // Counted rather than silent: the submission was confirmed, so its writes should
-                    // be in the pool. An unavailable slot here is the signature of a read that lost
-                    // its generation, and the census line is where that loss shows.
-                    this.timingSlotsUnavailable++;
-                    // Keep whatever was measured for this pass last time instead of reporting "?? ms".
-                    continue;
+        // Drain every confirmed submission's snapshot in submit order before the current frame slot
+        // resets its query range. Consuming only one snapshot per beginFrame leaves a second
+        // confirmed snapshot stranded across the slot wrap (FRAME_SLOTS=2) and turns it into tsDrop.
+        long completedSequence = this.scheduler.completedSubmitSequence();
+        TerrainTimingReadback.Snapshot snapshot;
+        while ((snapshot = this.timingReadback.peekReadable(completedSequence)) != null) {
+            boolean consumed = false;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                int queries = (snapshot.immediateTimed || snapshot.frameTimed)
+                        ? TIMESTAMP_SLOTS : snapshot.passSlots * 2;
+                LongBuffer data = stack.mallocLong(queries * 2);
+                int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool, snapshot.poolBase,
+                        queries, data, Long.BYTES * 2,
+                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+                if (result != VK_SUCCESS && result != VK_NOT_READY) {
+                    // The snapshot stays queued, as the live state used to stay uncleared: the next
+                    // begin retries the read, unless a newer confirmation drops it as overwritten.
+                    FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
+                            this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
+                    return;
                 }
-                long start = data.get(slot * 2 * 2);
-                long end = data.get((slot * 2 * 2) + 2);
-                if (end >= start) {
-                    long passNanos = (long) ((end - start) * this.timestampPeriod);
-                    String packName = snapshot.packPassNames.get(Integer.valueOf(slot));
-                    String passName = snapshot.passes.get(slot);
-                    if (packName != null) {
-                        // A pack stage's subpasses share one name: the stage's frame total is their sum,
-                        // filed under the name once, beside the native passes' own entries.
-                        framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
-                    } else if (passName != null) {
-                        // A native stage can record several slots under one name in a frame
-                        // (segmented recording revisits a layer): the name's frame total is
-                        // their sum, filed into the persistent map once, like the pack branch.
-                        frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
-                    }
-                    // The frame budget's terrain column is this frame's passes summed fresh from the readback:
-                    // the maps above keep a pass's last measured value across frames, so summing them would file
-                    // stale durations for passes whose readback has not landed yet. The column's
-                    // definition (K1's T_gpu, D11-a) is the three Lane 1 main-layer passes on the
-                    // native route and the pack stages on the pack route; the K3-side spans
-                    // (S1_cull_lightgrid, S3_hiz) and unnamed slots stay out - the pre-D11-a sum
-                    // folded every measured slot in, double-counting the nested barrier span.
-                    if (packName != null || facet$countsTowardTerrainGpu(passName)) {
-                        terrainGpuNanos += passNanos;
-                    }
-                }
-            }
-            if (!framePackNanos.isEmpty()) {
-                this.packPassTimings.putAll(framePackNanos);
-            }
-            if (!frameNativeNanos.isEmpty()) {
-                this.passTimings.putAll(frameNativeNanos);
-            }
-            FrameBudgetTimings.setTerrainGpuPass(terrainGpuNanos);
-            if (snapshot.frameTimed) {
-                long startAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 1);
-                long endAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 3);
-                if (startAvailable != 0 && endAvailable != 0) {
-                    long start = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
-                    long end = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
-                    if (end >= start) {
-                        this.frameGpuNanos = (long) ((end - start) * this.timestampPeriod);
-                    }
-                }
-            }
-            if (this.frameGpuNanos > 0L && (!snapshot.passes.isEmpty() || !snapshot.packPassNames.isEmpty())) {
-                // The first and last pass of this frame, by the slot they were recorded in: slot order is recording order.
-                int firstSlot = Integer.MAX_VALUE;
-                int lastSlot = -1;
-                for (Integer slot : snapshot.passes.keySet()) {
-                    firstSlot = Math.min(firstSlot, slot.intValue());
-                    lastSlot = Math.max(lastSlot, slot.intValue());
-                }
-                for (Integer slot : snapshot.packPassNames.keySet()) {
-                    firstSlot = Math.min(firstSlot, slot.intValue());
-                    lastSlot = Math.max(lastSlot, slot.intValue());
-                }
-                if (lastSlot >= 0) {
-                    long frameStart = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
-                    long frameEnd = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
-                    long firstPassStart = data.get(firstSlot * 2 * 2);
-                    long lastPassEnd = data.get(lastSlot * 2 * 2 + 2);
-                    if (frameEnd >= frameStart && firstPassStart >= frameStart && frameEnd >= lastPassEnd) {
-                        this.frameHeadNanos = (long) ((firstPassStart - frameStart) * this.timestampPeriod);
-                        this.frameTailNanos = (long) ((frameEnd - lastPassEnd) * this.timestampPeriod);
-                    }
-                }
-            }
-            if (snapshot.immediateTimed) {
-                // Every window of the frame, summed and split by target: main-target windows against the off-target
-                // (mod and post-chain framebuffer) ones, plus the largest single window.
-                long main = 0L;
-                long off = 0L;
-                long max = 0L;
-                int counted = 0;
-                long mainIdentity = this.funnel.targetRegistry.mainIdentity();
-                for (int w = 0; w < snapshot.windowCount; w++) {
-                    int slot = Lane2ImmediateRecorder.WINDOW_SLOT_BASE + w;
-                    if (data.get(slot * 2 * 2 + 1) == 0 || data.get(slot * 2 * 2 + 3) == 0) {
+                consumed = true;
+                long terrainGpuNanos = 0L;
+                java.util.Map<String, Long> framePackNanos = new java.util.LinkedHashMap<>();
+                java.util.Map<String, Long> frameNativeNanos = new java.util.LinkedHashMap<>();
+                for (int slot = 0; slot < snapshot.passSlots; slot++) {
+                    long startAvailable = data.get((slot * 2 * 2) + 1);
+                    long endAvailable = data.get((slot * 2 * 2) + 3);
+                    if (startAvailable == 0 || endAvailable == 0) {
+                        // Counted rather than silent: the submission was confirmed, so its writes should
+                        // be in the pool. An unavailable slot here is the signature of a read that lost
+                        // its generation, and the census line is where that loss shows.
+                        this.timingSlotsUnavailable++;
+                        // Keep whatever was measured for this pass last time instead of reporting "?? ms".
                         continue;
                     }
                     long start = data.get(slot * 2 * 2);
-                    long end = data.get(slot * 2 * 2 + 2);
-                    if (end < start) {
-                        continue;
+                    long end = data.get((slot * 2 * 2) + 2);
+                    long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                    if (ticks >= 0L) {
+                        long passNanos = (long) (ticks * this.timestampPeriod);
+                        String packName = snapshot.packPassNames.get(Integer.valueOf(slot));
+                        String passName = snapshot.passes.get(slot);
+                        if (packName != null) {
+                            // A pack stage's subpasses share one name: the stage's frame total is their sum,
+                            // filed under the name once, beside the native passes' own entries.
+                            framePackNanos.merge(packName, Long.valueOf(passNanos), Long::sum);
+                        } else if (passName != null) {
+                            // A native stage can record several slots under one name in a frame
+                            // (segmented recording revisits a layer): the name's frame total is
+                            // their sum, filed into the persistent map once, like the pack branch.
+                            frameNativeNanos.merge(passName, Long.valueOf(passNanos), Long::sum);
+                        }
+                        // The frame budget's terrain column is this frame's passes summed fresh from the readback:
+                        // the maps above keep a pass's last measured value across frames, so summing them would file
+                        // stale durations for passes whose readback has not landed yet. The column's
+                        // definition (K1's T_gpu, D11-a) is the three Lane 1 main-layer passes on the
+                        // native route and the pack stages on the pack route; the K3-side spans
+                        // (S1_cull_lightgrid, S3_hiz) and unnamed slots stay out - the pre-D11-a sum
+                        // folded every measured slot in, double-counting the nested barrier span.
+                        if (packName != null || facet$countsTowardTerrainGpu(passName)) {
+                            terrainGpuNanos += passNanos;
+                        }
                     }
-                    long nanos = (long) ((end - start) * this.timestampPeriod);
-                    long target = snapshot.windowTargets[w];
-                    if (target == mainIdentity || target == 0L) {
-                        main += nanos;
-                    } else {
-                        off += nanos;
-                    }
-                    max = Math.max(max, nanos);
-                    counted++;
                 }
-                this.immediatePassGpuNanos = main + off;
-                this.windowGpuMainNanos = main;
-                FrameBudgetTimings.setGpuPass(main + off);
-                this.windowGpuOffNanos = off;
-                this.windowGpuMaxNanos = max;
-                this.windowGpuCount = counted;
-            }
-        }
-        if (consumed && snapshot.markCount > 1) {
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                LongBuffer marks = stack.mallocLong(snapshot.markCount * 2);
-                int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool,
-                        snapshot.poolBase + MARK_BASE, snapshot.markCount, marks, Long.BYTES * 2,
-                        VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
-                if (result == VK_SUCCESS || result == VK_NOT_READY) {
-                    // Summed per label: the delta before each mark is charged to that mark's label (the commands
-                    // recorded since the previous mark), so "g2=310us/48" reads as 48 format-2 groups costing 310 us.
-                    java.util.Map<String, long[]> byLabel = new java.util.LinkedHashMap<String, long[]>();
-                    long previous = -1L;
-                    for (int m = 0; m < snapshot.markCount; m++) {
-                        if (marks.get(m * 2 + 1) == 0) {
+                if (!framePackNanos.isEmpty()) {
+                    this.packPassTimings.putAll(framePackNanos);
+                }
+                if (!frameNativeNanos.isEmpty()) {
+                    this.passTimings.putAll(frameNativeNanos);
+                }
+                FrameBudgetTimings.setTerrainGpuPass(terrainGpuNanos);
+                if (snapshot.frameTimed) {
+                    long startAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 1);
+                    long endAvailable = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 3);
+                    if (startAvailable != 0 && endAvailable != 0) {
+                        long start = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
+                        long end = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
+                        long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                        if (ticks >= 0L) {
+                            this.frameGpuNanos = (long) (ticks * this.timestampPeriod);
+                        }
+                    }
+                }
+                if (this.frameGpuNanos > 0L && (!snapshot.passes.isEmpty() || !snapshot.packPassNames.isEmpty())) {
+                    // The first and last pass of this frame, by the slot they were recorded in: slot order is recording order.
+                    int firstSlot = Integer.MAX_VALUE;
+                    int lastSlot = -1;
+                    for (Integer slot : snapshot.passes.keySet()) {
+                        firstSlot = Math.min(firstSlot, slot.intValue());
+                        lastSlot = Math.max(lastSlot, slot.intValue());
+                    }
+                    for (Integer slot : snapshot.packPassNames.keySet()) {
+                        firstSlot = Math.min(firstSlot, slot.intValue());
+                        lastSlot = Math.max(lastSlot, slot.intValue());
+                    }
+                    if (lastSlot >= 0) {
+                        long frameStart = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2);
+                        long frameEnd = data.get(FRAME_TIMESTAMP_SLOT * 2 * 2 + 2);
+                        long firstPassStart = data.get(firstSlot * 2 * 2);
+                        long lastPassEnd = data.get(lastSlot * 2 * 2 + 2);
+                        long frameTicks = timestampDeltaTicks(frameStart, frameEnd, this.timestampMask);
+                        long headTicks = timestampDeltaTicks(frameStart, firstPassStart, this.timestampMask);
+                        long tailTicks = timestampDeltaTicks(lastPassEnd, frameEnd, this.timestampMask);
+                        if (frameTicks >= 0L && headTicks >= 0L && tailTicks >= 0L) {
+                            this.frameHeadNanos = (long) (headTicks * this.timestampPeriod);
+                            this.frameTailNanos = (long) (tailTicks * this.timestampPeriod);
+                        }
+                    }
+                }
+                if (snapshot.immediateTimed) {
+                    // Every window of the frame, summed and split by target: main-target windows against the off-target
+                    // (mod and post-chain framebuffer) ones, plus the largest single window.
+                    long main = 0L;
+                    long off = 0L;
+                    long max = 0L;
+                    int counted = 0;
+                    long mainIdentity = this.funnel.targetRegistry.mainIdentity();
+                    for (int w = 0; w < snapshot.windowCount; w++) {
+                        int slot = Lane2ImmediateRecorder.WINDOW_SLOT_BASE + w;
+                        if (data.get(slot * 2 * 2 + 1) == 0 || data.get(slot * 2 * 2 + 3) == 0) {
                             continue;
                         }
-                        long at = marks.get(m * 2);
-                        if (previous >= 0L && at >= previous) {
-                            long[] sum = byLabel.computeIfAbsent(snapshot.markLabels[m], k -> new long[2]);
-                            sum[0] += (long) ((at - previous) * this.timestampPeriod);
-                            sum[1]++;
+                        long start = data.get(slot * 2 * 2);
+                        long end = data.get(slot * 2 * 2 + 2);
+                        long ticks = timestampDeltaTicks(start, end, this.timestampMask);
+                        if (ticks < 0L) {
+                            continue;
                         }
-                        previous = at;
+                        long nanos = (long) (ticks * this.timestampPeriod);
+                        long target = snapshot.windowTargets[w];
+                        if (target == mainIdentity || target == 0L) {
+                            main += nanos;
+                        } else {
+                            off += nanos;
+                        }
+                        max = Math.max(max, nanos);
+                        counted++;
                     }
-                    StringBuilder timeline = new StringBuilder();
-                    for (java.util.Map.Entry<String, long[]> entry : byLabel.entrySet()) {
-                        timeline.append(' ').append(entry.getKey()).append('=')
-                                .append(entry.getValue()[0] / 1000L).append("us/").append(entry.getValue()[1]);
-                    }
-                    this.gpuMarkTimeline = timeline.toString();
+                    this.immediatePassGpuNanos = main + off;
+                    this.windowGpuMainNanos = main;
+                    FrameBudgetTimings.setGpuPass(main + off);
+                    this.windowGpuOffNanos = off;
+                    this.windowGpuMaxNanos = max;
+                    this.windowGpuCount = counted;
                 }
             }
-        }
-        if (consumed) {
-            this.timingReadback.consume(snapshot);
-            this.timingSnapshotsRead++;
-        }
-        FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
-                this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
-        if (consumed) {
-            // The pass report belongs to the frame its timings describe. The boundary call site
-            // (facet$finishFrameBuffer) keys on the live frame id and only runs while the frame
-            // buffer is still open, which the swap-point and present paths mostly leave already
-            // closed - so the line stayed silent even with the timings in hand (proof leg PTF1:
-            // the terrain column filed real values, FACET_PASS_GPU never printed). Printing here,
-            // keyed on the snapshot's own frame id, pairs each report with the frame it measures.
-            // The marks timeline is not the snapshot's own string, so it is left to the boundary site.
-            GpuPassTimingReport.printIfDue(snapshot.frameId, this.passTimings, this.packPassTimings,
-                    this.immediatePassGpuNanos,
-                    this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
-                    this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
+            if (consumed && snapshot.markCount > 1) {
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    LongBuffer marks = stack.mallocLong(snapshot.markCount * 2);
+                    int result = vkGetQueryPoolResults(this.context.device(), this.timestampPool,
+                            snapshot.poolBase + MARK_BASE, snapshot.markCount, marks, Long.BYTES * 2,
+                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+                    if (result == VK_SUCCESS || result == VK_NOT_READY) {
+                        // Summed per label: the delta before each mark is charged to that mark's label (the commands
+                        // recorded since the previous mark), so "g2=310us/48" reads as 48 format-2 groups costing 310 us.
+                        java.util.Map<String, long[]> byLabel = new java.util.LinkedHashMap<String, long[]>();
+                        boolean hasPrevious = false;
+                        long previous = 0L;
+                        for (int m = 0; m < snapshot.markCount; m++) {
+                            if (marks.get(m * 2 + 1) == 0) {
+                                continue;
+                            }
+                            long at = marks.get(m * 2);
+                            if (hasPrevious) {
+                                long ticks = timestampDeltaTicks(previous, at, this.timestampMask);
+                                if (ticks >= 0L) {
+                                    long[] sum = byLabel.computeIfAbsent(snapshot.markLabels[m], k -> new long[2]);
+                                    sum[0] += (long) (ticks * this.timestampPeriod);
+                                    sum[1]++;
+                                }
+                            }
+                            previous = at;
+                            hasPrevious = true;
+                        }
+                        StringBuilder timeline = new StringBuilder();
+                        for (java.util.Map.Entry<String, long[]> entry : byLabel.entrySet()) {
+                            timeline.append(' ').append(entry.getKey()).append('=')
+                                    .append(entry.getValue()[0] / 1000L).append("us/").append(entry.getValue()[1]);
+                        }
+                        this.gpuMarkTimeline = timeline.toString();
+                    }
+                }
+            }
+            if (consumed) {
+                this.timingReadback.consume(snapshot);
+                this.timingSnapshotsRead++;
+            }
+            FrameBudgetTimings.setTerrainTimingCensus(this.timingSnapshotsRead,
+                    this.timingReadback.droppedOverwritten(), this.timingSlotsUnavailable);
+            if (consumed) {
+                // The pass report belongs to the frame its timings describe. The boundary call site
+                // (facet$finishFrameBuffer) keys on the live frame id and only runs while the frame
+                // buffer is still open, which the swap-point and present paths mostly leave already
+                // closed - so the line stayed silent even with the timings in hand (proof leg PTF1:
+                // the terrain column filed real values, FACET_PASS_GPU never printed). Printing here,
+                // keyed on the snapshot's own frame id, pairs each report with the frame it measures.
+                // The marks timeline is not the snapshot's own string, so it is left to the boundary site.
+                GpuPassTimingReport.printIfDue(snapshot.frameId, this.passTimings, this.packPassTimings,
+                        this.immediatePassGpuNanos,
+                        this.frameGpuNanos, this.frameHeadNanos, this.frameTailNanos, this.windowGpuCount,
+                        this.windowGpuMainNanos, this.windowGpuOffNanos, this.windowGpuMaxNanos, null);
+                // The memory-budget line deliberately does NOT ride this boundary (K-8,
+                // q-facet-v040-0335): its query needs no timestamp, so coupling it to snapshot
+                // consumption silenced it on timestamp-less devices and on dropped snapshots.
+                // It is driven from updateTimings instead, beside the statistics read.
+            }
         }
     }
 
@@ -2305,6 +2487,7 @@ public void setLastFrameReachedQueue(boolean reached) {
             return -1;
         }
         vkCmdBeginQuery(this.commandBuffer, this.statisticsPool, (this.frameSlot * STATS_PER_SLOT) + index, 0);
+        this.statisticsSlotReset[this.frameSlot] = false;
         this.statisticsSlotPasses[this.frameSlot][index] = pass;
         this.statisticsChargeAccum = 0L;
         return index;
@@ -2320,17 +2503,17 @@ public void setLastFrameReachedQueue(boolean reached) {
 
 
     /**
-     * Closes the pass's statistics query and snapshots the CPU-side counts the report reads beside the GPU
-     * counters: the pass's logical draws and sections (the existing per-pass counters, reset at the head of
-     * every pass) and its accumulated unsorted budget charge.
+     * Closes the pass's statistics query and snapshots the CPU-side count the report reads beside the GPU
+     * counters: the pass's accumulated unsorted budget charge. (The pass's logical draws and sections are
+     * not snapshotted: the current draw path issues them GPU-side through the indirect sink, so no honest
+     * CPU-side count exists - the dead per-pass counters that once pretended to hold them were removed
+     * with their always-zero columns, q-facet-v040-0340.)
      */
     void endTerrainStatistics(int query, String pass) {
         if (query < 0) {
             return;
         }
         vkCmdEndQuery(this.commandBuffer, this.statisticsPool, (this.frameSlot * STATS_PER_SLOT) + query);
-        this.statisticsSlotDraws[this.frameSlot][query] = this.funnel.terrainStatistics.lastDrawCommands();
-        this.statisticsSlotSections[this.frameSlot][query] = this.funnel.terrainStatistics.lastSectionsDrawn();
         this.statisticsSlotCharges[this.frameSlot][query] = pass != null && pass.contains("translucent") ? 0L : this.statisticsChargeAccum;
         this.statisticsSlotCounts[this.frameSlot] = query + 1;
     }
@@ -2396,10 +2579,6 @@ public void setLastFrameReachedQueue(boolean reached) {
             window[i] += values[i];
             totals[i] += values[i];
         }
-        window[TerrainStatisticsReport.DRAWS] += this.statisticsSlotDraws[slot][query];
-        totals[TerrainStatisticsReport.DRAWS] += this.statisticsSlotDraws[slot][query];
-        window[TerrainStatisticsReport.SECTIONS] += this.statisticsSlotSections[slot][query];
-        totals[TerrainStatisticsReport.SECTIONS] += this.statisticsSlotSections[slot][query];
         window[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
         totals[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
         this.statisticsSamples++;
@@ -2415,6 +2594,8 @@ public void setLastFrameReachedQueue(boolean reached) {
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.vertexDiagnostics");
 
 
+    private java.util.function.LongConsumer hiZReduction;
+
     /**
      * The host seat for the fixed template's S3 stage (FrameCoordinator calls this at its
      * HIZ_BUILD mark, buffer still recording, no pass open): brackets the frontend's Hi-Z
@@ -2422,6 +2603,7 @@ public void setLastFrameReachedQueue(boolean reached) {
      * stage unrecorded, the same as a frame the finish path abandons.
      */
     void facet$recordHiZBuild() {
+        this.hiZReduction = null;
         if (this.commandBuffer == null || this.funnel.frameTarget == null || this.gpuStalled
                 || this.owner.lane1 == null) {
             return;
@@ -2438,12 +2620,24 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.funnel.facet$noteClosedRecordAttempt("hiz");
             return;
         }
+        // Pack-promoted frames already built the shared pyramid from the pack's
+        // depthtex0 mid-frame (PackFrameExecutor.recordPackHiZFromDepth). The built-in
+        // build below seeds from the GL frame target's depth, which carries no terrain
+        // on pack frames - the pack window suppresses the frame side's own world
+        // writes to that target - so recording it here overwrites the pack pyramid
+        // with the depth clear value (1.0) later in the same command buffer, and the
+        // shared Hi-Z occlusion test then sees an all-far pyramid and never occludes
+        // (q-facet-v040-0312: sectionGpuOccluded=0 and boxGpuOccluded=0 across
+        // 3,825,107 section tests in the BSL acceptance leg, both arms).
+        if (this.frameTemplate == FrameTemplate.PACK_EXECUTOR) {
+            return;
+        }
         // K3's term (G2-31, D11-a shape): the HiZ build files as its own non-overlapping
         // span, the cull seat's twin; the pre-D11-a outer lane1_barriers nest around both
         // seats is gone (no barrier-bearing Lane 1 recording exists outside the two spans).
         int slot = this.funnel.facet$beginNamedPassTimestamp();
         try {
-            this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
+            this.hiZReduction = this.owner.lane1.recordHiZBuild(this.commandBuffer, this.funnel.frameTarget, this.frameSlot);
         } finally {
             this.funnel.facet$closeNamedPassTimestamp(slot, "S3_hiz");
         }
@@ -2590,10 +2784,11 @@ public void setLastFrameReachedQueue(boolean reached) {
                     this.context.physicalDevice(), familyCount, families);
             int family = Math.min(this.context.queueFamilyIndex(), families.capacity() - 1);
             long timestampValidBits = Integer.toUnsignedLong(families.get(Math.max(0, family)).timestampValidBits());
+            this.timestampMask = timestampMaskForBits(timestampValidBits);
             this.timestampPeriod = properties.limits().timestampPeriod();
             // Writing timestamps on a queue that cannot record them, or with a zero period, produces meaningless
             // numbers; the overlay then keeps its "?? ms" instead of reporting fiction.
-            this.timestampsUsable = timestampValidBits > 0L && this.timestampPeriod > 0.0f;
+            this.timestampsUsable = this.timestampMask != 0L && this.timestampPeriod > 0.0f;
             // One query range of TIMESTAMP_SLOTS per frame slot: a frame's results then live in its own
             // slot's range until that slot records again, which is what lets the readback consume
             // snapshots in submit order instead of losing every confirmed snapshot but the newest
@@ -2623,6 +2818,7 @@ public void setLastFrameReachedQueue(boolean reached) {
                 LongBuffer statisticsHandle = stack.mallocLong(1);
                 if (vkCreateQueryPool(this.context.device(), statisticsPoolInfo, null, statisticsHandle) == VK_SUCCESS) {
                     this.statisticsPool = statisticsHandle.get(0);
+                    java.util.Arrays.fill(this.statisticsSlotReset, false);
                 } else {
                     this.reports.record("the pipeline statistics query pool could not be created, so terrain statistics are disabled; the backend registers anyway");
                 }
@@ -2649,6 +2845,7 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.statisticsPool != 0) {
             vkDestroyQueryPool(this.context.device(), this.statisticsPool, null);
             this.statisticsPool = 0;
+            java.util.Arrays.fill(this.statisticsSlotReset, false);
         }
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (this.slotFences[slot] != 0) {
@@ -2666,6 +2863,22 @@ public void setLastFrameReachedQueue(boolean reached) {
             vkDestroyCommandPool(this.context.device(), this.commandPool, null);
             this.commandPool = 0;
             this.commandBuffer = null;
+        }
+        destroyReadback();
+    }
+
+    void destroyReadback() {
+        if (this.readbackMapped != 0L && this.readbackMemory != 0L) {
+            vkUnmapMemory(this.context.device(), this.readbackMemory);
+            this.readbackMapped = 0L;
+        }
+        if (this.readbackBuffer != 0L) {
+            vkDestroyBuffer(this.context.device(), this.readbackBuffer, null);
+            this.readbackBuffer = 0L;
+        }
+        if (this.readbackMemory != 0L) {
+            vkFreeMemory(this.context.device(), this.readbackMemory, null);
+            this.readbackMemory = 0L;
         }
     }
 
@@ -2712,6 +2925,31 @@ public void setLastFrameReachedQueue(boolean reached) {
         return result == org.lwjgl.vulkan.VK10.VK_ERROR_DEVICE_LOST;
     }
 
+    /** What {@code settleGpu} does with one {@code vkDeviceWaitIdle} result (issue #451 migration). */
+    enum facet$SettleWaitOutcome {
+        /** The wait succeeded: the settle proceeds to its confirmation bookkeeping. */
+        PROCEED,
+        /** The wait reported a device loss: the settle notes the stall and returns false, releasing nothing. */
+        ABSORB_DEVICE_LOSS,
+        /** Any other failure: the settle notes the stall and keeps its throw. */
+        THROW
+    }
+
+    /**
+     * The settle's whole decision over a wait result, as a pure function (issue #451: the contract that
+     * used to be pinned by source-order grep over {@code settleGpu} is executed against this function
+     * instead). The order is the contract: success proceeds, the device-loss report is absorbed, and
+     * every other result throws - the rule is consulted for every failure, before the throw.
+     */
+    static facet$SettleWaitOutcome facet$settleWaitOutcome(int result) {
+        if (result == org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+            return facet$SettleWaitOutcome.PROCEED;
+        }
+        return facet$settleReportsDeviceLoss(result)
+                ? facet$SettleWaitOutcome.ABSORB_DEVICE_LOSS
+                : facet$SettleWaitOutcome.THROW;
+    }
+
     boolean settleGpu(String reason) {
         facet$watchDeviceWait(reason);
         if (this.gpuStalled) {
@@ -2741,9 +2979,10 @@ public void setLastFrameReachedQueue(boolean reached) {
             // This call's wait returned: answer its own token so a late watchdog for it cannot call it a stall.
             this.deviceWaitFinishedToken = this.submissionStatistics.deviceWaitToken();
         }
-        if (result != org.lwjgl.vulkan.VK10.VK_SUCCESS) {
+        facet$SettleWaitOutcome waitOutcome = facet$settleWaitOutcome(result);
+        if (waitOutcome != facet$SettleWaitOutcome.PROCEED) {
             this.noteStalled();
-            if (facet$settleReportsDeviceLoss(result)) {
+            if (waitOutcome == facet$SettleWaitOutcome.ABSORB_DEVICE_LOSS) {
                 // The device is already gone (issue #425, item 416): the wait did not lose it, it detected the
                 // loss. Every caller of this wait already treats a false return as "release nothing" - delete()
                 // stops, eviction keeps its regions, a recreation keeps the old target, the loading screen keeps
@@ -2940,8 +3179,22 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // callback, once, rather than here - polling also frees every earlier entry the timeline
                 // value covered. A device the wait reported lost surfaces from the poll instead: the poll's
                 // counter read is where the loss is detected on this path.
-                this.context.facet$pollDeferredSubmits();
-                facet$drainBindlessReleases();
+                // When awaitValueResult returned VK_SUCCESS, the timeline is guaranteed >= timelineValue;
+                // forward that confirmed value to the deferred poll and bindless drain so neither issues a
+                // redundant vkGetSemaphoreCounterValue ioctl.
+                long confirmedTimeline = result == org.lwjgl.vulkan.VK10.VK_SUCCESS ? timelineValue : -1L;
+                long previousConfirmed = this.frameConfirmedTimelineValue;
+                if (confirmedTimeline > 0L && confirmedTimeline > this.frameConfirmedTimelineValue) {
+                    this.frameConfirmedTimelineValue = confirmedTimeline;
+                }
+                try {
+                    this.context.facet$pollDeferredSubmits(confirmedTimeline);
+                    facet$drainBindlessReleases();
+                } finally {
+                    if (!this.inBeginFramePoll) {
+                        this.frameConfirmedTimelineValue = previousConfirmed;
+                    }
+                }
                 // The timeline wait confirmed this slot - a success the bounded retries reached is
                 // still the timeline's confirmation, so the final result decides the verdict.
                 TIMELINE_WAIT_PATH.fast();
@@ -3064,7 +3317,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                 this.context.facet$bindlessBindingOrNull();
         if (binding != null) {
-            binding.advance(this.context.facet$slabCompletedValue());
+            long knownCompleted = this.frameConfirmedTimelineValue;
+            if (knownCompleted > 0L && this.context.frameTimeline() != null) {
+                binding.advance(knownCompleted);
+            } else {
+                binding.advance(this.context.facet$slabCompletedValue());
+            }
             // Slot dump instrument tick (no-op unless -Dfacet.debug.bindlessSlotDump is set).
             this.owner.facet$registry().facet$maybeDumpBindlessSlots();
         }
@@ -3083,6 +3341,10 @@ public void setLastFrameReachedQueue(boolean reached) {
     int facet$pollCompletedSlots() {
         this.scheduler.notePoll(false);
         int confirmed = 0;
+        org.soutalab.facet.vulkan.hal.FrameTimeline timeline = this.context.frameTimeline();
+        long timelineCompleted = this.frameConfirmedTimelineValue;
+        boolean queriedTimeline = false;
+        boolean timelinePolled = false;
         for (int slot = 0; slot < FRAME_SLOTS; slot++) {
             if (!this.scheduler.isPending(slot) || this.slotFences[slot] == 0) {
                 continue;
@@ -3093,15 +3355,28 @@ public void setLastFrameReachedQueue(boolean reached) {
                 // context poll - a confirmed batch reclaims the entry, which runs the slot confirmation
                 // exactly once. On a timeline device the confirmation is the counter reaching the batch's
                 // value (R-56: the batch has no fence to query; a lost device surfaces from the counter
-                // read itself, as the check inside completedValue). On the fallback path the batch's fence,
+                // read itself, as the check inside completedValue). Read the timeline counter at most once
+                // across all slots and pass that value into facet$pollDeferredSubmits so the poll does not
+                // issue redundant vkGetSemaphoreCounterValue ioctls. On the fallback path the batch's fence,
                 // resolved from the token, is queried as before.
-                org.soutalab.facet.vulkan.hal.FrameTimeline timeline = this.context.frameTimeline();
                 if (timeline != null) {
                     long timelineValue = this.context.facet$timelineValueForDeferredToken(deferredToken);
-                    if (timelineValue > 0L && timeline.isComplete(timelineValue)) {
-                        this.context.facet$pollDeferredSubmits();
-                        confirmed++;
-                        this.scheduler.notePollConfirmation();
+                    if (timelineValue > 0L) {
+                        if (timelineCompleted < timelineValue && !queriedTimeline) {
+                            timelineCompleted = timeline.completedValue();
+                            queriedTimeline = true;
+                            if (this.inBeginFramePoll && timelineCompleted > this.frameConfirmedTimelineValue) {
+                                this.frameConfirmedTimelineValue = timelineCompleted;
+                            }
+                        }
+                        if (timelineCompleted >= timelineValue) {
+                            if (!timelinePolled) {
+                                this.context.facet$pollDeferredSubmits(timelineCompleted);
+                                timelinePolled = true;
+                            }
+                            confirmed++;
+                            this.scheduler.notePollConfirmation();
+                        }
                     }
                     continue;
                 }
@@ -3274,14 +3549,17 @@ public void setLastFrameReachedQueue(boolean reached) {
         if (this.readbackBuffer != 0) {
             return;
         }
+        long buffer = 0L;
+        long memory = 0L;
+        long mapped = 0L;
         try (MemoryStack stack = MemoryStack.stackPush()) {
             org.lwjgl.vulkan.VkBufferCreateInfo create = org.lwjgl.vulkan.VkBufferCreateInfo.calloc(stack).sType$Default()
                     .size(READBACK_SLOTS * 64L).usage(VK_BUFFER_USAGE_TRANSFER_DST_BIT).sharingMode(VK_SHARING_MODE_EXCLUSIVE);
             LongBuffer handle = stack.mallocLong(1);
             check(vkCreateBuffer(this.context.device(), create, null, handle), "vkCreateBuffer(readback)");
-            this.readbackBuffer = handle.get(0);
+            buffer = handle.get(0);
             org.lwjgl.vulkan.VkMemoryRequirements requirements = org.lwjgl.vulkan.VkMemoryRequirements.calloc(stack);
-            vkGetBufferMemoryRequirements(this.context.device(), this.readbackBuffer, requirements);
+            vkGetBufferMemoryRequirements(this.context.device(), buffer, requirements);
             org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties properties =
                     org.lwjgl.vulkan.VkPhysicalDeviceMemoryProperties.calloc(stack);
             vkGetPhysicalDeviceMemoryProperties(this.context.physicalDevice(), properties);
@@ -3304,12 +3582,26 @@ public void setLastFrameReachedQueue(boolean reached) {
                 throw new IllegalStateException("injected allocation failure: FrameCoordinator:readbackStaging");
             }
             check(VulkanContext.allocateMemory(this.context.device(), allocate, handle, "readbackStaging"), "vkAllocateMemory(readback)");
-            this.readbackMemory = handle.get(0);
-            check(vkBindBufferMemory(this.context.device(), this.readbackBuffer, this.readbackMemory, 0),
+            memory = handle.get(0);
+            check(vkBindBufferMemory(this.context.device(), buffer, memory, 0),
                     "vkBindBufferMemory(readback)");
             org.lwjgl.PointerBuffer pointer = stack.mallocPointer(1);
-            check(vkMapMemory(this.context.device(), this.readbackMemory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
-            this.readbackMapped = pointer.get(0);
+            check(vkMapMemory(this.context.device(), memory, 0, READBACK_SLOTS * 64L, 0, pointer), "vkMapMemory(readback)");
+            mapped = pointer.get(0);
+            this.readbackBuffer = buffer;
+            this.readbackMemory = memory;
+            this.readbackMapped = mapped;
+        } catch (RuntimeException | Error error) {
+            if (mapped != 0L && memory != 0L) {
+                vkUnmapMemory(this.context.device(), memory);
+            }
+            if (buffer != 0L) {
+                vkDestroyBuffer(this.context.device(), buffer, null);
+            }
+            if (memory != 0L) {
+                vkFreeMemory(this.context.device(), memory, null);
+            }
+            throw error;
         }
     }
 
@@ -3385,6 +3677,19 @@ public void setLastFrameReachedQueue(boolean reached) {
         // return (no timestamp pool, or no pass timed this frame) must not be able to starve this read, or a
         // timestamp-less device would report a silent instrument, which reads as "nothing was drawn".
         readPipelineStatistics();
+        // K-8 (q-facet-v040-0335): the memory-budget window line stands outside updateTimingsBody for
+        // the same reason. Its query (vkGetPhysicalDeviceMemoryProperties2) needs no timestamp, yet
+        // inside the body it printed only when a timing snapshot was consumed - so a queue that cannot
+        // record timestamps (or facet.vulkan.forceNoTimestamps), a window frame whose snapshot was
+        // dropped overwritten, or a failed pool read all silenced it even with memoryBudget enabled,
+        // breaking the report's own "supported=false still prints" guarantee. Driven here, keyed on
+        // the live frame id, the line is due every EVERY_FRAME frames regardless of timing state;
+        // the heap picture it prints is the driver's current state, not a past frame's, so the live
+        // key loses nothing the snapshot key protected (unlike the pass report, which stays inside).
+        if (this.context != null) {
+            MemoryBudgetReport.printIfDue(this.frameId, this.context.physicalDevice(),
+                    this.context.memoryBudgetSupported());
+        }
         updateTimingsBody();
     }
 

@@ -73,13 +73,13 @@ class Stage6MigrationWiringTest {
     void prepareResolvesTwinsDirectly() throws IOException {
         String backend = read(BACKEND);
         assertTrue(backend.contains("(VulkanImmediateTextureRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the textured branches resolve the texture twin");
         assertTrue(backend.contains("(VulkanImmediateItemRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the item branch resolves the item twin, lit and unlit in one class");
         assertTrue(backend.contains("(VulkanImmediateBlockRecordsPipeline)\n"
-                        + "                    facet$resolveImmediatePipeline(format, key, state, pass, targetColors);"),
+                        + "                    facet$resolveImmediatePipeline(format, key, state, targetKey);"),
                 "the block branch resolves the block twin, the family's first records form");
     }
 
@@ -88,7 +88,7 @@ class Stage6MigrationWiringTest {
     void creationAndReleaseRunThroughTheHost() throws IOException {
         String backend = read(BACKEND);
         assertTrue(backend.contains(
-                        "this.recordsPipelines.facet$createPipeline(format, key, state, pass, targetColors);"),
+                        "this.recordsPipelines.facet$createPipeline(format, key, state, targetKey);"),
                 "the single creation path delegates to the host's dispatch");
         assertTrue(backend.contains("this.recordsPipelines.facet$cachedPipeline(format, branchKey);"),
                 "the branch cache read delegates to the host");
@@ -102,17 +102,17 @@ class Stage6MigrationWiringTest {
     @DisplayName("the host dispatches every format to its family's twin factory")
     void hostDispatchesEveryFamily() throws IOException {
         String host = read(HOST);
-        assertTrue(host.contains("VulkanImmediateItemRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "item twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateBlockRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateBlockRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "block twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateColourRecordsPipeline.create(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateColourRecordsPipeline.create(b.context, colorFormat, depthFormat,"),
                 "colour twins are built by the host");
-        assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, pass,"),
+        assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForTexGen(b.context, colorFormat, depthFormat,"),
                 "texgen twins are built by the host");
         assertTrue(host.contains("VulkanImmediateTextureRecordsPipeline.createForCombine4("),
                 "combine4 twins are built by the host");
-        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long pass,"),
+        assertTrue(host.contains("facet$recordsParticlePipeline(int format, long key, long targetKey,"),
                 "the particle accessor the stage-5 landing handed off lives on the host");
     }
 
@@ -164,20 +164,23 @@ class Stage6MigrationWiringTest {
     void captureRetriesAfterAMidFlush() throws IOException {
         String backend = read(BACKEND);
         assertEquals(2, occurrences(backend,
-                        "this.batchBatcher.captureQuads(0, pipelineKey, stateKey, 0, textureSlot,"),
+                        "facet$captureBatchQuads(pipelineKey, stateKey, textureSlot, textureInRecord,"),
                 "the capture call appears twice in the wiring: the attempt and the mid-flush retry");
         int capture = backend.indexOf("boolean facet$tryCaptureBatchGroup(");
         // The window covers the capture method's body; widened from 9000 - first for the
         // R-155 line twin construction, then to 12000 when the stage-3 distance block
         // ahead of the attempt pushed the attempt itself to ~9150 and the retry to
-        // ~10300 - with the needles below unchanged in what they prove.
-        String body = backend.substring(capture, capture + 12000);
-        int attempt = body.indexOf("boolean captured = this.batchBatcher.captureQuads(");
+        // ~10300, to 16000 when Slice 1 of the Lane-2 bindless rollout added BLOCK
+        // and PARTICLE array-twin adoption, and to 20000 when Slice 2 added ITEM and
+        // lit/textureless texture-variant adoption ahead of the attempt - with the
+        // needles below unchanged in what they prove.
+        String body = backend.substring(capture, Math.min(backend.length(), capture + 20000));
+        int attempt = body.indexOf("boolean captured = facet$captureBatchQuads(");
         int flush = body.indexOf("facet$flushBatchSegment();", attempt);
-        int retry = body.indexOf("captured = this.batchBatcher.captureQuads(", flush);
+        int retry = body.indexOf("captured = facet$captureBatchQuads(", flush);
         assertTrue(attempt >= 0 && flush > attempt && retry > flush,
                 "the retry follows the segment flush inside the capture");
-        assertTrue(body.contains("recordIndex, ordered, distanceKey, vertices"),
+        assertTrue(body.contains("recordIndex, ordered, distanceKey, mesh, residentOffset, vertices"),
                 "both attempts hand the batcher the same record index");
     }
 

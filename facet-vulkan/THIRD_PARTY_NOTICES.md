@@ -1,5 +1,9 @@
 # Third-party notices — facet glcompat layer
 
+For the 2026-12-03 file-level provenance audit of these trees and the
+clean-room replacement of the Actinium-original slice, see `PROVENANCE.md`
+in this directory.
+
 The `org.soutalab.facet.glcompat` tree is facet's direct-GL converter,
 converted natively into facet during Stage S4 of the v0.4.0 overhaul. It is
 not a verbatim transplant: the supplier backend SPI (`RenderBackend` /
@@ -44,12 +48,16 @@ License: LGPL-3.0.
 
 ## mitchej123 LWJGL compatibility pieces
 
-`gtnh/lwjgl2/memory` (MemoryUtilities / Pointer / PointerBufferCompat) and
-`gtnh/lwjgl2/GLExtension` derive from the LWJGL2 compatibility layer by
-mitchej123, as vendored in GTNHLib / Actinium. License: LGPL-3.0.
-`gtnh/lwjgl2/LWJGLServiceProvider` is a facet-native replacement written for
-this conversion (the service indirection does not exist in facet's GL-less
-runtime; probes answer from the emulated GL 3.3 core profile).
+`gtnh/lwjgl2/memory/MemoryUtilities` was replaced on 2026-12-03 (see
+`PROVENANCE.md`): it is now a Facet-written surface that delegates to LWJGL 3
+(`org.lwjgl.system.MemoryUtil`), exposing only the members its bytebuf
+consumers call. The LWJGL copyright notice is retained in the file; LWJGL
+itself is BSD-3-Clause (see `licenses/`). `PointerBufferCompat` was removed.
+`gtnh/lwjgl2/GLExtension` is a Facet-written enum of GL extension-name
+constants. `gtnh/lwjgl2/LWJGLServiceProvider` is a facet-native replacement
+written for this conversion (the service indirection does not exist in
+facet's GL-less runtime; probes answer from the emulated GL 3.3 core
+profile).
 
 ## GLSL transformation library (embedded dependency)
 

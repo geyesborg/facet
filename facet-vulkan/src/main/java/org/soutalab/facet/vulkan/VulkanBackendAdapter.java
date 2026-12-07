@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.objects.Reference2ReferenceMap;
 import it.unimi.dsi.fastutil.objects.Reference2ReferenceOpenHashMap;
 import org.soutalab.facet.harness.HarnessConfig;
 import org.soutalab.facet.vulkan.DynamicLightService;
+import org.soutalab.facet.vulkan.pack.ShaderPackRuntime;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 import org.lwjgl.system.MemoryStack;
@@ -19,10 +20,8 @@ import org.lwjgl.vulkan.VkCommandBufferAllocateInfo;
 import org.lwjgl.vulkan.VkCommandBufferBeginInfo;
 import org.lwjgl.vulkan.VkCommandPoolCreateInfo;
 import org.lwjgl.vulkan.VkFenceCreateInfo;
-import org.lwjgl.vulkan.VkRenderPassBeginInfo;
 import org.lwjgl.vulkan.VkClearValue;
 import org.lwjgl.vulkan.VkSubmitInfo;
-import org.soutalab.facet.vulkan.RenderTargetRegistry.TargetFormatClass;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
@@ -56,7 +55,7 @@ import static org.lwjgl.vulkan.VK10.*;
  * {@link Lane2ImmediateRecorder}, present to the {@link PresentSwapchain}. No drawing or
  * recording bodies live here.
  */
-public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStateGuard.DepthAlphaSink {
+public final class VulkanBackendAdapter implements VulkanRenderer {
 
     final BackendDiagnostics reports;
     final VulkanContext context;
@@ -70,6 +69,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.reports = new BackendDiagnostics();
         this.frameCoordinator = new FrameCoordinator(context, this.reports);
         this.funnel = new Lane2ImmediateRecorder(context, this.frameCoordinator, this.reports);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.bind(context);
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.registerCompositeSeat(this.funnel);
         this.frameCoordinator.funnel = this.funnel;
         this.frameCoordinator.owner = this;
         this.presentSwapchain = new PresentSwapchain(this.frameCoordinator, this.funnel);
@@ -131,17 +132,33 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     DynamicLightService dynamicLightService;
 
-    final int uniformAlignment;
+    /** Floats per record of the coloured-light seat: x, y, z, radius, r, g, b, intensity. */
+    static final int COLORED_LIGHT_FLOATS = 8;
 
     /**
-     * UI passes retired by a frame-format change (Stage 1 BGRA ignition): kept, not destroyed, until
-     * teardown - a pass may still be named by submitted command buffers, and the variant caches take the
-     * same keep-until-teardown line. Bounded by the number of frame formats (two).
+     * The current mod-supplied coloured lights (see {@link #facet$setColoredLightSources}):
+     * an owned copy, replaced wholesale on every publish, read by the frame
+     * preparation on the same thread that publishes. Zero count is the empty seat.
      */
-    final java.util.ArrayList<Long> retiredUiRenderPasses = new java.util.ArrayList<>();
+    private float[] coloredLightSources = new float[0];
+    private int coloredLightCount;
 
-    /** The frame-shaped pipeline passes for non-default classes, indexed by class ordinal (0 = unused). */
-    final long[] formatClassPipelinePasses = new long[TargetFormatClass.values().length];
+    @Override
+    public void facet$setColoredLightSources(float[] packed, int count) {
+        int clamped = Math.max(0, Math.min(count, packed == null ? 0 : packed.length / COLORED_LIGHT_FLOATS));
+        if (clamped == 0) {
+            this.coloredLightCount = 0;
+            return;
+        }
+        int floats = clamped * COLORED_LIGHT_FLOATS;
+        if (this.coloredLightSources.length < floats) {
+            this.coloredLightSources = new float[floats];
+        }
+        System.arraycopy(packed, 0, this.coloredLightSources, 0, floats);
+        this.coloredLightCount = clamped;
+    }
+
+    final int uniformAlignment;
 
     VulkanGlTexture atlasTexture;
 
@@ -202,6 +219,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (!this.windowBackend || this.frameCoordinator.gpuStalled || !ensureSwapchain()) return null;
         return this.loadingSurface.present(this.context, this.funnel.swapchain, width, height, colors, showMemory,
                 rotate, logoOffset, logo, forge, font, titles, messages, steps, totals, angle);
+    }
+
+    public int[] presentCustomLoadingProgress(int width, int height,
+            java.util.function.BiFunction<Integer, Integer, java.awt.image.BufferedImage> renderer,
+            boolean progressStarted) {
+        if (!this.windowBackend || this.frameCoordinator.gpuStalled || !ensureSwapchain()) return null;
+        return this.loadingSurface.presentCustom(this.context, this.funnel.swapchain, width, height,
+                renderer, progressStarted);
     }
 
     public void finishLoadingProgress() {
@@ -280,6 +305,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (this.lane1 != null) {
             this.lane1.clearWorld();
         }
+        if (this.lane4 != null) {
+            this.lane4.clearWorld(this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence());
+        }
         this.lane1PreparedFrame = -1L;
         this.windowBackend = false;
         if (this.framePresentedFromVulkan != 0) {
@@ -296,6 +325,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     // ------------------------------------------------------------------
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend lane1;
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend lane4;
+    private volatile boolean lane4Enabled;
+    private volatile int lane4LodDistanceChunks = 32;
+    private volatile int lane4NearRenderDistanceChunks = 12;
 
     long lane1PreparedFrame = -1L;
 
@@ -341,7 +374,14 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 + " guardStall=" + this.lane1GuardStall + " guardTarget=" + this.lane1GuardTarget
                 + " guardPass=" + this.lane1GuardPass + " guardViews=" + this.lane1GuardViews
                 + " guardNotRecording=" + this.lane1GuardNotRecording
+                + " selfOpened=" + this.lane1SelfOpenedFrames
                 + " recordPass=" + this.lane1RecordPasses
+                + " layerSplit=[SOLID:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 0)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 0)
+                + " CUTOUT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 1)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 1)
+                + " TRANSLUCENT:record=" + lane1LayerCount(this.lane1LayerRecordPasses, 2)
+                + ",notRecording=" + lane1LayerCount(this.lane1LayerGuardNotRecording, 2) + "]"
                 + org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.summary();
     }
 
@@ -359,7 +399,37 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     long lane1GuardNotRecording;
 
+    /**
+     * Frames whose recording this entry opened itself (the A2 self-open,
+     * FIX-ANDROID-LAYER8-2026-12-03): the first terrain layer of a frame no
+     * preceding window opened, so the entry took the window instead of
+     * borrowing one. Counted per successful open, not per layer - the later
+     * layers of the same frame find the recording already open.
+     */
+    long lane1SelfOpenedFrames;
+
     long lane1RecordPasses;
+
+    /**
+     * The per-layer split of {@link #lane1RecordPasses} and
+     * {@link #lane1GuardNotRecording} (ordinals as in the drawChunkLayer
+     * mapping: 0 SOLID, 1 CUTOUT, 2 TRANSLUCENT), always counted - the census
+     * line's layerSplit segment. The sink trace keeps the same split per frame
+     * but only while armed; the 2026-12-03 Android run's census showed the
+     * aggregate (one record against two not-recording refusals per frame)
+     * with no way to name which layer recorded, which is the fact that
+     * separates a whole-layer refusal from a recording that presents nothing.
+     * Lazily allocated at the counting seats: the guard contract tests
+     * allocate this adapter without a constructor, so a field initializer
+     * would leave the arrays null exactly where the guards count.
+     */
+    long[] lane1LayerRecordPasses;
+
+    long[] lane1LayerGuardNotRecording;
+
+    private static long lane1LayerCount(long[] counts, int layerOrdinal) {
+        return counts == null ? 0L : counts[layerOrdinal];
+    }
 
     org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend facet$lane1() {
         if (this.lane1 == null) {
@@ -368,17 +438,92 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.lane1;
     }
 
+    org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend facet$lane4Lazy() {
+        if (this.lane4 == null) {
+            this.lane4 = new org.soutalab.facet.vulkan.terrain.lane4.Lane4LodFrontend(
+                    this.context, this.lane4LodDistanceChunks);
+            this.lane4.setEnabled(this.lane4Enabled);
+        }
+        return this.lane4;
+    }
+
     @Override
-    public void facet$lane1UploadSection(int x, int y, int z,
+    public void facet$lane4Configure(boolean enabled, int lodDistanceChunks, int nearRenderDistanceChunks) {
+        this.lane4Enabled = enabled;
+        this.lane4LodDistanceChunks = Math.max(16, Math.min(256, lodDistanceChunks));
+        this.lane4NearRenderDistanceChunks = Math.max(2, nearRenderDistanceChunks);
+        if (this.lane4 != null) {
+            this.lane4.setEnabled(enabled);
+            this.lane4.setLodDistanceChunks(this.lane4LodDistanceChunks);
+        } else if (enabled && this.context != null && this.context.device() != null) {
+            facet$lane4Lazy();
+        }
+    }
+
+    @Override
+    public void facet$lane4SetUndergroundOccluded(boolean occluded) {
+        if (this.lane4 != null) {
+            this.lane4.setUndergroundOccluded(occluded);
+        }
+    }
+
+    @Override
+    public boolean facet$lane4UploadTile(
+            org.soutalab.facet.vulkan.terrain.lane4.LodTileGeometryRaw raw) {
+        if (!this.lane4Enabled || this.context == null || this.context.device() == null) {
+            return false;
+        }
+        long seq = this.frameCoordinator.scheduler == null ? 0L
+                : this.frameCoordinator.scheduler.submitSequence();
+        return facet$lane4Lazy().uploadTile(raw, seq);
+    }
+
+    @Override
+    public void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+        if (this.lane4 != null) {
+            this.lane4.updateNearOverlapMask(lodLevel, tileX, tileZ, mask16);
+        }
+    }
+
+    @Override
+    public void facet$lane4RemoveTile(int lodLevel, int tileX, int tileZ) {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.removeTile(lodLevel, tileX, tileZ, seq);
+        }
+    }
+
+    @Override
+    public void facet$lane4ClearWorld() {
+        if (this.lane4 != null) {
+            long seq = this.frameCoordinator.scheduler == null ? 0L
+                    : this.frameCoordinator.scheduler.submitSequence();
+            this.lane4.clearWorld(seq);
+        }
+    }
+
+    @Override
+    public org.soutalab.facet.core.lod.PackLodDriver facet$lane4PackDriver() {
+        return this.lane4;
+    }
+
+    @Override
+    public String facet$lane4DiagnosticsSummary() {
+        return this.lane4 == null ? "" : this.lane4.diagnosticsSummary();
+    }
+
+    @Override
+    public boolean facet$lane1UploadSection(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometry geometry) {
-        facet$lane1().uploadSection(x, y, z, geometry,
+        return facet$lane1().uploadSection(x, y, z, geometry,
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
     }
 
     @Override
-    public void facet$lane1UploadSectionRaw(int x, int y, int z,
+    public boolean facet$lane1UploadSectionRaw(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw raw) {
-        facet$lane1().uploadSectionRaw(x, y, z, raw,
+        return facet$lane1().uploadSectionRaw(x, y, z, raw,
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
     }
 
@@ -407,6 +552,27 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         return this.lane1 == null ? 0 : this.lane1.sectionCount();
     }
 
+    @Override
+    public boolean facet$isSectionOcclusionVisible(int sx, int sy, int sz) {
+        return this.lane1 == null || this.lane1.isSectionOcclusionVisible(sx, sy, sz);
+    }
+
+    @Override
+    public boolean facet$queryBoxOcclusionVisible(long objectKey,
+                                                  double minX, double minY, double minZ,
+                                                  double maxX, double maxY, double maxZ,
+                                                  double vx, double vy, double vz) {
+        return this.lane1 == null || this.lane1.queryBoxOcclusionVisible(
+                objectKey, minX, minY, minZ, maxX, maxY, maxZ, vx, vy, vz);
+    }
+
+    @Override
+    public void facet$noteOcclusionNeighborhoodChanged(int sx, int sy, int sz) {
+        if (this.lane1 != null) {
+            this.lane1.noteOcclusionNeighborhoodChanged(sx, sy, sz);
+        }
+    }
+
 
     /**
      * One terrain layer through the Lane 1 path, in the frame shell the retired pass used: the
@@ -422,6 +588,30 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // record seat, per layer. A no-op unless -Dfacet.debug.lane1SinkTrace=1.
         org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteEntry(
                 this.frameCoordinator.frameId, layerOrdinal);
+        // The NullRenderer terrain gate (q-facet-v040-0243, NR-FLOOR-AUDIT-2026-12-05):
+        // this entry is the native terrain pass seat - the per-layer pass loop the
+        // GpuPassTimingReport timestamp bracket (facet$beginNamedPassTimestamp /
+        // facet$lane1PassTimingName) wraps below. The stage-0 gate refused at the
+        // terrain pass entry, the same seat as the facet.vulkan.refuseTerrainPass
+        // isolation switch, but the
+        // S2-b terrain retirement deleted the old Lane 2 seat and no caller of
+        // NullRenderer.noteTerrainPassDropped survived, so on current main the terrain
+        // passes drew straight through an armed NullRenderer and the true NR floor
+        // (all draw submission dropped) was unmeasurable: terrainPassesDropped stayed 0
+        // while the terrain GPU time remained in the frame. Refusing at the entry -
+        // ahead of the pack suppression, the capture hold and every guard - restores
+        // the stage-0 shape: the layer is counted once per offered pass and nothing
+        // records, while tick, chunk building/meshing, uploads, the frame bracket and
+        // present still run (that residue is the floor being measured). The isolation
+        // switch keeps its own refusal at the same seat without touching the NR
+        // counters. Arming is by probe token only (see NullRenderer): a bare
+        // -Dfacet.vulkan.nullRenderer=true does not arm anything.
+        if (NullRenderer.ENABLED || Lane2ImmediateRecorder.REFUSE_TERRAIN_PASS) {
+            if (NullRenderer.ENABLED) {
+                NullRenderer.noteTerrainPassDropped();
+            }
+            return;
+        }
         // The pack window's Lane 1 suppression (Q-B ruling, OPUS-PACK-RUNTIME-RULING-2026-11-29):
         // while the window is open the pack owns the frame target - its own terrain was
         // recorded by the pack's terrain driver, and this own-flow layer would draw the
@@ -498,22 +688,38 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // at frame 187, the entity-phase flushes cover TRANSLUCENT alone until 294, then
         // nothing covers any layer). The flush itself is unchanged - an empty queue
         // starts no recording (Q5-2), so a frame with nothing queued ahead of the terrain
-        // still reaches the guard unopened and is refused and counted there. The terrain
-        // seat opens nothing itself; the window is the queued work's own, opened by the
-        // funnel's ordinary flush, and the terrain borrows the recording it leaves open.
+        // still reaches the guard unopened. The terrain seat used to open nothing
+        // itself - the window was the queued work's own, and the terrain borrowed
+        // the recording it left open. The A2 measurement closed that premise:
+        // in the 2026-12-03 Android run the pack-off frames had no flush ahead of
+        // the first layer at all (the entity phase's flush, which lands between
+        // CUTOUT and TRANSLUCENT, was the only opener), so SOLID and CUTOUT were
+        // refused every frame while TRANSLUCENT recorded - the same shape the
+        // glprobe scene showed past its frame 294. The entry therefore opens
+        // the frame's recording itself when the flush left none (the funnel's
+        // facet$ensureFrameRecordingForTerrain, the beginFrame pair the window
+        // and native-pass seats open with), and the R-100 guard below remains
+        // the refusal for the frames where even that open cannot be established.
         this.funnel.facet$preflushBeforeTerrain();
+        if (!this.frameCoordinator.commandState.recording()
+                && this.funnel.facet$ensureFrameRecordingForTerrain()) {
+            this.lane1SelfOpenedFrames++;
+        }
         if (!this.frameCoordinator.commandState.recording()) {
             // R-100: this entry records into the frame's unified buffer on the premise that a
-            // preceding window opened the recording. The pre-terrain flush above has had its
-            // chance to be that window; when it found the queue empty it started nothing, and
-            // the premise genuinely fails for this frame. After a swapchain rebuild is
+            // preceding window opened the recording - or, since the A2 fix above, that this
+            // entry just opened it. Both have had their chance and the buffer is still not
+            // recording: the premise genuinely fails for this frame. After a swapchain rebuild is
             // consumed at the present tail (a present-mode change applied in-world), the
             // first terrain draw can arrive with the buffer EXECUTABLE: the acquire barriers
-            // and vkCmdBeginRenderPass then record natively before beginPass' state check throws
+            // and vkCmdBeginRendering then record natively before beginPass' state check throws
             // and ends the client. Refuse the layer and count it, so the loss is one frame's
-            // terrain, named, instead of the process. Whether the entry may instead open the
-            // recording itself is a design question (Neon window Q5), not this guard's call.
+            // terrain, named, instead of the process.
             this.lane1GuardNotRecording++;
+            if (this.lane1LayerGuardNotRecording == null) {
+                this.lane1LayerGuardNotRecording = new long[3];
+            }
+            this.lane1LayerGuardNotRecording[layerOrdinal]++;
             org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteGuard(layerOrdinal,
                     org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.GUARD_NOT_RECORDING);
             return;
@@ -523,8 +729,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // The retired terrain pass refreshed the atlas/lightmap mirrors once per frame
             // before drawing; the lane1 entry inherits that seat, or the mirrors never
             // establish and every layer is skipped at the views guard below.
-            refreshTextures();
-            facet$lane1PrepareFrame(frontend, projection, modelView, cameraX, cameraY, cameraZ);
+            FramePassTimings.begin("terrainRefresh");
+            try {
+                refreshTextures();
+            } finally {
+                FramePassTimings.end("terrainRefresh");
+            }
+            FramePassTimings.begin("terrainPrep");
+            try {
+                facet$lane1PrepareFrame(frontend, projection, modelView, cameraX, cameraY, cameraZ);
+            } finally {
+                FramePassTimings.end("terrainPrep");
+            }
             this.lane1PreparedFrame = this.frameCoordinator.frameId;
         }
         if (this.atlasTexture == null || this.funnel.lightmapTexture == null
@@ -557,32 +773,68 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 this.funnel.cullClosedAttempts++;
                 this.funnel.facet$noteClosedRecordAttempt("cull");
             } else {
+                FramePassTimings.begin("terrainPrep");
                 int cullSlot = this.funnel.facet$beginNamedPassTimestamp();
                 try {
                     frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
                 } finally {
                     this.funnel.facet$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
+                    FramePassTimings.end("terrainPrep");
                 }
             }
         }
         // No pre-terrain flush here: it already ran ahead of the recording guard above
         // (R-141), which is the seat where its window can still serve this pass.
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            FramePassTimings.begin("terrainBegin");
+            boolean terrainBeginOpen = true;
+            try {
             this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
-            long renderPass = this.funnel.uiRenderPass();
-            long framebuffer = this.funnel.ensureFramebuffer(renderPass);
-            org.lwjgl.vulkan.VkRenderPassBeginInfo begin =
-                    this.funnel.facet$terrainBeginInfo(renderPass, framebuffer, this.funnel.targetWidth, this.funnel.targetHeight);
+            int colorFormat = this.context.facet$frameColorFormat();
+            int depthFormat = VulkanDepthFormat.chosen();
+            long colorView = this.funnel.frameTarget.colorView();
+            long depthView = this.funnel.frameTarget.depthStencilView();
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets =
+                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    colorView, colorFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                            new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    depthView, depthFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
+                            this.funnel.targetWidth, this.funnel.targetHeight);
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     org.soutalab.facet.core.shader.TerrainPassKind.values()[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
-            vkCmdBeginRenderPass(this.frameCoordinator.commandBuffer, begin, VK_SUBPASS_CONTENTS_INLINE);
+            // Item 359's pipeline-statistics bracket, wired at last (q-facet-v040-0318): the
+            // instrument's begin/end existed in FrameCoordinator with no caller anywhere in the
+            // jar, so terrainStats filed samples=0 on every leg and FACET_TERRAIN_STATS never
+            // printed (S6-BANDWIDTH-2026-12-06). The bracket sits with the pass's timestamp
+            // bracket - begin ahead of beginRendering, end after endRendering in the finally
+            // below - under the same lane1_* name the timestamp report files, so one pass's
+            // GPU time and pipeline statistics describe the same recording. When the probe is
+            // off begin returns -1 and both calls are no-ops.
+            String statsPass = Lane2ImmediateRecorder.facet$lane1PassTimingName(kind);
+            int statsQuery = this.frameCoordinator.beginTerrainStatistics(statsPass);
+            org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.beginRendering(
+                    this.frameCoordinator.commandBuffer, stack, targets, null, 1.0f, 0,
+                    VulkanTerrainPipeline.COLOR_ATTACHMENT_LAYOUT,
+                    VulkanTerrainPipeline.DEPTH_ATTACHMENT_LAYOUT,
+                    VulkanDepthFormat.hasStencil(depthFormat));
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
+                FramePassTimings.end("terrainBegin");
+                terrainBeginOpen = false;
                 this.lane1RecordPasses++;
+                if (this.lane1LayerRecordPasses == null) {
+                    this.lane1LayerRecordPasses = new long[3];
+                }
+                this.lane1LayerRecordPasses[layerOrdinal]++;
                 org.soutalab.facet.vulkan.terrain.lane1.Lane1SinkTrace.noteRecord(layerOrdinal,
-                        this.funnel.frameTarget.colorImage(), framebuffer);
+                        this.funnel.frameTarget.colorImage(), colorView);
                 // G2-30's named Lane 1 CPU bracket: the regular rewiring of the existing
                 // terrainRecord slot onto the seated recordPass call.
                 FramePassTimings.begin("terrainRecord");
@@ -597,6 +849,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                                 registry == null || this.funnel.atlasGlId <= 0 ? null
                                         : registry.existing(this.funnel.atlasGlId));
                     }
+                    if (kind == org.soutalab.facet.core.shader.TerrainPassKind.MAIN_SOLID
+                            && this.lane4Enabled && this.lane4 != null && !ShaderPackRuntime.builtInPackActive()) {
+                        // Sky has already flushed. Lane 4 borrows this scope and clears
+                        // its depth inline before Lane 1 writes the near geometry.
+                        float[] fogColor = this.funnel.fog.getFogColor();
+                        this.lane4.recordOptionAPrePass(this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                                this.frameCoordinator.frameSlot, targets.width(), targets.height(),
+                                this.funnel.lightmapTexture.view(), projection, modelView,
+                                cameraX, cameraY, cameraZ, this.lane4NearRenderDistanceChunks,
+                                fogColor[0], fogColor[1], fogColor[2],
+                                this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
+                                this.funnel.fog.getFogDensity(), terrainFogMode(this.funnel.fog.enabled()),
+                                this.funnel.facet$currentTargetFlipped(), this.frameCoordinator.frameId);
+                    }
                     // Atlas basis (BH14-2, as ruled at the landing train): per-axis.
                     // The frontend derives atlasCellsU from this width and atlasCellsV
                     // from this height, and each packed cell component is produced and
@@ -605,7 +871,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     // different basis alone; pinned by AtlasPerAxisBasisPinTest.
                     frontend.recordPass(
                             kind,
-                            this.frameCoordinator.commandBuffer, renderPass, this.frameCoordinator.frameSlot,
+                            this.frameCoordinator.commandBuffer, colorFormat, depthFormat,
+                            this.frameCoordinator.frameSlot,
                             this.atlasTexture.view(), this.funnel.lightmapTexture.view(),
                             this.atlasTexture.width(), this.atlasTexture.height(), this.atlasTexture.samplerMaxLod(),
                             this.atlasTexture.key(), this.atlasTexture.effectiveAnisotropy());
@@ -619,9 +886,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     FramePassTimings.end("terrainRecord");
                 }
             } finally {
-                vkCmdEndRenderPass(this.frameCoordinator.commandBuffer);
-                this.frameCoordinator.commandState.endPass();
-                this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
+                FramePassTimings.begin("terrainEnd");
+                try {
+                    org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                    this.frameCoordinator.commandState.endPass();
+                    this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                    this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
+                } finally {
+                    FramePassTimings.end("terrainEnd");
+                }
+            }
+            } finally {
+                if (terrainBeginOpen) {
+                    FramePassTimings.end("terrainBegin");
+                }
             }
         }
     }
@@ -694,22 +972,50 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             }
         }
         int fogMode = 0;
+        // Mod-supplied coloured lights (Colored Lux integration, q-facet-v041-0062):
+        // the forge driver republishes the supplying mod's gathered list through
+        // facet$setColoredLightSources once per frame; the records are already in
+        // world space, so they join the grid list verbatim. The grid builder ranks
+        // and truncates the combined list, so an over-large supply costs nothing
+        // downstream. An empty seat (no supplier, or the supplier stopped) adds
+        // nothing and the frame shades exactly as it did before the seat existed.
+        int coloredCount = this.coloredLightCount;
+        if (coloredCount > 0) {
+            float[] colored = this.coloredLightSources;
+            for (int i = 0; i < coloredCount; i++) {
+                int base = i * COLORED_LIGHT_FLOATS;
+                float radius = colored[base + 3];
+                if (radius <= 0.0f) {
+                    continue;
+                }
+                lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                        colored[base], colored[base + 1], colored[base + 2], radius,
+                        colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]));
+            }
+        }
         boolean fogEnabled = this.funnel.fog.enabled();
         // R-105 census: the value this latch read, once per prepared frame, beside the mixin's feed counts.
         this.funnel.fog.noteLatchRead(fogEnabled);
-        if (fogEnabled) {
-            fogMode = switch (this.funnel.fog.glMode()) {
-                case 0x2600 -> 1;
-                case 0x0800 -> 2;
-                case 0x0801 -> 3;
-                default -> 1;
-            };
-        }
         frontend.prepareFrame(frameView, lights,
                 this.funnel.fog.getFogColor(), this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
-                this.funnel.fog.getFogDensity(), fogMode, this.frameCoordinator.frameId);
+                this.funnel.fog.getFogDensity(), terrainFogMode(fogEnabled), this.frameCoordinator.frameId);
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        if (this.lane4 != null) {
+            this.lane4.collectCompleted(
+                    this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
+        }
+    }
+
+    private int terrainFogMode(boolean fogEnabled) {
+        if (!fogEnabled) {
+            return 0;
+        }
+        return switch (this.funnel.fog.glMode()) {
+            case 0x0800 -> 2;
+            case 0x0801 -> 3;
+            default -> 1;
+        };
     }
 
     public List<String> diagnostics() {
@@ -875,6 +1181,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         if (facet$swapPointExceptionReported(swapPointExceptions)) {
             System.err.println("[Facet] FACET_SWAPPOINT_EXCEPTION seat=" + seat
                     + " count=" + swapPointExceptions + " error=" + error);
+            // The stack rides the same cadence: a message-only record left the PR #502 present
+            // regression's seat unreadable from its log (an AIOOBE named no array), and the cadence
+            // keeps a per-frame failure from printing a stack per frame.
+            if (error != null) {
+                error.printStackTrace(System.err);
+            }
         }
     }
 
@@ -923,6 +1235,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.facet$reportFlushReasons(false);
         this.funnel.facet$reportWindowSplitIfDue();
         DrawCounters.reportIfDue(this.frameCoordinator.frameId);
+        org.soutalab.facet.vulkan.terrain.lane1.ShadowVertexCensus.reportIfDue(this.frameCoordinator.frameId);
         BackendCallCounters.reportIfDue(this.frameCoordinator.frameId);
         // The native pack frame seat closes with the frame buffer it was opened on -
         // in a finally, so an exception escaping the coordinator's finish cannot leave
@@ -1093,25 +1406,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // same seat (S2-b), dropping every resident section while the device and swapchain stay.
         this.funnel.facet$releaseLane1World();
         this.funnel.recordingEpoch = 0L;
-        // The immediate caches are built against the terrain pass that was just destroyed, so they belong to this world
-        // as much as the pipelines do: a state-keyed entry kept across a world change would name a dead render pass. The
-        // queued groups that held references to them were retired above, so nothing here is still pointing at them.
         int immediate = this.funnel.facet$releaseImmediatePipelines();
         if (immediate > 0) {
-            this.reports.record("world teardown released " + immediate + " immediate pipeline(s) built for the world's render pass");
-        }
-        // Every render pass those pipelines owned is destroyed by now, and the frame framebuffers are keyed by those
-        // passes: a driver is free to hand the same handle value to the next world's pass, and the cache would then
-        // answer with a framebuffer built for a pass that no longer exists (item 372, hole 2). The UI pass survives a
-        // world change, but its entry goes with the rest - re-creating one command on the next world's first window is
-        // cheaper than a rule that has to know which keys are still live. Retired, not destroyed: a recording can still
-        // name these handles.
-        if (this.funnel.framebufferCache != null) {
-            int frameFramebuffers = this.funnel.framebufferCache.retireFrameFramebuffers();
-            if (frameFramebuffers > 0) {
-                this.reports.record("world teardown retired " + frameFramebuffers
-                        + " frame-target framebuffer(s) keyed by the destroyed render passes");
-            }
+            this.reports.record("world teardown released " + immediate + " immediate pipeline(s)");
         }
         // OPT-05: the frame arena's buffers are released here, not left for the next world. Every group that held a
         // slice has been retired above (this path runs after a wait for device idle that succeeded), so nothing the
@@ -1139,6 +1436,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
      * is the one exception: that instance stays alive as the window backend, so its registration must stay.
      */
     void facet$detachRegistration() {
+        this.funnel.fontBatch.close();
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
         if (org.soutalab.facet.vulkan.FacetBackends.current() == this) {
             org.soutalab.facet.vulkan.FacetBackends.install(null);
             // The register attachment the constructor made retires with the
@@ -1149,15 +1448,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
     public void delete() {
-        this.presentSwapchain.freeCachedWindowBegin();
-        if (this.funnel.cachedTerrainBegin != null) {
-            this.funnel.cachedTerrainBegin.free();
-            this.funnel.cachedTerrainBegin = null;
-        }
-        if (this.funnel.cachedTerrainBeginArea != null) {
-            this.funnel.cachedTerrainBeginArea.free();
-            this.funnel.cachedTerrainBeginArea = null;
-        }
         if (this.funnel.groupViewportScratch != null) {
             this.funnel.groupViewportScratch.free();
             this.funnel.groupViewportScratch = null;
@@ -1182,7 +1472,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             return;
         }
         // Nothing may be released while a submission is still reading it: the audit reproduced
-        // vkDestroyBuffer/-Pipeline/-DescriptorPool/-RenderPass/-Framebuffer while a command buffer was in use, on the
+        // vkDestroyBuffer/-Pipeline/-DescriptorPool while a command buffer was in use, on the
         // reload and world-leave paths. Ending the queue's work first is the difference between freeing a resource and
         // pulling it out from under the GPU.
         if (!this.frameCoordinator.settleGpu("backend delete")) {
@@ -1257,6 +1547,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.funnel.openModelRunGroup = null;
         segmentStarted = facet$deleteSegment("modelInstances", segmentStarted);
         this.nativePassExecutor.delete();
+        org.soutalab.facet.vulkan.hud.HudCacheRuntime.unregisterCompositeSeat(this.funnel);
+        this.funnel.facet$destroyHudCacheComposite();
         facet$deleteSegment("nativePass", segmentStarted);
         this.deleteCalls++;
         System.out.println("[Facet] FACET_BACKEND_DELETE backend@" + Integer.toHexString(System.identityHashCode(this))
@@ -1290,46 +1582,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.lane1.delete();
             this.lane1 = null;
         }
-        if (this.funnel.uiRenderPass != 0) {
-            org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), this.funnel.uiRenderPass, null);
-            this.funnel.uiRenderPass = 0;
-        }
-        for (long retiredPass : this.retiredUiRenderPasses) {
-            if (retiredPass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), retiredPass, null);
-            }
-        }
-        this.retiredUiRenderPasses.clear();
-        if (this.funnel.chainPairRenderPass != 0) {
-            org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), this.funnel.chainPairRenderPass, null);
-            this.funnel.chainPairRenderPass = 0;
-        }
-        for (int count = 2; count < this.funnel.chainPairRenderPassesByCount.length; count++) {
-            if (this.funnel.chainPairRenderPassesByCount[count] != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(),
-                        this.funnel.chainPairRenderPassesByCount[count], null);
-                this.funnel.chainPairRenderPassesByCount[count] = 0;
-            }
-        }
-        for (long variantPass : this.funnel.chainPairVariantPasses.values()) {
-            if (variantPass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), variantPass, null);
-            }
-        }
-        this.funnel.chainPairVariantPasses.clear();
-        for (long framePass : this.funnel.frameVariantPasses.values()) {
-            if (framePass != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(), framePass, null);
-            }
-        }
-        this.funnel.frameVariantPasses.clear();
-        this.funnel.chainPairVariantColorCounts.clear();
-        for (int slot = 0; slot < this.formatClassPipelinePasses.length; slot++) {
-            if (this.formatClassPipelinePasses[slot] != 0) {
-                org.lwjgl.vulkan.VK10.vkDestroyRenderPass(this.context.device(),
-                        this.formatClassPipelinePasses[slot], null);
-                this.formatClassPipelinePasses[slot] = 0;
-            }
+        if (this.lane4 != null) {
+            this.lane4.close();
+            this.lane4 = null;
         }
         if (this.atlasTexture != null) {
             this.atlasTexture.delete();
@@ -1360,12 +1615,11 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             VulkanContext.freeMemory(this.context.device(), this.frameCoordinator.readbackMemory);
             this.frameCoordinator.readbackMemory = 0;
         }
-        this.funnel.destroyFramebuffer();
         if (this.funnel.frameTarget != null) {
             this.funnel.frameTarget.delete();
             this.funnel.frameTarget = null;
             // Groups recorded against the old target may still be queued; the generation is what lets the draw refuse them
-            // instead of binding a render pass that no longer exists. Both the recreate path and the teardown path bump it.
+            // instead of drawing against a replacement target. Both the recreate path and the teardown path bump it.
             this.funnel.targetRegistry.noteFrameTargetReplaced();
         }
         this.frameCoordinator.destroyCommandResources();
@@ -1429,11 +1683,6 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         this.presentSwapchain.runSwapchainProbe();
     }
 
-    org.lwjgl.vulkan.VkRenderPassBeginInfo facet$windowBeginInfo(long renderPass, long framebuffer,
-                                                                          int width, int height) {
-        return this.presentSwapchain.facet$windowBeginInfo(renderPass, framebuffer, width, height);
-    }
-
     public boolean facet$presentFrame() {
         return this.presentSwapchain.facet$presentFrame();
     }
@@ -1470,6 +1719,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
 
     int[] facet$readImageRectangle(long image, int x, int y, int width, int height) {
         return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height);
+    }
+
+    int[] facet$readImageRectangle(long image, int x, int y, int width, int height, int restingLayout) {
+        return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
     public boolean facet$presentedImageDumpWritten() {
@@ -1990,6 +2243,24 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
         // No non-pack frame passes this seat, so the vanilla path pays
         // nothing.
         refreshTextures();
+        // Lane 4 pack-session lifecycle (LOD pack seats): the pack window suppresses
+        // the Lane 1 layer entry for the whole session, and facet$lane1PrepareFrame
+        // is the only caller of lane4.collectCompleted - so without this seat, slab
+        // regions parked by LodTileStore.releaseDeferred are never reclaimed while a
+        // pack is active, and tile churn eventually exhausts the slab and refuses
+        // new uploads. This seat runs ahead of every pack frame, so the reclamation
+        // rides here with the same completed-timeline value the vanilla path uses.
+        // The same refresh above may have just recreated the lightmap mirror, so the
+        // current lightmap view is noted here too: the pack compose pass binds the
+        // noted view instead of a handle an earlier Option A frame recorded, which
+        // a mirror recreation may already have destroyed.
+        if (this.lane4 != null) {
+            this.lane4.collectCompleted(
+                    this.frameCoordinator.scheduler == null ? 0L
+                            : this.frameCoordinator.scheduler.completedSubmitSequence());
+            this.lane4.noteCurrentLightmapView(this.funnel.lightmapTexture == null
+                    ? 0L : this.funnel.lightmapTexture.view());
+        }
     }
 
     /**
@@ -2038,6 +2309,12 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
     public void facet$frameBoundary() {
+        // Item 20: the atlas backlog's pre-join ride. The frame boundary is the one seat every
+        // presented frame reaches - menu frames included - before its render pass starts, so the
+        // budgeted establishment drain advances here while the player is still on the title or join
+        // loading screen. The ride is self-gating (see CopyReadSide.preEstablishAtlasMirror): once
+        // the mirror is published this is a field read, and no in-world frame pays for it.
+        this.copyReadSide.preEstablishAtlasMirror();
         this.funnel.facet$frameBoundary();
     }
 

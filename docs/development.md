@@ -25,6 +25,13 @@ bash -n scripts/gv-leg.sh
 
 これは検証ツール・文書契約の検査。ゲームの画質・FPS・Mod互換を受け入れるテストではない。
 
+### 契約テストの書き方（issue #451 で明文化）
+
+- **新規の契約テストは、本番コードを実実行して検証するのが原則。** モック／フェイク、または純粋ロジックの切り出し（デバイス不要の純粋関数化）で対象経路を通し、戻り値・状態・例外で合否を判定する。
+- **`Files.readString` 等で本番ソースを読み、文字列の `contains` / `indexOf` の順序だけで合否を判定する「ソース文字列 grep テスト」を、新規契約テストの単独の検証手段としては禁止する。** ソース文字列はリファクタリングやコメント変更で壊れ、実経路の論理バグ（条件分岐の誤り・実行順序の破綻・例外時の状態リーク）を検出できない。
+- 例外は**構造制約そのものが契約である場合**に限る: パッチ表・ルート表の網羅、禁止識別子（使ってはならない API／識別子）の不在検査、生成物・配布物への混入検査など、「コードの形」を直接規定する契約。この場合も、可能な範囲で実実行テストを併記し、grep が構造制約である理由をテストの冒頭コメントに書く。
+- 既存の grep 契約テスト（`DeviceLostRobustnessTest`、`BugHunt6/7/10FixContractTest`、`Bh09LateScissorRemovalContractTest` 等）は段階的に実実行テストへ移行する。移行時は本番側の順序・所有権ロジックをデバイス不要の純粋な形へ切り出し、テストはその切り出しを実行して検証する。移行済みかどうかは各テストの冒頭コメントで宣言する。
+
 ## 3. buildとartifactの固定（開発の再開許可がある時）
 
 JDK25でGradleを起動し、JDK21/8のtoolchain、glslangValidatorを用意する。
@@ -76,6 +83,18 @@ Cleanroom 0.7 は **8.5.18** を積む。7.1.0 の primitive-key map には boxe
 fastutil 呼び出しがあれば失敗する。コンパイル先を 8.5.18 へ上げて差を隠さない（古い側でコンパイルするから
 差が見える）。この検査は `scripts/cpu-contract/transformer-route-verify.sh` の対象外なので、
 `scripts/build.sh :facet-vulkan:test` を回すこと。
+
+### shaderc の同梱は LWJGL の版に固定される（2026-10-22 判明）
+
+shaderc のバインディングは **LWJGL の版に固定**されており、「mod に同梱すれば解決」ではない。
+実測: LWJGL 3.4.1 の shaderc jar を 3.4.3 ランタイムに置くと
+`ClassNotFoundException: Found org.lwjgl.util.shaderc.Shaderc in invalid classes` でロード自体が
+失敗する。**同梱した版が実行時と食い違えば、同梱しない（graceful degradation）より悪い。**
+
+選択肢は3つ: (1) パック利用時のみ、実行時 LWJGL に合う shaderc を要求する（instance 側の依存として
+文書化）、(2) per-version の同梱（jar サイズとネイティブのパス解決の問題がある）、(3) shaderc を
+使わない。影は埋め込み SPIR-V で回避済みなので、影響範囲はパックのコンパイル経路。
+**「shaderc を同梱する」を単純な作業として計画に置かない。**
 
 ## 4. freshなGPU leg
 

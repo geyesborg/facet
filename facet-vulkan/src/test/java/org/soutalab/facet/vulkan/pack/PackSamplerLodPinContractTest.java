@@ -42,11 +42,11 @@ class PackSamplerLodPinContractTest {
     @Test
     void executorSeatsPassTheBindingsOwnChainState() throws IOException {
         String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
-        assertTrue(executor.contains("shadowSampler, attachments.hasMipChain(name))"),
+        assertTrue(executor.contains("attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name))"),
                 "a render target's sampler reach is the target's own chain state");
         assertTrue(executor.contains("shadowSampler, false)"),
                 "a custom image is single-level by construction and pins to level 0");
-        assertTrue(executor.contains("TextureFilteringData(false, true), true, false)"),
+        assertTrue(executor.contains("sampler(false, true, true, false)"),
                 "the fallback's comparison sampler pins to level 0");
         assertTrue(executor.contains("samplerMipChain(name, info.textureStage)"),
                 "a standalone sampler binding resolves its reach by name");

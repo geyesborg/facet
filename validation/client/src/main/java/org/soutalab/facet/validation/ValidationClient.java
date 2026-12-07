@@ -3576,19 +3576,10 @@ public final class ValidationClient {
         // "a missing counter is not a missing draw" trap.
         instance = this;
         enabled = HarnessConfig.enabled();
-        // The compact vertex format packs the same data into 24 bytes per vertex instead of 32; the fixture can
-        // switch it on before the terrain renderer is created so both encodings can be compared from one scene.
-        if (enabled && HarnessConfig.bool("compactVertexFormat", false)) {
-            try {
-                Class<?> mod = Class.forName("org.soutalab.facet.FacetMod");
-                Object options = mod.getMethod("options").invoke(null);
-                Object performance = options.getClass().getField("performance").get(options);
-                performance.getClass().getField("useCompactVertexFormat").setBoolean(performance, true);
-                report.addProperty("compactVertexFormat", true);
-            } catch (ReflectiveOperationException error) {
-                report.addProperty("compactVertexFormat", "unavailable: " + error);
-            }
-        }
+        // The compactVertexFormat fixture switch was removed (D-13 disposition, 2026-12-07): its target field
+        // FacetConfig.PerformanceSettings.useCompactVertexFormat no longer exists, and the current lane1
+        // vertex-pulling terrain path has no 24B/32B vertex-format selection to switch, so the reader only
+        // ever recorded "unavailable" and changed nothing. See docs/verification-traps.md (compact vertex).
         if (enabled) MinecraftForge.EVENT_BUS.register(this);
         if (enabled && HarnessConfig.bool("cameraEventProbe", false)) {
             MinecraftForge.EVENT_BUS.register(new CameraEventProbe());
@@ -3880,7 +3871,7 @@ public final class ValidationClient {
                 // renderers (a model display list plus the sign's text quads), and the dropped item is the item
                 // entity's baked-model path rather than an entity model list.
                 int px = (int) Math.floor(mc.player.posX), pz = (int) Math.floor(mc.player.posZ);
-                int gy = mc.world.getHeight(px, pz - 6);
+                int gy = facet$realSurfaceY(mc, px, pz - 6);
                 mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px - 1, gy, pz - 6),
                         net.minecraft.init.Blocks.CHEST.getDefaultState(), 3);
                 mc.world.setBlockState(new net.minecraft.util.math.BlockPos(px + 1, gy, pz - 7),
@@ -3909,9 +3900,16 @@ public final class ValidationClient {
                 // The spawn height against the pose's own Y, so a leg can say whether the mobs stand on the ground
                 // rather than assume it: the two differ by the stack's height, and a scene whose mobs hang in the air
                 // is a different picture that reads as a renderer fault. See facet$spawnEntity.
-                int spawnSurface = mc.world.getHeight(new net.minecraft.util.math.BlockPos(
-                        (int) Math.floor(mc.player.posX), 0, (int) Math.floor(mc.player.posZ))).getY();
+                int spawnSurface = facet$realSurfaceY(mc,
+                        (int) Math.floor(mc.player.posX), (int) Math.floor(mc.player.posZ));
                 report.addProperty("entitySpawnSurfaceY", Integer.valueOf(spawnSurface));
+                // The heightmap's answer for the same column, kept beside the real surface: the gap
+                // between the two is the q0054 seat, and a leg can now show it closed rather than
+                // assume the scan and the heightmap agree.
+                report.addProperty("entitySpawnHeightmapY", Integer.valueOf(mc.world.getHeight(
+                        new net.minecraft.util.math.BlockPos(
+                                (int) Math.floor(mc.player.posX), 0,
+                                (int) Math.floor(mc.player.posZ))).getY()));
                 report.addProperty("entitySpawnPoseY", Double.valueOf(mc.player.posY));
                 report.addProperty("entitySpawnOnGround", Boolean.valueOf(
                         Math.abs(spawnSurface - mc.player.posY) <= 1.0D));
@@ -5158,6 +5156,35 @@ public final class ValidationClient {
                         + " after=" + (after == null ? "?" : after[0] + "x" + after[1]));
             }
             worldTicks++;
+            if ((worldTicks == 61 || worldTicks == 100 || worldTicks == 283) && mc.player != null && mc.world != null) {
+                // q-facet-shadow-0052 probe: the saved save has every flat-stack column complete to y10 while its
+                // stored HeightMap reads 5, yet in-run frames show the near columns missing (SHADOW-Q0051-CEM-LEG
+                // §1/§3). Sample the run's own world at the spawn+1, tick100 and tick283 capture points: player
+                // posY/onGround, and per scene column the live getHeight, isBlockLoaded and the block actually
+                // sitting at getHeight-1. Printed to stdout as well as the report, because the q0051 run's report
+                // JSON was not recoverable from its evidence set while its log was.
+                int q52px = (int) Math.floor(mc.player.posX), q52pz = (int) Math.floor(mc.player.posZ);
+                int[][] q52cols = {{0, 0}, {0, -6}, {-2, -8}, {0, -10}, {2, -8}, {-3, -12}, {-1, -6}, {1, -7}, {2, -5}, {0, -3}};
+                StringBuilder q52 = new StringBuilder();
+                for (int i = 0; i < q52cols.length; i++) {
+                    net.minecraft.util.math.BlockPos q52pos = new net.minecraft.util.math.BlockPos(
+                            q52px + q52cols[i][0], 0, q52pz + q52cols[i][1]);
+                    int q52h = mc.world.getHeight(q52pos).getY();
+                    Object q52top = q52h > 0 ? mc.world.getBlockState(q52pos.up(q52h - 1)).getBlock().getRegistryName() : "none";
+                    q52.append(q52cols[i][0]).append(',').append(q52cols[i][1])
+                            .append(":h=").append(q52h)
+                            .append(",loaded=").append(mc.world.isBlockLoaded(q52pos))
+                            .append(",top=").append(q52top).append(' ');
+                    report.addProperty("captureProbe" + worldTicks + "Col" + q52cols[i][0] + "_" + q52cols[i][1] + "Height",
+                            Integer.valueOf(q52h));
+                    report.addProperty("captureProbe" + worldTicks + "Col" + q52cols[i][0] + "_" + q52cols[i][1] + "Loaded",
+                            Boolean.valueOf(mc.world.isBlockLoaded(q52pos)));
+                }
+                report.addProperty("captureProbe" + worldTicks + "PlayerPosY", Double.valueOf(mc.player.posY));
+                report.addProperty("captureProbe" + worldTicks + "PlayerOnGround", Boolean.valueOf(mc.player.onGround));
+                System.out.println("[Facet] FACET_CAPTURE_PROBE tick=" + worldTicks + " playerPosY=" + mc.player.posY
+                        + " onGround=" + mc.player.onGround + " cols=" + q52.toString().trim());
+            }
             if (worldTicks == 50 || worldTicks == 150 || worldTicks == 300) {
                 // Renderer-independent: what the client world holds, so a picture missing distant terrain can be told
                 // apart from a client that never received those chunks (the same line prints under the GL reference).
@@ -5558,11 +5585,34 @@ public final class ValidationClient {
      * spawn position was never recorded. The surface is asked per column, so a stack with a tree or a chest layer
      * still puts each mob on top of what is actually there.
      */
+    /**
+     * The Y of the first block under an entity spawned at (x, z): one above the topmost non-air block
+     * actually present in the column, found by scanning the column rather than asking the heightmap.
+     * <p>
+     * {@code World.getHeight} answers from the heightmap, which only counts motion-blocking blocks.
+     * The CEM flat scene's stack (stained glass, a chest, an enchanting table over the stone layer)
+     * is not motion-blocking, so the heightmap said 5/6 while the stack's real top block sat at y=10
+     * (SHADOW-Q0054: stored HeightMap=5, in-run getHeight=6, real top y=10, every column loaded).
+     * Spawning on the heightmap answer therefore buried the cast inside the stack and the landing
+     * check never held. The scan sees what is actually there, which is the surface a mob standing
+     * on the stack occupies; it falls back to the heightmap only when the column is all air.
+     */
+    private static int facet$realSurfaceY(Minecraft mc, int x, int z) {
+        net.minecraft.util.math.BlockPos.MutableBlockPos pos =
+                new net.minecraft.util.math.BlockPos.MutableBlockPos(x, 0, z);
+        for (int y = 255; y >= 0; y--) {
+            pos.setY(y);
+            if (!mc.world.isAirBlock(pos)) {
+                return y + 1;
+            }
+        }
+        return mc.world.getHeight(new net.minecraft.util.math.BlockPos(x, 0, z)).getY();
+    }
+
     private static void facet$spawnEntity(Minecraft mc, net.minecraft.entity.Entity entity, double dx, double dz) {
         double x = mc.player.posX + dx;
         double z = mc.player.posZ + dz;
-        int surface = mc.world.getHeight(new net.minecraft.util.math.BlockPos(
-                (int) Math.floor(x), 0, (int) Math.floor(z))).getY();
+        int surface = facet$realSurfaceY(mc, (int) Math.floor(x), (int) Math.floor(z));
         entity.setPosition(x, surface, z);
         if (entity instanceof net.minecraft.entity.EntityLiving) {
             // Frozen where it is put, so two runs of the entity scene draw the same pose at the same place: without this
@@ -13853,7 +13903,7 @@ public final class ValidationClient {
             facet$residentSessionId = "harness-" + System.currentTimeMillis();
         }
         facet$residentSpeedForm = !HarnessConfig.bool("vulkanValidation", true)
-                && !HarnessConfig.bool("presentReadback", true);
+                && !HarnessConfig.bool("presentReadback", false);
         facet$residentSessionPack = facet$residentReadPackSelection(mc);
         facet$residentCurrentPack = facet$residentSessionPack;
         facet$residentTakeGoldenCopies(mc);

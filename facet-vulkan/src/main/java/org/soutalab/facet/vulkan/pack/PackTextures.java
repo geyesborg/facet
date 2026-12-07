@@ -70,7 +70,11 @@ final class PackTextures implements AutoCloseable {
     private final PackSubmitter submitter;
     private final TransientAttachmentSlab slab;
     private final List<OwnedImage> ownedImages = new ArrayList<>();
-    private final Map<String, Long> samplers = new LinkedHashMap<>();
+    /**
+     * Bit-packed sampler cache indexed by {@link #samplerKey(boolean, boolean, boolean, boolean)}
+     * (4 booleans -> 16 slots): zero string concatenation or boxed-map lookup per bind.
+     */
+    private final long[] samplers = new long[16];
     private final Map<String, TextureImage> customTextures = new LinkedHashMap<>();
     /**
      * Stage-scoped custom textures (hunt H3-05 evidence 3): the executor used
@@ -89,6 +93,23 @@ final class PackTextures implements AutoCloseable {
      */
     private final java.util.Set<String> lightmapMarkerNames = new java.util.HashSet<>();
     private TextureImage fallback;
+
+    /**
+     * Monotonic version of everything descriptor resolution can read from
+     * this manager (U-2): the custom texture tables, the lightmap marker
+     * names, the lazily created fallback / companion / placeholder images
+     * and the sampler cache. Bumped at every mutation of those, so a
+     * resolution stamp taken before the mutation can never match after it.
+     */
+    private long textureVersion;
+
+    long textureVersion() {
+        return textureVersion;
+    }
+
+    private void noteTextureMutation() {
+        textureVersion++;
+    }
     private TextureImage flatNormals;
     private TextureImage zeroSpecular;
 
@@ -222,6 +243,7 @@ final class PackTextures implements AutoCloseable {
             fallback = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return fallback;
     }
@@ -241,6 +263,7 @@ final class PackTextures implements AutoCloseable {
             flatNormals = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{(byte) 128, (byte) 128, (byte) 0xFF, (byte) 0xFF},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return flatNormals;
     }
@@ -256,6 +279,7 @@ final class PackTextures implements AutoCloseable {
             zeroSpecular = uploadRgba(TextureType.TEXTURE_2D, 1, 1, 1,
                     new byte[]{0, 0, 0, 0},
                     VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(false, true), null);
+            noteTextureMutation();
         }
         return zeroSpecular;
     }
@@ -302,27 +326,38 @@ final class PackTextures implements AutoCloseable {
         return sampler(filtering, comparison, true);
     }
 
+    /** Bit-packed 4-bit index for the 16 sampler combinations (zero-allocation cache key). */
+    static int samplerKey(boolean blur, boolean clamp, boolean comparison, boolean mipChain) {
+        return (blur ? 1 : 0)
+                | (clamp ? 2 : 0)
+                | (comparison ? 4 : 0)
+                | (mipChain ? 8 : 0);
+    }
+
     /** A sampler for the given filtering shape, with the LOD reach of one image's mip chain. */
     long sampler(TextureFilteringData filtering, boolean comparison, boolean mipChain) {
-        String key = (filtering.shouldBlur() ? "linear" : "nearest") + "|"
-                + (filtering.shouldClamp() ? "clamp" : "repeat") + "|" + comparison
-                + "|" + (mipChain ? "chain" : "lod0");
-        Long existing = samplers.get(key);
-        if (existing != null) {
+        return sampler(filtering.shouldBlur(), filtering.shouldClamp(), comparison, mipChain);
+    }
+
+    /** Zero-allocation overload taking the four sampler booleans directly. */
+    long sampler(boolean blur, boolean clamp, boolean comparison, boolean mipChain) {
+        int key = samplerKey(blur, clamp, comparison, mipChain);
+        long existing = samplers[key];
+        if (existing != 0L) {
             return existing;
         }
         VkDevice device = context.device();
         try (MemoryStack stack = MemoryStack.stackPush()) {
             VkSamplerCreateInfo samplerInfo = VkSamplerCreateInfo.calloc(stack)
                     .sType(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO)
-                    .magFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
-                    .minFilter(filtering.shouldBlur() ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
-                    .mipmapMode(samplerMipmapMode(filtering))
-                    .addressModeU(filtering.shouldClamp()
+                    .magFilter(blur ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
+                    .minFilter(blur ? VK_FILTER_LINEAR : VK_FILTER_NEAREST)
+                    .mipmapMode(blur ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST)
+                    .addressModeU(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
-                    .addressModeV(filtering.shouldClamp()
+                    .addressModeV(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
-                    .addressModeW(filtering.shouldClamp()
+                    .addressModeW(clamp
                             ? VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE : VK_SAMPLER_ADDRESS_MODE_REPEAT)
                     .compareEnable(comparison)
                     .compareOp(comparison ? VK_COMPARE_OP_LESS_OR_EQUAL : VK_COMPARE_OP_ALWAYS)
@@ -332,8 +367,10 @@ final class PackTextures implements AutoCloseable {
             if (result != VK_SUCCESS) {
                 throw new IllegalStateException("vkCreateSampler failed: " + result);
             }
-            samplers.put(key, handle.get(0));
-            return handle.get(0);
+            long created = handle.get(0);
+            samplers[key] = created;
+            noteTextureMutation();
+            return created;
         }
     }
 
@@ -372,6 +409,7 @@ final class PackTextures implements AutoCloseable {
             // the host bridge at parse time; the name stays unregistered and
             // the binding falls to the fallback, as it did before the bridge.
         }
+        noteTextureMutation();
     }
 
     TextureImage custom(String name) {
@@ -430,6 +468,7 @@ final class PackTextures implements AutoCloseable {
         customTextures.put("noisetex", uploadRgba(TextureType.TEXTURE_2D,
                 size, size, 1, proceduralNoiseRgba(size),
                 VK_FORMAT_R8G8B8A8_UNORM, new TextureFilteringData(true, false), null));
+        noteTextureMutation();
     }
 
     /**
@@ -501,9 +540,11 @@ final class PackTextures implements AutoCloseable {
             return new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UNORM);
         }
         int vkFormat;
-        if (glslType.matches("u(sampler|texture|image).*")) {
+        if (glslType.startsWith("usampler") || glslType.startsWith("utexture")
+                || glslType.startsWith("uimage")) {
             vkFormat = VK_FORMAT_R8G8B8A8_UINT;
-        } else if (glslType.matches("i(sampler|texture|image).*")) {
+        } else if (glslType.startsWith("isampler") || glslType.startsWith("itexture")
+                || glslType.startsWith("iimage")) {
             vkFormat = VK_FORMAT_R8G8B8A8_SINT;
         } else {
             vkFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -540,6 +581,7 @@ final class PackTextures implements AutoCloseable {
         }
         TextureImage created = createStoragePlaceholder(shape);
         storagePlaceholders.put(shape, created);
+        noteTextureMutation();
         return created;
     }
 
@@ -563,6 +605,7 @@ final class PackTextures implements AutoCloseable {
                 new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF},
                 shape.vkFormat(), new TextureFilteringData(false, true), null);
         typedFallbacks.put(shape, created);
+        noteTextureMutation();
         return created;
     }
 
@@ -919,10 +962,10 @@ final class PackTextures implements AutoCloseable {
             return null;
         }
         byte[] content = raw.getContent();
-        long texels = (long) shape.width() * shape.height() * shape.depth();
-        if (texels <= 0) {
+        if (shape.width() <= 0 || shape.height() <= 0 || shape.depth() <= 0) {
             return null;
         }
+        long texels = (long) shape.width() * shape.height() * shape.depth();
         if (layout.componentBytes() == 0) {
             return content.length == texels * layout.texelBytes() ? content : null;
         }
@@ -1044,22 +1087,26 @@ final class PackTextures implements AutoCloseable {
             List<byte[]> finalLevels = levelBytes;
             submitter.submitAndWait("pack texture upload", cmd -> {
                 try (MemoryStack stack = MemoryStack.stackPush()) {
-                    VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
+                    VkImageMemoryBarrier2.Buffer barrier = VkImageMemoryBarrier2.calloc(1, stack);
                     barrier.get(0)
-                            .sType(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER)
+                            .sType$Default()
+                            .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
+                            .srcAccessMask(0L)
+                            .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                            .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
                             .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
                             .newLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
                             .srcQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
                             .dstQueueFamilyIndex(VK_QUEUE_FAMILY_IGNORED)
-                            .image(owned.image)
-                            .srcAccessMask(0)
-                            .dstAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT);
+                            .image(owned.image);
                     barrier.get(0).subresourceRange()
                             .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
                             .baseMipLevel(0).levelCount(finalMipLevels)
                             .baseArrayLayer(0).layerCount(1);
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, 0, null, null, barrier);
+                    VkDependencyInfo dep = VkDependencyInfo.calloc(stack)
+                            .sType$Default()
+                            .pImageMemoryBarriers(barrier);
+                    org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
                     org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
 
                     long bufferOffset = 0L;
@@ -1088,12 +1135,13 @@ final class PackTextures implements AutoCloseable {
                     }
 
                     barrier.get(0)
+                            .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                            .srcAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
+                            .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT)
+                            .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT)
                             .oldLayout(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
-                            .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                            .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                            .dstAccessMask(VK_ACCESS_SHADER_READ_BIT);
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, null, null, barrier);
+                            .newLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
                     org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
                 }
             });
@@ -1136,11 +1184,15 @@ final class PackTextures implements AutoCloseable {
 
     @Override
     public void close() {
+        noteTextureMutation();
+        context.noteImageViewRetired();
         VkDevice device = context.device();
-        for (long sampler : samplers.values()) {
-            vkDestroySampler(device, sampler, null);
+        for (int i = 0; i < samplers.length; i++) {
+            if (samplers[i] != 0L) {
+                vkDestroySampler(device, samplers[i], null);
+                samplers[i] = 0L;
+            }
         }
-        samplers.clear();
         for (OwnedImage owned : ownedImages) {
             if (owned.view != 0L) {
                 vkDestroyImageView(device, owned.view, null);

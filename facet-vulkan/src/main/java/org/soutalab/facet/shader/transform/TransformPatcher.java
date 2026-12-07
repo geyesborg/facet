@@ -169,9 +169,30 @@ public class TransformPatcher {
     public static Map<PatchShaderType, String> patchAttributes(
             String vertex, String geometry, String fragment, InputAvailability inputs,
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap) {
+        return patchAttributes(vertex, geometry, fragment, inputs, textureMap, true);
+    }
+
+    /**
+     * The texture-map form with the clip-plane emulation switch
+     * ({@link AttributeParameters#clipPlaneEmulation}). The pack compiler
+     * passes its device's {@code shaderClipDistance} support: on a device
+     * that serves clip distances the injection stays - its unconditional
+     * zero writes are the R-358 seat (Vulkan section 27.1 leaves unwritten
+     * distances undefined, and Intel ANV clips on them) - while on a device
+     * without the feature the injected block's static use is the one thing
+     * that declares eight clip distances and makes the program
+     * undeployable there, and nothing is lost by leaving it out: the pack
+     * route never feeds the clip-plane uniforms, so the writes could only
+     * ever have been the zero defaults (FIX-ANDROID-LAYER8-2026-12-03).
+     */
+    public static Map<PatchShaderType, String> patchAttributes(
+            String vertex, String geometry, String fragment, InputAvailability inputs,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            boolean clipPlaneEmulation) {
         return transform(vertex, geometry, null, null, fragment,
                 new AttributeParameters(Patch.ATTRIBUTES, geometry != null,
-                        false, inputs, ShaderInstancing.NONE, false, textureMap));
+                        false, inputs, ShaderInstancing.NONE, false, textureMap,
+                        clipPlaneEmulation));
     }
 
     /**
@@ -225,8 +246,22 @@ public class TransformPatcher {
             Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
             FacetTerrainParameters.Stream stream,
             boolean separateAo) {
+        return patchFacetTerrain(vertex, geometry, fragment, textureMap, stream, separateAo, false);
+    }
+
+    /**
+     * As {@link #patchFacetTerrain(String, String, String, Object2ObjectMap,
+     * FacetTerrainParameters.Stream, boolean)}, carrying whether this compilation targets a
+     * shadow pass so {@link FacetTerrainFetch} can prune dead light/AO fetches (S-3).
+     */
+    public static Map<PatchShaderType, String> patchFacetTerrain(
+            String vertex, String geometry, String fragment,
+            Object2ObjectMap<Tri<String, TextureType, TextureStage>, String> textureMap,
+            FacetTerrainParameters.Stream stream,
+            boolean separateAo,
+            boolean shadowPass) {
         return transform(vertex, geometry, null, null, fragment,
-                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo));
+                new FacetTerrainParameters(Patch.FACET_TERRAIN, textureMap, stream, separateAo, shadowPass));
     }
 
     public static Map<PatchShaderType, String> patchComposite(String vertex, String geometry, String fragment) {

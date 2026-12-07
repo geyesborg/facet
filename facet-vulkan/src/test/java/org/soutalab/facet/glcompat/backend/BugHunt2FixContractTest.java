@@ -212,7 +212,7 @@ class BugHunt2FixContractTest {
 
     // -- BH2-3: relink retirement ----------------------------------------------
 
-    private static int linkSimpleProgram(DirectGlRuntime runtime) {
+    private static int[] linkSimpleProgramWithFs(DirectGlRuntime runtime) {
         DirectGlProgramStore store = runtime.programStore;
         int program = store.createProgram();
         int vs = store.createShader(GL_VERTEX_SHADER);
@@ -229,7 +229,7 @@ class BugHunt2FixContractTest {
                 """);
         store.attachShader(program, fs);
         store.linkProgram(program);
-        return program;
+        return new int[] { program, fs };
     }
 
     @Test
@@ -237,12 +237,18 @@ class BugHunt2FixContractTest {
         RecordingSink sink = new RecordingSink();
         DirectGlRuntime runtime = new DirectGlRuntime();
         runtime.setSink(sink);
-        int program = linkSimpleProgram(runtime);
+        int[] linked = linkSimpleProgramWithFs(runtime);
+        int program = linked[0];
+        int fs = linked[1];
         assertEquals(1, runtime.programStore.getProgrami(program, GL_LINK_STATUS));
         long first = runtime.programStore.programs.get(program).sinkHandle;
         assertNotEquals(0L, first);
         assertTrue(sink.destroyedPrograms.isEmpty(), "the first link retires nothing");
 
+        runtime.programStore.shaderSource(fs, """
+                #version 120
+                void main() { gl_FragColor = vec4(0.5); }
+                """);
         runtime.programStore.linkProgram(program);
         assertEquals(1, runtime.programStore.getProgrami(program, GL_LINK_STATUS));
         long second = runtime.programStore.programs.get(program).sinkHandle;
@@ -250,6 +256,10 @@ class BugHunt2FixContractTest {
         assertEquals(List.of(first), sink.destroyedPrograms,
                 "a relink retires exactly the replaced handle");
 
+        runtime.programStore.shaderSource(fs, """
+                #version 120
+                void main() { gl_FragColor = vec4(0.25); }
+                """);
         runtime.programStore.linkProgram(program);
         long third = runtime.programStore.programs.get(program).sinkHandle;
         assertNotEquals(second, third);
@@ -266,11 +276,17 @@ class BugHunt2FixContractTest {
         RecordingSink sink = new RecordingSink();
         DirectGlRuntime runtime = new DirectGlRuntime();
         runtime.setSink(sink);
-        int program = linkSimpleProgram(runtime);
+        int[] linked = linkSimpleProgramWithFs(runtime);
+        int program = linked[0];
+        int fs = linked[1];
         assertEquals(1, runtime.programStore.getProgrami(program, GL_LINK_STATUS));
         long first = runtime.programStore.programs.get(program).sinkHandle;
 
         sink.failAttribs = true;
+        runtime.programStore.shaderSource(fs, """
+                #version 120
+                void main() { gl_FragColor = vec4(0.5); }
+                """);
         runtime.programStore.linkProgram(program);
         assertEquals(0, runtime.programStore.getProgrami(program, GL_LINK_STATUS),
                 "the injected register failure fails the link");

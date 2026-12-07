@@ -71,7 +71,7 @@ class ModelReplayFastPathTest {
         probe.combineValid = true;
         probe.listId = 24016;
         probe.texture = 23919;
-        probe.renderPass = 0x1234L;
+        probe.targetKey = Lane2ImmediateRecorder.facet$immediateTargetKey(37, 1, 130);
         probe.quads = 6;
         probe.textureIndex = 3;
         probe.lightmapIndex = 4;
@@ -194,7 +194,7 @@ class ModelReplayFastPathTest {
         alternates[Lane2ImmediateRecorder.SIGNATURE_ENV_MODE] = 34160;
         alternates[Lane2ImmediateRecorder.SIGNATURE_ENV_RGB] = 0x84E7;
         alternates[Lane2ImmediateRecorder.SIGNATURE_CULL_FACE] = 0x0404;
-        alternates[Lane2ImmediateRecorder.SIGNATURE_FRONT_FACE] = 0x0903;
+        alternates[Lane2ImmediateRecorder.SIGNATURE_FRONT_FACE] = 0x0900;
         for (int index = 0; index < ModelReplayFastPath.SIGNATURE; index++) {
             if (index == Lane2ImmediateRecorder.SIGNATURE_WINDOW_TARGET) {
                 continue;

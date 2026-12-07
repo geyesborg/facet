@@ -190,7 +190,7 @@ final class VulkanUniformBuffer {
             // is the slab's persistent mapping plus the offset - no vkMapMemory of this buffer's own.
             SlabAllocator allocator = this.context.facet$hostVisibleSlabs(requirements.memoryTypeBits());
             try {
-                allocation.slabAllocation = allocator.allocate(requirements.size(), requirements.alignment());
+                allocation.slabAllocation = allocator.allocate(requirements.size(), requirements.alignment(), "uniformBuffer");
             } catch (RuntimeException error) {
                 throw destroyReplacement(allocation, error.getMessage());
             }

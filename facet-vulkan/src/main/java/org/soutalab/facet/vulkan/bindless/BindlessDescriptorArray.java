@@ -54,13 +54,26 @@ import static org.lwjgl.vulkan.VK10.vkUpdateDescriptorSets;
 public final class BindlessDescriptorArray {
 
     private final VulkanContext context;
+    private final int capacity;
     private long descriptorSetLayout = VK_NULL_HANDLE;
     private long descriptorPool = VK_NULL_HANDLE;
     private long descriptorSet = VK_NULL_HANDLE;
 
     public BindlessDescriptorArray(VulkanContext context) {
+        this(context, BindlessTextureTable.CAPACITY);
+    }
+
+    public BindlessDescriptorArray(VulkanContext context, int capacity) {
+        if (capacity <= 0 || capacity > BindlessTextureTable.CAPACITY) {
+            throw new IllegalArgumentException("capacity " + capacity);
+        }
         this.context = context;
+        this.capacity = capacity;
         createLayoutAndSet();
+    }
+
+    public int capacity() {
+        return this.capacity;
     }
 
     /**
@@ -84,7 +97,7 @@ public final class BindlessDescriptorArray {
                     VkDescriptorSetLayoutBinding.calloc(1, stack);
             binding.get(0).binding(0)
                     .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(BindlessTextureTable.CAPACITY)
+                    .descriptorCount(this.capacity)
                     .stageFlags(VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
 
             IntBuffer bindingFlags = stack.ints(bindingFlags());
@@ -106,7 +119,7 @@ public final class BindlessDescriptorArray {
 
             VkDescriptorPoolSize.Buffer poolSize = VkDescriptorPoolSize.calloc(1, stack);
             poolSize.get(0).type(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                    .descriptorCount(BindlessTextureTable.CAPACITY);
+                    .descriptorCount(this.capacity);
             VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
                     .sType$Default()
                     .flags(VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT_EXT)
@@ -130,7 +143,7 @@ public final class BindlessDescriptorArray {
 
     /** Points one array slot at a texture's image view and sampler. */
     public void writeSlot(int slot, long imageView, long sampler) {
-        if (slot < 0 || slot >= BindlessTextureTable.CAPACITY) {
+        if (slot < 0 || slot >= this.capacity) {
             throw new IllegalArgumentException("slot " + slot);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {

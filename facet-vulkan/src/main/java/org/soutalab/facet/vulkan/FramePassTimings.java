@@ -75,7 +75,7 @@ public final class FramePassTimings {
             // the capacity reservations and prepDescBind the descriptor write inside prepDescriptors;
             // prepAcquire is the frame target's acquire barriers, prepRoute the framebuffer lookup plus the
             // depth/bound-target routing decision, and prepPublish the published-texture sampling walk inside
-            // prepBarriers; prepBeginPass is vkCmdBeginRenderPass plus its bookkeeping and prepViewportBind
+            // prepBarriers; prepBeginPass is vkCmdBeginRendering plus its bookkeeping and prepViewportBind
             // the viewport/scissor + pipeline bind + push constants inside prepBegin. The pre-terrain flush
             // keeps its own terrainPreflush name inside prepBegin, so prepBegin minus its children is the
             // flush plus the calloc/timestamp residue. All seven are inclusive INSIDE names: reported, never
@@ -133,7 +133,7 @@ public final class FramePassTimings {
             // per-group work is the part the driver-call probes could not explain (skipping the pushes and the draws
             // changed neither the loop's own timer nor the frame).
             "wrecLoop", "rcPrepared",
-            // The window's two unnamed halves (leg r36win): the prefix before vkCmdBeginRenderPass - the target
+            // The window's two unnamed halves (leg r36win): the prefix before vkCmdBeginRendering - the target
             // resolution, the sampling-side transitions and the begin-info - and the pass close after the group loop.
             // winRecord is 0.5-0.7 ms a frame over 35.8 windows, and winBeginPass plus wrecLoop accounted for only
             // part of it; these two names say which side the rest is on.
@@ -223,6 +223,18 @@ public final class FramePassTimings {
             // Both are disjoint vanilla sub-spans like the wp* seams above, so they join
             // FrameBudgetTimings' WORLD_PASS_MEMBERS and what they measure leaves worldRest.
             "wpDestroyProgress", "wpWorldBorder",
+            // q-facet-v040-0541 (worldPass unnamed residual, agera vanilla split 2026-12-07:
+            // worldPass P50 5.7-6.1 ms with ~1.1-1.7 ms in no named bracket): the last two
+            // unnamed spans inside renderWorldPass. wpFog is EntityRenderer.setupFog whole
+            // (called from renderWorldPass after the camera transform, and again around the
+            // entity/particle sections - every call inside the pass was previously charged
+            // to worldRest alone). wpAdapter is Facet's own layer dispatch at the pass'
+            // boundaries: VulkanBackendAdapter.beginWorldPass at the pass head and
+            // endWorldPass at its return, the mixin seam the split record named as the
+            // residual's likely home. Both are inclusive INSIDE names and join
+            // FrameBudgetTimings' WORLD_PASS_MEMBERS, so what they measure leaves
+            // worldRest instead of sitting inside it unnamed.
+            "wpFog", "wpAdapter",
             // Item 678 (shadow-diff Layer B, first stage): the inside of packRecordUniform, split at its
             // three priced seams so the census can name which of them owns the per-region uniform span
             // before anyone optimises it. packUniformOffset is the backend's region-offset write;
@@ -265,6 +277,106 @@ public final class FramePassTimings {
             // FrameBudgetTimings' OTHER_BUCKETS or its WORLD_PASS_MEMBERS, so nothing here is
             // subtracted anywhere.
             "packRegionIter", "packRegionBind", "packRegionDraw", "packSamplerClaim",
+            // RX BSL CPU-other decomposition (2026-12-06): the seated pack frame's recording
+            // (ShaderPackAccess.onWorldPassEnd -> ShaderPackRuntime.finishSeatedCapture ->
+            // PackFrameExecutor.executeFrame) runs at renderWorld's RETURN, after the `world`
+            // bracket has closed, so its whole CPU price sat in this split's residual and in
+            // FrameBudgetTimings' `other` (RX BSL: residual p50 6.7 ms of an 8.8 ms frame,
+            // fence 0.0 - the frame is CPU-bound on this span, PR593-AB4-RESULT-2026-12-06).
+            // These names price that span's interior at its real seams: packFinish is the
+            // runtime's finish (seat settle included), packEnvBuild the forge side's
+            // environment build ahead of it, packExec the executor's whole frame, and inside
+            // it packExecHead (extent/arena/window/shadow-reuse head), packUniforms (the P0
+            // stage-slice uniform write), packPrepView (main-view prepare, descriptor supply
+            // and the cull dispatch), the pass loop's per-kind spans (packExecShadow,
+            // packExecGbuffers, packExecFullscreen, packExecCompute, packExecCopy,
+            // packExecHand, packExecLod, packExecHiz) and packExecTail (barrier flush,
+            // window unbind, correspondence). All are inclusive and report-only like every
+            // INSIDE name: none joins TOP_LEVEL, OTHER_BUCKETS or WORLD_PASS_MEMBERS, so the
+            // residual keeps its meaning and the interior is read by containment.
+            "packFinish", "packEnvBuild", "packExec", "packExecHead", "packUniforms",
+            "packPrepView", "packExecShadow", "packExecGbuffers", "packExecFullscreen",
+            "packExecCompute", "packExecCopy", "packExecHand", "packExecLod", "packExecHiz",
+            "packExecTail",
+            // The gbuffers stage's interior (same decomposition, one level down):
+            // TerrainDrawStage.recordTerrainDrawsInScope is called once per terrain
+            // kind per gbuffers half and its CPU price splits into the visible-set
+            // cache rebuild (tdsCacheBuild, only on a cache-key miss - in flight the
+            // pose moves every frame, so it rebuilds every frame), the emission walk
+            // that packs the per-section draw commands (tdsEmit, including the
+            // translucent order), and the sink's Vulkan draw issue (tdsSinkDraw).
+            // Inclusive, report-only, members of no split.
+            "tdsCacheBuild", "tdsEmit", "tdsSinkDraw",
+            // q-facet-v040-0546 (PROD-EMIT-2026-12-07): the inside of tdsEmit and
+            // tdsSinkDraw, split at their real seams so the next agera leg can name
+            // which sub-bracket owns sinkDraw's P95 tail (2.7 ms at tip a0d4cc671)
+            // instead of the two inclusive parents alone. Emit side: tdsEmitWalk is
+            // the section emission loop, tdsEmitPlanCopy the translucent plan
+            // arraycopy plus its command-count scan, tdsEmitCompact the general
+            // stream's compression arraycopy. Sink side: tdsSinkBind is the per-run
+            // program bind plus Lane1QuadIndices ensureCapacity/bind, tdsSinkStage
+            // the packed-to-indirect conversion loop and MemorySegment.copy,
+            // tdsSinkIssue the vkCmdDrawIndexedIndirect batches and the direct
+            // vkCmdDrawIndexed fallback. All inclusive INSIDE names, report-only,
+            // members of no split - the same rule as their parents. The per-frame
+            // indirect/direct/run counts ride the existing Lane1SinkTrace notes.
+            "tdsEmitWalk", "tdsEmitPlanCopy", "tdsEmitCompact",
+            "tdsSinkStage", "tdsSinkBind", "tdsSinkIssue",
+            // q-facet-v040-0564 (PRODWALK-2026-12-07): the next level down, at the
+            // seams LEGTDS-2026-12-07 left unnamed. Walk side: LEGTDS showed the
+            // emit cost is almost entirely tdsEmitWalk, so the walk's two range
+            // branches are priced per section - tdsWalkAxis (the axis range,
+            // including the face-cull visMask and run building) and
+            // tdsWalkGeneral (the general range); the walk minus these two and
+            // tdsEmitPlanCopy is the loop skeleton (order, desc and range fetch).
+            // Sink side: LEGTDS left ~0.2 ms of tdsSinkDraw outside every named
+            // sub-bracket. That outside span has three real seams: the stage's
+            // per-run-group scan and program bind when a general variant exists
+            // (tdsSinkGroupDispatch, inclusive of the sink calls it makes), the
+            // sink's own prologue ahead of its run loop (command buffer / frame
+            // slot resolution, indirect cursor reset, sample-capture setup -
+            // tdsSinkPrologue), and the sink's per-run scan that accumulates
+            // largestIndexCount and the vertex sum ahead of tdsSinkBind
+            // (tdsSinkScan). All inclusive INSIDE names, report-only, members of
+            // no split - the same rule as their parents.
+            "tdsWalkAxis", "tdsWalkGeneral",
+            "tdsSinkGroupDispatch", "tdsSinkPrologue", "tdsSinkScan",
+            // q-facet-v040-0572 (LEG715INSTR-2026-12-07): the residuals the #715
+            // brackets left unnamed at tip 624220e22. Walk side: Axis priced only
+            // ~1/3 of tdsEmitWalk (P50 0.4 of 1.0-1.1) and General 0.1, leaving
+            // ~0.6 ms in the loop skeleton; that skeleton splits at its real
+            // seams into the per-section head fetch (order index, desc, slot and
+            // range reads plus the watched-section gate - tdsWalkFetch) and the
+            // rest is pure loop control and branch dispatch by elimination. The
+            // Axis interior itself was one span: its face-cull walk (visMask
+            // computation and the 6-face run coalescing, the path SOLID/CUTOUT
+            // take whenever a pose exists) is priced apart from the single
+            // no-cull emit (tdsWalkAxisCull, inside tdsWalkAxis). Sink side: the
+            // named inside brackets left 0.2-0.4 ms of tdsSinkDraw unnamed; the
+            // per-run staging decision ahead of tdsSinkStage (indirect/direct
+            // count decision, cursor base, budget clamp - tdsSinkPrep) runs once
+            // per run outside every bracket, and the post-loop notes
+            // (ShadowVertexCensus, Lane1SinkTrace, the sample-capture summary -
+            // tdsSinkEpilogue) close the call. All inclusive INSIDE names,
+            // report-only, members of no split - the same rule as their parents.
+            "tdsWalkFetch", "tdsWalkAxisCull",
+            "tdsSinkPrep", "tdsSinkEpilogue",
+            // The gbuffers stage's own seams (same decomposition): the terrain
+            // record above measured ~0 while the stage itself held the pack
+            // frame's largest span, so the stage's remaining blocks are priced
+            // directly - gbPrep (barriers, binding-driven transitions, feedback
+            // copies, target resolution, stream open), gbSky (the Lane 2 sky
+            // window), gbTerrain (the terrain-kind recording loops, prepass
+            // included), gbLane2 (the Lane 2 entity / translucent-tail window)
+            // and gbEnd (scope close and the alternate-image flips).
+            "gbPrep", "gbSky", "gbTerrain", "gbLane2", "gbEnd",
+            // The Lane 2 window's interior (same decomposition): gbLane2 held
+            // nearly the whole gbuffers stage, so its two window calls are
+            // priced separately (l2Entities, l2Tail) and, inside one input's
+            // draw, the per-vertex repack into the pack ABI (l2Repack), the
+            // per-draw uniform patch (l2Uniforms) and the descriptor/pipeline
+            // bind plus draw issue (l2BindDraw).
+            "l2Entities", "l2Tail", "l2Repack", "l2Uniforms", "l2BindDraw",
             // Diagnosis T1-1 (1e): the blockEntities world section's timed name.
             // The section depth itself is maintained by the name dispatch in
             // noteWorldSectionBegin/End (the Lane 2 capture seat's classification
@@ -284,7 +396,11 @@ public final class FramePassTimings {
             // like their sibling sections - reported, never subtracted, and not
             // members of any budget split. They nest inside sky and never inside
             // each other on the vanilla path.
-            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid"};
+            "skySunset", "skySun", "skyMoon", "skyStars", "skyVoid",
+            // Track 3 pack-path attribution: report-only INSIDE brackets for the
+            // pack frame's environment build (ShaderPackAccess.onWorldPassEnd) and
+            // seated capture finish (ShaderPackRuntime.finishSeatedCapture).
+            "packFinish", "packEnvBuild"};
 
     private static final int CAPACITY = 512;
 
@@ -387,22 +503,37 @@ public final class FramePassTimings {
      * {@link #MICROS} and {@link #ACCEPT_FLUSH}).
      * <p>
      * Called once when this class initialises, so a run that never opens a frame observes exactly the old
-     * class-init resolution, and again at every {@link #beginFrame()} - once a frame, never per bracket, so the
-     * property walk the JFR census priced stays off the bracket path. The frame open is the moment the
-     * configuration of the frame being recorded is taken, and taking it there is what makes the resolution robust
-     * against this class being initialised earlier by an unrelated touch: a production path a unit test exercises
-     * can initialise the class before the harness configuration exists (the HUD census' flush hook evaluates this
-     * class's UI-section state as a call argument at the head of {@code flushPendingBeforeGlDraw}, so its test
-     * initialised the class with no harness properties set), and a resolution fixed at that moment used to hold for
-     * the whole JVM - the coverage test then recorded nothing however it set its own properties (hud-census-1
-     * sections 9/10, 2026-11-23). A player's run fixes its configuration before launch, so the re-take reads the
-     * same values every frame and changes nothing there.
+     * class-init resolution, and again from {@link #beginFrame()} whenever the resolution's inputs have
+     * changed since the last take - never per bracket, so the property walk the JFR census priced stays off
+     * the bracket path. The frame open is the moment the configuration of the frame being recorded is taken,
+     * and taking it there is what makes the resolution robust against this class being initialised earlier
+     * by an unrelated touch: a production path a unit test exercises can initialise the class before the
+     * harness configuration exists (the HUD census' flush hook evaluates this class's UI-section state as a
+     * call argument at the head of {@code flushPendingBeforeGlDraw}, so its test initialised the class with
+     * no harness properties set), and a resolution fixed at that moment used to hold for the whole JVM - the
+     * coverage test then recorded nothing however it set its own properties (hud-census-1 sections 9/10,
+     * 2026-11-23). A player's run fixes its configuration before launch, so the re-take reads the same
+     * values every frame and changes nothing there.
+     * <p>
+     * The re-take used to run unconditionally at every frame open (PERF-SCOUT6 F-2a, 2026-12-07): nine
+     * {@link HarnessConfig} accessors per frame, each walking the harness file map, the master switch and -
+     * with the harness on - two legacy property spellings whose names were concatenated on the spot. The
+     * resolution is a pure function of a fixed input set, so the frame open now only fingerprints those
+     * inputs and re-takes when one actually moved: the master property and the two settings overrides are
+     * read every frame (one property read, two volatile reads), and the eighteen legacy spellings are read
+     * only while the master switch is on, because {@link HarnessConfig} never consults them while it is off
+     * - a spelling set under a stopped harness is inert until the switch itself moves, and the switch is in
+     * the every-frame fingerprint. The harness file half of the inputs is loaded once by
+     * {@link HarnessConfig} and cannot move. Any input change is therefore honoured at the very next frame
+     * open, exactly as the unconditional re-take honoured it; an unchanged frame pays no concatenation, no
+     * parsing and no volatile writes.
      */
     // The video settings screen's overrides for the two report switches a player-facing
-    // support session asks for, or null when unset. resolveSwitches() re-resolves from
-    // the harness every frame, so the overrides are consulted there rather than written
-    // over the fields: the harness keeps its seats in a leg, and the setting wins in a
-    // player's run while it is pushed.
+    // support session asks for, or null when unset. resolveSwitches() consults them on
+    // every re-resolution, so they are read there rather than written over the fields:
+    // the harness keeps its seats in a leg, and the setting wins in a player's run
+    // while it is pushed. Both references are part of the frame open's input
+    // fingerprint, so a push is honoured at the next frame open.
     private static volatile Boolean passSplitOverride;
     private static volatile Boolean tickPercentilesOverride;
 
@@ -430,6 +561,74 @@ public final class FramePassTimings {
         COUNT_CALLS = HarnessConfig.bool("passCounts", false);
         MICROS = HarnessConfig.bool("passSplitMicros", false);
         ACCEPT_FLUSH = HarnessConfig.bool("acceptFlush", false);
+    }
+
+    /**
+     * The legacy command-line spellings {@link #resolveSwitches()} can observe, pre-built so the frame
+     * open's fingerprint never concatenates a property name: for each of the nine switch keys, the
+     * {@code facet.vulkan.} spelling {@link HarnessConfig} asks first and the {@code facet.validation.}
+     * spelling it asks second.
+     */
+    private static final String[] SWITCH_SPELLING_NAMES = buildSwitchSpellingNames();
+
+    private static String[] buildSwitchSpellingNames() {
+        String[] keys = {"passSplit", "brackets", "passSplitCpu", "tickSplitFrames", "tickPercentiles",
+                "tickPercentileFrames", "passCounts", "passSplitMicros", "acceptFlush"};
+        String[] names = new String[keys.length * 2];
+        for (int i = 0; i < keys.length; i++) {
+            names[i * 2] = "facet.vulkan." + keys[i];
+            names[i * 2 + 1] = "facet.validation." + keys[i];
+        }
+        return names;
+    }
+
+    /** The master property's value at the last resolution; part of the fingerprint, read every frame. */
+    private static String latchedMasterValue;
+    /** The legacy spellings' values at the last resolution, parallel to {@link #SWITCH_SPELLING_NAMES}. */
+    private static final String[] latchedSpellingValues = new String[SWITCH_SPELLING_NAMES.length];
+    /** The override references the last resolution was taken with. */
+    private static Boolean latchedPassSplitOverride;
+    private static Boolean latchedTickPercentilesOverride;
+    /** Whether the fingerprint above holds a taken resolution at all. */
+    private static boolean switchesLatched;
+
+    /**
+     * Re-takes the resolution at a frame open only when one of its inputs moved since the last take
+     * (PERF-SCOUT6 F-2a). The fingerprint is exact - it covers every input {@link #resolveSwitches()}
+     * can observe: the harness file is loaded once and cannot move, so the movable inputs are the
+     * master property, the legacy spellings (consulted only while the master switch is on, so they are
+     * fingerprinted only then) and the two settings overrides. Render-thread only, like the frame open
+     * itself; the overrides are volatile because the settings screen pushes them from its own thread,
+     * and a push landing mid-fingerprint is seen by the next frame's fingerprint instead.
+     */
+    private static void resolveSwitchesIfInputsChanged() {
+        String master = System.getProperty("facet.validation");
+        boolean changed = !switchesLatched
+                || passSplitOverride != latchedPassSplitOverride
+                || tickPercentilesOverride != latchedTickPercentilesOverride
+                || !java.util.Objects.equals(master, latchedMasterValue);
+        if (!changed && "true".equalsIgnoreCase(master)) {
+            for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
+                if (!java.util.Objects.equals(System.getProperty(SWITCH_SPELLING_NAMES[i]),
+                        latchedSpellingValues[i])) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        latchedMasterValue = master;
+        if ("true".equalsIgnoreCase(master)) {
+            for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
+                latchedSpellingValues[i] = System.getProperty(SWITCH_SPELLING_NAMES[i]);
+            }
+        }
+        latchedPassSplitOverride = passSplitOverride;
+        latchedTickPercentilesOverride = tickPercentilesOverride;
+        switchesLatched = true;
+        resolveSwitches();
     }
 
     static {
@@ -650,7 +849,9 @@ public final class FramePassTimings {
     /** Brackets the frame itself. */
     public static void beginFrame() {
         // The frame's configuration is taken here, once per frame: see resolveSwitches().
-        resolveSwitches();
+        // The take itself is latched on its inputs, so an unchanged frame pays only the
+        // fingerprint: see resolveSwitchesIfInputsChanged().
+        resolveSwitchesIfInputsChanged();
         if (!enabled()) return;
         noteContextThread();
         coverage.reset();
@@ -878,70 +1079,52 @@ public final class FramePassTimings {
     }
 
     private static void noteWorldSectionBegin(String pass) {
-        if (pass == "sky") {
-            WORLD_SECTION_DEPTH[SECTION_SKY]++;
-        } else if (pass == "entities") {
-            WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
-        } else if (pass == "particles" || pass == "particlesLit") {
-            WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
-        } else if (pass == "clouds") {
-            WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
-        } else if (pass == "hand") {
-            WORLD_SECTION_DEPTH[SECTION_HAND]++;
-        } else if (pass == "weather") {
-            WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
-        } else if (pass == "blockEntities") {
-            WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
-        } else if (pass == "wpDestroyProgress") {
-            WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
-        } else if (pass == "wpWorldBorder") {
-            WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
-        } else if (pass == "wpRenderLast") {
-            WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
-        } else if (pass == "skySunset") {
-            SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
-        } else if (pass == "skySun") {
-            SKY_SUB_DEPTH[SKY_SUB_SUN]++;
-        } else if (pass == "skyMoon") {
-            SKY_SUB_DEPTH[SKY_SUB_MOON]++;
-        } else if (pass == "skyStars") {
-            SKY_SUB_DEPTH[SKY_SUB_STARS]++;
-        } else if (pass == "skyVoid") {
-            SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+        if (pass == null) {
+            return;
+        }
+        switch (pass) {
+            case "sky" -> WORLD_SECTION_DEPTH[SECTION_SKY]++;
+            case "entities" -> WORLD_SECTION_DEPTH[SECTION_ENTITIES]++;
+            case "particles", "particlesLit" -> WORLD_SECTION_DEPTH[SECTION_PARTICLES]++;
+            case "clouds" -> WORLD_SECTION_DEPTH[SECTION_CLOUDS]++;
+            case "hand" -> WORLD_SECTION_DEPTH[SECTION_HAND]++;
+            case "weather" -> WORLD_SECTION_DEPTH[SECTION_WEATHER]++;
+            case "blockEntities" -> WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]++;
+            case "wpDestroyProgress" -> WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]++;
+            case "wpWorldBorder" -> WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]++;
+            case "wpRenderLast" -> WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]++;
+            case "skySunset" -> SKY_SUB_DEPTH[SKY_SUB_SUNSET]++;
+            case "skySun" -> SKY_SUB_DEPTH[SKY_SUB_SUN]++;
+            case "skyMoon" -> SKY_SUB_DEPTH[SKY_SUB_MOON]++;
+            case "skyStars" -> SKY_SUB_DEPTH[SKY_SUB_STARS]++;
+            case "skyVoid" -> SKY_SUB_DEPTH[SKY_SUB_VOID]++;
+            default -> {
+            }
         }
     }
 
     private static void noteWorldSectionEnd(String pass) {
-        if (pass == "sky") {
-            if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--;
-        } else if (pass == "entities") {
-            if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--;
-        } else if (pass == "particles" || pass == "particlesLit") {
-            if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--;
-        } else if (pass == "clouds") {
-            if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--;
-        } else if (pass == "hand") {
-            if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--;
-        } else if (pass == "weather") {
-            if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--;
-        } else if (pass == "blockEntities") {
-            if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--;
-        } else if (pass == "wpDestroyProgress") {
-            if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--;
-        } else if (pass == "wpWorldBorder") {
-            if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--;
-        } else if (pass == "wpRenderLast") {
-            if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--;
-        } else if (pass == "skySunset") {
-            if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--;
-        } else if (pass == "skySun") {
-            if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--;
-        } else if (pass == "skyMoon") {
-            if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--;
-        } else if (pass == "skyStars") {
-            if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--;
-        } else if (pass == "skyVoid") {
-            if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--;
+        if (pass == null) {
+            return;
+        }
+        switch (pass) {
+            case "sky" -> { if (WORLD_SECTION_DEPTH[SECTION_SKY] > 0) WORLD_SECTION_DEPTH[SECTION_SKY]--; }
+            case "entities" -> { if (WORLD_SECTION_DEPTH[SECTION_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_ENTITIES]--; }
+            case "particles", "particlesLit" -> { if (WORLD_SECTION_DEPTH[SECTION_PARTICLES] > 0) WORLD_SECTION_DEPTH[SECTION_PARTICLES]--; }
+            case "clouds" -> { if (WORLD_SECTION_DEPTH[SECTION_CLOUDS] > 0) WORLD_SECTION_DEPTH[SECTION_CLOUDS]--; }
+            case "hand" -> { if (WORLD_SECTION_DEPTH[SECTION_HAND] > 0) WORLD_SECTION_DEPTH[SECTION_HAND]--; }
+            case "weather" -> { if (WORLD_SECTION_DEPTH[SECTION_WEATHER] > 0) WORLD_SECTION_DEPTH[SECTION_WEATHER]--; }
+            case "blockEntities" -> { if (WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES] > 0) WORLD_SECTION_DEPTH[SECTION_BLOCK_ENTITIES]--; }
+            case "wpDestroyProgress" -> { if (WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS] > 0) WORLD_SECTION_DEPTH[SECTION_DESTROY_PROGRESS]--; }
+            case "wpWorldBorder" -> { if (WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER] > 0) WORLD_SECTION_DEPTH[SECTION_WORLD_BORDER]--; }
+            case "wpRenderLast" -> { if (WORLD_SECTION_DEPTH[SECTION_RENDER_LAST] > 0) WORLD_SECTION_DEPTH[SECTION_RENDER_LAST]--; }
+            case "skySunset" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUNSET] > 0) SKY_SUB_DEPTH[SKY_SUB_SUNSET]--; }
+            case "skySun" -> { if (SKY_SUB_DEPTH[SKY_SUB_SUN] > 0) SKY_SUB_DEPTH[SKY_SUB_SUN]--; }
+            case "skyMoon" -> { if (SKY_SUB_DEPTH[SKY_SUB_MOON] > 0) SKY_SUB_DEPTH[SKY_SUB_MOON]--; }
+            case "skyStars" -> { if (SKY_SUB_DEPTH[SKY_SUB_STARS] > 0) SKY_SUB_DEPTH[SKY_SUB_STARS]--; }
+            case "skyVoid" -> { if (SKY_SUB_DEPTH[SKY_SUB_VOID] > 0) SKY_SUB_DEPTH[SKY_SUB_VOID]--; }
+            default -> {
+            }
         }
     }
 
@@ -958,6 +1141,24 @@ public final class FramePassTimings {
 
     /** Opens a pass bracket. Nested passes are allowed: an inner pass's time stays inside its outer pass. */
     public static void begin(String pass) {
+        beginBracket(pass, true);
+    }
+
+    /**
+     * Opens a bracket whose name is diagnostic-only: it never names a world section (every such name
+     * falls through to the classification switch's default), so the classification step is skipped.
+     * The per-section emit-walk brackets (tdsWalk*, tdsEmitPlanCopy) run once per visible section per
+     * frame, and the switch they skipped was a string hash plus comparison chain paid even with the
+     * timings off, because begin() classifies before it ever asks enabled(). Everything else -
+     * the GUI/screen identity checks, the opt-in call counts and the timing itself - is identical
+     * to begin(). Only call this for names that are not world-section names and never will be:
+     * a name the switch does classify must keep using begin()/end().
+     */
+    public static void beginUnclassified(String pass) {
+        beginBracket(pass, false);
+    }
+
+    private static void beginBracket(String pass, boolean classify) {
         // The GUI flag first, by identity: the call sites pass string literals, so this is the same comparison indexOf
         // made, without the hash lookup. It has to stay unconditional because the group logic reads it while the timings
         // are off.
@@ -967,7 +1168,9 @@ public final class FramePassTimings {
         if (pass == "screen") {
             screenDepth++;
         }
-        noteWorldSectionBegin(pass);
+        if (classify) {
+            noteWorldSectionBegin(pass);
+        }
         // The call counts used to run on every bracket whether the timings were enabled or not - 1.1% of the render
         // thread in a steady-state JFR, spent on a hash lookup per bracket. The question they answer ("was the bracket
         // opened at all, or opened and empty?") is only asked while diagnosing, so they are opt-in now.
@@ -998,6 +1201,15 @@ public final class FramePassTimings {
 
     /** Closes a pass bracket and adds its time to the current frame. */
     public static void end(String pass) {
+        endBracket(pass, true);
+    }
+
+    /** Closes a bracket opened by {@link #beginUnclassified(String)}; see that method for the contract. */
+    public static void endUnclassified(String pass) {
+        endBracket(pass, false);
+    }
+
+    private static void endBracket(String pass, boolean classify) {
         // The GUI flag is the only thing this method needs with the timings off, and it is one string comparison
         // against a literal - which is a pointer compare for the interned name the mixin passes - rather than the
         // map lookup the index needs. With the timings on, both are wanted and the lookup is paid once as before.
@@ -1011,7 +1223,9 @@ public final class FramePassTimings {
                 screenDepth--;
             }
         }
-        noteWorldSectionEnd(pass);
+        if (classify) {
+            noteWorldSectionEnd(pass);
+        }
         if (!enabled()) return;
         // Off the context thread the close pairs with a count-only open: see contextThread.
         if (!onContextThread()) return;
@@ -1381,7 +1595,7 @@ public final class FramePassTimings {
                 // frame - rounds 42-46 read one as the KPI's shape and spent five rounds on the bracket it inflated.
                 .append(" conditions[validation=")
                 .append(HarnessConfig.bool("vulkanValidation", true) ? "on" : "off")
-                .append(" readback=").append(HarnessConfig.bool("presentReadback", true) ? "on" : "off")
+                .append(" readback=").append(HarnessConfig.bool("presentReadback", false) ? "on" : "off")
                 .append(']');
         text.append(" frame[p50=").append(ms(percentile(frameTotals, n, 0.50)))
                 .append(" p95=").append(ms(percentile(frameTotals, n, 0.95)))

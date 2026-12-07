@@ -1,7 +1,14 @@
 name: Facet
 
 on:
+  # One run per tree (Souta ruling 2026-12-05, ELON-RULINGS-2026-12-05): a push to a
+  # pull-request branch used to fire BOTH a push run and a pull_request run for the
+  # identical head SHA, and the post-merge push on main ran the same suite a third
+  # time. Branch validation now runs exactly once, via pull_request; push runs are
+  # kept for main only (post-merge evidence). Jobs are unchanged.
   push:
+    branches:
+      - main
   pull_request:
   workflow_dispatch:
 
@@ -50,7 +57,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: '25'
       # The glyph check below resolves its LWJGL jars into ~/.cache/facet-cpu-contract (the wrapper's
       # order is: Gradle cache, then this download cache, then Maven Central, SHA-256 pinned in the
       # wrapper). This job never runs Gradle, so without persistence every run downloads both jars
@@ -89,7 +96,7 @@ jobs:
           python3 scripts/cpu-contract/immediate_group_stack_scope_check.py
           python3 scripts/cpu-contract/live_terrain_backend_report_check.py
           # Compiles the production entity gatherer and membership mixin against CPU stubs with
-          # javac --release 21, so it belongs after setup-java; it too was wired nowhere and its
+          # javac --release 25, so it belongs after setup-java; it too was wired nowhere and its
           # stub set had rotted against the production sources (bughunt 09-04).
           python3 scripts/cpu-contract/entity_membership_check.py
           # The integrated server's shutdown-await contract (plain JDK, no game): its check existed
@@ -131,7 +138,6 @@ jobs:
           distribution: temurin
           java-version: |
             8
-            21
             25
       - uses: gradle/actions/setup-gradle@v4.4.4
       # :facet-vulkan:compileTerrainShaders compiles the shaders into the packaged resources, and its compiler path
@@ -249,7 +255,6 @@ jobs:
         with:
           distribution: temurin
           java-version: |
-            21
             25
       - uses: actions/setup-python@v5
         with:

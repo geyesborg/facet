@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.renderer.texture.TextureUtil;
+import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.util.ResourceLocation;
 
 import java.awt.Graphics;
@@ -11,6 +12,7 @@ import java.awt.image.BufferedImage;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
@@ -57,10 +59,19 @@ public final class FacetFontAtlas {
 
     /** The ASCII sheet edge length this build measured (vanilla ships 128). */
     private static int asciiDim = 128;
+    private static ResourceLocation asciiSource = ASCII_LOCATION;
+    private static boolean asciiLinear;
 
-    /** Atlas pixel dimensions: 16 page columns and rows of {@link #unicodeDim}, plus the ASCII strip. */
+    /** Atlas pixel dimensions, as the packing planes them (page grid plus the ASCII strip). */
     private static int atlasW;
     private static int atlasH;
+
+    /**
+     * The page placement the current atlas was rasterised with (issue #429 section 11, atlas compaction). Every
+     * geometry helper - {@link #unicodeUV}, {@link #asciiUV}, the page remaps and the rasteriser - reads its
+     * origins from here, so a compacted atlas and its UVs cannot disagree. Null before the first build.
+     */
+    private static FacetFontAtlasPacking packing;
 
     /** The published texture object and the GL name it was given, or 0 while unbuilt. */
     private static AbstractTexture atlasTexture;
@@ -169,12 +180,33 @@ public final class FacetFontAtlas {
         float f1 = (i & 15) + 1;
         float f4 = f1 - f - 0.02F;
         int page = ch >> 8;
-        float x = (page & 15) * unicodeDim + (ch % 16 * 16) + f;
-        float y = (page >> 4) * unicodeDim + (ch & 255) / 16 * 16;
+        // The page's origin in the compacted atlas: present pages are packed, absent ones share the blank cell.
+        float pageX = pageOriginX(page);
+        float pageY = pageOriginY(page);
+        float x = pageX + (ch % 16 * 16) + f;
+        float y = pageY + (ch & 255) / 16 * 16;
         out[0] = x / atlasW;
         out[1] = y / atlasH;
         out[2] = (x + f4) / atlasW;
         out[3] = (y + 15.98F) / atlasH;
+    }
+
+    /** {@return the atlas-space x origin of unicode page {@code page}, from the packing that built this atlas}. */
+    private static float pageOriginX(int page) {
+        FacetFontAtlasPacking current = packing;
+        return current != null ? current.pageOriginX(page) : (page & 15) * unicodeDim;
+    }
+
+    /** {@return the atlas-space y origin of unicode page {@code page}, from the packing that built this atlas}. */
+    private static float pageOriginY(int page) {
+        FacetFontAtlasPacking current = packing;
+        return current != null ? current.pageOriginY(page) : (page >> 4) * unicodeDim;
+    }
+
+    /** {@return the y origin of the ASCII strip, from the packing that built this atlas}. */
+    private static float asciiOriginY() {
+        FacetFontAtlasPacking current = packing;
+        return current != null ? current.asciiOriginY() : 16 * unicodeDim;
     }
 
     /**
@@ -187,11 +219,24 @@ public final class FacetFontAtlas {
         float scale = asciiDim / 128.0F;
         float f = (float) width - 0.01F;
         float x = (index % 16 * 8) * scale;
-        float y = 16 * unicodeDim + (index / 16 * 8) * scale;
+        float y = asciiOriginY() + (index / 16 * 8) * scale;
         out[0] = x / atlasW;
         out[1] = y / atlasH;
         out[2] = (x + (f - 1.0F) * scale) / atlasW;
         out[3] = (y + 7.99F * scale) / atlasH;
+    }
+
+    /** Coordinates for pack glyphs whose ink width is independent of the pen advance. */
+    static void packAsciiUV(int index, float ink, float[] out) {
+        float scale = asciiDim / 128.0F;
+        float left = (index % 16 * 8) * scale;
+        float top = asciiOriginY() + (index / 16 * 8) * scale;
+        // Keep linear samples inside the glyph cell, including the last row of a page.
+        float inset = asciiLinear ? 0.5F : 0.0F;
+        out[0] = (left + inset) / atlasW;
+        out[1] = (top + inset) / atlasH;
+        out[2] = (left + Math.max(inset, ink * scale - inset)) / atlasW;
+        out[3] = (top + 7.99F * scale - inset) / atlasH;
     }
 
     /** {@return the advance vanilla's {@code renderUnicodeChar} returns for {@code ch}}. */
@@ -218,7 +263,8 @@ public final class FacetFontAtlas {
         if (mc == null || mc.getResourceManager() == null) {
             return;
         }
-        BufferedImage image = rasterise(mc);
+        PackFont.Page page = FontPackResources.load(mc.getResourceManager(), ASCII_LOCATION);
+        BufferedImage image = rasterise(mc, page);
         TextureManager tm = mc.getTextureManager();
         if (tm == null) {
             return;
@@ -228,6 +274,7 @@ public final class FacetFontAtlas {
         atlasName = atlasTexture.getGlTextureId();
         registerAtlasRemaps();
         System.out.println("[Facet] font atlas built: " + atlasW + "x" + atlasH
+                + " " + (packing != null ? packing.toString() : "packing=none")
                 + " unicodeDim=" + unicodeDim + " asciiDim=" + asciiDim + " texture=" + atlasName
                 + " imageBytes=" + atlasImageBytes + " loadFailures=" + loadFailureCount()
                 + " format=" + (org.soutalab.facet.vulkan.GrayAlphaImage.isGrayAlpha(image) ? "gray+alpha" : "argb"));
@@ -271,48 +318,61 @@ public final class FacetFontAtlas {
             if (page != null && page.getGlTextureId() > 0) {
                 org.soutalab.facet.vulkan.FontAtlasRegistry.register(page.getGlTextureId(),
                         new org.soutalab.facet.vulkan.FontAtlasRemap(atlasName,
-                                (float) unicodeDim / atlasW, (float) ((p & 15) * unicodeDim) / atlasW,
-                                (float) unicodeDim / atlasH, (float) ((p >> 4) * unicodeDim) / atlasH));
+                                (float) unicodeDim / atlasW, pageOriginX(p) / atlasW,
+                                (float) unicodeDim / atlasH, pageOriginY(p) / atlasH));
             }
         }
-        net.minecraft.client.renderer.texture.ITextureObject ascii = tm.getTexture(
-                new ResourceLocation("textures/font/ascii.png"));
+        net.minecraft.client.renderer.texture.ITextureObject ascii = tm.getTexture(asciiSource);
         if (ascii != null && ascii.getGlTextureId() > 0) {
             org.soutalab.facet.vulkan.FontAtlasRegistry.register(ascii.getGlTextureId(),
                     new org.soutalab.facet.vulkan.FontAtlasRemap(atlasName,
                             (float) asciiDim / atlasW, 0.0F,
-                            (float) asciiDim / atlasH, (float) (16 * unicodeDim) / atlasH));
+                            (float) asciiDim / atlasH, asciiOriginY() / atlasH));
         }
     }
 
     /** The unicode pages and the ASCII sheet, as the current resource packs serve them, in one image. */
-    private static BufferedImage rasterise(Minecraft mc) {
+    private static BufferedImage rasterise(Minecraft mc, PackFont.Page packAscii) {
+        // Which pages a pack actually ships, probed without decoding: the probe opens the resource stream and
+        // closes it, so a 256-page modpack pays 256 resource lookups (cheap) instead of 256 PNG decodes for
+        // pages it does not have. The compacted layout is planned from this set.
+        boolean[] present = new boolean[FacetFontAtlasPacking.PAGE_COUNT];
         int measuredPage = 256;
+        boolean pageMeasured = false;
+        builtCustomUnicode = false;
         for (int p = 0; p < 256; p++) {
-            ResourceLocation pageLoc = new ResourceLocation(
-                    String.format("textures/font/unicode_page_%02x.png", p));
-            BufferedImage page = loadSheet("unicode page", pageLoc,
-                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
-            if (page != null) {
-                measuredPage = page.getWidth();
-                break;
+            if (!unicodePagePresent(mc, p)) {
+                continue;
             }
-            // A page that is not there just stays blank; try the next.
+            present[p] = true;
+            if (!pageMeasured) {
+                BufferedImage page = loadUnicodePage(mc, p);
+                if (page != null) {
+                    measuredPage = page.getWidth();
+                }
+                pageMeasured = true;
+            }
         }
         int measuredAscii = 128;
-        BufferedImage asciiSheet = loadSheet("ascii sheet", ASCII_LOCATION,
+        BufferedImage asciiSheet = packAscii != null ? packAscii.image() : loadSheet("ascii sheet", ASCII_LOCATION,
                 () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
+        asciiSource = packAscii != null ? new ResourceLocation(ASCII_LOCATION.getNamespace(), packAscii.path())
+                : ASCII_LOCATION;
+        asciiLinear = packAscii != null && packAscii.metrics() != null && packAscii.metrics().linear();
         if (asciiSheet != null) {
             measuredAscii = asciiSheet.getWidth();
         }
         // 128 is the vanilla sheet size; a missing one draws a blank strip like a missing page.
         unicodeDim = measuredPage;
         asciiDim = measuredAscii;
-        atlasW = 16 * unicodeDim;
-        atlasH = 16 * unicodeDim + asciiDim;
-        BufferedImage image = rasteriseGrayAlpha(mc);
+        // Compacted placement (issue #429 section 11): the grid is as small as the shipped pages allow, and the
+        // glyphs of a page no pack ships share one blank cell instead of a reserved 256-cell grid.
+        packing = FacetFontAtlasPacking.plan(unicodeDim, asciiDim, present);
+        atlasW = packing.atlasWidth();
+        atlasH = packing.atlasHeight();
+        BufferedImage image = rasteriseGrayAlpha(mc, asciiSheet);
         if (image == null) {
-            image = rasteriseArgb(mc);
+            image = rasteriseArgb(mc, asciiSheet);
         }
         atlasImageBytes = (long) image.getColorModel().getPixelSize() / 8 * atlasW * atlasH;
         // Diagnostics: write the rasterised sheet where a probe asks for it, so "the atlas cell a glyph samples
@@ -334,6 +394,7 @@ public final class FacetFontAtlas {
             }
         }
         builtPackSignature = packSignature(mc);
+        builtCustomAscii = packAscii != null && packAscii.metrics() != null;
         return image;
     }
 
@@ -343,53 +404,110 @@ public final class FacetFontAtlas {
      * {@code asciiDim} square and every visible texel is neutral (vanilla's white glyphs); anything else returns null
      * and the caller builds the ARGB image exactly as before, so a coloured or odd-sized pack loses nothing.
      */
-    private static BufferedImage rasteriseGrayAlpha(Minecraft mc) {
+    /** {@return the resource location of unicode page {@code p}}. */
+    private static ResourceLocation pageLocation(int p) {
+        return new ResourceLocation(String.format("textures/font/unicode_page_%02x.png", p));
+    }
+
+    /** Whether the atlas raster came from a pack unicode page (alternate path or custom metrics). */
+    private static boolean builtCustomUnicode;
+
+    /**
+     * {@return whether any enabled pack serves unicode page {@code p}} - at the vanilla path or at a
+     * {@link PackFont} alternate ({@code mcpatcher/} / {@code optifine/}). Probing only the vanilla path
+     * missed packs that ship the page solely under an alternate root (q-facet-v041-0056).
+     */
+    private static boolean unicodePagePresent(Minecraft mc, int p) {
+        if (sheetExists(mc, pageLocation(p))) {
+            return true;
+        }
+        for (String root : List.of("mcpatcher", "optifine")) {
+            if (sheetExists(mc, new ResourceLocation(
+                    String.format("%s/font/unicode_page_%02x.png", root, p)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Loads unicode page {@code p} the way {@link PackFont} resolves the ASCII sheet: the first readable
+     * alternate wins over the vanilla sheet, so a pack replacing {@code unicode_page_XX} under
+     * {@code mcpatcher/font/} or {@code optifine/font/} reaches the atlas instead of being silently
+     * ignored while the vanilla page shows (q-facet-v041-0056). Falls back to the counted
+     * {@link #loadSheet} path when no pack page decodes.
+     */
+    private static BufferedImage loadUnicodePage(Minecraft mc, int p) {
+        ResourceLocation pageLoc = pageLocation(p);
+        PackFont.Page page = FontPackResources.load(mc.getResourceManager(), pageLoc);
+        if (page != null) {
+            if (!page.path().equals(pageLoc.getPath()) || page.metrics() != null) {
+                builtCustomUnicode = true;
+            }
+            return page.image();
+        }
+        return loadSheet("unicode page", pageLoc,
+                () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+    }
+
+    /**
+     * {@return whether the resource manager serves {@code location}, without decoding it}. The stream is opened
+     * and closed unused: existence is what the packing decision needs, and a missing sheet is the expected case.
+     */
+    private static boolean sheetExists(Minecraft mc, ResourceLocation location) {
+        try (InputStream stream = mc.getResourceManager().getResource(location).getInputStream()) {
+            return stream != null;
+        } catch (java.io.IOException | RuntimeException absent) {
+            return false;
+        }
+    }
+
+    private static BufferedImage rasteriseGrayAlpha(Minecraft mc, BufferedImage ascii) {
+        FacetFontAtlasPacking current = packing;
         BufferedImage image = org.soutalab.facet.vulkan.GrayAlphaImage.create(atlasW, atlasH);
         for (int p = 0; p < 256; p++) {
-            ResourceLocation pageLoc = new ResourceLocation(
-                    String.format("textures/font/unicode_page_%02x.png", p));
-            BufferedImage page = loadSheet("unicode page", pageLoc,
-                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            if (current != null && !current.shipped(p)) {
+                continue;
+            }
+            BufferedImage page = loadUnicodePage(mc, p);
             // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
             if (page != null && (page.getWidth() != unicodeDim || page.getHeight() != unicodeDim
                     || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, page,
-                            (p & 15) * unicodeDim, (p >> 4) * unicodeDim))) {
+                            (int) pageOriginX(p), (int) pageOriginY(p)))) {
                 return null;
             }
         }
-        BufferedImage ascii = loadSheet("ascii sheet", ASCII_LOCATION,
-                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
         if (ascii != null && (ascii.getWidth() != asciiDim || ascii.getHeight() != asciiDim
-                || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, ascii, 0, 16 * unicodeDim))) {
+                || !org.soutalab.facet.vulkan.GrayAlphaImage.blit(image, ascii, 0, (int) asciiOriginY()))) {
             return null;
         }
         return image;
     }
 
-    private static BufferedImage rasteriseArgb(Minecraft mc) {
+    private static BufferedImage rasteriseArgb(Minecraft mc, BufferedImage ascii) {
+        FacetFontAtlasPacking current = packing;
         BufferedImage image = new BufferedImage(atlasW, atlasH, BufferedImage.TYPE_INT_ARGB);
         Graphics g = image.getGraphics();
         for (int p = 0; p < 256; p++) {
-            ResourceLocation pageLoc = new ResourceLocation(
-                    String.format("textures/font/unicode_page_%02x.png", p));
-            BufferedImage page = loadSheet("unicode page", pageLoc,
-                    () -> mc.getResourceManager().getResource(pageLoc).getInputStream());
+            if (current != null && !current.shipped(p)) {
+                continue;
+            }
+            BufferedImage page = loadUnicodePage(mc, p);
             // A missing page (or a counted load failure) leaves its cell blank, like the per-page path.
             if (page != null) {
-                g.drawImage(page, (p & 15) * unicodeDim, (p >> 4) * unicodeDim, null);
+                g.drawImage(page, (int) pageOriginX(p), (int) pageOriginY(p), null);
             }
         }
-        BufferedImage ascii = loadSheet("ascii sheet", ASCII_LOCATION,
-                () -> mc.getResourceManager().getResource(ASCII_LOCATION).getInputStream());
         if (ascii != null) {
-            g.drawImage(ascii, 0, 16 * unicodeDim, null);
+            g.drawImage(ascii, 0, (int) asciiOriginY(), null);
         }
         g.dispose();
         return image;
     }
 
-    /** The resource packs the atlas was rasterised from; a reload with the same packs keeps the uploaded atlas. */
+    /** The vanilla atlas stays resident across a reload with no custom inputs. */
     private static String builtPackSignature;
+    private static boolean builtCustomAscii;
 
     private static String packSignature(Minecraft mc) {
         StringBuilder signature = new StringBuilder();
@@ -423,33 +541,24 @@ public final class FacetFontAtlas {
             this.content = content;
         }
 
-        /**
-         * Called at creation and again by every resource reload (F3+T, resource pack changes). A reload used to delete
-         * and re-upload the same 4096x4224 image (~200 ms of the reload, measured against Celeritas: 2240 vs 2054 ms)
-         * while never picking up a new pack's fonts. Now the uploaded atlas stays when the packs are the same, and is
-         * rasterised again from the current resources when they changed.
-         */
+        /** Pack reloads can edit font images in place, including when the pack's file name is unchanged. */
         @Override
-        public void loadTexture(net.minecraft.client.resources.IResourceManager resourceManager) {
+        public void loadTexture(IResourceManager resourceManager) {
             Minecraft mc = Minecraft.getMinecraft();
-            if (this.uploaded && mc != null) {
-                if (packSignature(mc).equals(builtPackSignature)) {
+            if (this.uploaded || this.content == null) {
+                if (mc == null) return;
+                PackFont.Page page = FontPackResources.load(resourceManager, ASCII_LOCATION);
+                if (this.uploaded && packSignature(mc).isEmpty() && "".equals(builtPackSignature)
+                        && !builtCustomAscii && !builtCustomUnicode
+                        && (page == null || page.metrics() == null)) {
                     return;
                 }
-                this.content = rasterise(mc);
+                this.content = rasterise(mc, page);
             }
-            if (this.content == null) {
-                // The retained image is dropped after every upload (below), so a load that arrives with no
-                // image in hand has to rasterise first. The constructor is the only other source of an image
-                // and build() always hands one over, so this is a guard, not a path.
-                if (mc == null) {
-                    return;
-                }
-                this.content = rasterise(mc);
-            }
+            org.soutalab.facet.vulkan.FontAtlasRegistry.invalidate();
             deleteGlTexture();
             this.getGlTextureId();
-            TextureUtil.uploadTextureImageAllocate(this.getGlTextureId(), this.content, false, false);
+            TextureUtil.uploadTextureImageAllocate(this.getGlTextureId(), this.content, asciiLinear, false);
             this.uploaded = true;
             atlasName = this.getGlTextureId();
             // The re-upload published a new GL name for the same atlas; the run keying's registrations must

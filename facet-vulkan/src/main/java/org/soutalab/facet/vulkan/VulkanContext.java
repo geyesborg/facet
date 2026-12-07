@@ -193,6 +193,12 @@ public final class VulkanContext {
      */
     private int provisionalFrameColorFormat;
     private int queueFamilyIndex = -1;
+    private int computeQueueFamilyIndex = -1;
+    private boolean dedicatedComputeQueueRequested;
+    private org.soutalab.facet.vulkan.hal.AsyncComputeQueue asyncComputeQueue;
+    private long pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+    private long pendingGraphicsWaitTimelineValue;
+    private int pendingGraphicsWaitTimelineStageMask;
     private String deviceName;
     private String deviceUuid;
     /** The device's own Vulkan API version and type, kept for the driver/contract lines. */
@@ -475,6 +481,7 @@ public final class VulkanContext {
      * present (INV-1b). Registered once, when the backend is constructed.
      */
     private Runnable postBatchFlushHook;
+    private java.util.function.LongConsumer pendingHiZReduction;
     private final java.util.ArrayList<DeferredSubmit> flushBatchScratch = new java.util.ArrayList<DeferredSubmit>();
     private SharedBatch pendingBatch;
     /** Serial of the most recent batch this context created; the next takes the next value (item 529, I3). */
@@ -696,7 +703,7 @@ public final class VulkanContext {
             VkMemoryRequirements requirements = VkMemoryRequirements.calloc(stack);
             vkGetBufferMemoryRequirements(this.device, buffer, requirements);
             SlabAllocator allocator = facet$hostVisibleSlabs(requirements.memoryTypeBits());
-            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment());
+            SlabAllocator.SlabAllocation allocation = allocator.allocate(requirements.size(), requirements.alignment(), "textureStagingPool");
             allocator.bindBuffer(buffer, allocation);
             this.textureStagingAddress = allocator.mappedAddress(allocation);
         }
@@ -1157,6 +1164,23 @@ public final class VulkanContext {
     private long generation;
 
     /**
+     * Monotonic generation bumped whenever a {@code VkImageView} or {@code VkSampler}
+     * that may be referenced by a cached descriptor set is retired or destroyed (audit X8).
+     */
+    private final java.util.concurrent.atomic.AtomicLong imageViewRetireGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+
+    /** Returns the monotonic image-view / sampler retirement generation for this context. */
+    public long imageViewRetireGeneration() {
+        return this.imageViewRetireGeneration.get();
+    }
+
+    /** Records that a {@code VkImageView} or {@code VkSampler} on this context has been retired or destroyed. */
+    public void noteImageViewRetired() {
+        this.imageViewRetireGeneration.incrementAndGet();
+    }
+
+    /**
      * The most recent device-loss report in this process, in the form {@link #facet$deviceCreationFailure}
      * quotes (item 529, candidate (a)). Static because the reader is a <em>successor</em> context: after a
      * loss, a renderer reload creates a new context whose {@code vkCreateDevice} refusal is the downstream
@@ -1386,6 +1410,52 @@ public final class VulkanContext {
         return this.queueFamilyIndex;
     }
 
+    /**
+     * Index of the compute queue family. Equals {@link #queueFamilyIndex()} when the device runs on
+     * the single-queue fallback path (UHD 630, HD 620, Mali r49p1, or disabled by probe flag).
+     */
+    public int computeQueueFamilyIndex() {
+        return this.computeQueueFamilyIndex >= 0 ? this.computeQueueFamilyIndex : this.queueFamilyIndex;
+    }
+
+    /** {@return whether a dedicated async compute queue is active on this device}. */
+    public boolean hasDedicatedComputeQueue() {
+        return this.asyncComputeQueue != null;
+    }
+
+    /** {@return the dedicated async compute queue, or {@code null} on single-queue fallback devices}. */
+    public org.soutalab.facet.vulkan.hal.AsyncComputeQueue asyncComputeQueue() {
+        return this.asyncComputeQueue;
+    }
+
+    /**
+     * Registers a cross-queue timeline semaphore wait to be attached to the next graphics batch flush
+     * ({@link #facet$flushBatchedSubmits()}). Coalesces repeated waits on the same semaphore by taking
+     * the maximum value and OR-ing the destination stage masks.
+     */
+    public void facet$addGraphicsTimelineWait(long semaphore, long value, int dstStageMask) {
+        if (semaphore == VK_NULL_HANDLE || value <= 0L) {
+            return;
+        }
+        if (this.pendingGraphicsWaitTimelineSemaphore == VK_NULL_HANDLE) {
+            this.pendingGraphicsWaitTimelineSemaphore = semaphore;
+            this.pendingGraphicsWaitTimelineValue = value;
+            this.pendingGraphicsWaitTimelineStageMask = dstStageMask;
+        } else if (this.pendingGraphicsWaitTimelineSemaphore == semaphore) {
+            if (value > this.pendingGraphicsWaitTimelineValue) {
+                this.pendingGraphicsWaitTimelineValue = value;
+            }
+            this.pendingGraphicsWaitTimelineStageMask |= dstStageMask;
+        } else {
+            // Different timeline semaphore while one is already pending: flush the current batch first
+            // so each batch carries at most one cross-queue timeline wait cleanly.
+            facet$flushBatchedSubmits();
+            this.pendingGraphicsWaitTimelineSemaphore = semaphore;
+            this.pendingGraphicsWaitTimelineValue = value;
+            this.pendingGraphicsWaitTimelineStageMask = dstStageMask;
+        }
+    }
+
     /** {@return the matched device's VkPhysicalDeviceType, or -1 before selection} */
     public int deviceType() {
         return this.deviceType;
@@ -1539,7 +1609,7 @@ public final class VulkanContext {
      * is handed to the caller's presentation, which waits on it.
      */
     public void submitWithSemaphores(VkCommandBuffer commandBuffer, long waitSemaphore, long signalSemaphore) {
-        submitWithSemaphores(commandBuffer, new long[] {waitSemaphore}, new long[] {signalSemaphore});
+        submitWithSemaphoresImpl(commandBuffer, null, null, waitSemaphore, signalSemaphore, true);
     }
 
     /**
@@ -1555,6 +1625,20 @@ public final class VulkanContext {
      * nothing.
      */
     public void submitWithSemaphores(VkCommandBuffer commandBuffer, long[] waitSemaphores, long[] signalSemaphores) {
+        submitWithSemaphoresImpl(commandBuffer, waitSemaphores, signalSemaphores, VK_NULL_HANDLE, VK_NULL_HANDLE,
+                false);
+    }
+
+    /**
+     * Shared body of the two {@code submitWithSemaphores} overloads. In scalar mode the single wait/signal
+     * handles are taken from {@code scalarWaitSemaphore}/{@code scalarSignalSemaphore} and the array arguments
+     * are ignored, so the scalar overload never materialises a one-element array; in array mode the handles
+     * come from the arrays. Either way the compaction (null handles dropped, one ALL_COMMANDS stage per wait)
+     * writes straight into MemoryStack buffers - no heap array is allocated on a path that runs about 30 times
+     * a frame (PERF-SCOUT6 E-1).
+     */
+    private void submitWithSemaphoresImpl(VkCommandBuffer commandBuffer, long[] waitSemaphores,
+            long[] signalSemaphores, long scalarWaitSemaphore, long scalarSignalSemaphore, boolean scalarMode) {
         if (commandBuffer == null) {
             throw new IllegalArgumentException("commandBuffer must not be null");
         }
@@ -1573,50 +1657,70 @@ public final class VulkanContext {
                 fence = fenceHandle.get(0);
                 VkSubmitInfo submit = VkSubmitInfo.calloc(stack).sType$Default()
                         .pCommandBuffers(stack.pointers(commandBuffer));
-                // Count first and fill arrays directly: this runs once per window (about 30 a frame), and the two
-                // ArrayLists plus a boxed Long per semaphore were per-window garbage for a call that copies the values
-                // into stack memory immediately.
+                // Count first and fill the stack buffers directly: this runs once per window (about 30 a frame), and
+                // the two ArrayLists plus a boxed Long per semaphore were per-window garbage for a call that copies
+                // the values into stack memory immediately. The intermediate heap arrays the compaction used to
+                // stage through were the same garbage one level down, so the compaction writes into the
+                // MemoryStack buffers themselves (PERF-SCOUT6 E-1).
                 int waitCount = 0;
-                for (long semaphore : waitSemaphores) {
-                    if (semaphore != VK_NULL_HANDLE) {
-                        waitCount++;
+                if (scalarMode) {
+                    waitCount = scalarWaitSemaphore != VK_NULL_HANDLE ? 1 : 0;
+                } else {
+                    for (long semaphore : waitSemaphores) {
+                        if (semaphore != VK_NULL_HANDLE) {
+                            waitCount++;
+                        }
                     }
                 }
                 if (waitCount > 0) {
                     // Explicit count, and one destination stage for each semaphore: LWJGL's pWaitSemaphores writes only
                     // the pointer. ALL_COMMANDS because the command buffer begins with a layout transition, which a wait
                     // whose stage mask does not cover it does not order against.
-                    long[] waitHandles = new long[waitCount];
-                    int[] stages = new int[waitCount];
-                    int filled = 0;
-                    for (long semaphore : waitSemaphores) {
-                        if (semaphore != VK_NULL_HANDLE) {
-                            waitHandles[filled] = semaphore;
-                            stages[filled] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-                            filled++;
+                    LongBuffer waitHandles = stack.mallocLong(waitCount);
+                    IntBuffer stageMasks = stack.mallocInt(waitCount);
+                    if (scalarMode) {
+                        waitHandles.put(0, scalarWaitSemaphore);
+                        stageMasks.put(0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                    } else {
+                        int filled = 0;
+                        for (long semaphore : waitSemaphores) {
+                            if (semaphore != VK_NULL_HANDLE) {
+                                waitHandles.put(filled, semaphore);
+                                stageMasks.put(filled, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+                                filled++;
+                            }
                         }
                     }
                     submit.waitSemaphoreCount(waitCount);
-                    submit.pWaitSemaphores(stack.longs(waitHandles));
-                    submit.pWaitDstStageMask(stack.ints(stages));
+                    submit.pWaitSemaphores(waitHandles);
+                    submit.pWaitDstStageMask(stageMasks);
                 }
                 int signalCount = 0;
-                for (long semaphore : signalSemaphores) {
-                    if (semaphore != VK_NULL_HANDLE) {
-                        signalCount++;
+                if (scalarMode) {
+                    signalCount = scalarSignalSemaphore != VK_NULL_HANDLE ? 1 : 0;
+                } else {
+                    for (long semaphore : signalSemaphores) {
+                        if (semaphore != VK_NULL_HANDLE) {
+                            signalCount++;
+                        }
                     }
                 }
                 if (signalCount > 0) {
-                    long[] signalHandles = new long[signalCount];
-                    int filled = 0;
-                    for (long semaphore : signalSemaphores) {
-                        if (semaphore != VK_NULL_HANDLE) {
-                            signalHandles[filled] = semaphore;
-                            filled++;
+                    LongBuffer signalHandles = stack.mallocLong(signalCount);
+                    if (scalarMode) {
+                        signalHandles.put(0, scalarSignalSemaphore);
+                    } else {
+                        int filled = 0;
+                        for (long semaphore : signalSemaphores) {
+                            if (semaphore != VK_NULL_HANDLE) {
+                                signalHandles.put(filled, semaphore);
+                                filled++;
+                            }
                         }
                     }
-                    submit.pSignalSemaphores(stack.longs(signalHandles));
+                    submit.pSignalSemaphores(signalHandles);
                 }
+                facet$awaitAsyncPresentIdle();
                 VulkanContext.queueSubmitCalls++;
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit(submitWithSemaphores)");
                 // From here the queue owns the command buffer and the fence. The three outcomes are kept apart,
@@ -1807,6 +1911,7 @@ public final class VulkanContext {
                 long fence = fenceHandle.get(0);
                 boolean fenceHeld = false;
                 try {
+                    facet$awaitAsyncPresentIdle();
                     VulkanContext.queueSubmitCalls++;
                         check(vkQueueSubmit(this.queue, submit, fence), "vkQueueSubmit");
                         // The queue accepted this one-shot submission, so the layout transitions recorded into
@@ -1985,6 +2090,23 @@ public final class VulkanContext {
      * <p>
      * Render thread only.
      */
+    public boolean facet$submitDeferredExternal(VkCommandBuffer commandBuffer, long waitSemaphore,
+            long signalSemaphore) {
+        // Scalar fast path (PERF-SCOUT6 E-2): the present fallback carries at most one wait (the unconsumed
+        // acquire, ALL_COMMANDS) and one signal (renderFinished). The array overload's caller used to
+        // materialise three one-element arrays that this side then compacted into three more; here the
+        // entry's arrays are built directly, and a VK_NULL_HANDLE wait compacts to the same null/null the
+        // array path produces for an all-null wait list.
+        long[] waits = null;
+        int[] stages = null;
+        if (waitSemaphore != VK_NULL_HANDLE) {
+            waits = new long[] {waitSemaphore};
+            stages = new int[] {org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
+        }
+        long[] signals = signalSemaphore != VK_NULL_HANDLE ? new long[] {signalSemaphore} : null;
+        return facet$submitDeferredExternalCompacted(commandBuffer, waits, stages, signals);
+    }
+
     public boolean facet$submitDeferredExternal(VkCommandBuffer commandBuffer, long[] waitSemaphores,
             int[] waitStages, long[] signalSemaphores) {
         if (commandBuffer == null) {
@@ -2032,6 +2154,20 @@ public final class VulkanContext {
                 }
             }
         }
+        return facet$submitDeferredExternalCompacted(commandBuffer, waits, stages, signals);
+    }
+
+    /**
+     * Enqueues an external entry whose wait/stage/signal arrays are already compacted (no null handles,
+     * exact length, {@code null} for an empty list). Shared by the array overload above, which compacts
+     * arbitrary caller lists, and the scalar fast path, which builds its one-element arrays directly.
+     */
+    private boolean facet$submitDeferredExternalCompacted(VkCommandBuffer commandBuffer, long[] waits,
+            int[] stages, long[] signals) {
+        if (commandBuffer == null) {
+            throw new IllegalArgumentException("commandBuffer must not be null");
+        }
+        requireUsable();
         boolean joined = !this.pendingBatchedSubmits.isEmpty();
         DeferredSubmit entry = takeDeferredEntry();
         entry.commandBuffer = commandBuffer;
@@ -2203,6 +2339,32 @@ public final class VulkanContext {
                 + " submitInfosSaved=" + savedSubmitInfos + "]";
     }
 
+    // A producer/consumer recorded before the normal present flush must see the seed's
+    // actual timeline value before adding a compute wait to a later graphics batch.
+    public void facet$flushPendingHiZSeed() {
+        if (this.pendingHiZReduction != null) {
+            facet$flushBatchedSubmits();
+        }
+    }
+
+    public void facet$awaitHiZDescriptors(long value) {
+        try {
+            if (!this.asyncComputeQueue.awaitValue(value, 1_000_000_000L)) {
+                throw new IllegalStateException("Timed out waiting for async HiZ descriptor reuse");
+            }
+        } catch (RuntimeException failure) {
+            if (this.asyncComputeQueue.isDeviceLost()) {
+                throw facet$lostDevice("async HiZ descriptor reuse");
+            }
+            throw failure;
+        }
+    }
+
+    void facet$afterHiZSeedSubmit(java.util.function.LongConsumer reduction) {
+        assert !this.pendingBatchedSubmits.isEmpty() && this.pendingHiZReduction == null;
+        this.pendingHiZReduction = reduction;
+    }
+
     /**
      * Submits every queued deferred submission in one {@code vkQueueSubmit} call: one VkSubmitInfo per entry, each
      * keeping its own command buffer and wait/signal semaphores, and the batch's single confirmation armed by the
@@ -2216,6 +2378,7 @@ public final class VulkanContext {
      * caller's own making.
      */
     public void facet$flushBatchedSubmits() {
+        facet$awaitAsyncPresentIdle();
         if (this.pendingBatchedSubmits.isEmpty()) {
             return;
         }
@@ -2225,6 +2388,8 @@ public final class VulkanContext {
         entries.clear();
         entries.addAll(this.pendingBatchedSubmits);
         this.pendingBatchedSubmits.clear();
+        var reduction = this.pendingHiZReduction;
+        this.pendingHiZReduction = null;
         Throwable submitError = submitBatch(batch, entries);
         if (submitError != null) {
             this.usable = false;
@@ -2257,6 +2422,16 @@ public final class VulkanContext {
             }
         }
         entries.clear();
+        if (reduction != null) {
+            try {
+                reduction.accept(batch.timelineValue);
+            } catch (RuntimeException failure) {
+                if (this.asyncComputeQueue.isDeviceLost()) {
+                    throw facet$lostDevice("async HiZ reduction");
+                }
+                throw failure;
+            }
+        }
         // The batch is accepted and committed: this is the one point a checkpoint
         // may stamp against the submission currency. The failure path above never
         // reaches here, and the guards keep the stamp from firing while a
@@ -2264,6 +2439,131 @@ public final class VulkanContext {
         Runnable flushHook = this.postBatchFlushHook;
         if (flushHook != null && !facet$recordingOpen() && !facet$hasPendingBatchedSubmits()) {
             flushHook.run();
+        }
+    }
+
+    /**
+     * Attaches {@code signalSemaphore} to the last entry currently queued in {@link #pendingBatchedSubmits}
+     * when the direct-present layout transition was already folded into the frame's own command buffer,
+     * eliminating the separate pre-recorded transition command buffer on the hot path.
+     *
+     * @return {@code true} if the semaphore was attached to a pending entry; {@code false} if no pending
+     *         entry exists (caller falls back to submitting the pre-recorded transition buffer)
+     */
+    public boolean facet$attachPresentSignalToLastPending(long signalSemaphore) {
+        if (signalSemaphore == VK_NULL_HANDLE || this.pendingBatchedSubmits.isEmpty()) {
+            return false;
+        }
+        DeferredSubmit last = this.pendingBatchedSubmits.get(this.pendingBatchedSubmits.size() - 1);
+        if (last.signalSemaphores == null || last.signalSemaphores.length == 0) {
+            last.signalSemaphores = new long[] {signalSemaphore};
+        } else {
+            long[] grown = java.util.Arrays.copyOf(last.signalSemaphores, last.signalSemaphores.length + 1);
+            grown[last.signalSemaphores.length] = signalSemaphore;
+            last.signalSemaphores = grown;
+        }
+        return true;
+    }
+
+    private AsyncPresentSubmitter<SharedBatch, DeferredSubmit> asyncPresentSubmitter;
+
+    private AsyncPresentSubmitter<SharedBatch, DeferredSubmit> ensureAsyncPresentSubmitter() {
+        if (this.asyncPresentSubmitter == null) {
+            this.asyncPresentSubmitter = new AsyncPresentSubmitter<>(
+                    this::submitBatch,
+                    (borrowed, renderFinished) -> this.presentEngine.present(borrowed, renderFinished),
+                    (batch, entries) -> {
+                        this.usable = false;
+                        this.deviceLost = true;
+                        abandonFailedBatch(batch, new java.util.ArrayList<>(entries));
+                    },
+                    borrowed -> {
+                        if (this.presentEngine != null && borrowed != null) {
+                            this.presentEngine.abandon(borrowed);
+                        }
+                        return null;
+                    });
+        }
+        return this.asyncPresentSubmitter;
+    }
+
+    /** {@return whether this context can offload the current pending batch + direct present to the async worker}. */
+    public boolean facet$canAsyncPresent() {
+        return AsyncPresentSubmitter.ENABLED
+                && !this.deviceLost
+                && this.usable
+                && this.frameTimeline != null
+                && this.presentEngine != null
+                && !this.pendingBatchedSubmits.isEmpty();
+    }
+
+    /**
+     * Detaches the pending batch on the render thread (pre-allocating its timeline value in strict
+     * submission order and committing GL layout recordings) and hands {@code vkQueueSubmit},
+     * any deferred Hi-Z async-compute reduction, and {@code vkQueuePresentKHR} to the dedicated
+     * FIFO worker thread.
+     */
+    public void facet$enqueueAsyncBatchAndPresent(long swapchainHandle,
+            org.soutalab.facet.vulkan.hal.PresentEngine.BorrowedImage borrowed, long renderFinished) {
+        SharedBatch batch = this.pendingBatch;
+        this.pendingBatch = null;
+        final java.util.function.LongConsumer reduction = this.pendingHiZReduction;
+        this.pendingHiZReduction = null;
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = ensureAsyncPresentSubmitter();
+        java.util.ArrayList<DeferredSubmit> entries = submitter.borrowEntriesList();
+        entries.clear();
+        entries.addAll(this.pendingBatchedSubmits);
+        this.pendingBatchedSubmits.clear();
+        if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
+            synchronized (this.timelineValueLock) {
+                batch.timelineValue = this.frameTimeline.nextValue();
+            }
+        }
+        for (DeferredSubmit entry : entries) {
+            if (entry.commandBuffer != null && !entry.externalBuffer) {
+                VulkanGlTexture.commitLayoutRecording(entry.commandBuffer);
+            }
+        }
+        Runnable flushHook = this.postBatchFlushHook;
+        if (flushHook != null && !facet$recordingOpen() && !facet$hasPendingBatchedSubmits()) {
+            flushHook.run();
+        }
+        final long batchTimelineValue = batch.timelineValue;
+        Runnable postSubmitHook = reduction == null ? null : () -> reduction.accept(batchTimelineValue);
+        submitter.enqueue(batch, entries, swapchainHandle, borrowed, renderFinished, postSubmitHook);
+    }
+
+    /** Waits until all offloaded async submit/present jobs have finished on the worker thread. */
+    public void facet$awaitAsyncPresentIdle() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter != null) {
+            submitter.awaitIdle();
+        }
+    }
+
+    java.util.List<AsyncPresentSubmitter.Verdict> facet$drainAsyncPresentVerdicts() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        return submitter == null ? java.util.Collections.emptyList() : submitter.drainVerdicts();
+    }
+
+    String facet$asyncPresentTimingSummary() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter == null) {
+            return "asyncPresent=0";
+        }
+        return "asyncPresent=" + submitter.asyncEnqueues()
+                + " workerSubmitMs=" + (submitter.workerSubmitNanos() / 1_000_000L)
+                + " workerQueueMs=" + (submitter.workerQueueNanos() / 1_000_000L)
+                + " stalls=" + submitter.stalls()
+                + " slowWaits=" + submitter.slowWaits();
+    }
+
+    private void closeAsyncPresentSubmitter() {
+        AsyncPresentSubmitter<SharedBatch, DeferredSubmit> submitter = this.asyncPresentSubmitter;
+        if (submitter != null) {
+            submitter.awaitIdle();
+            submitter.close();
+            this.asyncPresentSubmitter = null;
         }
     }
 
@@ -2303,9 +2603,11 @@ public final class VulkanContext {
      * (T3 design section 5.2, condition (4)).
      */
     public boolean facet$isSubmissionCompleted() {
-        return this.frameTimeline != null
+        boolean graphicsDone = this.frameTimeline != null
                 ? this.frameTimeline.completedValue() == this.frameTimeline.lastAllocatedValue()
                 : this.deferredSubmitsOutstanding == 0;
+        boolean computeDone = this.asyncComputeQueue == null || this.asyncComputeQueue.isIdle();
+        return graphicsDone && computeDone;
     }
 
     /** About 14 KiB of MemoryStack per chunk, leaving room for frames the callers already hold. */
@@ -2326,37 +2628,77 @@ public final class VulkanContext {
         return n;
     }
 
+    /**
+     * Coalesces contiguous entries into the minimum number of {@code VkSubmitInfo} groups that preserve
+     * exact Vulkan semaphore semantics: a {@code VkSubmitInfo} waits on its {@code pWaitSemaphores}
+     * before executing all its {@code pCommandBuffers} in order and signals its {@code pSignalSemaphores}
+     * after all of them complete. Therefore an entry may join the current group whenever the previous
+     * entry has no signals and the current entry has no waits (e.g. a wait-only frame command buffer
+     * followed by a signal-only present transition coalesces into ONE {@code VkSubmitInfo}).
+     */
+    static int planSubmitGroupsInto(boolean[] hasWaits, boolean[] hasSignals, int length, int[] sizes) {
+        int n = 0;
+        for (int i = 0; i < length;) {
+            int end = i + 1;
+            while (end < length && !hasSignals[end - 1] && !hasWaits[end]) {
+                end++;
+            }
+            sizes[n++] = end - i;
+            i = end;
+        }
+        return n;
+    }
+
     static long coalescedCommandBuffers;
     static long savedSubmitInfos;
 
+    /**
+     * The wait stage for wait {@code w} of an entry: the caller's stage when one was supplied for that
+     * index, {@code VK_PIPELINE_STAGE_ALL_COMMANDS_BIT} otherwise. {@code facet$submitDeferredFrame}
+     * takes the caller's arrays unchecked, so a stage array that is null or shorter than the semaphore
+     * array must degrade to the conservative stage here rather than throw out of the batch flush
+     * (the frame-boundary AIOOBE this guards was invisible for a full day because the catching seats
+     * recorded only the exception message, with no stack).
+     */
+    private static int waitStageAt(DeferredSubmit entry, int w) {
+        return entry.waitStages != null && w < entry.waitStages.length
+                ? entry.waitStages[w]
+                : org.lwjgl.vulkan.VK10.VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    }
+
     /** Scratch for {@link #submitChunk}: rebuilt at the head of each call, never retained. */
-    private boolean[] submitChunkBarriers = new boolean[SUBMIT_CHUNK];
+    private boolean[] submitChunkWaits = new boolean[SUBMIT_CHUNK];
+    private boolean[] submitChunkSignals = new boolean[SUBMIT_CHUNK];
     private int[] submitChunkGroups = new int[SUBMIT_CHUNK];
 
     private Throwable submitChunk(java.util.ArrayList<DeferredSubmit> entries, int from, int to, long fence,
-            long timelineSemaphore, long timelineValue) {
+            long timelineSemaphore, long timelineValue,
+            long waitTimelineSemaphore, long waitTimelineValue, int waitTimelineStageMask) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             int chunkSize = to - from;
-            if (this.submitChunkBarriers.length < chunkSize) {
-                this.submitChunkBarriers = new boolean[chunkSize];
+            if (this.submitChunkWaits.length < chunkSize) {
+                this.submitChunkWaits = new boolean[chunkSize];
+                this.submitChunkSignals = new boolean[chunkSize];
                 this.submitChunkGroups = new int[chunkSize];
             }
-            boolean[] barriers = this.submitChunkBarriers;
+            boolean[] waits = this.submitChunkWaits;
+            boolean[] signals = this.submitChunkSignals;
             for (int i = from; i < to; i++) {
                 DeferredSubmit e = entries.get(i);
-                barriers[i - from] = (e.waitSemaphores != null && e.waitSemaphores.length > 0)
-                        || (e.signalSemaphores != null && e.signalSemaphores.length > 0);
+                waits[i - from] = e.waitSemaphores != null && e.waitSemaphores.length > 0;
+                signals[i - from] = e.signalSemaphores != null && e.signalSemaphores.length > 0;
             }
-            int groupCount = planSubmitGroupsInto(barriers, chunkSize, this.submitChunkGroups);
+            int groupCount = planSubmitGroupsInto(waits, signals, chunkSize, this.submitChunkGroups);
             int[] groups = this.submitChunkGroups;
             VkSubmitInfo.Buffer submits = VkSubmitInfo.calloc(groupCount, stack);
             int position = from;
             for (int i = 0; i < groupCount; i++) {
                 int count = groups[i];
-                DeferredSubmit entry = entries.get(position);
+                DeferredSubmit firstEntry = entries.get(position);
+                DeferredSubmit lastEntry = entries.get(position + count - 1);
                 VkSubmitInfo submit = submits.get(i).sType$Default();
                 if (count == 1) {
-                    submit.pCommandBuffers(stack.pointers(entry.commandBuffer));
+                    submit.pCommandBuffers(stack.pointers(firstEntry.commandBuffer));
                 } else {
                     PointerBuffer pointers = stack.mallocPointer(count);
                     for (int j = 0; j < count; j++) {
@@ -2365,45 +2707,74 @@ public final class VulkanContext {
                     pointers.flip();
                     submit.pCommandBuffers(pointers);
                 }
-                if (entry.waitSemaphores != null) {
-                    submit.waitSemaphoreCount(entry.waitSemaphores.length);
-                    submit.pWaitSemaphores(stack.longs(entry.waitSemaphores));
-                    submit.pWaitDstStageMask(stack.ints(entry.waitStages));
-                }
-                if (entry.signalSemaphores != null) {
-                    submit.pSignalSemaphores(stack.longs(entry.signalSemaphores));
-                }
-                if (i == groupCount - 1 && timelineValue > 0L) {
-                    // Stage 2: the batch's timeline signal rides the chunk's last submit info, appended to
-                    // whatever binary signals that info already carries. The values array the timeline info
-                    // requires is one entry per wait and per signal semaphore: binary semaphores take 0, and
-                    // the appended timeline semaphore takes the batch's value. Signalling here - after every
-                    // command buffer of the batch, in queue order - is what lets one counter value confirm
-                    // the whole batch exactly as its shared fence does.
-                    int waits = entry.waitSemaphores == null ? 0 : entry.waitSemaphores.length;
-                    int signals = entry.signalSemaphores == null ? 0 : entry.signalSemaphores.length;
-                    LongBuffer signalHandles = stack.mallocLong(signals + 1);
-                    for (int s = 0; s < signals; s++) {
-                        signalHandles.put(s, entry.signalSemaphores[s]);
+                boolean attachWaitTimeline = i == 0
+                        && waitTimelineSemaphore != VK_NULL_HANDLE
+                        && waitTimelineValue > 0L;
+                boolean attachSignalTimeline = i == groupCount - 1 && timelineValue > 0L;
+                int binaryWaits = firstEntry.waitSemaphores == null ? 0 : firstEntry.waitSemaphores.length;
+                int binarySignals = lastEntry.signalSemaphores == null ? 0 : lastEntry.signalSemaphores.length;
+
+                if (attachWaitTimeline) {
+                    LongBuffer waitHandles = stack.mallocLong(binaryWaits + 1);
+                    IntBuffer waitStageBuf = stack.mallocInt(binaryWaits + 1);
+                    for (int w = 0; w < binaryWaits; w++) {
+                        waitHandles.put(w, firstEntry.waitSemaphores[w]);
+                        waitStageBuf.put(w, waitStageAt(firstEntry, w));
                     }
-                    signalHandles.put(signals, timelineSemaphore);
+                    waitHandles.put(binaryWaits, waitTimelineSemaphore);
+                    waitStageBuf.put(binaryWaits, waitTimelineStageMask);
+                    submit.waitSemaphoreCount(binaryWaits + 1);
+                    submit.pWaitSemaphores(waitHandles);
+                    submit.pWaitDstStageMask(waitStageBuf);
+                } else if (binaryWaits > 0) {
+                    IntBuffer waitStageBuf = stack.mallocInt(binaryWaits);
+                    for (int w = 0; w < binaryWaits; w++) {
+                        waitStageBuf.put(w, waitStageAt(firstEntry, w));
+                    }
+                    submit.waitSemaphoreCount(binaryWaits);
+                    submit.pWaitSemaphores(stack.longs(firstEntry.waitSemaphores));
+                    submit.pWaitDstStageMask(waitStageBuf);
+                }
+
+                if (attachSignalTimeline) {
+                    LongBuffer signalHandles = stack.mallocLong(binarySignals + 1);
+                    for (int s = 0; s < binarySignals; s++) {
+                        signalHandles.put(s, lastEntry.signalSemaphores[s]);
+                    }
+                    signalHandles.put(binarySignals, timelineSemaphore);
                     submit.pSignalSemaphores(signalHandles);
-                    LongBuffer signalValues = stack.mallocLong(signals + 1);
-                    for (int s = 0; s < signals; s++) {
-                        signalValues.put(s, 0L);
-                    }
-                    signalValues.put(signals, timelineValue);
+                } else if (binarySignals > 0) {
+                    submit.pSignalSemaphores(stack.longs(lastEntry.signalSemaphores));
+                }
+
+                if (attachWaitTimeline || attachSignalTimeline) {
+                    // Single VkTimelineSemaphoreSubmitInfo per VkSubmitInfo (chaining two is a VUID
+                    // violation): binary entries take 0L, timeline entries carry their real value.
                     org.lwjgl.vulkan.VkTimelineSemaphoreSubmitInfo timelineInfo =
                             org.lwjgl.vulkan.VkTimelineSemaphoreSubmitInfo.calloc(stack)
                                     .sType(org.lwjgl.vulkan.VK12
-                                            .VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO)
-                                    .pSignalSemaphoreValues(signalValues);
-                    if (waits > 0) {
-                        LongBuffer waitValues = stack.mallocLong(waits);
-                        for (int w = 0; w < waits; w++) {
+                                            .VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO);
+                    int totalWaits = binaryWaits + (attachWaitTimeline ? 1 : 0);
+                    if (totalWaits > 0) {
+                        LongBuffer waitValues = stack.mallocLong(totalWaits);
+                        for (int w = 0; w < binaryWaits; w++) {
                             waitValues.put(w, 0L);
                         }
+                        if (attachWaitTimeline) {
+                            waitValues.put(binaryWaits, waitTimelineValue);
+                        }
                         timelineInfo.pWaitSemaphoreValues(waitValues);
+                    }
+                    int totalSignals = binarySignals + (attachSignalTimeline ? 1 : 0);
+                    if (totalSignals > 0) {
+                        LongBuffer signalValues = stack.mallocLong(totalSignals);
+                        for (int s = 0; s < binarySignals; s++) {
+                            signalValues.put(s, 0L);
+                        }
+                        if (attachSignalTimeline) {
+                            signalValues.put(binarySignals, timelineValue);
+                        }
+                        timelineInfo.pSignalSemaphoreValues(signalValues);
                     }
                     submit.pNext(timelineInfo.address());
                 }
@@ -2437,21 +2808,31 @@ public final class VulkanContext {
         // The value rides the last chunk's last submit info. On a timeline device it is the batch's only
         // confirmation - the batch carries no fence (R-56); on the fallback path the shared fence the last
         // chunk arms confirms the same batch beside it.
-        if (this.frameTimeline != null && !entries.isEmpty()) {
+        if (this.frameTimeline != null && !entries.isEmpty() && batch.timelineValue == 0L) {
             synchronized (this.timelineValueLock) {
                 batch.timelineValue = this.frameTimeline.nextValue();
             }
         }
+        long waitTimelineSemaphore = this.pendingGraphicsWaitTimelineSemaphore;
+        long waitTimelineValue = this.pendingGraphicsWaitTimelineValue;
+        int waitTimelineStageMask = this.pendingGraphicsWaitTimelineStageMask;
+        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+        this.pendingGraphicsWaitTimelineValue = 0L;
+        this.pendingGraphicsWaitTimelineStageMask = 0;
         // In chunks: a loading screen can queue hundreds of uploads in one batch (measured on Enigmatica 2 Expert's
         // texture stitch: "OutOfMemoryError: Out of stack space" building one VkSubmitInfo array for all of them on the
         // 64 KiB MemoryStack). Chunks go to the queue in order and only the last arms the shared fence, which the
         // queue signals after every earlier submission - the same completion the single call gave.
         for (int from = 0; from < entries.size(); from += SUBMIT_CHUNK) {
             int to = Math.min(entries.size(), from + SUBMIT_CHUNK);
+            boolean firstChunk = from == 0;
             boolean lastChunk = to == entries.size();
             Throwable failure = submitChunk(entries, from, to, lastChunk ? batch.fence : VK_NULL_HANDLE,
                     lastChunk && batch.timelineValue > 0L ? this.frameTimeline.semaphore() : VK_NULL_HANDLE,
-                    lastChunk ? batch.timelineValue : 0L);
+                    lastChunk ? batch.timelineValue : 0L,
+                    firstChunk ? waitTimelineSemaphore : VK_NULL_HANDLE,
+                    firstChunk ? waitTimelineValue : 0L,
+                    firstChunk ? waitTimelineStageMask : 0);
             if (failure != null) {
                 // A failure after an earlier chunk reached the queue is a device-level error (the same call with the
                 // same kind of entries just succeeded); the caller's free-everything path is then the lost-device one.
@@ -2558,6 +2939,16 @@ public final class VulkanContext {
      * fences are unarmed and read NOT_READY, which is the truthful answer a poll owes.
      */
     public int facet$pollDeferredSubmits() {
+        return facet$pollDeferredSubmits(-1L);
+    }
+
+    /**
+     * Polls deferred submissions using an optional caller-supplied completed timeline counter value.
+     * When {@code knownCompletedTimelineValue >= 0L}, timeline-backed batches are judged against that value
+     * without issuing a redundant {@code vkGetSemaphoreCounterValue} ioctl; when negative, the timeline
+     * counter is queried at most once on demand.
+     */
+    public int facet$pollDeferredSubmits(long knownCompletedTimelineValue) {
         if (this.deviceLost) {
             throw facet$lostDevice("pollDeferredSubmits after previous loss");
         }
@@ -2569,7 +2960,7 @@ public final class VulkanContext {
         // counter-only reclaim over fence-carrying batches reset fences whose completion had never been
         // observed through the fence; measured on the Stage 2 integration leg, agera: 9 occurrences, all on
         // batches the counter alone had judged) has no object left to attach to.
-        long timelineCompleted = -1L;
+        long timelineCompleted = knownCompletedTimelineValue;
         while (!this.deferredSubmits.isEmpty()) {
             DeferredSubmit head = this.deferredSubmits.peek();
             if (head.batch != null && head.batch == this.pendingBatch) {
@@ -2978,10 +3369,44 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, sourceAddress, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): a copy larger than one ring slot used to fall
+            // whole into the immediate path - one dedicated submission and a fence
+            // wait for a single terrain column (the DGPU_STAGED general column at
+            // 84 B/quad crosses the 1 MiB slot past 12,484 quads). The copy is now
+            // cut into slot-sized pieces, each staged and batched like any other
+            // upload; the pieces land in consecutive destination ranges, so their
+            // relative order carries no meaning. Only a piece the ring genuinely
+            // cannot take (after the reserve path's own flush/poll/wait) still
+            // takes the immediate path, and only that piece pays for it.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied,
+                        sourceAddress + copied, chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * Stages one slot-sized piece of an upload into the ring and enqueues it for
+     * {@link #flushUploads()}; a piece the ring cannot take goes through the settled
+     * immediate path instead (counted in {@link #uploadFallbackCopies}, so a workload
+     * that needs the blocking form says so instead of hiding inside the batch
+     * counters). The piece's padded length must not exceed {@link #UPLOAD_SLOT_BYTES}.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, long sourceAddress,
+            long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
         if (stagingOffset < 0L) {
-            // Larger than a ring slot: the settled path, which blocks until the copy has completed. Counted, so a
-            // workload that needs the blocking form says so instead of hiding inside the batch counters.
             this.uploadFallbackCopies++;
             facet$immediateStagingCopy(target.buffer(), destinationOffset, sourceAddress, length, paddedLength);
             return;
@@ -2990,11 +3415,6 @@ public final class VulkanContext {
         MemoryUtil.memCopy(sourceAddress, this.uploadRingMapped + stagingOffset, length);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += length;
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += length;
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -3018,22 +3438,49 @@ public final class VulkanContext {
             return;
         }
         long paddedLength = alignUp4(length);
+        if (paddedLength <= UPLOAD_SLOT_BYTES) {
+            facet$stageUploadPiece(target, destinationOffset, source, 0L, length, paddedLength);
+        } else {
+            // D-6 (q-facet-v040-0151): the same slot-sized chunking as the
+            // native-address form; only a piece the ring cannot take pays for
+            // the immediate path.
+            long copied = 0L;
+            while (copied < length) {
+                long chunkLength = Math.min(UPLOAD_SLOT_BYTES, length - copied);
+                facet$stageUploadPiece(target, destinationOffset + copied, source, copied,
+                        chunkLength, alignUp4(chunkLength));
+                copied += chunkLength;
+            }
+        }
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
+    }
+
+    /**
+     * The heap-buffer piece of the chunked upload: copies the
+     * {@code [sourceOffset, sourceOffset + length)} window of {@code source} (through
+     * a duplicate; the source's own position is left untouched) into a ring slot, or
+     * through the immediate path when the ring cannot take the piece.
+     */
+    private void facet$stageUploadPiece(VulkanBuffer target, long destinationOffset, ByteBuffer source,
+            long sourceOffset, long length, long paddedLength) {
         long stagingOffset = facet$reserveUploadSlot(paddedLength);
+        ByteBuffer window = source.duplicate();
+        window.position((int) (source.position() + sourceOffset));
+        window.limit((int) (source.position() + sourceOffset + length));
         if (stagingOffset < 0L) {
             this.uploadFallbackCopies++;
-            facet$immediateStagingCopy(target.buffer(), destinationOffset, source, paddedLength);
+            facet$immediateStagingCopy(target.buffer(), destinationOffset, window, paddedLength);
             return;
         }
         ByteBuffer staging = MemoryUtil.memByteBuffer(this.uploadRingMapped + stagingOffset, (int) paddedLength);
         long copyStarted = System.nanoTime();
-        MemoryUtil.memCopy(source.duplicate(), staging);
+        MemoryUtil.memCopy(window, staging);
         facet$zeroUploadTail(stagingOffset, length, paddedLength);
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
-        this.uploadCopyBytes += source.remaining();
-        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
-            this.uploadCopiesByKind[kind]++;
-            this.uploadBytesByKind[kind] += source.remaining();
-        }
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
     }
@@ -3080,6 +3527,53 @@ public final class VulkanContext {
     }
 
     /**
+     * Pure memory-type selector that prefers a type matching {@code requiredProperties | preferredProperties}
+     * and falls back to the first type matching {@code requiredProperties} alone. Returns {@code -1} when no
+     * type in {@code typeBits} satisfies {@code requiredProperties}.
+     */
+    static int selectMemoryTypeIndex(int typeBits, int[] typePropertyFlags,
+            int requiredProperties, int preferredProperties) {
+        int fallback = -1;
+        int desired = requiredProperties | preferredProperties;
+        for (int i = 0; i < typePropertyFlags.length; i++) {
+            if ((typeBits & (1 << i)) == 0) {
+                continue;
+            }
+            int flags = typePropertyFlags[i];
+            if ((flags & desired) == desired) {
+                return i;
+            }
+            if (fallback < 0 && (flags & requiredProperties) == requiredProperties) {
+                fallback = i;
+            }
+        }
+        return fallback;
+    }
+
+    /**
+     * Selects a Vulkan memory type matching {@code requiredProperties}, preferring one that also
+     * carries {@code preferredProperties} (e.g. {@code VK_MEMORY_PROPERTY_HOST_CACHED_BIT} to avoid
+     * Write-Combined CPU read stalls on dGPU ReBAR).
+     */
+    public int memoryTypeIndexPreferring(int typeBits, int requiredProperties,
+            int preferredProperties, String purpose) {
+        requireUsable();
+        int count = this.memoryProperties.memoryTypeCount();
+        int[] flags = new int[count];
+        for (int i = 0; i < count; i++) {
+            flags[i] = this.memoryProperties.memoryTypes(i).propertyFlags();
+        }
+        int selected = selectMemoryTypeIndex(typeBits, flags, requiredProperties, preferredProperties);
+        if (selected >= 0) {
+            return selected;
+        }
+        throw new IllegalStateException("No Vulkan memory type on " + this.deviceName + " satisfies " + purpose
+                + " (required flags 0x" + Integer.toHexString(requiredProperties)
+                + ", preferred flags 0x" + Integer.toHexString(preferredProperties)
+                + ", allowed type bits 0x" + Integer.toHexString(typeBits) + ").");
+    }
+
+    /**
      * Rounds a byte count up to the next multiple of 4, the alignment Vulkan requires for buffer copies.
      */
     static long alignUp4(long value) {
@@ -3106,6 +3600,7 @@ public final class VulkanContext {
      * Render thread only.
      */
     public void delete() {
+        closeAsyncPresentSubmitter();
         if (this.deviceLost) {
             // Let the OS reclaim native resources when the process exits. A
             // vkResetFences dereference already faulted in NVIDIA's driver, so
@@ -3363,6 +3858,10 @@ public final class VulkanContext {
                 this.frameLinearRing.delete();
                 this.frameLinearRing = null;
             }
+            if (this.asyncComputeQueue != null) {
+                this.asyncComputeQueue.delete(ringDrained);
+                this.asyncComputeQueue = null;
+            }
             if (this.frameTimeline != null) {
                 this.frameTimeline.delete();
                 this.frameTimeline = null;
@@ -3385,6 +3884,11 @@ public final class VulkanContext {
             this.instance = null;
         }
         this.queueFamilyIndex = -1;
+        this.computeQueueFamilyIndex = -1;
+        this.dedicatedComputeQueueRequested = false;
+        this.pendingGraphicsWaitTimelineSemaphore = VK_NULL_HANDLE;
+        this.pendingGraphicsWaitTimelineValue = 0L;
+        this.pendingGraphicsWaitTimelineStageMask = 0;
         this.deviceName = null;
         this.deviceUuid = null;
     }
@@ -3947,12 +4451,40 @@ public final class VulkanContext {
     }
 
     /**
-     * Whether this JVM is running on Android: the java.vendor vocabulary first, with the presence of
-     * {@code android.os.Build} (looked up without initialising it) as the backstop for launchers whose
-     * bundled OpenJDK reports a vendor string that does not name Android.
+     * Android detection on the process environment's zygote vocabulary; String-in so it stays
+     * testable. Every Android app process is forked from the zygote with {@code ANDROID_ROOT} and
+     * {@code ANDROID_DATA} set, and a JVM the app hosts or forks inherits them. No desktop OS sets
+     * either variable, so their presence is an Android signal that does not depend on the JVM
+     * build's property vocabulary or on the Android framework being visible to the JVM's class
+     * loaders.
      */
-    private static boolean androidRuntime() {
+    static boolean isAndroidEnvironment(String androidRoot, String androidData) {
+        return (androidRoot != null && !androidRoot.isEmpty())
+                || (androidData != null && !androidData.isEmpty());
+    }
+
+    /**
+     * Whether this JVM is running on Android. The signals, in order: the java.vendor vocabulary
+     * (an AOSP-bundled JVM names Android there); the process environment's zygote variables (see
+     * {@link #isAndroidEnvironment}); and the presence of {@code android.os.Build} (looked up
+     * without initialising it) for launchers that put the Android framework on the JVM's class
+     * path. The environment signal is the one that carries the launcher family measured on device
+     * on 2026-12-03 (Amethyst's hosted GraalVM/OpenJDK 25): its java.vendor is the literal string
+     * "N/A" and its class loaders cannot see android.os.Build - the JVM is a standalone Linux JVM
+     * created inside the app process - so the first and third signals both read false there while
+     * the process environment carries ANDROID_ROOT=/system and ANDROID_DATA=/data. With all three
+     * reading false, {@link #presentationInstanceExtensions} never selected
+     * VK_KHR_android_surface and the swapchain's Android branch refused every attempt.
+     * <p>
+     * Package-visible because {@code VulkanSwapchain}'s creation decision needs the same answer (its
+     * pre-transform rule differs on the Android path): one detection, two callers, no second reading of
+     * the signals that could drift from this one.
+     */
+    static boolean androidRuntime() {
         if (isAndroid(System.getProperty("java.vendor", ""))) {
+            return true;
+        }
+        if (isAndroidEnvironment(System.getenv("ANDROID_ROOT"), System.getenv("ANDROID_DATA"))) {
             return true;
         }
         try {
@@ -3981,8 +4513,9 @@ public final class VulkanContext {
             // the bounded escalation crashed the run. The selection itself stays capability-checked:
             // presentationInstanceExtensions only returns extensions the instance advertises.
             java.util.Set<String> available = instanceExtensionNames(stack);
+            boolean android = androidRuntime();
             enabledInstanceExtensions.addAll(presentationInstanceExtensions(available,
-                    isMacintosh(System.getProperty("os.name", "")), androidRuntime()));
+                    isMacintosh(System.getProperty("os.name", "")), android));
             Object messengerInfo = null;
             if (validation) {
                 // Validation is a diagnostic, not a requirement: a machine without the layer or the debug-utils
@@ -4020,6 +4553,12 @@ public final class VulkanContext {
             // Derived from the enabled list itself, so the portability enumeration extension and its
             // enumeration flag are always set as the pair the loader requires (see instanceCreateFlags).
             createInfo.flags(instanceCreateFlags(enabledInstanceExtensions));
+            // One line per instance creation naming the platform verdict and the exact request
+            // list: the 2026-12-03 Android failure (no VK_KHR_android_surface selected) was only
+            // diagnosable from the swapchain's refusal text, which names the pair jointly and
+            // cannot say which half was missing or why.
+            System.out.println("[Facet] FACET_INSTANCE_EXTENSIONS android=" + android
+                    + " available=" + available.size() + " enabled=" + enabledInstanceExtensions);
             PointerBuffer handle = stack.mallocPointer(1);
             check(vkCreateInstance(createInfo, null, handle), "vkCreateInstance");
             this.instance = new VkInstance(handle.get(0), createInfo);
@@ -4323,16 +4862,34 @@ public final class VulkanContext {
     private boolean dynamicRenderingSupported;
     /** Whether synchronization2 (Vulkan 1.3 core) was enabled on the device: the barrier2 surface the frame executor is built on. */
     private boolean synchronization2Supported;
+    /** Whether this device is an Intel GPU ({@code vendorID == 0x8086}). */
+    private boolean intelGpu;
+    /** Whether subgroupSizeControl (Vulkan 1.3 core) was reported and enabled on the device. */
+    private boolean subgroupSizeControlSupported;
+    private int minSubgroupSize;
+    private int maxSubgroupSize;
+    private int requiredSubgroupSizeStages;
+    /** Whether depthBounds (core VkPhysicalDeviceFeatures) was reported and enabled on the device. */
+    private boolean depthBoundsSupported;
+    /** Whether this Intel GPU supports fragment-stage {@code requiredSubgroupSize = 16}. */
+    private boolean intelFragmentSimd16Preferred;
     /** The memory profile the frame's upload path is built against (UMA zero-copy / ReBAR / staged). */
     private org.soutalab.facet.vulkan.hal.VulkanMemoryProfile memoryProfile;
     /** {@code VkPhysicalDeviceVulkan11Features.shaderDrawParameters}: gl_DrawID in shaders, Vulkan 1.1. */
     private boolean shaderDrawParametersSupported;
     /** Whether the device can index one sampled-image array from the draw (section 11.6). */
     private boolean textureArraySupported;
+    private org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities =
+            org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED;
 
     /** {@return whether one sampled-image array can be indexed from the draw: the shared-descriptor design's precondition}. */
     public boolean textureArraySupported() {
         return this.textureArraySupported;
+    }
+
+    /** {@return the probed descriptor-indexing tier and effective array capacity for this device}. */
+    public org.soutalab.facet.vulkan.bindless.BindlessCapabilities bindlessCapabilities() {
+        return this.bindlessCapabilities;
     }
 
     /** {@return whether dynamic rendering is enabled on this device}. */
@@ -4345,6 +4902,58 @@ public final class VulkanContext {
         return synchronization2Supported;
     }
 
+    /** {@return whether this device is an Intel GPU ({@code vendorID == 0x8086})}. */
+    public boolean isIntelGpu() {
+        return intelGpu;
+    }
+
+    /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
+    public boolean subgroupSizeControlSupported() {
+        return subgroupSizeControlSupported;
+    }
+
+    /** {@return whether Vulkan 1.3 subgroupSizeControl is enabled on this device}. */
+    public boolean subgroupSizeControlEnabled() {
+        return subgroupSizeControlSupported;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.minSubgroupSize, or 0 if unavailable}. */
+    public int minSubgroupSize() {
+        return minSubgroupSize;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.maxSubgroupSize, or 0 if unavailable}. */
+    public int maxSubgroupSize() {
+        return maxSubgroupSize;
+    }
+
+    /** {@return VkPhysicalDeviceVulkan13Properties.requiredSubgroupSizeStages bitmask}. */
+    public int requiredSubgroupSizeStages() {
+        return requiredSubgroupSizeStages;
+    }
+
+    /** {@return whether VkPhysicalDeviceFeatures.depthBounds is enabled on this device}. */
+    public boolean depthBoundsEnabled() {
+        return depthBoundsSupported;
+    }
+
+    /**
+     * {@return whether this device is an Intel GPU supporting Vulkan 1.3 {@code subgroupSizeControl}
+     * with {@code requiredSubgroupSize = 16} on fragment stages}.
+     */
+    public boolean intelFragmentSimd16Preferred() {
+        return intelFragmentSimd16Preferred;
+    }
+
+    private boolean probeIntelFragmentSimd16() {
+        if (!this.subgroupSizeControlSupported || !this.intelGpu) {
+            return false;
+        }
+        boolean fragAllowed = (this.requiredSubgroupSizeStages
+                & org.lwjgl.vulkan.VK10.VK_SHADER_STAGE_FRAGMENT_BIT) != 0;
+        return fragAllowed && this.minSubgroupSize <= 16 && this.maxSubgroupSize >= 16;
+    }
+
     /** {@return the memory profile selected for this device at creation}. */
     public org.soutalab.facet.vulkan.hal.VulkanMemoryProfile memoryProfile() {
         return memoryProfile;
@@ -4353,10 +4962,21 @@ public final class VulkanContext {
     /** Whether multiDrawIndirect was reported by the device and therefore enabled at creation. */
     private boolean multiDrawIndirectSupported;
     private boolean shaderInt64Supported;
+    /** Whether shaderFloat16 (VkPhysicalDeviceShaderFloat16Int8Features) was reported and enabled. */
+    private boolean shaderFloat16Supported;
+
+    /** {@return whether shaderFloat16 was reported by the device and enabled at creation}. */
+    public boolean shaderFloat16Supported() {
+        return this.shaderFloat16Supported;
+    }
     /** Whether shaderClipDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderClipDistanceSupported;
     /** Whether shaderCullDistance was reported by the device and therefore enabled at creation. */
     private boolean shaderCullDistanceSupported;
+    /** Whether vertexPipelineStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean vertexPipelineStoresAndAtomicsSupported;
+    /** Whether fragmentStoresAndAtomics was reported by the device and therefore enabled at creation. */
+    private boolean fragmentStoresAndAtomicsSupported;
     /** Whether geometryShader was reported by the device and therefore enabled at creation. */
     private boolean geometryShaderSupported;
 
@@ -4391,6 +5011,7 @@ public final class VulkanContext {
     private boolean largePointsSupported;
     /** Whether pipelineStatisticsQuery was reported by the device and therefore enabled at creation. */
     private boolean pipelineStatisticsQuerySupported;
+    private boolean memoryBudgetSupported;
     /**
      * Whether samplerAnisotropy was reported by the device and therefore enabled at creation (BH-32).
      * Anisotropy is the one sampler feature the engine never asked for: every sampler was built with
@@ -4415,6 +5036,8 @@ public final class VulkanContext {
      * had, so the feature is an acceleration of the existing bookkeeping where it exists, never a new gate.
      */
     private boolean timelineSemaphoreSupported;
+    /** {@return whether {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} was reported and enabled}. */
+    public boolean isShaderFloat16Supported() { return this.shaderFloat16Supported; }
     /**
      * The frame timeline (Stage 2): the one timeline semaphore every batched submission signals, or null when
      * the device did not report {@code timelineSemaphore}. Created with the device, deleted before it.
@@ -4479,6 +5102,21 @@ public final class VulkanContext {
     /** {@return whether the device was created with {@code shaderCullDistance} enabled}. */
     public boolean shaderCullDistanceEnabled() {
         return this.shaderCullDistanceSupported;
+    }
+
+    /** {@return whether the device was created with {@code VkPhysicalDeviceVulkan12Features.shaderFloat16} enabled}. */
+    public boolean shaderFloat16Enabled() {
+        return this.shaderFloat16Supported;
+    }
+
+    /** {@return whether the device was created with {@code vertexPipelineStoresAndAtomics} enabled}. */
+    public boolean vertexPipelineStoresAndAtomicsEnabled() {
+        return this.vertexPipelineStoresAndAtomicsSupported;
+    }
+
+    /** {@return whether the device was created with {@code fragmentStoresAndAtomics} enabled}. */
+    public boolean fragmentStoresAndAtomicsEnabled() {
+        return this.fragmentStoresAndAtomicsSupported;
     }
 
     /** {@return whether the device was created with {@code independentBlend} enabled}. */
@@ -4659,6 +5297,11 @@ public final class VulkanContext {
         return this.pipelineStatisticsQuerySupported;
     }
 
+    /** {@return whether the device was created with {@code VK_EXT_memory_budget} enabled} (R1). */
+    public boolean memoryBudgetSupported() {
+        return this.memoryBudgetSupported;
+    }
+
     /** Both Vulkan formatless storage-image capabilities were queried and enabled at logical-device creation. */
     public boolean facet$storageImagesWithoutFormat() {
         return this.storageImageReadWithoutFormatSupported && this.storageImageWriteWithoutFormatSupported;
@@ -4823,6 +5466,8 @@ public final class VulkanContext {
     /** Vulkan loader version, queried once and guarded: a missing loader must not break a support line. */
     private static volatile String loaderVersion = "unqueried";
     private static volatile String driverName = "unavailable";
+    /** The {@code VkDriverId} of the live device, or -1 before {@code reportDriverInfo} has run. */
+    private static volatile int driverId = -1;
     private static volatile String driverVersion = "unavailable";
     private static volatile String deviceLine = "unavailable";
 
@@ -4844,6 +5489,16 @@ public final class VulkanContext {
     /** {@return the driver's own name} ({@code driverName}), or "unavailable". */
     public static String driverName() {
         return driverName;
+    }
+
+    /** {@return the live device's {@code VkDriverId}, or -1 before the driver info has been queried}. */
+    public static int driverId() {
+        return driverId;
+    }
+
+    /** {@return whether the live device is driven by Mesa AMD RADV ({@code VK_DRIVER_ID_MESA_RADV_KHR})}. */
+    public static boolean isRadvDriver() {
+        return driverId == KHRDriverProperties.VK_DRIVER_ID_MESA_RADV_KHR;
     }
 
     /** {@return the rendering device and its API version}, or "unavailable". */
@@ -4915,6 +5570,7 @@ public final class VulkanContext {
         }
         String versionText = decodeDriverVersion(id, version);
         driverName = name;
+        driverId = id;
         driverVersion = versionText;
         deviceLine = this.deviceName + " api=" + VK_VERSION_MAJOR(this.deviceApiVersion) + "."
                 + VK_VERSION_MINOR(this.deviceApiVersion) + " type=" + this.deviceType;
@@ -5018,10 +5674,24 @@ public final class VulkanContext {
                 throw new IllegalStateException("The matched Vulkan device " + this.deviceName
                         + " has no queue family that supports both graphics and transfer.");
             }
-            VkDeviceQueueCreateInfo.Buffer queues = VkDeviceQueueCreateInfo.calloc(1, stack);
+            String asyncComputeProbe = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.vulkan.asyncCompute");
+            int dedicatedComputeCandidate = QueueFamilySelection.chooseDedicatedComputeQueueFamily(
+                    queueFlags, queueCounts, this.queueFamilyIndex);
+            this.dedicatedComputeQueueRequested = dedicatedComputeCandidate >= 0
+                    && QueueFamilySelection.isAsyncComputeEnabledFlag(asyncComputeProbe);
+            this.computeQueueFamilyIndex = this.dedicatedComputeQueueRequested
+                    ? dedicatedComputeCandidate
+                    : this.queueFamilyIndex;
+            VkDeviceQueueCreateInfo.Buffer queues = VkDeviceQueueCreateInfo.calloc(
+                    this.dedicatedComputeQueueRequested ? 2 : 1, stack);
             queues.get(0).sType$Default()
                     .queueFamilyIndex(this.queueFamilyIndex)
                     .pQueuePriorities(stack.floats(1.0f));
+            if (this.dedicatedComputeQueueRequested) {
+                queues.get(1).sType$Default()
+                        .queueFamilyIndex(this.computeQueueFamilyIndex)
+                        .pQueuePriorities(stack.floats(1.0f));
+            }
             List<String> deviceExtensions = new ArrayList<String>();
             // Audit B02: the fd-sharing extensions are enabled only on the interop path. With a GL identity there is a
             // GL image and a GL semaphore to share by fd, and the two extensions are the contract for that; without
@@ -5061,6 +5731,15 @@ public final class VulkanContext {
             if (portabilitySubsetRequired(advertised)) {
                 deviceExtensions.add(
                         org.lwjgl.vulkan.KHRPortabilitySubset.VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+            }
+            // VK_EXT_memory_budget (R1, q-facet-v040-0302): enabled whenever advertised, because the
+            // heapUsage/heapBudget query is only valid on a device created with the extension, and the
+            // instrument that reads it (MemoryBudgetReport) must not discover at frame 200 that the
+            // device was created without it. Enabling it changes no rendering behaviour on its own.
+            this.memoryBudgetSupported = advertised.contains(
+                    org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+            if (this.memoryBudgetSupported) {
+                deviceExtensions.add(org.lwjgl.vulkan.EXTMemoryBudget.VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
             }
             PointerBuffer names = stack.mallocPointer(deviceExtensions.size());
             for (String extension : deviceExtensions) {
@@ -5142,6 +5821,21 @@ public final class VulkanContext {
             // properties can read usable on a device whose creation never enabled it,
             // and sampling it there is still illegal.
             this.textureCompressionBCSupported = supportedFeatures.textureCompressionBC();
+            // Pack shadow programs store into images from the vertex stage
+            // (Complementary's colored-lighting voxelization writes voxel_img /
+            // puddle_img inside shadow.vsh): a vertex-stage storage image that
+            // is not decorated NonWritable is only legal on a device created
+            // with vertexPipelineStoresAndAtomics enabled
+            // (VUID-RuntimeSpirv-NonWritable-06341, measured in the Run 4-2
+            // chain). The feature was never queried or enabled, so every such
+            // program met a device created without it; it now follows the same
+            // query-and-enable discipline as every feature above, and the pack
+            // pipeline factory refuses writable vertex-stage storage where
+            // this answer is no. fragmentStoresAndAtomics rides the same form
+            // for the fragment-stage mirror of the family.
+            this.vertexPipelineStoresAndAtomicsSupported = supportedFeatures.vertexPipelineStoresAndAtomics();
+            this.fragmentStoresAndAtomicsSupported = supportedFeatures.fragmentStoresAndAtomics();
+            this.depthBoundsSupported = supportedFeatures.depthBounds();
             enabledFeatures.multiDrawIndirect(this.multiDrawIndirectSupported);
             enabledFeatures.shaderInt64(this.shaderInt64Supported);
             enabledFeatures.shaderClipDistance(this.shaderClipDistanceSupported);
@@ -5158,6 +5852,9 @@ public final class VulkanContext {
             enabledFeatures.pipelineStatisticsQuery(this.pipelineStatisticsQuerySupported);
             enabledFeatures.samplerAnisotropy(this.samplerAnisotropySupported);
             enabledFeatures.textureCompressionBC(this.textureCompressionBCSupported);
+            enabledFeatures.vertexPipelineStoresAndAtomics(this.vertexPipelineStoresAndAtomicsSupported);
+            enabledFeatures.fragmentStoresAndAtomics(this.fragmentStoresAndAtomicsSupported);
+            enabledFeatures.depthBounds(this.depthBoundsSupported);
             org.lwjgl.vulkan.VkPhysicalDeviceProperties deviceProperties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(this.physicalDevice, deviceProperties);
@@ -5184,10 +5881,6 @@ public final class VulkanContext {
             // compile against the specification floor unconditionally, so the
             // clip/cull trim and the geometry-source gate ran on defaults that
             // need not be this device's.
-            PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
-                    this.geometryShaderSupported,
-                    this.maxClipDistances, this.maxCullDistances,
-                    this.maxCombinedClipAndCullDistances));
             // The compute capability answers GL queries give (GlComputeLimits): the same limits
             // read, published once for the query routers, which have no device handle of their own.
             GlComputeLimits.publish(
@@ -5268,11 +5961,29 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
                 this.dynamicRenderingSupported = supported13.dynamicRendering();
                 this.synchronization2Supported = supported13.synchronization2();
-                if (this.dynamicRenderingSupported || this.synchronization2Supported) {
+                this.subgroupSizeControlSupported = supported13.subgroupSizeControl();
+                org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties props13 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Properties.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                                .pNext(props13.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
+                this.minSubgroupSize = props13.minSubgroupSize();
+                this.maxSubgroupSize = props13.maxSubgroupSize();
+                this.requiredSubgroupSizeStages = props13.requiredSubgroupSizeStages();
+                if (!this.dynamicRenderingSupported) {
+                    throw new IllegalStateException("The selected Vulkan device (" + this.deviceName
+                            + ") does not support Vulkan 1.3 dynamicRendering, which Facet requires.");
+                }
+                this.intelGpu = deviceProperties.vendorID() == 0x8086;
+                this.intelFragmentSimd16Preferred = probeIntelFragmentSimd16();
+                if (this.dynamicRenderingSupported || this.synchronization2Supported
+                        || this.subgroupSizeControlSupported) {
                     vulkan13Features = org.lwjgl.vulkan.VkPhysicalDeviceVulkan13Features.calloc(stack)
                             .sType$Default()
                             .dynamicRendering(this.dynamicRenderingSupported)
-                            .synchronization2(this.synchronization2Supported);
+                            .synchronization2(this.synchronization2Supported)
+                            .subgroupSizeControl(this.subgroupSizeControlSupported);
                     createInfo.pNext(vulkan13Features.address());
                 }
             }
@@ -5300,6 +6011,33 @@ public final class VulkanContext {
                     createInfo.pNext(drawParametersFeatures.address());
                 }
             }
+            // Type-level FP16 pack shaders (q-facet-v040-0388): a fragment module carrying real
+            // OpTypeFloat 16 values declares the Float16 capability, which is only legal on a
+            // device created with shaderFloat16 enabled. On Vulkan 1.2+, shaderFloat16 is promoted
+            // into VkPhysicalDeviceVulkan12Features, and chaining both that struct and standalone
+            // VkPhysicalDeviceShaderFloat16Int8Features violates VUID-VkDeviceCreateInfo-pNext-02830
+            // (same rule as DescriptorIndexingFeatures below). Therefore, only query and chain the
+            // standalone struct on pre-1.2 devices; 1.2+ devices query, enable, and publish
+            // shaderFloat16 via the single VkPhysicalDeviceVulkan12Features block below.
+            if (deviceProperties.apiVersion() < org.lwjgl.vulkan.VK12.VK_API_VERSION_1_2) {
+                org.lwjgl.vulkan.VkPhysicalDeviceShaderFloat16Int8Features supported =
+                        org.lwjgl.vulkan.VkPhysicalDeviceShaderFloat16Int8Features.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 features2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceFeatures2.calloc(stack).sType$Default()
+                                .pNext(supported.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
+                this.shaderFloat16Supported = supported.shaderFloat16();
+                org.soutalab.facet.shader.features.Fp16DeviceCap.publish(this.shaderFloat16Supported);
+                if (this.shaderFloat16Supported) {
+                    org.lwjgl.vulkan.VkPhysicalDeviceShaderFloat16Int8Features enable =
+                            org.lwjgl.vulkan.VkPhysicalDeviceShaderFloat16Int8Features.calloc(stack)
+                                    .sType$Default().shaderFloat16(true);
+                    if (createInfo.pNext() != 0L) {
+                        org.lwjgl.system.MemoryUtil.memPutLong(enable.address() + 8L, createInfo.pNext());
+                    }
+                    createInfo.pNext(enable.address());
+                }
+            }
             // One descriptor set for every texture a window draws (architecture section 11.6): the shaders index an
             // array of sampled images with a value that comes from the draw itself, which is why the array needs
             // non-uniform indexing, a runtime-sized binding and update-after-bind - descriptors are written as textures
@@ -5317,6 +6055,12 @@ public final class VulkanContext {
                 org.lwjgl.vulkan.VkPhysicalDeviceFeatures2 features2 = org.lwjgl.vulkan.VkPhysicalDeviceFeatures2
                         .calloc(stack).sType$Default().pNext(supported.address());
                 org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceFeatures2(this.physicalDevice, features2);
+                org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties indexingProps =
+                        org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingProperties.calloc(stack).sType$Default();
+                org.lwjgl.vulkan.VkPhysicalDeviceProperties2 props2 =
+                        org.lwjgl.vulkan.VkPhysicalDeviceProperties2.calloc(stack).sType$Default()
+                                .pNext(indexingProps.address());
+                org.lwjgl.vulkan.VK11.vkGetPhysicalDeviceProperties2(this.physicalDevice, props2);
                 boolean nonUniform = supported.shaderSampledImageArrayNonUniformIndexing();
                 boolean runtimeArray = supported.runtimeDescriptorArray();
                 boolean afterBind = supported.descriptorBindingSampledImageUpdateAfterBind();
@@ -5324,8 +6068,27 @@ public final class VulkanContext {
                 // Writing a new array index while earlier frames that bound the set are still executing is only legal
                 // with UPDATE_UNUSED_WHILE_PENDING; the model instances register textures at exactly that time.
                 boolean unusedWhilePending = supported.descriptorBindingUpdateUnusedWhilePending();
-                this.textureArraySupported = nonUniform && runtimeArray && afterBind && partiallyBound
-                        && unusedWhilePending;
+                long maxPerStageUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSampledImages());
+                long maxSetUabSampled = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSampledImages());
+                long maxPerStageUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxPerStageDescriptorUpdateAfterBindSamplers());
+                long maxSetUabSamplers = Integer.toUnsignedLong(
+                        indexingProps.maxDescriptorSetUpdateAfterBindSamplers());
+                this.bindlessCapabilities = "false".equals(System.getProperty("facet.vulkan.bindless"))
+                        ? org.soutalab.facet.vulkan.bindless.BindlessCapabilities.DISABLED
+                        : org.soutalab.facet.vulkan.bindless.BindlessCapabilities.evaluate(
+                                nonUniform, runtimeArray, afterBind, partiallyBound, unusedWhilePending,
+                                maxPerStageUabSampled, maxSetUabSampled, maxPerStageUabSamplers, maxSetUabSamplers);
+                this.textureArraySupported = this.bindlessCapabilities.supported();
+                System.out.println("[Facet] FACET_BINDLESS_CAPABILITIES tier="
+                        + this.bindlessCapabilities.tier()
+                        + " effectiveCapacity=" + this.bindlessCapabilities.effectiveCapacity()
+                        + " maxPerStageUabSampled=" + maxPerStageUabSampled
+                        + " maxSetUabSampled=" + maxSetUabSampled
+                        + " maxPerStageUabSamplers=" + maxPerStageUabSamplers
+                        + " maxSetUabSamplers=" + maxSetUabSamplers);
             }
             // E10's premise (design section 4.2): vkCmdDrawIndexedIndirectCount is Vulkan 1.2 core, but the call is
             // only legal when the device was created with the drawIndirectCount feature enabled, and the pNext chain
@@ -5348,12 +6111,15 @@ public final class VulkanContext {
                 // timeline is not required - a device that does not report it keeps the fence synchronisation
                 // it has today (see timelineSemaphoreSupported's contract) - so its absence refuses nothing.
                 this.timelineSemaphoreSupported = supported12.timelineSemaphore();
+                this.shaderFloat16Supported = supported12.shaderFloat16();
+                org.soutalab.facet.shader.features.Fp16DeviceCap.publish(this.shaderFloat16Supported);
                 if (this.drawIndirectCountSupported || this.timelineSemaphoreSupported
-                        || this.textureArraySupported) {
+                        || this.shaderFloat16Supported || this.textureArraySupported) {
                     indirectCountFeatures = org.lwjgl.vulkan.VkPhysicalDeviceVulkan12Features.calloc(stack)
                             .sType$Default()
                             .drawIndirectCount(this.drawIndirectCountSupported)
                             .timelineSemaphore(this.timelineSemaphoreSupported)
+                            .shaderFloat16(this.shaderFloat16Supported)
                             // Promoted descriptor-indexing fields (R-44, VUID-02830): on a 1.2+
                             // device these live on this struct, never on a second standalone
                             // indexing struct in the same chain. Each is set to exactly the
@@ -5365,11 +6131,16 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(this.textureArraySupported)
                             .descriptorBindingPartiallyBound(this.textureArraySupported)
                             .descriptorBindingUpdateUnusedWhilePending(this.textureArraySupported)
-                            .descriptorBindingVariableDescriptorCount(this.textureArraySupported);
+                            // Fixed-size array per device; never enable variableDescriptorCount unchecked.
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indirectCountFeatures.address() + 8L, createInfo.pNext());
                     }
                     createInfo.pNext(indirectCountFeatures.address());
+                }
+                if (this.shaderFloat16Supported && isRadvDriver()) {
+                    PackCompilerCapabilities.publishDevice(
+                            PackCompilerCapabilities.deviceOrDefault().withRadvFp16(true));
                 }
             }
             org.lwjgl.vulkan.VkPhysicalDeviceDescriptorIndexingFeatures indexingFeatures = null;
@@ -5388,7 +6159,7 @@ public final class VulkanContext {
                             .descriptorBindingSampledImageUpdateAfterBind(true)
                             .descriptorBindingPartiallyBound(true)
                             .descriptorBindingUpdateUnusedWhilePending(true)
-                            .descriptorBindingVariableDescriptorCount(true);
+                            .descriptorBindingVariableDescriptorCount(false);
                     if (createInfo.pNext() != 0L) {
                         org.lwjgl.system.MemoryUtil.memPutLong(indexingFeatures.address() + 8L, createInfo.pNext());
                     }
@@ -5421,6 +6192,12 @@ public final class VulkanContext {
                         lastDeviceLossReport));
             }
             this.device = new VkDevice(handle.get(0), this.physicalDevice, createInfo);
+            PackCompilerCapabilities.publishDevice(PackCompilerCapabilities.forDevice(
+                    this.geometryShaderSupported,
+                    this.maxClipDistances, this.maxCullDistances,
+                    this.maxCombinedClipAndCullDistances,
+                    this.shaderClipDistanceSupported, this.shaderCullDistanceSupported)
+                    .withShaderFloat16(this.shaderFloat16Supported, deviceProperties.vendorID()));
             this.memoryProfile = org.soutalab.facet.vulkan.hal.VulkanMemoryProfile.fromDevice(
                     this.physicalDevice);
             System.out.println("[Facet] FACET_MEMORY_PROFILE profile=" + this.memoryProfile
@@ -5429,15 +6206,33 @@ public final class VulkanContext {
                 // Stage 2: the frame timeline is born with the device and dies just before it (delete()).
                 this.frameTimeline = new org.soutalab.facet.vulkan.hal.FrameTimeline(this.device);
             }
+            if (this.dedicatedComputeQueueRequested && !this.timelineSemaphoreSupported) {
+                // Cross-queue async compute requires timeline semaphores; fall back to single-queue cleanly.
+                this.dedicatedComputeQueueRequested = false;
+                this.computeQueueFamilyIndex = this.queueFamilyIndex;
+            }
+            System.out.println("[Facet] FACET_ASYNC_COMPUTE mode="
+                    + (this.dedicatedComputeQueueRequested ? "dedicated" : "fallback")
+                    + " graphicsFamily=" + this.queueFamilyIndex
+                    + " computeFamily=" + this.computeQueueFamilyIndex
+                    + " timelineSemaphore=" + this.timelineSemaphoreSupported
+                    + " reason=" + QueueFamilySelection.asyncComputeFallbackReason(
+                            dedicatedComputeCandidate, this.timelineSemaphoreSupported, asyncComputeProbe));
             System.out.println("[Facet] FACET_DEVICE_FEATURES shaderDrawParameters="
                     + this.shaderDrawParametersSupported + " multiDrawIndirect=" + this.multiDrawIndirectSupported
                     + " drawIndirectCount=" + this.drawIndirectCountSupported
                     + " maxDrawIndirectCount=" + this.maxDrawIndirectCount
                     + " timelineSemaphore=" + this.timelineSemaphoreSupported
+                    + " shaderFloat16=" + this.shaderFloat16Supported
                     + " textureArray=" + this.textureArraySupported
                     + " pipelineStatisticsQuery=" + this.pipelineStatisticsQuerySupported
                     + " dynamicRendering=" + this.dynamicRenderingSupported
-                    + " synchronization2=" + this.synchronization2Supported);
+                    + " synchronization2=" + this.synchronization2Supported
+                    + " shaderClipDistance=" + this.shaderClipDistanceSupported
+                    + " shaderCullDistance=" + this.shaderCullDistanceSupported
+                    + " maxClipDistances=" + this.maxClipDistances
+                    + " maxCullDistances=" + this.maxCullDistances
+                    + " maxCombinedClipAndCullDistances=" + this.maxCombinedClipAndCullDistances);
         }
     }
 
@@ -5453,6 +6248,15 @@ public final class VulkanContext {
             LongBuffer poolHandle = stack.mallocLong(1);
             check(vkCreateCommandPool(this.device, pool, null, poolHandle), "vkCreateCommandPool");
             this.commandPool = poolHandle.get(0);
+            if (this.dedicatedComputeQueueRequested) {
+                PointerBuffer computeHandle = stack.mallocPointer(1);
+                vkGetDeviceQueue(this.device, this.computeQueueFamilyIndex, 0, computeHandle);
+                VkQueue computeQueue = new VkQueue(computeHandle.get(0), this.device);
+                this.asyncComputeQueue = new org.soutalab.facet.vulkan.hal.AsyncComputeQueue(
+                        this.device, computeQueue, this.computeQueueFamilyIndex);
+            } else {
+                this.asyncComputeQueue = null;
+            }
         }
     }
 
@@ -5750,10 +6554,23 @@ public final class VulkanContext {
 
     /** {@return a ring slot with room for {@code bytes} that no in-flight batch owns, or -1 when there is none}. */
     private int facet$writableSlot(long bytes) {
-        for (int i = 0; i < UPLOAD_SLOT_COUNT; i++) {
-            int candidate = (this.uploadSlot + 1 + i) % UPLOAD_SLOT_COUNT;
-            if (this.uploadSlotFree[candidate]
-                    && this.uploadSlotCursor[candidate] + bytes <= UPLOAD_SLOT_BYTES) {
+        return facet$selectWritableSlot(this.uploadSlot, this.uploadSlotFree, this.uploadSlotCursor,
+                UPLOAD_SLOT_BYTES, bytes);
+    }
+
+    /**
+     * Packs consecutive copies of the same unsubmitted batch into the current slot before advancing
+     * to the next free slot. Advancing {@code uploadSlot + 1} on every copy spread 16 small copies
+     * across all 16 slots, marking every slot in-flight on a single {@code flushUploads()} and
+     * forcing synchronous {@code uploadRingPressureWaits} on the very next frame.
+     */
+    static int facet$selectWritableSlot(int currentSlot, boolean[] slotFree, long[] slotCursor,
+            long slotBytes, long bytes) {
+        int count = slotFree.length;
+        int start = currentSlot >= 0 && currentSlot < count ? currentSlot : 0;
+        for (int i = 0; i < count; i++) {
+            int candidate = (start + i) % count;
+            if (slotFree[candidate] && slotCursor[candidate] + bytes <= slotBytes) {
                 return candidate;
             }
         }
@@ -5890,36 +6707,71 @@ public final class VulkanContext {
                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, preCopyBarrier, null, null);
                 int maxBatchRegions = Math.min(64, this.pendingUploads.size());
                 VkBufferCopy.Buffer copyRegions = VkBufferCopy.calloc(maxBatchRegions, stack);
-                long batchDestination = VK_NULL_HANDLE;
-                int batchCount = 0;
-                for (int i = 0, n = this.pendingUploads.size(); i < n; i++) {
-                    PendingUpload pending = this.pendingUploads.get(i);
+                // D-2 (q-facet-v040-0162): regroup the pending copies by destination before recording.
+                // Producers interleave destinations - a terrain section upload enqueues general, then
+                // axis, then aux, section after section - so the old consecutive-only batching split
+                // every section into one vkCmdCopyBuffer per column (48 calls for 16 sections where 3
+                // suffice). Copies into different buffers are independent: each reads a distinct ring
+                // range and writes a disjoint destination buffer, so reordering across destinations
+                // changes nothing observable. Within one destination the original record order is
+                // preserved, so overlapping writes to the same buffer still land in order. The
+                // destinations are visited in first-appearance order.
+                int pendingCount = this.pendingUploads.size();
+                long[] destinations = new long[pendingCount];
+                for (int i = 0; i < pendingCount; i++) {
                     // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
                     // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
                     // resolves to VK_NULL_HANDLE - the arena or the world it belonged to was released, nothing reads
                     // it any more - and the copy is skipped rather than submitted against a dead handle.
-                    long destination = pending.target.buffer();
-                    if (destination == VK_NULL_HANDLE) {
+                    destinations[i] = this.pendingUploads.get(i).target.buffer();
+                    if (destinations[i] == VK_NULL_HANDLE) {
                         this.uploadSkippedDeletedDestinations++;
+                    }
+                }
+                long[] distinctDestinations = new long[pendingCount];
+                int distinctCount = 0;
+                for (int i = 0; i < pendingCount; i++) {
+                    long destination = destinations[i];
+                    if (destination == VK_NULL_HANDLE) {
                         continue;
                     }
-                    if (batchCount > 0 && (destination != batchDestination || batchCount == maxBatchRegions)) {
+                    boolean seen = false;
+                    for (int j = 0; j < distinctCount; j++) {
+                        if (distinctDestinations[j] == destination) {
+                            seen = true;
+                            break;
+                        }
+                    }
+                    if (!seen) {
+                        distinctDestinations[distinctCount++] = destination;
+                    }
+                }
+                for (int d = 0; d < distinctCount; d++) {
+                    long batchDestination = distinctDestinations[d];
+                    int batchCount = 0;
+                    for (int i = 0; i < pendingCount; i++) {
+                        if (destinations[i] != batchDestination) {
+                            continue;
+                        }
+                        PendingUpload pending = this.pendingUploads.get(i);
+                        if (batchCount == maxBatchRegions) {
+                            copyRegions.position(0).limit(batchCount);
+                            vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
+                            batchCount = 0;
+                        }
+                        copyRegions.limit(maxBatchRegions);
+                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
+                                .dstOffset(pending.destinationOffset)
+                                .size(pending.size);
+                        batchCount++;
+                        copies++;
+                        recordedBytes += pending.size;
+                        uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                    }
+                    if (batchCount > 0) {
                         copyRegions.position(0).limit(batchCount);
                         vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                        batchCount = 0;
                     }
-                    batchDestination = destination;
-                    copyRegions.limit(maxBatchRegions);
-                    copyRegions.get(batchCount).srcOffset(pending.stagingOffset).dstOffset(pending.destinationOffset)
-                            .size(pending.size);
-                    batchCount++;
-                    copies++;
-                    recordedBytes += pending.size;
-                    uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
-                }
-                if (batchCount > 0) {
-                    copyRegions.position(0).limit(batchCount);
-                    vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
                 }
                 // The copies are transfer writes; making them available to every later stage here means the caller's
                 // submission needs no barrier of its own. One barrier per batch, not per copy.
@@ -6501,8 +7353,9 @@ public final class VulkanContext {
      * the slab cap (plus one dedicated slab per live oversized &gt;64 MiB request), not by the buffer count.
      */
     public SlabAllocator facet$hostVisibleSlabs(int memoryTypeBits) {
-        int type = memoryTypeIndex(memoryTypeBits,
+        int type = memoryTypeIndexPreferring(memoryTypeBits,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                org.lwjgl.vulkan.VK10.VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
                 "the host-visible slab pool");
         SlabAllocator allocator = this.hostVisibleSlabsByType.get(Integer.valueOf(type));
         if (allocator == null) {
@@ -6614,6 +7467,7 @@ public final class VulkanContext {
                     .append(",bandServes=").append(allocator.slabBandServeSummary())
                     .append(",fixedServes=").append(allocator.fixedPageServeCount())
                     .append(",oversizedSlabs=").append(allocator.oversizedSlabCount())
+                    .append(",siteCensus=").append(allocator.siteCensusSummary())
                     .append(",oversizedSlabSizes=")
                     .append(oversizedSlabSizesText(allocator.oversizedSlabSizes()));
         }

@@ -2,7 +2,6 @@ package org.soutalab.facet.vulkan;
 
 import org.junit.jupiter.api.Test;
 import org.lwjgl.vulkan.VkCommandBuffer;
-import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
 
@@ -35,12 +34,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class Lane1DrawLayerRecordingGuardTest {
 
-    private static Unsafe unsafe() throws Exception {
-        Field theUnsafe = Unsafe.class.getDeclaredField("theUnsafe");
-        theUnsafe.setAccessible(true);
-        return (Unsafe) theUnsafe.get(null);
-    }
-
     private static void setField(Object target, Class<?> owner, String name, Object value) throws Exception {
         Field field = owner.getDeclaredField(name);
         field.setAccessible(true);
@@ -55,15 +48,12 @@ class Lane1DrawLayerRecordingGuardTest {
 
     /** An adapter whose guard family sees the given command-buffer state and nothing else live. */
     private static VulkanBackendAdapter backendWithState(VulkanCommandBufferState state) throws Exception {
-        Unsafe unsafe = unsafe();
-        VulkanBackendAdapter backend =
-                (VulkanBackendAdapter) unsafe.allocateInstance(VulkanBackendAdapter.class);
+        VulkanBackendAdapter backend = TestInstances.allocate(VulkanBackendAdapter.class);
         FrameCoordinator coordinator = new FrameCoordinator(null, null);
         setField(backend, VulkanBackendAdapter.class, "frameCoordinator", coordinator);
         setField(coordinator, FrameCoordinator.class, "commandBuffer",
-                unsafe.allocateInstance(VkCommandBuffer.class));
-        Lane2ImmediateRecorder funnel =
-                (Lane2ImmediateRecorder) unsafe.allocateInstance(Lane2ImmediateRecorder.class);
+                TestInstances.allocate(VkCommandBuffer.class));
+        Lane2ImmediateRecorder funnel = TestInstances.allocate(Lane2ImmediateRecorder.class);
         setField(backend, VulkanBackendAdapter.class, "funnel", funnel);
         // R-141: the entry now runs the pre-terrain flush ahead of the recording guard, so
         // the funnel carries the empty-queue state the flush's early return reads (the
@@ -77,7 +67,7 @@ class Lane1DrawLayerRecordingGuardTest {
         setField(funnel, Lane2ImmediateRecorder.class, "postAcceptDroppedByFormat",
                 new int[VulkanImmediateFormats.COUNT]);
         setField(funnel, Lane2ImmediateRecorder.class, "frame",
-                (FrameCoordinator) unsafe.allocateInstance(FrameCoordinator.class));
+                TestInstances.allocate(FrameCoordinator.class));
         setField(funnel, Lane2ImmediateRecorder.class, "frameTarget",
                 java.lang.reflect.Proxy.newProxyInstance(
                         Lane1DrawLayerRecordingGuardTest.class.getClassLoader(),
@@ -189,7 +179,7 @@ class Lane1DrawLayerRecordingGuardTest {
         state.begin();
         VulkanBackendAdapter backend = backendWithState(state);
         setField(backend, VulkanBackendAdapter.class, "lane1",
-                unsafe().allocateInstance(
+                TestInstances.allocate(
                         org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend.class));
         long frameId = longField(backend.frameCoordinator, FrameCoordinator.class, "frameId");
         setField(backend, VulkanBackendAdapter.class, "lane1PreparedFrame", frameId);
@@ -224,8 +214,7 @@ class Lane1DrawLayerRecordingGuardTest {
         // sky, the void plane, the sun) is drained by the pre-terrain flush, not stranded
         // for a later boundary. The replacement-announced route is the flush test's
         // device-free drain: the group is processed and counted, the queue left empty.
-        Lane2ImmediateRecorder funnel =
-                (Lane2ImmediateRecorder) unsafe().allocateInstance(Lane2ImmediateRecorder.class);
+        Lane2ImmediateRecorder funnel = TestInstances.allocate(Lane2ImmediateRecorder.class);
         setField(funnel, Lane2ImmediateRecorder.class, "targetRegistry", new RenderTargetRegistry());
         setField(funnel, Lane2ImmediateRecorder.class, "immediateStatistics", new ImmediateStatistics());
         setField(funnel, Lane2ImmediateRecorder.class, "fontBatch", new FontBatch());
@@ -234,7 +223,7 @@ class Lane1DrawLayerRecordingGuardTest {
         setField(funnel, Lane2ImmediateRecorder.class, "postAcceptDroppedByFormat",
                 new int[VulkanImmediateFormats.COUNT]);
         setField(funnel, Lane2ImmediateRecorder.class, "frame",
-                (FrameCoordinator) unsafe().allocateInstance(FrameCoordinator.class));
+                TestInstances.allocate(FrameCoordinator.class));
         funnel.targetRegistry.noteReplacementAnnounced();
         ImmediateGroup queued = ImmediateGroup.obtain(
                 null, new float[16], new float[16], VulkanImmediateFormats.ITEM, 7, 11L, null, 0L);
@@ -260,7 +249,7 @@ class Lane1DrawLayerRecordingGuardTest {
         // views; with the frontend installed, the frame already prepared and no atlas, the
         // views guard is the landing pad that proves the recording guard let the call through.
         setField(backend, VulkanBackendAdapter.class, "lane1",
-                unsafe().allocateInstance(
+                TestInstances.allocate(
                         org.soutalab.facet.vulkan.terrain.lane1.Lane1TerrainFrontend.class));
         long frameId = longField(backend.frameCoordinator, FrameCoordinator.class, "frameId");
         setField(backend, VulkanBackendAdapter.class, "lane1PreparedFrame", frameId);

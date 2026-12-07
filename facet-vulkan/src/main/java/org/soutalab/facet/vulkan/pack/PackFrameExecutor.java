@@ -7,6 +7,8 @@ import org.lwjgl.system.MemoryStack;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.FrameContext;
+import org.soutalab.facet.core.shader.AttachmentBlendSpec;
+import org.soutalab.facet.core.frame.VulkanCommandStream;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DescriptorBindingPlan;
 import org.soutalab.facet.core.shader.NonTerrainPackTarget;
@@ -83,6 +85,50 @@ public final class PackFrameExecutor implements AutoCloseable {
         long[] writtenResizeGenBySlotSlice;
         PackDescriptorManager.Write[][] lastWritesBySlotSlice;
         /**
+         * The U-2 resolution stamp of the writes the snapshot above was
+         * resolved from, per (slot, slice): while the live input stamp
+         * still equals it, the snapshot is what resolution would produce
+         * again, so {@code bindSet} skips the resolution (and the write
+         * diff) entirely and only records the bind.
+         */
+        long[] resolvedStampBySlotSlice;
+        /**
+         * The fallback-census notes the snapshot's resolution recorded, per
+         * (slot, slice) (K-13): a U-2 cache hit skips the resolution, so it
+         * replays these notes instead - the census counts one fall per bind
+         * resolution, exactly as it did before the cache existed, and its
+         * readings do not shrink just because the cache is working.
+         */
+        java.util.List<PackTextures.FallbackReason>[] fallbackNotesBySlotSlice;
+        /** Whether any storage binding of this program is a terrain fetch binding. */
+        boolean hasFetchBindings;
+        /**
+         * C-11: the selection of ping-pong targets this program's bindings can name,
+         * as bits in {@link PackAttachments.PingPongState} space (low word plus spill
+         * words). Built lazily on the first stamp computation, after registration has
+         * fixed {@link #nameByBinding}; resolution can only read a target through a
+         * named binding, so flips outside this selection cannot change its writes.
+         */
+        long pingPongReadMaskLow;
+        long[] pingPongReadMaskExtra;
+        boolean pingPongReadMaskComputed;
+        /**
+         * The distinct target names this program can read, as a set
+         * (prodscan4): {@code programReadsTarget} runs per output per
+         * fullscreen pass and used to linear-scan {@code nameByBinding}
+         * values with String.equals. Built lazily on first use, after
+         * registration has fixed {@link #nameByBinding} (same pattern as
+         * the C-11 ping-pong mask above).
+         */
+        java.util.Set<String> readTargetNames;
+        boolean readTargetNamesComputed;
+        /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
+        boolean fragmentHasDiscard;
+        /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
+        int fragmentOutputMask = -1;
+        /** Cached compute shader local workgroup size from load-time SPIR-V reflection (B-6a). */
+        int[] computeLocalSize;
+        /**
          * Whether this program is a Lane 2 catalog (window) program: the
          * only family whose draws carry per-draw values, so the only one
          * whose binding plan carries the draw record array and whose atlas
@@ -130,6 +176,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final VulkanContext context;
     private final CompiledShaderPack pack;
     private final PackTerrainDriver terrainDriver;
+    private volatile org.soutalab.facet.core.lod.PackLodDriver lodDriver;
+
+    public void setLodDriver(org.soutalab.facet.core.lod.PackLodDriver driver) {
+        this.lodDriver = driver;
+    }
     private final int framesInFlight;
 
     private final PackUniformBuffer uniforms;
@@ -149,7 +200,111 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackAttachmentReadbackProbe attachmentReadback;
 
     private final Map<String, ProgramInfo> programs = new LinkedHashMap<>();
+    /**
+     * Each fullscreen pass program's own mipmapped inputs, by pass key (C-1a):
+     * the executor refreshes a target's mip chain only for a reader whose program
+     * declared {@code colortexNMipmapEnabled} for it. See
+     * {@link PackExecutionPlan.OrderedPass#mipmappedInputs()}.
+     */
+    private final Map<String, List<String>> mipmappedInputsByProgram = new java.util.HashMap<>();
+    /**
+     * Per-substage active colour targets within the shared G-buffer attachment union.
+     * Colour slots outside the active set are bound with {@code VK_NULL_HANDLE} under
+     * Vulkan 1.3 dynamic rendering so the GPU skips all load/clear/store bandwidth for
+     * attachments that no program in that substage writes (e.g. Complementary's
+     * {@code colortex8} RGBA16F and {@code colortex12} during opaque gbuffers/hand).
+     */
+    private java.util.Set<String> opaqueGbufferActiveColors;
+    private java.util.Set<String> translucentGbufferActiveColors;
+    private java.util.Set<String> handActiveColors;
+    /**
+     * PR-A: {@code clear=true} custom images bound as {@code STORAGE_IMAGE} exclusively
+     * by {@code ShadowPass} programs (e.g. Complementary's {@code voxel_img}). On shadow
+     * reuse frames their per-frame clear is suppressed so downstream {@code shadowcomp}
+     * keeps reading the cached voxel volume from {@code T_0}.
+     */
+    private final java.util.Set<String> shadowOnlyClearCustomImages;
+    /**
+     * PR-A: {@code shadowcolor*} targets in {@code ShadowPass.outputTargets()} that are
+     * never bound (sampled or storage) by any shader or flipped by {@code shadowcomp}.
+     * Rewritten to {@code LoadOp.DONT_CARE} / {@code StoreOp.DONT_CARE} in the shadow stage.
+     */
+    private final java.util.Set<String> unreadShadowColorTargets;
+
+    /**
+     * In-scope depth-only prepass mode for opaque pack terrain ({@code MAIN_SOLID} and
+     * {@code MAIN_CUTOUT}). Eliminates solid and cutout overdraw (notably Late-Z foliage /
+     * grass / unsorted GPU-cull sections) before running heavy pack {@code gbuffers_terrain}
+     * fragment shaders, with zero render-pass split. Programs without {@code discard} use a
+     * NULL fragment shader; programs with {@code discard} use their DCE-stripped
+     * {@code depthPrepassFragmentWords} with {@code colorWriteMask = 0}.
+     */
+    private enum TerrainBindMode { NORMAL, DEPTH_PREPASS, EQUAL_COLOR }
+    private boolean mainSolidDepthPrepass;
+    private boolean mainCutoutDepthPrepass;
+    private TerrainBindMode terrainBindMode = TerrainBindMode.NORMAL;
+    /**
+     * The colour formats of the rendering scope the terrain binder is currently
+     * recording into, as the scope's views carry them (VK_FORMAT_UNDEFINED at a
+     * null-view slot). Set at each terrain stage's entry from its scope targets;
+     * {@link #bindTerrainProgram} must mirror UNDEFINED into the pipeline's
+     * rendering formats at those slots, or the draw is
+     * VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912 (the
+     * dynamicRenderingUnusedAttachments feature is not enabled).
+     */
+    private it.unimi.dsi.fastutil.ints.IntArrayList terrainScopeColorFormats;
+    /** Reused scratch behind {@link #scopeColorFormatsOf} (C-6): refilled at each stage entry. */
+    private final it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormatsScratch =
+            new it.unimi.dsi.fastutil.ints.IntArrayList();
+    /**
+     * Reused clear-colour scratch for lane-1 streams (C-6): the outer array grows
+     * to the widest stage's output count once, each slot owns a {@code float[4]},
+     * and entries past a stage's colour count are nulled before the stream is
+     * handed out, mirroring the fresh-array shape this replaces. The stream's
+     * only reader ({@code beginRendering}) consumes the values synchronously
+     * during the stage's own recording, and stages record sequentially, so one
+     * executor-owned scratch is safe.
+     */
+    private float[][] lane1ClearColorsScratch = new float[0][];
+    /**
+     * Stored (non-fog) clear colours per target spec (C-6): a spec's stored
+     * colour never changes, and {@code clearColor()} clones on every call, so
+     * the first clone is kept and copied into the scratch slots instead.
+     */
+    private final java.util.IdentityHashMap<PackExecutionPlan.RenderTargetSpec, float[]>
+            staticClearColors = new java.util.IdentityHashMap<>();
+    /**
+     * Bind context for {@link #lane1Binder} (C-6): set by {@link #newLane1Stream}
+     * immediately before the stream is handed out; the binder only runs during
+     * that stage's synchronous recording, before any later stage overwrites it.
+     */
+    private VkCommandBuffer lane1BindCmd;
+    private int lane1BindSlot;
+    private PackFrameEnvironment lane1BindEnv;
+    private PackStageSlice lane1BindSlice;
+    private int lane1BindTargetWidth;
+    private int lane1BindTargetHeight;
+    /** The single capture-free binder every lane-1 stream shares (C-6). */
+    private final Consumer<TerrainStageProgram> lane1Binder = program ->
+            bindTerrainProgram(lane1BindCmd, program, lane1BindSlot, lane1BindEnv,
+                    lane1BindSlice, lane1BindTargetWidth, lane1BindTargetHeight);
+    /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
+    private String resolvingProgramKey;
+    /**
+     * The fallback notes of the frame-set resolution in flight (K-13):
+     * {@link #resolveWrites} arms the capture, {@link #noteImageFallback}
+     * appends to it, and {@code bindSet} stores a copy beside the snapshot
+     * it came from. Material resolution disarms it - its notes are live on
+     * every call and are never replayed.
+     */
+    private final java.util.List<PackTextures.FallbackReason> fallbackCaptureScratch =
+            new java.util.ArrayList<>();
+    private boolean capturingFallbacks;
     private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> nonTerrainPipelines =
+            new HashMap<>();
+    private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> terrainPipelines =
+            new HashMap<>();
+    private final Map<String, it.unimi.dsi.fastutil.longs.Long2LongMap> fullscreenPipelines =
             new HashMap<>();
 
     // Frame-recording scratch (DS PERF P-8): lists and maps the frame path used
@@ -182,12 +337,33 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
-    private static final int MAX_STAGE_QUERIES = 32;
+    // 128 queries = up to 63 stage spans per frame (BSL/Complementary carry 20-35+ passes).
+    static final int MAX_STAGE_QUERIES = 128;
+    private static final String COMPOSITE_TIMING_PREFIX = "composite:";
+    private static final String DEFERRED_TIMING_PREFIX = "deferred:";
+    private static final String GBUFFERS_TIMING_PREFIX = "gbuffers:";
+    static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
     private long timestampPool;
     private double timestampPeriodNanos = 1.0;
+    private long timestampMask = ~0L;
+    private long timingSpansDroppedCapacity;
+    private long timingSpansUnavailable;
+    private final java.util.Set<String> diagnosticSkipStages;
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
+    private final Map<String, Long> timingSumsScratch = new LinkedHashMap<>();
     private int stageQueryCursor;
-    private final List<String> stageQueryNames = new ArrayList<>();
+    private int activeTimingSlot = -1;
+    private final String[][] pendingSpanNames;
+    private final int[][] pendingSpanStarts;
+    private final int[][] pendingSpanEnds;
+    private final int[] pendingSpanCounts;
+    // Opt-in (-Dfacet.vulkan.terrainStatistics=true) pipeline statistics pool: 2 queries/slot (0=shadow, 1=gbuffers).
+    private static final int PACK_STATS_QUERIES_PER_SLOT = 2;
+    private long pipelineStatsPool;
+    private final boolean[] statsShadowRecorded;
+    private final boolean[] statsGbufRecorded;
+    private final long[] lastShadowStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
+    private final long[] lastGbufStats = new long[org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS];
 
     private int skippedComputePasses;
     private int skippedFinalPasses;
@@ -220,10 +396,68 @@ public final class PackFrameExecutor implements AutoCloseable {
      * the state, so a frame recorded at an unchanged extent never re-runs
      * them and a resize always does.
      */
+    private static final org.joml.Matrix4f VK_Z_REMAP = new org.joml.Matrix4f()
+            .m22(0.5f).m32(0.5f);
+    private final org.joml.Matrix4f packViewProjScratch = new org.joml.Matrix4f();
+    private final float[] packViewProjArr = new float[16];
+    /** S-4 shadow map reuse controller and scratch buffers for matrix save/restore on reuse frames. */
+    private final ShadowMapReuseController shadowReuse;
+    /** Frames with a shadow decision so far; drives the FACET_SHADOW_CACHE summary cadence. */
+    private long shadowDecisionFrames;
+    /** Cadence (in executed frames) for periodic FACET_U2_STAMP telemetry lines (matches FACET_SHADOW_CACHE). */
+    static final long U2_STAMP_LOG_CADENCE_FRAMES = 300L;
+    /** Executed pack frames so far; drives the FACET_U2_STAMP summary cadence. */
+    private long u2StampLogFrames;
+    /** Cumulative U-2 descriptor resolution stamp cache hits (read-only telemetry). */
+    private long u2StampHits;
+    /** Cumulative U-2 descriptor resolution stamp cache misses (read-only telemetry). */
+    private long u2StampMisses;
+    /** Cumulative bindSet calls outside the U-2 cacheable path (read-only telemetry). */
+    private long u2StampUncacheable;
+    private String activePackIdentity;
+    private final org.joml.Matrix4f savedShadowModelView = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowModelViewInverse = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowProjection = new org.joml.Matrix4f();
+    private final org.joml.Matrix4f savedShadowProjectionInverse = new org.joml.Matrix4f();
     private boolean setupDispatched;
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
-    private final Map<Integer, List<String>> pendingSpansBySlot = new HashMap<>();
+    private final boolean hasPlannedShadowPass;
+    /** All ShadowPasses of the (immutable) plan, in plan order (D-5, q-facet-v040-0530). */
+    private final java.util.List<PackExecutionPlan.OrderedPass.ShadowPass> shadowPasses;
+    /** The last ShadowPass of the plan, or null: the frame directives use last-wins semantics. */
+    private final PackExecutionPlan.OrderedPass.ShadowPass lastShadowPass;
+    private final boolean needsShadowUniformSlice;
+    private final boolean usesCenterDepthSmooth;
+    /**
+     * State-bucket variant selection (q-facet-v040-0487, SPEC-CONST-FULL
+     * section 4 item 1): true only when the compiled pack carries a
+     * {@link org.soutalab.facet.shader.compiler.PackStateVariants} table,
+     * which {@code FacetPackCompiler} builds only under probe
+     * {@code facet.pack.stateSpec}. While false every pipeline seat below
+     * takes exactly the legacy path - same fragment words, same cache keys.
+     */
+    private final boolean stateSpecEnabled;
+    /** The bucket of the frame in flight, captured at {@link #executeFrame} entry. */
+    private int currentFrameBucket;
+    private final PackBilateralUpsampler bilateralUpsampler;
+    private final boolean halfResCompositeEnabled;
+    private final boolean halfResTier2Enabled;
+    // C-4 (CPU-LEVER-SCAN-PACKRECORD-2026-12-07): probe flags that used to be
+    // re-read on per-pass / per-bind hot paths - every probeBool call re-scans
+    // System.getProperty("facet.debug.probes") (synchronized Hashtable lookup
+    // plus a substring-allocating token scan). They are resolved once here, at
+    // construction, in the same shape as the half-res flags above; the executor
+    // is rebuilt on pack reload, so a changed -D value still takes effect then.
+    private final boolean readOnlyDepthEarlyZEnabled;
+    private final boolean noAnvOpt;
+    private final boolean shadowZeroTranslucentSkipEnabled;
+    private final boolean shadowDeadMrtElisionEnabled;
+    private final boolean shadowReusePreserveCustomImagesEnabled;
+    private final boolean shadowCacheEnabled;
+    private final ArrayList<PackAttachments.HalfResScratch> halfResScratchList = new ArrayList<>();
+    private final boolean cloudsOff;
+    private final org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering;
 
     public PackFrameExecutor(VulkanContext context, CompiledShaderPack pack,
                              PackTerrainDriver terrainDriver, PackSubmitter submitter,
@@ -232,8 +466,54 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pack = pack;
         this.terrainDriver = terrainDriver;
         this.framesInFlight = Math.max(1, framesInFlight);
+        this.statsShadowRecorded = new boolean[this.framesInFlight];
+        this.statsGbufRecorded = new boolean[this.framesInFlight];
+        this.pendingSpanNames = new String[this.framesInFlight][MAX_STAGE_QUERIES];
+        this.pendingSpanStarts = new int[this.framesInFlight][MAX_STAGE_QUERIES];
+        this.pendingSpanEnds = new int[this.framesInFlight][MAX_STAGE_QUERIES];
+        this.pendingSpanCounts = new int[this.framesInFlight];
 
         PackExecutionPlan plan = pack.executionPlan();
+        // D-5: the plan is immutable for this executor's lifetime, so resolve its
+        // ShadowPasses once here instead of scanning passes() twice per frame.
+        java.util.List<PackExecutionPlan.OrderedPass.ShadowPass> resolvedShadowPasses =
+                new java.util.ArrayList<>();
+        for (PackExecutionPlan.OrderedPass ordered : plan.passes()) {
+            if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                resolvedShadowPasses.add(shadowPass);
+            }
+        }
+        this.shadowPasses = java.util.List.copyOf(resolvedShadowPasses);
+        this.lastShadowPass = resolvedShadowPasses.isEmpty()
+                ? null : resolvedShadowPasses.get(resolvedShadowPasses.size() - 1);
+        this.shadowReuse = new ShadowMapReuseController(plan);
+        this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
+        this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
+        this.usesCenterDepthSmooth = pack.usesCenterDepthSmooth();
+        this.stateSpecEnabled = pack.stateVariants() != null;
+        this.halfResCompositeEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.debug.packHalfResComposite", true);
+        this.halfResTier2Enabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.debug.packHalfResTier2", true);
+        this.readOnlyDepthEarlyZEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                READ_ONLY_DEPTH_EARLY_Z_PROBE, true);
+        this.noAnvOpt = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.pack.noAnvOpt", false);
+        this.shadowZeroTranslucentSkipEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowZeroTranslucentSkip", true);
+        this.shadowDeadMrtElisionEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowDeadMrtElision", true);
+        this.shadowReusePreserveCustomImagesEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowReusePreserveCustomImages", true);
+        this.shadowCacheEnabled = ShadowMapReuseController.isCacheEnabled();
+        this.diagnosticSkipStages = parseSkipStages(
+                org.soutalab.facet.core.FacetDebugFlags.probeString(SKIP_STAGES_PROPERTY));
+        org.soutalab.facet.shader.shaderpack.PackDirectives directives =
+                pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
+        this.cloudsOff = directives.getCloudSetting()
+                == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF;
+        this.particleOrdering = directives.getParticleRenderingSettings().orElse(
+                org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED);
         // Construction rolls back on failure (BH6-2): a constructor that throws
         // leaves the caller with no executor to retire - ShaderPackRuntime's
         // retireExecutor() is a no-op while its executor field is unassigned -
@@ -249,26 +529,38 @@ public final class PackFrameExecutor implements AutoCloseable {
         PackCustomImages builtCustomImages = null;
         PackCenterDepthSampler builtCenterDepthSampler = null;
         PackAttachmentReadbackProbe builtAttachmentReadback = null;
+        PackBilateralUpsampler builtBilateralUpsampler = null;
         try {
             builtUniforms = new PackUniformBuffer(context.physicalDevice(), context.device(),
                     plan, this.framesInFlight);
 
             Set<String> storageTargets = new java.util.HashSet<>();
+            Set<String> boundTargetNames = new java.util.HashSet<>();
             for (List<NamedDescriptorBinding> bindings : pack.namedBindings().values()) {
                 for (NamedDescriptorBinding binding : bindings) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
                         storageTargets.add(binding.name());
                     }
+                    String canonical = org.soutalab.facet.core.shader.PackImageNames.canonical(
+                            binding.name());
+                    if (binding.kind() != DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        canonical = org.soutalab.facet.core.shader.PackImageNames
+                                .hardwareSamplerTarget(canonical);
+                    }
+                    boundTargetNames.add(canonical);
                 }
             }
-            builtAttachments = new PackAttachments(context, plan, shadowExtent, storageTargets);
+            builtAttachments = new PackAttachments(
+                    context, plan, shadowExtent, storageTargets, boundTargetNames);
             builtDescriptors = new PackDescriptorManager(context, this.framesInFlight);
             builtPipelines = new PackPipelineFactory(context);
             builtSsboArena = new PackSsboArena(context, pack.sourcePack().getBufferObjects());
             builtTextures = new PackTextures(context, submitter, this.framesInFlight);
             builtCustomImages = new PackCustomImages(context, plan.customImages());
             builtAttachmentReadback = PackAttachmentReadbackProbe.create(context, this.framesInFlight);
+            builtBilateralUpsampler = new PackBilateralUpsampler(context, this.framesInFlight);
             builtCenterDepthSampler = new PackCenterDepthSampler(context, this.framesInFlight);
+            builtCenterDepthSampler.setHalfLifeSeconds(pack.centerDepthHalfLife());
             // Stage-scoped custom textures load into their stage's own table (hunt
             // H3-05 evidence 3): flattening them into one map made same-named
             // declarations collide across stages and left a stage's override of a
@@ -281,8 +573,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             builtTextures.loadNoise(pack.sourcePack().getCustomNoiseTexture(),
                     pack.noiseTextureResolution());
         } catch (RuntimeException | Error failure) {
-            closePartlyBuilt(failure, builtCenterDepthSampler, builtAttachmentReadback,
-                    builtCustomImages, builtTextures,
+            closePartlyBuilt(failure, builtCenterDepthSampler, builtBilateralUpsampler,
+                    builtAttachmentReadback, builtCustomImages, builtTextures,
                     builtSsboArena, builtPipelines, builtDescriptors, builtAttachments,
                     builtUniforms);
             throw failure;
@@ -294,8 +586,13 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.ssboArena = builtSsboArena;
         this.textures = builtTextures;
         this.customImages = builtCustomImages;
+        this.shadowOnlyClearCustomImages = findShadowOnlyClearCustomImages(
+                plan.customImages(), pack.namedBindings());
+        this.unreadShadowColorTargets = findUnreadShadowColorTargets(
+                plan, pack.namedBindings());
         this.centerDepthSampler = builtCenterDepthSampler;
         this.attachmentReadback = builtAttachmentReadback;
+        this.bilateralUpsampler = builtBilateralUpsampler;
         try {
             registerPrograms();
             for (ProgramInfo info : programs.values()) {
@@ -304,6 +601,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.writtenResizeGenBySlotSlice = new long[count];
                 java.util.Arrays.fill(info.writtenResizeGenBySlotSlice, -1L);
                 info.lastWritesBySlotSlice = new PackDescriptorManager.Write[count][];
+                info.resolvedStampBySlotSlice = new long[count];
+                info.fallbackNotesBySlotSlice = new java.util.List[count];
+                for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                            && org.soutalab.facet.shader.transform.FacetTerrainFetch
+                                    .isFetchBinding(info.nameByBinding.get(binding.binding()))) {
+                        info.hasFetchBindings = true;
+                        break;
+                    }
+                }
             }
             createTimestampPool();
         } catch (RuntimeException | Error failure) {
@@ -406,19 +713,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                 Map<Integer, String> names = namesByBinding(named);
                 Map<Integer, String> types = typesByBinding(named);
                 info.shadowByBinding.putAll(shadowByBinding(named));
-                Set<Integer> seen = new java.util.HashSet<>();
                 pass.program().ifPresent(bundle -> {
-                    for (SpirvReflection.ModuleInfo module : List.of(
-                            SpirvReflection.reflect(bundle.vertexWords()),
-                            SpirvReflection.reflect(bundle.fragmentWords()))) {
-                        for (SpirvReflection.DescriptorVariable variable : module.descriptors()) {
-                            if (seen.add(variable.binding())) {
-                                info.add(variable.binding(), kindOf(variable.kind()),
-                                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                        1, names.getOrDefault(variable.binding(), variable.name()),
-                                        types.get(variable.binding()));
-                            }
-                        }
+                    info.fragmentHasDiscard = fragmentHasDiscard(bundle.fragmentWords());
+                    info.fragmentOutputMask = fragmentOutputLocationMask(bundle.fragmentWords());
+                    Map<Integer, SpirvReflection.DescriptorVariable> varByBinding = new LinkedHashMap<>();
+                    Map<Integer, Integer> stageByBinding = new LinkedHashMap<>();
+                    SpirvReflection.ModuleInfo vertMod = SpirvReflection.reflect(bundle.vertexWords());
+                    for (SpirvReflection.DescriptorVariable variable : vertMod.descriptors()) {
+                        varByBinding.putIfAbsent(variable.binding(), variable);
+                        stageByBinding.merge(variable.binding(), VK_SHADER_STAGE_VERTEX_BIT, (a, b) -> a | b);
+                    }
+                    SpirvReflection.ModuleInfo fragMod = SpirvReflection.reflect(bundle.fragmentWords());
+                    for (SpirvReflection.DescriptorVariable variable : fragMod.descriptors()) {
+                        varByBinding.putIfAbsent(variable.binding(), variable);
+                        stageByBinding.merge(variable.binding(), VK_SHADER_STAGE_FRAGMENT_BIT, (a, b) -> a | b);
+                    }
+                    for (Map.Entry<Integer, SpirvReflection.DescriptorVariable> entry : varByBinding.entrySet()) {
+                        int bindingNum = entry.getKey();
+                        SpirvReflection.DescriptorVariable variable = entry.getValue();
+                        int stageFlags = stageByBinding.getOrDefault(
+                                bindingNum, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT);
+                        info.add(bindingNum, kindOf(variable.kind()), stageFlags,
+                                1, names.getOrDefault(bindingNum, variable.name()),
+                                types.get(bindingNum));
                     }
                 });
                 programs.put(key, info);
@@ -437,8 +754,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 info.shadowByBinding.putAll(shadowByBinding(named));
                 int[] words = pack.computeModules().get(pass.name());
                 if (words != null) {
-                    for (SpirvReflection.DescriptorVariable variable
-                            : SpirvReflection.reflect(words).descriptors()) {
+                    SpirvReflection.ModuleInfo reflected = SpirvReflection.reflect(words);
+                    info.computeLocalSize = reflected.computeLocalSize();
+                    for (SpirvReflection.DescriptorVariable variable : reflected.descriptors()) {
                         info.add(variable.binding(), kindOf(variable.kind()),
                                 VK_SHADER_STAGE_COMPUTE_BIT, 1,
                                 names.getOrDefault(variable.binding(), variable.name()),
@@ -449,6 +767,242 @@ public final class PackFrameExecutor implements AutoCloseable {
                 descriptors.registerProgram(key, info.layoutBindings);
             }
         }
+        mipmappedInputsByProgram.putAll(buildMipmappedInputsMap(pack.executionPlan()));
+        GbufferActiveColorSets gbufferActive = computeGbufferActiveColorSets(pack);
+        this.opaqueGbufferActiveColors = gbufferActive.opaque();
+        this.translucentGbufferActiveColors = gbufferActive.translucent();
+        this.handActiveColors = gbufferActive.hand();
+        this.mainSolidDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
+                pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_SOLID));
+        this.mainCutoutDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
+                pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_CUTOUT));
+    }
+
+    /**
+     * Whether an opaque pack terrain pass ({@code MAIN_SOLID} or {@code MAIN_CUTOUT}) should
+     * run an in-scope depth-only prepass ({@code colorWriteMask = 0}, {@code depthWrite = true},
+     * {@code LESS_OR_EQUAL}) followed by the colour pass ({@code depthWrite = false},
+     * {@code EQUAL}).
+     * <p>
+     * Enabled across all Vulkan devices whenever both axis and general variants are provably
+     * depth-prepass-safe: no geometry shader, no {@code gl_FragDepth} replacement, no blending,
+     * no vertex- or fragment-stage writable storage, and (when the fragment shader contains
+     * {@code discard}) a DCE-stripped {@code depthPrepassFragmentWords} module that is strictly
+     * smaller than half the full fragment module.
+     */
+    static boolean shouldUseOpaqueTerrainDepthPrepass(TerrainStageProgram program) {
+        if (program == null
+                || (program.passKind() != TerrainPassKind.MAIN_SOLID
+                        && program.passKind() != TerrainPassKind.MAIN_CUTOUT)
+                || !program.depthWrite()
+                || program.targetFormats() == null
+                || !program.targetFormats().hasDepth()) {
+            return false;
+        }
+        if (!isTerrainVariantDepthPrepassSafe(program)) {
+            return false;
+        }
+        TerrainStageProgram general = program.generalStreamVariant();
+        return general == null || isTerrainVariantDepthPrepassSafe(general);
+    }
+
+    /** Backwards-compatible delegate for existing callers/tests. */
+    static boolean shouldUseMainSolidDepthPrepass(int deviceType, TerrainStageProgram solidProgram) {
+        return solidProgram != null
+                && solidProgram.passKind() == TerrainPassKind.MAIN_SOLID
+                && shouldUseOpaqueTerrainDepthPrepass(solidProgram);
+    }
+
+    private static boolean isTerrainVariantDepthPrepassSafe(TerrainStageProgram program) {
+        var spirv = program.spirv();
+        if (spirv == null || spirv.vertexWords() == null || spirv.fragmentWords() == null
+                || spirv.geometryWords() != null) {
+            return false;
+        }
+        if (fragmentWritesDepth(spirv.fragmentWords())
+                || hasAnyBlendEnabled(program.blendSpec())) {
+            return false;
+        }
+        if (SpirvReflection.declaresWritableStorage(spirv.vertexWords())
+                || SpirvReflection.declaresWritableStorage(spirv.fragmentWords())) {
+            return false;
+        }
+        if (fragmentHasDiscard(spirv.fragmentWords())) {
+            int[] prepassFrag = program.depthPrepassFragmentWords();
+            return prepassFrag != null && prepassFrag.length * 2 < spirv.fragmentWords().length;
+        }
+        return true;
+    }
+
+    private static BlendStateSpec noWriteBlendSpec(int colorAttachmentCount) {
+        if (colorAttachmentCount <= 0) {
+            return null;
+        }
+        List<org.soutalab.facet.core.shader.AttachmentBlendSpec> list =
+                new ArrayList<>(colorAttachmentCount);
+        for (int i = 0; i < colorAttachmentCount; i++) {
+            list.add(org.soutalab.facet.core.shader.AttachmentBlendSpec.noWrite());
+        }
+        return new BlendStateSpec(list);
+    }
+
+    private static boolean hasAnyBlendEnabled(BlendStateSpec spec) {
+        if (spec == null) {
+            return false;
+        }
+        for (int i = 0; i < spec.attachmentCount(); i++) {
+            if (spec.forAttachment(i).blendEnabled()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Scans a SPIR-V fragment module for {@code OpExecutionMode ... DepthReplacing}
+     * (opcode 16, mode 12 = {@code gl_FragDepth} write). Returns {@code true} conservatively
+     * when the module is null or malformed.
+     */
+    static boolean fragmentWritesDepth(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return true;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                return true;
+            }
+            if (opcode == 16 && wordCount >= 3 && words[i + 2] == 12) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    private record GbufferActiveColorSets(
+            java.util.Set<String> opaque,
+            java.util.Set<String> translucent,
+            java.util.Set<String> hand) {}
+
+    private static GbufferActiveColorSets computeGbufferActiveColorSets(CompiledShaderPack pack) {
+        List<String> gbufferColorOutputs = List.of();
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass g && !g.translucent()) {
+                List<String> cols = new ArrayList<>();
+                for (String out : g.outputTargets()) {
+                    if (!out.startsWith("depthtex")) {
+                        cols.add(out);
+                    }
+                }
+                gbufferColorOutputs = cols;
+                break;
+            }
+        }
+        if (gbufferColorOutputs.size() <= 1) {
+            return new GbufferActiveColorSets(null, null, null);
+        }
+        java.util.Set<String> opaque = new java.util.LinkedHashSet<>();
+        java.util.Set<String> translucent = new java.util.LinkedHashSet<>();
+        java.util.Set<String> hand = new java.util.LinkedHashSet<>();
+
+        final List<String> colorOutputs = List.copyOf(gbufferColorOutputs);
+        for (TerrainPassKind kind : List.of(TerrainPassKind.MAIN_SOLID, TerrainPassKind.MAIN_CUTOUT)) {
+            pack.terrainPrograms().programFor(kind).ifPresent(
+                    p -> addWrittenTargets(opaque, colorOutputs, p.blendSpec()));
+        }
+        pack.terrainPrograms().programFor(TerrainPassKind.MAIN_TRANSLUCENT).ifPresent(
+                p -> addWrittenTargets(translucent, colorOutputs, p.blendSpec()));
+
+        for (String programName : pack.nonTerrainPrograms().programNames()) {
+            if (programName.startsWith("shadow")) {
+                continue;
+            }
+            var specOpt = pack.nonTerrainPrograms().program(programName);
+            if (specOpt.isEmpty()) {
+                continue;
+            }
+            BlendStateSpec blend = specOpt.get().blendSpec();
+            if ("gbuffers_hand".equals(programName) || "gbuffers_hand_water".equals(programName)) {
+                addWrittenTargets(hand, colorOutputs, blend);
+            } else if (isTranslucentOnlyCatalogProgram(programName)) {
+                addWrittenTargets(translucent, colorOutputs, blend);
+            } else {
+                addWrittenTargets(opaque, colorOutputs, blend);
+                // Shared/fallback programs (e.g. gbuffers_textured, gbuffers_basic) can be
+                // routed into the translucent tail window as well (particles/overlays).
+                if ("gbuffers_textured".equals(programName) || "gbuffers_textured_lit".equals(programName)
+                        || "gbuffers_basic".equals(programName)) {
+                    addWrittenTargets(translucent, colorOutputs, blend);
+                }
+            }
+        }
+        // Any target sampled by a deferred pass before gbuffers_translucent must be
+        // cleared in the opaque pass even if only translucent programs write it.
+        boolean beforeTranslucent = true;
+        for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass g && g.translucent()) {
+                beforeTranslucent = false;
+                break;
+            }
+            if (beforeTranslucent && (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass
+                    || (pass instanceof PackExecutionPlan.OrderedPass.ComputePass c
+                        && c.stage() == PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED))) {
+                for (String in : pass.inputTargets()) {
+                    if (gbufferColorOutputs.contains(in)) {
+                        opaque.add(in);
+                    }
+                }
+            }
+        }
+        // Guarantee every target in the G-buffer union is cleared at least once by
+        // either opaque or translucent if nothing in opaque already covers it.
+        for (String col : gbufferColorOutputs) {
+            if (!opaque.contains(col) && !translucent.contains(col)) {
+                translucent.add(col);
+            }
+        }
+        return new GbufferActiveColorSets(
+                opaque.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(opaque) : null,
+                translucent.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(translucent) : null,
+                !hand.isEmpty() && hand.size() < gbufferColorOutputs.size() ? java.util.Set.copyOf(hand) : null);
+    }
+
+    private static boolean isTranslucentOnlyCatalogProgram(String name) {
+        return "gbuffers_water".equals(name)
+                || "gbuffers_weather".equals(name)
+                || "gbuffers_clouds".equals(name)
+                || "gbuffers_entities_translucent".equals(name)
+                || "gbuffers_block_translucent".equals(name)
+                || "gbuffers_particles_translucent".equals(name);
+    }
+
+    private static void addWrittenTargets(java.util.Set<String> dst, List<String> colorOutputs,
+                                          BlendStateSpec blendSpec) {
+        if (blendSpec == null) {
+            dst.addAll(colorOutputs);
+            return;
+        }
+        BlendStateSpec covering = blendSpec.covering(colorOutputs.size());
+        for (int i = 0; i < colorOutputs.size(); i++) {
+            if (covering.forAttachment(i).colorWriteMask() != 0) {
+                dst.add(colorOutputs.get(i));
+            }
+        }
+    }
+
+    static Map<String, List<String>> buildMipmappedInputsMap(PackExecutionPlan plan) {
+        Map<String, List<String>> map = new HashMap<>();
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass.program().isPresent()) {
+                map.put(passKey(pass.name()), pass.mipmappedInputs());
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
+                map.put(computeKey(pass.name()), pass.mipmappedInputs());
+            }
+        }
+        return map;
     }
 
     /**
@@ -528,20 +1082,43 @@ public final class PackFrameExecutor implements AutoCloseable {
         descriptors.registerProgram(key, info.layoutBindings);
     }
 
+    // Terrain keys are baked once per enum constant (CPU lever, prodscan4):
+    // TerrainPassKind is a closed 6-value enum, so the per-stage lookups in
+    // transitionProgramInputs / bindTerrainProgram reuse identity-stable
+    // String instances instead of concatenating (and re-hashing) two fresh
+    // Strings per kind per stage every frame.
+    private static final String[] TERRAIN_KEYS = buildTerrainKeys(false);
+    private static final String[] TERRAIN_GENERAL_KEYS = buildTerrainKeys(true);
+
+    private static String[] buildTerrainKeys(boolean general) {
+        TerrainPassKind[] kinds = TerrainPassKind.values();
+        String[] keys = new String[kinds.length];
+        for (TerrainPassKind kind : kinds) {
+            keys[kind.ordinal()] = "terrain:" + kind.name() + (general ? ":general" : "");
+        }
+        return keys;
+    }
+
     static String terrainKey(TerrainPassKind kind) {
-        return "terrain:" + kind.name();
+        return TERRAIN_KEYS[kind.ordinal()];
     }
 
     static String terrainGeneralKey(TerrainPassKind kind) {
-        return terrainKey(kind) + ":general";
+        return TERRAIN_GENERAL_KEYS[kind.ordinal()];
     }
 
+    // Pass keys are baked once per distinct pass name and the same String
+    // instance is reused every frame (CPU lever C-3): pass names come from the
+    // immutable plan, so the key set is bounded by the pack's pass table.
+    private static final Map<String, String> PASS_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, String> COMPUTE_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
     static String passKey(String passName) {
-        return "pass:" + passName;
+        return PASS_KEY_CACHE.computeIfAbsent(passName, name -> "pass:" + name);
     }
 
     static String computeKey(String passName) {
-        return "compute:" + passName;
+        return COMPUTE_KEY_CACHE.computeIfAbsent(passName, name -> "compute:" + name);
     }
 
     // ------------------------------------------------------ rendering depth contract
@@ -555,7 +1132,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * performs no implicit layout transition
      * (VUID-VkRenderingAttachmentInfo-imageLayout-09592).
      */
-    private static final int FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_GENERAL;
+    private static final int FRAME_TARGET_COLOR_LAYOUT = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors) {
@@ -573,12 +1150,19 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
                                   ActiveRenderTargets targets, float[][] clearColors, int colorLayout) {
+        beginRendering(cmd, stack, targets, clearColors, colorLayout,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
+
+    private void beginRendering(VkCommandBuffer cmd, MemoryStack stack,
+                                  ActiveRenderTargets targets, float[][] clearColors,
+                                  int colorLayout, int depthLayout) {
         // Every accumulated transition lands before the scope opens (P0-1):
         // the scope's attachments and sampled inputs are in their layouts
         // from this point, and no barrier is ever recorded inside a scope.
         attachments.flushBarriers(cmd);
         VulkanDynamicRendering.beginRendering(cmd, stack, targets, clearColors, 1.0f, 0,
-                colorLayout, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, false);
+                colorLayout, depthLayout, false);
         renderingDepth++;
     }
 
@@ -593,6 +1177,32 @@ public final class PackFrameExecutor implements AutoCloseable {
     /** Rendering instances currently open; 0 between frames, including after a failed one. */
     public int openRenderingDepth() {
         return renderingDepth;
+    }
+
+    /**
+     * Pure read-only prediction of whether the upcoming {@link #executeFrame} will reuse the
+     * cached shadow map and skip the shadow stage.
+     *
+     * <p>Invariant: invoked during {@code RenderGlobal.renderEntities}, strictly after
+     * {@code setupCameraTransform}, {@code setupTerrain}, and {@code updateChunks} have
+     * completed for this frame, so {@code pack.frameState()} (all non-fog fields) and
+     * {@code terrainDriver.terrainResidencyGeneration()} match what {@link #executeFrame} will
+     * observe at world-pass end. When the swapchain extent differs from the last sized extent
+     * (meaning {@code attachments.resize} will advance {@code resizeGeneration}) or the
+     * executor is not yet sized, this conservatively returns {@code false} so the shadow supply
+     * sweep runs and no entity shadow can ever be dropped on a shadow-render frame.
+     */
+    public boolean willReuseShadowThisFrame(String packIdentity, ActiveRenderTargets swapchain) {
+        if (!hasPlannedShadowPass || !pack.terrainPrograms().hasShadowPass() || !sized) {
+            return false;
+        }
+        if (swapchain != null
+                && (swapchain.width() != lastViewWidth || swapchain.height() != lastViewHeight)) {
+            return false;
+        }
+        return shadowReuse.peekWouldReuse(
+                pack.frameState(), packIdentity, pack.dimensionName(),
+                attachments.resizeGeneration(), terrainDriver);
     }
 
     // ------------------------------------------------------------------ frame entry
@@ -611,6 +1221,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 long seatFrameId, int seatFrameSlot) {
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
+        // The frame's state bucket (q-facet-v040-0487): captured once, at the
+        // frame head, from the frame state the runtime already fed - every
+        // pipeline this frame selects is the variant for this bucket, and a
+        // bucket transition mid-frame never splits a frame across variants.
+        currentFrameBucket = stateSpecEnabled
+                ? org.soutalab.facet.shader.uniforms.PackStateBucket.of(pack.frameState())
+                : org.soutalab.facet.shader.uniforms.PackStateBucket.CLEAR;
         ActiveRenderTargets swapchain = env.swapchainTargets();
         if (swapchain != null) {
             attachments.resize(swapchain.width(), swapchain.height());
@@ -632,15 +1249,55 @@ public final class PackFrameExecutor implements AutoCloseable {
         } else if (!sized) {
             return false; // no extent known yet: nothing can be recorded honestly
         }
+        long currentResizeGen = attachments.resizeGeneration();
+        // S-4 + PR-A: evaluate shadow reuse BEFORE clearFrameImages so shadow-reuse frames
+        // can suppress clearing ShadowPass-only clear=true custom images (e.g. voxel_img)
+        // that shadowcomp.csh still reads from T_0.
+        // S-4: evaluate whether the previous shadow map can be reused or partially updated
+        // (dynamic entity overlay over snapshotted static terrain). When reusing or partially
+        // updating, downstream passes and dynamic overlay draws sample/render with the cached
+        // shadow matrices rebased to the current camera origin so world-space alignment stays exact.
+        boolean hasShadow = hasPlannedShadowPass && pack.terrainPrograms().hasShadowPass();
+        ShadowMapReuseController.Action shadowAction = ShadowMapReuseController.Action.FULL_RENDER;
+        long terrainGenAtShadowDecision = hasShadow ? terrainDriver.terrainResidencyGeneration() : -1L;
+        long shadowCasterFingerprint = 0L;
+        int activeShadowCasters = 0;
+        if (hasShadow) {
+            if (env.lane2() instanceof PackLane2Windows windows) {
+                var fs = pack.frameState();
+                shadowCasterFingerprint = windows.computeShadowCasterFingerprint(
+                        fs.gbufferModelViewInverse,
+                        fs.cameraPosition.x, fs.cameraPosition.y, fs.cameraPosition.z);
+                activeShadowCasters = windows.activeShadowCasterCount();
+            }
+            ShadowMapReuseController.Decision shadowDecision = shadowReuse.evaluate(
+                    pack.frameState(), activePackIdentity, pack.dimensionName(),
+                    currentResizeGen, terrainDriver,
+                    shadowCasterFingerprint, attachments.hasTerrainShadowSnapshot());
+            shadowAction = shadowDecision.action();
+            // q-0185 instrument gap: print shadow cache diagnostics on a fixed cadence
+            // (first shadow frame, then every 300th).
+            if (++shadowDecisionFrames % 300L == 1L) {
+                System.out.println("[Facet] FACET_SHADOW_CACHE shadowCache=["
+                        + shadowReuse.diagnosticsSummary() + "]");
+            }
+        }
+        boolean reuseShadowThisFrame = shadowAction == ShadowMapReuseController.Action.FULL_REUSE;
+        boolean partialShadowOverlayThisFrame =
+                shadowAction == ShadowMapReuseController.Action.DYNAMIC_OVERLAY_UPDATE;
+        boolean rebaseShadowMatricesThisFrame = reuseShadowThisFrame || partialShadowOverlayThisFrame;
         // Custom images flagged clear=true start every frame at zero, not
         // just the resize frame: their storage writes would otherwise
-        // accumulate across frames (shadow hunt H2-03).
-        customImages.clearFrameImages(cmd);
+        // accumulate across frames (shadow hunt H2-03). On shadow reuse frames,
+        // skip ShadowPass-only clear=true images so cached voxel data survives.
+        java.util.Set<String> skipCustomImageClears =
+                reuseShadowThisFrame && shadowReusePreserveCustomImagesEnabled
+                        ? shadowOnlyClearCustomImages : java.util.Set.of();
+        customImages.clearFrameImages(cmd, skipCustomImageClears);
         attachments.beginFrame();
         // Reuse only the resources whose command-buffer slot the frame owner has waited.
         int slot = seatFrameSlot >= 0 ? java.util.Objects.checkIndex(seatFrameSlot, framesInFlight)
                 : Math.floorMod(ctx.frameId(), framesInFlight);
-        long currentResizeGen = attachments.resizeGeneration();
         if (currentResizeGen != lastObservedResizeGeneration) {
             for (ProgramInfo info : programs.values()) {
                 java.util.Arrays.fill(info.writtenBySlotSlice, false);
@@ -652,7 +1309,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         // same slot discipline readBackTimings relies on - before the supply
         // below reads the state, so the freshest smoothed value reaches both
         // supply paths in this same frame.
-        centerDepthSampler.pollSample(slot, pack.frameState());
+        if (usesCenterDepthSmooth) {
+            centerDepthSampler.pollSample(slot, pack.frameState());
+        }
         if (attachmentReadback != null) {
             // The readback probe's poll (debug instrument): prints the
             // regions this slot captured on its previous use and advances
@@ -687,33 +1346,24 @@ public final class PackFrameExecutor implements AutoCloseable {
             float shadowEntityCullDistance = -1.0f;
             boolean shadowPlayer = false;
 
-            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
-                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
-                    shadowEntities = shadowPass.renderEntities();
-                    shadowBlockEntities = shadowPass.renderBlockEntities();
-                    // The entity shadow distance (issue #442): the plan's
-                    // multiplier resolved against the frame's base shadow
-                    // distance; negative leaves every caster ungated.
-                    shadowEntityCullDistance =
-                            shadowPass.entityCullDistance(env.shadowDistance());
-                    shadowPlayer = shadowPass.renderPlayer();
-                }
+            // D-5: last-wins over the plan's ShadowPasses, resolved at construction.
+            PackExecutionPlan.OrderedPass.ShadowPass shadowPass = lastShadowPass;
+            if (shadowPass != null) {
+                shadowEntities = shadowPass.renderEntities();
+                shadowBlockEntities = shadowPass.renderBlockEntities();
+                // The entity shadow distance (issue #442): the plan's
+                // multiplier resolved against the frame's base shadow
+                // distance; negative leaves every caster ungated.
+                shadowEntityCullDistance =
+                        shadowPass.entityCullDistance(env.shadowDistance());
+                shadowPlayer = shadowPass.renderPlayer();
             }
-            // The main-window directives (clouds, particles.ordering) are read
-            // from the compiled pack's own directives: clouds=off suppresses
-            // the captured vanilla clouds in the tail window, and the particle
-            // ordering picks the window particles are consumed in. The sky /
-            // weather display policy rides on the plan itself.
-            org.soutalab.facet.shader.shaderpack.PackDirectives directives =
-                    pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
+            // The main-window directives (clouds, particles.ordering) are cached
+            // at executor construction from PackDirectives; bind the full window
+            // policy in one call.
             windows.bind(this, slot, env, shadowEntities, shadowBlockEntities, shadowPlayer,
-                    directives.getCloudSetting()
-                            == org.soutalab.facet.shader.shaderpack.CloudSetting.OFF,
-                    directives.getParticleRenderingSettings().orElse(
-                            org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings.MIXED),
+                    shadowEntityCullDistance, cloudsOff, particleOrdering,
                     pack.executionPlan().skyWeatherDirectives());
-            windows.bind(this, slot, env, shadowEntities, shadowBlockEntities,
-                    shadowEntityCullDistance);
         }
         readBackTimings(slot);
         pipelines.noteFrame(ctx.frameId());
@@ -722,35 +1372,92 @@ public final class PackFrameExecutor implements AutoCloseable {
         // One write per stage slice: the matrix aliases are stage-relative (diagnosis
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
         // before any pass records.
-        for (PackStageSlice slice : PackStageSlice.values()) {
-            java.lang.foreign.MemorySegment uboSegment = uniforms.stageSegment(slot, slice);
-            pack.terrainPrograms().updateFrameUniforms(uboSegment, ctx, slice);
-            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), uboSegment,
+        if (rebaseShadowMatricesThisFrame) {
+            var frameState = pack.frameState();
+            savedShadowModelView.set(frameState.shadowModelView);
+            savedShadowModelViewInverse.set(frameState.shadowModelViewInverse);
+            savedShadowProjection.set(frameState.shadowProjection);
+            savedShadowProjectionInverse.set(frameState.shadowProjectionInverse);
+            shadowReuse.applyRebasedShadowMatrices(frameState);
+        }
+        try {
+            // V040-FINAL-PLAN §2.2 P0: pack all built-in, custom, harvested, and weather
+            // uniforms once per frame into the GBUFFER slice, then copy and patch only the
+            // stage-relative matrix/vector fields for SHADOW and FULLSCREEN slices.
+            java.lang.foreign.MemorySegment gbufferSegment =
+                    uniforms.stageSegment(slot, PackStageSlice.GBUFFER);
+            pack.terrainPrograms().updateFrameUniforms(gbufferSegment, ctx, PackStageSlice.GBUFFER);
+            PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferSegment,
                     env.weather());
+            for (PackStageSlice slice : PackStageSlice.values()) {
+                if (slice == PackStageSlice.GBUFFER) {
+                    continue;
+                }
+                if (slice == PackStageSlice.SHADOW && !needsShadowUniformSlice) {
+                    continue;
+                }
+                java.lang.foreign.MemorySegment sliceSegment = uniforms.stageSegment(slot, slice);
+                pack.terrainPrograms().patchStageUniforms(sliceSegment, gbufferSegment, ctx, slice);
+            }
+        } finally {
+            if (rebaseShadowMatricesThisFrame) {
+                var frameState = pack.frameState();
+                frameState.shadowModelView.set(savedShadowModelView);
+                frameState.shadowModelViewInverse.set(savedShadowModelViewInverse);
+                frameState.shadowProjection.set(savedShadowProjection);
+                frameState.shadowProjectionInverse.set(savedShadowProjectionInverse);
+            }
         }
 
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
+        VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
+                .mul(pack.frameState().gbufferModelView)
+                .get(packViewProjArr);
+        terrainDriver.prepareMainViewProj(packViewProjArr);
+        org.soutalab.facet.core.lod.PackLodDriver activeLod = this.lodDriver;
+        if (activeLod != null && activeLod.isLodActive()) {
+            activeLod.prepareMainView(env.mainCamera(), env.mainFrustum(),
+                    Math.max(2, Math.round(pack.frameState().farPlane / 16.0f)), ctx.frameId());
+        }
         // The descriptor snapshot supply (Wave 4 seat A): the pack path never reaches
         // the normal path's prepareFrame/recordPass supply seats, so the snapshot the
         // terrain vertex pull reads is supplied here, for this frame's seat slot,
         // before any terrain pass records.
         terrainDriver.supplyFrameDescriptors(slot);
-        // P1-1 / R-369 (§1 S5-A): dispatch GPU compute culling for both main and shadow
-        // views outside any rendering scope so both stages execute via dual-buffer
-        // vkCmdDrawIndirectCount.
-        terrainDriver.recordMainCullDispatch(cmd.address(), slot);
-        boolean hasShadow = pack.terrainPrograms().hasShadowPass();
-        if (hasShadow) {
+        // P1-1 / R-369 (§2.2 P1 DualCull): dispatch GPU compute culling for main and
+        // shadow views outside any rendering scope. When shadow is active and not reused,
+        // prepare the shadow view up front and record both views in one DualCull batch
+        // (1 reset barrier + concurrent compute dispatches + 1 indirect-ready barrier).
+        if (hasShadow && shadowAction == ShadowMapReuseController.Action.FULL_RENDER) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
-            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
-                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
-                    terrainDriver.prepareShadowDistanceGate(
-                            shadowPass.terrainCullDistance(env.shadowDistance()));
-                    terrainDriver.prepareShadowCulling(shadowPass.culling());
-                }
+            // D-5: every ShadowPass prepares, in plan order (resolved at construction).
+            for (PackExecutionPlan.OrderedPass.ShadowPass shadowPass : shadowPasses) {
+                terrainDriver.prepareShadowDistanceGate(
+                        shadowPass.terrainCullDistance(env.shadowDistance()));
+                terrainDriver.prepareShadowCulling(shadowPass.culling());
             }
-            terrainDriver.recordShadowCullDispatch(cmd.address(), slot);
+            terrainDriver.recordDualCullDispatch(cmd.address(), slot);
+        } else {
+            if (partialShadowOverlayThisFrame) {
+                // Keep shadowPose synchronized with current camera origin for SHADOW_TRANSLUCENT
+                // (which draws with rebased T_0 shadowModelView = M_0 * T(C_1 - C_0)), without
+                // running shadow terrain GPU culling.
+                terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
+                        env.shadowDistance(), ctx.frameId());
+            }
+            terrainDriver.recordMainCullDispatch(cmd.address(), slot);
+        }
+        // GPU compute vertex repack for large Lane 2 draws (outside any render pass):
+        // stages unique raw captured buffers and dispatches pack_vertex_repack.comp
+        // once per frame with a single COMPUTE -> VERTEX_INPUT barrier.
+        if (env.lane2() instanceof PackLane2Windows windows) {
+            ensureGpuVertexRepack().prepareAndDispatch(cmd, slot, ctx.frameId(), windows.session(),
+                    this::windowAttributes, hasShadow && !reuseShadowThisFrame);
+        }
+        // Flush any deferred DEVICE_LOCAL persistent repack-cache uploads outside any render pass.
+        if (repackCache != null) {
+            repackCache.flushPendingUploads(cmd);
         }
 
         // The executor census' started half (diagnosis section 7.3): past the
@@ -763,7 +1470,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 vkCmdResetQueryPool(cmd, timestampPool, slot * MAX_STAGE_QUERIES, MAX_STAGE_QUERIES);
             }
             stageQueryCursor = 0;
-            stageQueryNames.clear();
+            activeTimingSlot = slot;
+            pendingSpanCounts[slot] = 0;
+        } else {
+            activeTimingSlot = -1;
+        }
+        if (pipelineStatsPool != 0L) {
+            vkCmdResetQueryPool(cmd, pipelineStatsPool,
+                    slot * PACK_STATS_QUERIES_PER_SLOT, PACK_STATS_QUERIES_PER_SLOT);
+            statsShadowRecorded[slot] = false;
+            statsGbufRecorded[slot] = false;
         }
 
         // The setup stage is due on the first recorded frame and on any frame
@@ -778,15 +1494,49 @@ public final class PackFrameExecutor implements AutoCloseable {
         stagesRan.clear();
         int skippedFinalBefore = skippedFinalPasses;
         boolean finalDrawn = false;
-        boolean centerDepthSampleRecorded = false;
         boolean attachmentReadbackRecorded = false;
+        boolean seenDeferred = false;
+        boolean lodComposedThisFrame = false;
         for (PackExecutionPlan.OrderedPass pass : pack.executionPlan().passes()) {
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
                     && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SETUP
                     && !setupDue) {
                 continue;
             }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass && reuseShadowThisFrame) {
+                // S-4: reuse the cached shadowtex0/shadowtex1/shadowcolor* from T_0;
+                // account for Lane 2 shadow-eligible capture inputs so the ledger stays balanced.
+                env.lane2().skipShadowForCacheReuse();
+                continue;
+            }
+            // Lane 4 Tier 1 pack compose (DESIGN-LANE4 §3.2, D-L4-5):
+            // runs immediately after the deferred passes finish and before translucent gbuffers /
+            // composite0 / final, reading depthtex1 as occlusion mask and blending into colortex0.
+            // Never writes depthtex0/1/2 and never joins the P2 shadow pass.
+            if (!lodComposedThisFrame && activeLod != null && activeLod.isLodActive()
+                    && ((seenDeferred && !(pass instanceof PackExecutionPlan.OrderedPass.DeferredPass))
+                        || (!seenDeferred && (pass instanceof PackExecutionPlan.OrderedPass.CompositePass
+                            || pass instanceof PackExecutionPlan.OrderedPass.FinalPass)))) {
+                lodComposedThisFrame = true;
+                int lodStart = writeTimestamp(cmd, slot);
+                runLodTier1Compose(cmd, activeLod, seatFrameSlot, seatFrameId);
+                int lodEnd = writeTimestamp(cmd, slot);
+                recordStageSpan("lodCompose", lodStart, lodEnd);
+            }
             String stage = stageNameOf(pass);
+            // The timing label is only consumed by the diagnostic skip check
+            // above the steady state (and by recordStageSpan below, which
+            // reuses this value): build it only when the skip set is armed,
+            // otherwise the plain stage name is what recordStageSpan needs
+            // for every stage except composite/deferred/gbuffers - those
+            // are resolved lazily at the span call site (prodscan4).
+            String label = diagnosticSkipStages.isEmpty() ? null : timingLabel(pass);
+            if (label != null && shouldSkipStage(diagnosticSkipStages, stage, label, pass.name())) {
+                if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                    env.lane2().skipShadowForCacheReuse();
+                }
+                continue;
+            }
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
@@ -800,31 +1550,68 @@ public final class PackFrameExecutor implements AutoCloseable {
                     setupRanThisFrame = true;
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass shadow) {
-                runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT, 0);
+                }
+                if (partialShadowOverlayThisFrame) {
+                    runShadowDynamicOverlayStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot);
+                    shadowReuse.recordDynamicOverlayRendered(shadowCasterFingerprint);
+                } else {
+                    boolean captureTerrainSnapshot = shadowReuse.isPackCompatible()
+                            && shadowCacheEnabled;
+                    // Harvest B3: while the rebuild budget is on, the shadow stage's CPU
+                    // record time is the budget's adaptation signal (the 0.3 budget read
+                    // its rebuilds the same way, off the record call itself).
+                    long shadowStageStarted = ShadowMapReuseController.isRebuildBudgetEnabled()
+                            ? System.nanoTime() : 0L;
+                    runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot,
+                            captureTerrainSnapshot, activeShadowCasters);
+                    if (shadowStageStarted != 0L) {
+                        shadowReuse.noteShadowStageCpuNanos(System.nanoTime() - shadowStageStarted);
+                    }
+                    shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
+                            pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision,
+                            shadowCasterFingerprint);
+                }
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT);
+                    statsShadowRecorded[slot] = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.BeginPass begin) {
                 runFullscreenPass(cmd, passKey(begin.name()), begin.program().orElse(null),
                         begin.inputTargets(), begin.outputTargets(), begin.barrier(),
-                        slot, env, null, begin.flipTargets(), null, begin.viewport());
+                        slot, env, null, begin.flipTargets(), null, begin.viewport(), null,
+                        begin.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass shadowcomp) {
                 runFullscreenPass(cmd, passKey(shadowcomp.name()), shadowcomp.program().orElse(null),
                         shadowcomp.inputTargets(), shadowcomp.outputTargets(), shadowcomp.barrier(),
-                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport());
+                        slot, env, null, shadowcomp.flipTargets(), null, shadowcomp.viewport(), null,
+                        shadowcomp.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.PreparePass prepare) {
                 runFullscreenPass(cmd, passKey(prepare.name()), prepare.program().orElse(null),
                         prepare.inputTargets(), prepare.outputTargets(), prepare.barrier(),
                         slot, env, null, prepare.flipTargets(), prepare.blendSpec(),
-                        prepare.viewport());
+                        prepare.viewport(), null, prepare.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass gbuffer) {
+                if (pipelineStatsPool != 0L) {
+                    vkCmdBeginQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1, 0);
+                }
                 runGBufferStage(cmd, gbuffer, slot, env, seatFrameId, seatFrameSlot);
+                if (pipelineStatsPool != 0L) {
+                    vkCmdEndQuery(cmd, pipelineStatsPool, slot * PACK_STATS_QUERIES_PER_SLOT + 1);
+                    statsGbufRecorded[slot] = true;
+                }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass copy) {
                 applyBarrier(cmd, copy.barrier());
-                attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
                 if ("depthtex0".equals(copy.sourceTarget())
                         && "depthtex1".equals(copy.destinationTarget())
                         && attachments.hasDistinctDepthtex2()) {
-                    // R-333 Plan D: snapshot opaque-only depth into depthtex2 as well
-                    // so HandPass can echo hand depth into depthtex1 without altering depthtex2.
-                    attachments.copyReadToWrite(cmd, "depthtex0", "depthtex2");
+                    // R-333 Plan D + §2.2 P3/P4: snapshot opaque-only depth into both
+                    // depthtex1 and depthtex2 under a single vkCmdPipelineBarrier2 so
+                    // HandPass can echo hand depth into depthtex1 without altering depthtex2.
+                    attachments.copyReadToWrites(cmd, "depthtex0", List.of("depthtex1", "depthtex2"));
+                } else {
+                    attachments.copyReadToWrite(cmd, copy.sourceTarget(), copy.destinationTarget());
                 }
                 if (attachmentReadback != null) {
                     // The probe's copy seat: source and destination as the
@@ -843,23 +1630,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                             PackAttachmentReadbackProbe.Point.AFTER_HAND, slot, ctx.frameId());
                 }
             } else if (pass instanceof PackExecutionPlan.OrderedPass.DeferredPass deferred) {
+                seenDeferred = true;
                 runFullscreenPass(cmd, passKey(deferred.name()), deferred.program().orElse(null),
                         deferred.inputTargets(), deferred.outputTargets(), deferred.barrier(),
                         slot, env, null, deferred.flipTargets(), deferred.blendSpec(),
-                        deferred.viewport());
+                        deferred.viewport(), deferred.halfResPlan(), deferred.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.CompositePass composite) {
-                if (!centerDepthSampleRecorded) {
-                    // The centre-depth sample (ledger R-171): the composite
-                    // phase opens here, so depthtex0's content is final for
-                    // this frame and equal to what the composite programs are
-                    // about to read - sample its centre texel for the series.
-                    centerDepthSampler.recordSample(cmd, attachments, slot);
-                    centerDepthSampleRecorded = true;
-                }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     // The probe's composite-head seat: the configured
                     // targets as the composite programs are about to read
-                    // them, at the same point the centre-depth sample pins.
+                    // them.
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
                     attachmentReadbackRecorded = true;
@@ -867,14 +1647,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 runFullscreenPass(cmd, passKey(composite.name()), composite.program().orElse(null),
                         composite.inputTargets(), composite.outputTargets(), composite.barrier(),
                         slot, env, null, composite.flipTargets(), composite.blendSpec(),
-                        composite.viewport());
+                        composite.viewport(), composite.halfResPlan(), composite.deadOutputs());
             } else if (pass instanceof PackExecutionPlan.OrderedPass.FinalPass finalPass) {
-                if (!centerDepthSampleRecorded) {
-                    // A plan whose first post-gbuffer stage is the final (no
-                    // composite stage): depthtex0 is equally final here.
-                    centerDepthSampler.recordSample(cmd, attachments, slot);
-                    centerDepthSampleRecorded = true;
-                }
                 if (!attachmentReadbackRecorded && attachmentReadback != null) {
                     attachmentReadback.capturePoint(cmd, attachments,
                             PackAttachmentReadbackProbe.Point.COMPOSITE_HEAD, slot, ctx.frameId());
@@ -886,7 +1660,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                         finalPass.program().orElse(null),
                         finalPass.inputTargets(), List.of(), finalPass.barrier(),
                         slot, env, swapchain, List.of(), finalPass.blendSpec(),
-                        finalPass.viewport())) {
+                        finalPass.viewport(), null, List.of())) {
                     finalDrawn = true;
                 } else {
                     // The stage was reached but its program is absent: the final write
@@ -897,7 +1671,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
-            recordStageSpan(stage, stageStartQuery, stageEndQuery);
+            if (stageStartQuery >= 0 && stageEndQuery >= 0) {
+                recordStageSpan(label != null ? label : timingLabel(pass), stageStartQuery, stageEndQuery);
+            }
         }
         // Nothing pending may outlive the pass list (P0-1): the probes and
         // the Lane 2 tail below record their own commands, and a barrier
@@ -912,10 +1688,21 @@ public final class PackFrameExecutor implements AutoCloseable {
             setupExtentWidth = lastViewWidth;
             setupExtentHeight = lastViewHeight;
         }
-        if (!centerDepthSampleRecorded) {
-            // A plan with no composite or final stage still owes the series
-            // its sample: depthtex0's content is final by now.
-            centerDepthSampler.recordSample(cmd, attachments, slot);
+        // Next-frame consumers (centerDepthSmooth readback + Hi-Z pyramid) read
+        // depthtex0 (immutable after HandPass) at the frame tail after FinalPass,
+        // eliminating the Graphics->Transfer->Compute->Graphics stall ahead of
+        // composite0 while keeping the `hiz` timestamp span isolated.
+        if (diagnosticSkipStages.isEmpty() || !shouldSkipStage(diagnosticSkipStages, "hiz", "hiz", "hiz")) {
+            int hizStartQuery = writeTimestamp(cmd, slot);
+            if (usesCenterDepthSmooth) {
+                centerDepthSampler.recordSample(cmd, attachments, slot);
+            }
+            recordPackHiZFromDepth(cmd, slot);
+            attachments.flushBarriers(cmd);
+            int hizEndQuery = writeTimestamp(cmd, slot);
+            if (hizStartQuery >= 0 && hizEndQuery >= 0) {
+                recordStageSpan("hiz", hizStartQuery, hizEndQuery);
+            }
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -938,16 +1725,35 @@ public final class PackFrameExecutor implements AutoCloseable {
                 applyFinalPoison(cmd, swapchain, poison);
             }
         }
-        if (timestampPool != 0L) {
-            pendingSpansBySlot.put(slot, List.copyOf(stageQueryNames));
-        }
+        activeTimingSlot = -1;
         boolean finalSkipped = skippedFinalPasses > skippedFinalBefore;
         PackFrameCorrespondence.notePackFrame(ctx.frameId(), stagesRan, finalSkipped);
         // The explicit form (Sol ruling): the final stage's own pass reports whether
         // its draw was recorded. A plan without a final stage, a missing swapchain
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
+        maybeLogU2StampSummary();
         return true;
+    }
+
+    /**
+     * Emits the periodic FACET_U2_STAMP telemetry line on the same cadence as
+     * FACET_SHADOW_CACHE (frame 1, then every 300th frame). Read-only telemetry;
+     * does not alter rendering or presentation paths.
+     */
+    private void maybeLogU2StampSummary() {
+        if (++u2StampLogFrames % U2_STAMP_LOG_CADENCE_FRAMES == 1L) {
+            System.out.println(formatU2StampSummary(
+                    u2StampHits, u2StampMisses, u2StampUncacheable, u2StampLogFrames));
+        }
+    }
+
+    static String formatU2StampSummary(long hits, long misses, long uncacheable, long frames) {
+        long total = hits + misses;
+        double hitPct = total > 0L ? (hits * 100.0) / total : 0.0;
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_U2_STAMP hits=%d misses=%d hitRate=%.1f%% uncacheable=%d frames=%d",
+                hits, misses, hitPct, uncacheable, frames);
     }
 
     /**
@@ -1045,7 +1851,8 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private void runShadowStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.ShadowPass pass,
                                   int slot, PackFrameEnvironment env,
-                                  long seatFrameId, int seatFrameSlot) {
+                                  long seatFrameId, int seatFrameSlot,
+                                  boolean captureTerrainSnapshot, int activeShadowCasters) {
         applyBarrier(cmd, pass.barrier());
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
@@ -1062,7 +1869,21 @@ public final class PackFrameExecutor implements AutoCloseable {
             attachments.transitionWriteToAttachment(cmd, output);
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
+        // P-1 (PRODPACK-2026-12-07): the load variant is derived from the clear
+        // variant instead of a second activeTargets build. The clear=false build
+        // differs only in that every view's loadOp is LOAD: it consumes no
+        // clearArmed (consumption is gated on clear=true) and its only other
+        // side effect is the idempotent mipDirty re-mark, so deriving by
+        // rewriting loadOps is semantically identical and saves one targets-map
+        // walk plus one ActiveRenderTargets allocation per shadow stage.
+        ActiveRenderTargets load = PackAttachments.deriveLoadVariant(clear);
+        if (shadowDeadMrtElisionEnabled && !unreadShadowColorTargets.isEmpty()) {
+            clear = PackAttachments.discardUnusedColorAttachments(
+                    clear, pass.outputTargets(), unreadShadowColorTargets);
+            load = PackAttachments.discardUnusedColorAttachments(
+                    load, pass.outputTargets(), unreadShadowColorTargets);
+        }
+        terrainScopeColorFormats = scopeColorFormatsOf(clear);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
                 seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, clear.width(), clear.height());
         // One rendering scope per snapshot segment (P0-3): the opaque
@@ -1071,42 +1892,264 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the shadowtex1 snapshot copies between the scopes (a copy cannot
         // sit inside a scope); the translucent casters - the window's
         // translucent phase and the translucent kind - draw in the second.
-        // The draw order is exactly the order the per-kind and per-window
-        // scopes used to produce; only the brackets merged, from up to five
-        // scopes to two.
+        // PR-A: when zero translucent shadow casters exist this frame (neither
+        // SHADOW_TRANSLUCENT terrain sections nor Lane 2 translucent shadow
+        // draws), skip snapshotShadowDepth (16 MB copy + HTILE decompress) and
+        // the 2nd rendering scope, and alias shadowtex1 reads to shadowtex0.
+        boolean hasTranslucentTerrainKind =
+                pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
+                        && pack.terrainPrograms().programOrNull(TerrainPassKind.SHADOW_TRANSLUCENT) != null;
+        boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
+                || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
+                || env.lane2().hasTranslucentShadowDraws();
+        boolean hasShadowTex1 = attachments.has("shadowtex1");
+        boolean needsShadowDepthSnapshot = hasShadowTex1 && hasTranslucentShadowWork;
+        attachments.setShadowTex1AliasedToShadowTex0(hasShadowTex1 && !hasTranslucentShadowWork);
+        boolean splitForTerrainSnapshot = captureTerrainSnapshot
+                && (activeShadowCasters > 0 || hasTranslucentTerrainKind);
         attachments.flushBarriers(cmd);
         stream.beginRendering(clear);
+        boolean inScope = true;
         try {
             for (TerrainPassKind kind : pass.terrainKinds()) {
                 if (kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                var program = pack.terrainPrograms().programOrNull(kind);
+                if (program != null) {
+                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                 }
             }
+            if (splitForTerrainSnapshot) {
+                // S-4 layered cache: snapshot pure static opaque terrain shadow targets
+                // before dynamic casters draw so subsequent entity-only updates can restore
+                // this snapshot via vkCmdCopyImage and skip opaque terrain entirely.
+                stream.endRendering();
+                inScope = false;
+                attachments.snapshotStaticTerrainShadow(cmd, pass.outputTargets(), true);
+                attachments.flushBarriers(cmd);
+                stream.beginRendering(load);
+                inScope = true;
+            }
             drawShadowWindow(cmd, load, slot, env, pass, false);
-        } finally {
-            stream.endRendering();
-        }
-        snapshotShadowDepth(cmd);
-        attachments.flushBarriers(cmd);
-        stream.beginRendering(load);
-        try {
+            if (needsShadowDepthSnapshot) {
+                stream.endRendering();
+                inScope = false;
+                snapshotShadowDepth(cmd);
+                attachments.flushBarriers(cmd);
+                stream.beginRendering(load);
+                inScope = true;
+            }
             drawShadowWindow(cmd, load, slot, env, pass, true);
             for (TerrainPassKind kind : pass.terrainKinds()) {
                 if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                var program = pack.terrainPrograms().programOrNull(kind);
+                if (program != null) {
+                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                 }
             }
         } finally {
-            stream.endRendering();
+            if (inScope) {
+                stream.endRendering();
+            }
         }
+        if (captureTerrainSnapshot && !splitForTerrainSnapshot) {
+            // No dynamic casters or translucent terrain ran: shadowtex0/shadowcolor* already
+            // hold pure static terrain, so snapshot once after the scope with zero extra split.
+            attachments.snapshotStaticTerrainShadow(cmd, pass.outputTargets(), false);
+        }
+    }
+
+    /**
+     * S-4 partial layered shadow update ({@link ShadowMapReuseController.Action#DYNAMIC_OVERLAY_UPDATE}):
+     * restores the snapshotted static terrain shadow map into {@code shadowtex0}/{@code shadowcolor*},
+     * skips all opaque terrain culling and draws, and renders only dynamic Lane 2 casters +
+     * {@code shadowtex1} snapshot + translucent shadow casters.
+     */
+    private void runShadowDynamicOverlayStage(VkCommandBuffer cmd,
+                                              PackExecutionPlan.OrderedPass.ShadowPass pass,
+                                              int slot, PackFrameEnvironment env,
+                                              long seatFrameId, int seatFrameSlot) {
+        applyBarrier(cmd, pass.barrier());
+        for (String input : pass.inputTargets()) {
+            attachments.transitionReadToSampled(cmd, input);
+        }
+        if (pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)) {
+            transitionProgramInputs(cmd, terrainKey(TerrainPassKind.SHADOW_TRANSLUCENT));
+            transitionProgramInputs(cmd, terrainGeneralKey(TerrainPassKind.SHADOW_TRANSLUCENT));
+        }
+        attachments.restoreStaticTerrainShadow(cmd, pass.outputTargets());
+        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
+        Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
+                seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, load.width(), load.height());
+        boolean hasTranslucentTerrainKind =
+                pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
+                        && pack.terrainPrograms().programOrNull(TerrainPassKind.SHADOW_TRANSLUCENT) != null;
+        boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
+                || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
+                || env.lane2().hasTranslucentShadowDraws();
+        boolean hasShadowTex1 = attachments.has("shadowtex1");
+        boolean needsShadowDepthSnapshot = hasShadowTex1 && hasTranslucentShadowWork;
+        attachments.setShadowTex1AliasedToShadowTex0(hasShadowTex1 && !hasTranslucentShadowWork);
+        attachments.flushBarriers(cmd);
+        stream.beginRendering(load);
+        boolean inScope = true;
+        try {
+            drawShadowWindow(cmd, load, slot, env, pass, false);
+            if (hasTranslucentShadowWork) {
+                if (needsShadowDepthSnapshot) {
+                    stream.endRendering();
+                    inScope = false;
+                    snapshotShadowDepth(cmd);
+                    attachments.flushBarriers(cmd);
+                    stream.beginRendering(load);
+                    inScope = true;
+                }
+                drawShadowWindow(cmd, load, slot, env, pass, true);
+                for (TerrainPassKind kind : pass.terrainKinds()) {
+                    if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
+                        continue;
+                    }
+                    var program = pack.terrainPrograms().programOrNull(kind);
+                    if (program != null) {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
+                    }
+                }
+            } else {
+                // Keep Lane2CaptureLedger balanced for any translucent shadow
+                // inputs that were skipped by directive or distance culling.
+                env.lane2().consumeSkippedTranslucentShadowDraws();
+            }
+        } finally {
+            if (inScope) {
+                stream.endRendering();
+            }
+        }
+    }
+
+    // The PR-A shadow kill switches (facet.vulkan.shadowZeroTranslucentSkip /
+    // shadowDeadMrtElision / shadowReusePreserveCustomImages) are read from the
+    // constructor-resolved fields above since C-4; see the field block comment.
+
+    /** Whether {@code programKey} belongs to {@code ShadowPass} (terrain or Lane 2 shadow catalog). */
+    static boolean isShadowPassProgramKey(String programKey) {
+        if (programKey == null) {
+            return false;
+        }
+        return programKey.startsWith("terrain:SHADOW_")
+                || "shadow".equals(programKey)
+                || "shadow_water".equals(programKey);
+    }
+
+    /**
+     * PR-A: identifies {@code clear=true} custom images that are bound as
+     * {@code STORAGE_IMAGE} exclusively by {@code ShadowPass} programs (never by
+     * any non-shadow pass). On shadow reuse frames, skipping their per-frame clear
+     * preserves the cached shadow-stage writes (e.g. Complementary's {@code voxel_img})
+     * for downstream {@code shadowcomp.csh} floodfill.
+     */
+    static java.util.Set<String> findShadowOnlyClearCustomImages(
+            List<PackExecutionPlan.CustomImageSpec> customImageSpecs,
+            Map<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> namedBindings) {
+        if (customImageSpecs == null || customImageSpecs.isEmpty()
+                || namedBindings == null || namedBindings.isEmpty()) {
+            return java.util.Set.of();
+        }
+        Map<String, String> aliasToClearImageName = new LinkedHashMap<>();
+        for (PackExecutionPlan.CustomImageSpec spec : customImageSpecs) {
+            if (spec == null || !spec.clear()) {
+                continue;
+            }
+            aliasToClearImageName.put(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(spec.name()),
+                    spec.name());
+            if (spec.samplerName() != null) {
+                aliasToClearImageName.put(
+                        org.soutalab.facet.core.shader.PackImageNames.canonical(spec.samplerName()),
+                        spec.name());
+            }
+        }
+        if (aliasToClearImageName.isEmpty()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> writtenByShadow = new java.util.LinkedHashSet<>();
+        java.util.Set<String> writtenByNonShadow = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> entry
+                : namedBindings.entrySet()) {
+            List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding> bindings = entry.getValue();
+            if (bindings == null) {
+                continue;
+            }
+            boolean isShadow = isShadowPassProgramKey(entry.getKey());
+            for (org.soutalab.facet.shader.compiler.NamedDescriptorBinding binding : bindings) {
+                if (binding == null
+                        || binding.kind() != DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                    continue;
+                }
+                String canonical = org.soutalab.facet.core.shader.PackImageNames.canonical(binding.name());
+                String imageName = aliasToClearImageName.get(canonical);
+                if (imageName != null) {
+                    if (isShadow) {
+                        writtenByShadow.add(imageName);
+                    } else {
+                        writtenByNonShadow.add(imageName);
+                    }
+                }
+            }
+        }
+        writtenByShadow.removeAll(writtenByNonShadow);
+        return writtenByShadow.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(writtenByShadow);
+    }
+
+    /**
+     * PR-A: identifies {@code shadowcolor*} targets in {@code ShadowPass.outputTargets()}
+     * that are never referenced (sampled or storage-bound) by any shader in the pack and
+     * never flipped by {@code shadowcomp}. Only provably pack-wide unread targets enter
+     * this set; any {@code shadowcolor*} read anywhere downstream stays untouched.
+     */
+    static java.util.Set<String> findUnreadShadowColorTargets(
+            PackExecutionPlan plan,
+            Map<String, List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding>> namedBindings) {
+        if (plan == null) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> shadowColors = new java.util.LinkedHashSet<>();
+        java.util.Set<String> referenced = new java.util.LinkedHashSet<>();
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass sp) {
+                for (String out : sp.outputTargets()) {
+                    if (out != null && out.startsWith("shadowcolor")) {
+                        shadowColors.add(out);
+                    }
+                }
+            } else if (pass instanceof PackExecutionPlan.OrderedPass.ShadowCompositePass scp) {
+                referenced.addAll(scp.flipTargets());
+            }
+        }
+        if (shadowColors.isEmpty()) {
+            return java.util.Set.of();
+        }
+        if (namedBindings != null) {
+            for (List<org.soutalab.facet.shader.compiler.NamedDescriptorBinding> bindings
+                    : namedBindings.values()) {
+                if (bindings == null) {
+                    continue;
+                }
+                for (org.soutalab.facet.shader.compiler.NamedDescriptorBinding binding : bindings) {
+                    if (binding == null) {
+                        continue;
+                    }
+                    String target = org.soutalab.facet.core.shader.PackImageNames.canonical(binding.name());
+                    if (target != null && target.startsWith("shadowcolor")) {
+                        referenced.add(target);
+                    }
+                }
+            }
+        }
+        shadowColors.removeAll(referenced);
+        return shadowColors.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(shadowColors);
     }
 
     private void snapshotShadowDepth(VkCommandBuffer cmd) {
@@ -1137,21 +2180,23 @@ public final class PackFrameExecutor implements AutoCloseable {
         // shadow pass whose directives keep block entities on.
         List<PackFrameEnvironment.ShadowBlockEntity> entities = shadowGatherScratch;
         entities.clear();
-        if (!translucentPhase && pass.renderBlockEntities()) {
-            // The gather walks the same culling the terrain seat applies: with
-            // the pack's culling off (the frustum.culling switch or the
-            // shadow.culling DISTANCE mode) nothing inside the shadow distance
-            // is culled, so the walk takes the permissive frustum.
-            org.soutalab.facet.core.frame.FrustumPlanes gatherFrustum =
-                    pass.culling().cullingActive()
-                            ? env.shadowFrustum()
-                            : org.soutalab.facet.core.frame.FrustumPlanes.permissive();
-            terrainDriver.gatherShadowBlockEntities(gatherFrustum,
+        if (shouldGatherShadowBlockEntities(translucentPhase, pass.renderBlockEntities(),
+                PackFrameCorrespondence.PRINT)) {
+            // The gather walks the shadow frustum itself for telemetry only (B-6b):
+            // PackLane2Windows.drawShadow only records blockEntities.size() and draws
+            // from the captured TESR inputs, so normal frames skip the synchronized
+            // world walk and per-BE object allocations.
+            terrainDriver.gatherShadowBlockEntities(env.shadowFrustum(),
                     (x, y, z, typeId) -> entities.add(
                             new PackFrameEnvironment.ShadowBlockEntity(x, y, z, typeId)));
         }
         env.lane2().drawShadow(cmd,
                 stageTarget("shadow", targets, slot), entities, translucentPhase);
+    }
+
+    static boolean shouldGatherShadowBlockEntities(
+            boolean translucentPhase, boolean renderBlockEntities, boolean telemetryEnabled) {
+        return telemetryEnabled && !translucentPhase && renderBlockEntities;
     }
 
     private void runGBufferStage(VkCommandBuffer cmd, PackExecutionPlan.OrderedPass.GBufferPass pass,
@@ -1169,8 +2214,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         // Gbuffers ordinarily write the current image. Isolate explicit feedback
         // from a sampler in this scope on the alternate image.
+        java.util.Set<String> activeColors = pass.translucent()
+                ? translucentGbufferActiveColors : opaqueGbufferActiveColors;
         List<String> alternateOutputs = alternateOutputsOf(
-                pass.outputTargets(), pass.inputTargets());
+                pass.outputTargets(), pass.inputTargets(), activeColors);
         if (pass.translucent()) {
             // The translucent half composites over the deferred-lit opaque
             // scene, which lives on the read side: a feedback target's write
@@ -1179,17 +2226,25 @@ public final class PackFrameExecutor implements AutoCloseable {
             // lit scene with the stale image plus this half's draws alone
             // (ledger R-200, hunt O-3). The opaque half builds the frame's
             // picture from scratch, so it needs no snapshot.
-            for (String output : alternateOutputs) {
-                attachments.copyReadToOwnWrite(cmd, output);
-            }
+            attachments.copyReadsToOwnWrites(cmd, alternateOutputs);
         }
         for (String output : pass.outputTargets()) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
-        ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true, alternateOutputs);
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        // Pass clear=true for both halves: targets already written by the opaque half
+        // have clearArmed=false and therefore load (LOAD_OP_LOAD), while translucent-only
+        // targets skipped via VK_NULL_HANDLE in the opaque half still have clearArmed=true
+        // and clear here on their first actual write (LOAD_OP_CLEAR).
+        ActiveRenderTargets clear = attachments.activeTargets(
+                pass.outputTargets(), true, alternateOutputs, activeColors);
+        terrainScopeColorFormats = scopeColorFormatsOf(clear);
         Lane1CommandStream stream = newLane1Stream(cmd, pass.outputTargets(), slot, env,
-                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER, clear.width(), clear.height());
+                seatFrameId, seatFrameSlot, PackStageSlice.GBUFFER,
+                clear.width(), clear.height());
         // The split stage's two halves (T0-7), one rendering scope per half
         // (P0-3): the opaque half owns the sky window, the stage clear and
         // the entity window; the translucent half owns only its terrain
@@ -1203,7 +2258,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // clears exactly as the old empty clear scope did.
         boolean translucent = pass.translucent();
         attachments.flushBarriers(cmd);
-        stream.beginRendering(translucent ? load : clear);
+        stream.beginRendering(clear);
         try {
             if (!translucent && env.lane2() != PackFrameEnvironment.Lane2Windows.NONE) {
                 // The sky window (Sol ruling, SOL-LANE2WINDOWS-RULING-2026-11-29):
@@ -1213,16 +2268,49 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // not exist.
                 env.lane2().drawMainSky(cmd, stageTarget("gbuffers", clear, slot));
             }
-            for (TerrainPassKind kind : pass.terrainKinds()) {
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+            if (!translucent && (mainSolidDepthPrepass || mainCutoutDepthPrepass)) {
+                // Unified in-scope depth prepass: resolve the winning frontmost depth across
+                // both MAIN_SOLID and MAIN_CUTOUT first, then shade surviving fragments with
+                // EQUAL depth test (depthWrite = false). Eliminates SOLID-behind-CUTOUT and
+                // CUTOUT-behind-CUTOUT overdraw with zero render-pass splits.
+                try {
+                    terrainBindMode = TerrainBindMode.DEPTH_PREPASS;
+                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                        boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
+                                || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
+                        if (!prepassKind) {
+                            continue;
+                        }
+                        var program = pack.terrainPrograms().programOrNull(kind);
+                        if (program != null) {
+                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
+                        }
+                    }
+                    for (TerrainPassKind kind : pass.terrainKinds()) {
+                        var program = pack.terrainPrograms().programOrNull(kind);
+                        if (program == null) {
+                            continue;
+                        }
+                        boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
+                                || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
+                        terrainBindMode = prepassKind ? TerrainBindMode.EQUAL_COLOR : TerrainBindMode.NORMAL;
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
+                    }
+                } finally {
+                    terrainBindMode = TerrainBindMode.NORMAL;
+                }
+            } else {
+                for (TerrainPassKind kind : pass.terrainKinds()) {
+                    var program = pack.terrainPrograms().programOrNull(kind);
+                    if (program != null) {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
+                    }
                 }
             }
             if (!translucent) {
-                env.lane2().drawMainEntities(cmd, stageTarget("gbuffers", load, slot));
+                env.lane2().drawMainEntities(cmd, stageTarget("gbuffers", clear, slot));
             } else {
-                env.lane2().drawMainTranslucentTail(cmd, stageTarget("gbuffers", load, slot));
+                env.lane2().drawMainTranslucentTail(cmd, stageTarget("gbuffers", clear, slot));
             }
         } finally {
             stream.endRendering();
@@ -1256,12 +2344,28 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (String input : pass.inputTargets()) {
             attachments.transitionReadToSampled(cmd, input);
         }
+        java.util.Set<String> activeColors = handActiveColors;
         List<String> alternateOutputs = alternateOutputsOf(
-                pass.outputTargets(), pass.inputTargets());
+                pass.outputTargets(), pass.inputTargets(), activeColors);
+        // The hand never clears and depth-tests against the scene the
+        // translucent half produced: when depthtex0 is feedback-isolated
+        // onto its alternate image (q-facet-v040-0224), the write side must
+        // start as a snapshot of the current depth, not its stale content
+        // from two frames ago - the G-buffer stage's translucent half gets
+        // the same snapshot from its own seat. Colour feedback targets keep
+        // their existing hand behaviour.
+        if (alternateOutputs.contains("depthtex0")) {
+            attachments.copyReadToOwnWrite(cmd, "depthtex0");
+        }
         for (String output : pass.outputTargets()) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             attachments.transitionToAttachment(cmd, output, alternateOutputs.contains(output));
         }
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false, alternateOutputs);
+        ActiveRenderTargets load = attachments.activeTargets(
+                pass.outputTargets(), false, alternateOutputs, activeColors);
         runHandWindow(cmd, load, slot, env);
         alternateOutputs.forEach(attachments::flip);
         // R-333 Plan D (hand depth echo): when the pack consumes both depthtex1
@@ -1302,10 +2406,16 @@ public final class PackFrameExecutor implements AutoCloseable {
      * The returned list is the executor's scratch, refilled per call; both
      * stage seats consume it within their own recording, never across stages.
      */
-    private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs) {
+
+    private List<String> alternateOutputsOf(List<String> outputs, List<String> inputs,
+                                            java.util.Collection<String> activeColors) {
         List<String> alternate = alternateOutputsScratch;
         alternate.clear();
         for (String output : outputs) {
+            if (activeColors != null && !output.startsWith("depthtex")
+                    && !activeColors.contains(output)) {
+                continue;
+            }
             if (attachments.pingPong(output) && inputs.contains(output)) {
                 alternate.add(output);
             }
@@ -1313,25 +2423,82 @@ public final class PackFrameExecutor implements AutoCloseable {
         return alternate;
     }
 
-    /** The interface-2 target of a stage: stage pipelines + this frame's uniform block. */
+    /** Reusable NonTerrainPackTarget avoiding per-window anonymous object and Map.copyOf allocations. */
+    private static final class ReusableStageTarget implements NonTerrainPackTarget {
+        private final String passName;
+        private ActiveRenderTargets renderTargets;
+        private java.lang.foreign.MemorySegment uniformBuffer;
+        private Map<String, Long> handles = Map.of();
+
+        ReusableStageTarget(String passName) {
+            this.passName = passName;
+        }
+
+        ReusableStageTarget update(ActiveRenderTargets renderTargets,
+                                   java.lang.foreign.MemorySegment uniformBuffer,
+                                   Map<String, Long> handles) {
+            this.renderTargets = renderTargets;
+            this.uniformBuffer = uniformBuffer;
+            this.handles = handles;
+            return this;
+        }
+
+        @Override
+        public String passName() {
+            return passName;
+        }
+
+        @Override
+        public ActiveRenderTargets renderTargets() {
+            return renderTargets;
+        }
+
+        @Override
+        public java.lang.foreign.MemorySegment uniformBuffer() {
+            return uniformBuffer;
+        }
+
+        @Override
+        public long pipelineHandle(String programName) {
+            return handles.getOrDefault(programName, NO_PIPELINE);
+        }
+    }
+
+    private final ReusableStageTarget shadowStageTarget = new ReusableStageTarget("shadow");
+    private final ReusableStageTarget gbuffersStageTarget = new ReusableStageTarget("gbuffers");
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Map<String, Long>>
+            shadowStageHandleCache = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+    private final it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<Map<String, Long>>
+            gbuffersStageHandleCache = new it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap<>();
+
+    /** The interface-2 target of a stage: cached stage pipelines + this frame's uniform block. */
     private NonTerrainPackTarget stageTarget(String stageName, ActiveRenderTargets targets, int slot) {
-        // The binder copies the handle map into the target it returns, so the
-        // executor's scratch map survives no longer than this call (DS PERF P-8).
-        Map<String, Long> handles = stageHandlesScratch;
-        handles.clear();
-        for (String programName : pack.nonTerrainPrograms().programNames()) {
-            boolean shadowProgram = programName.startsWith("shadow");
-            if ("shadow".equals(stageName) != shadowProgram) {
-                continue;
+        boolean isShadow = "shadow".equals(stageName);
+        int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
+        long shapeKey = shapeKeyOf(targets.width(), targets.height(),
+                targets.colorAttachments().size(), depthFormat);
+        var cache = isShadow ? shadowStageHandleCache : gbuffersStageHandleCache;
+        Map<String, Long> handles = cache.get(shapeKey);
+        if (handles == null) {
+            // Miss-only: populate the executor's scratch map and cache an immutable
+            // snapshot keyed by target shape so steady-state windows allocate nothing.
+            Map<String, Long> scratch = stageHandlesScratch;
+            scratch.clear();
+            for (String programName : pack.nonTerrainPrograms().programNames()) {
+                boolean shadowProgram = programName.startsWith("shadow");
+                if (isShadow != shadowProgram) {
+                    continue;
+                }
+                scratch.put(programName, nonTerrainPipeline(programName, targets));
             }
-            handles.put(programName, nonTerrainPipeline(programName, targets));
+            handles = Map.copyOf(scratch);
+            cache.put(shapeKey, handles);
         }
         // The stage's own uniform slice: the shadow window's programs read the shadow
         // matrices through the aliases, the gbuffer windows' the world camera's (T0-4b).
-        PackStageSlice slice = "shadow".equals(stageName)
-                ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
-        return pack.nonTerrainPrograms().bindStageTarget(
-                stageName, targets, uniforms.stageSegment(slot, slice), handles);
+        PackStageSlice slice = isShadow ? PackStageSlice.SHADOW : PackStageSlice.GBUFFER;
+        ReusableStageTarget target = isShadow ? shadowStageTarget : gbuffersStageTarget;
+        return target.update(targets, uniforms.stageSegment(slot, slice), handles);
     }
 
     /**
@@ -1345,10 +2512,44 @@ public final class PackFrameExecutor implements AutoCloseable {
                 | ((long) (colorCount & 0xFF) << 16) | (depthFormat & 0xFFFFL);
     }
 
+    // -------------------------------------------------- state-bucket variants (q-0487)
+
+    /**
+     * The fragment words {@code key}'s pipeline for the current frame must be
+     * built from: the (program, bucket) variant of the base words when state
+     * specialization is enabled and the program is registered, else the base
+     * words themselves. Variant production is the pure word fold of
+     * {@link org.soutalab.facet.shader.compiler.PackStateVariants} - a bucket
+     * transition never recompiles GLSL.
+     */
+    private int[] stateVariantFragmentWords(String key, int[] baseFragmentWords) {
+        if (!stateSpecEnabled || baseFragmentWords == null) {
+            return baseFragmentWords;
+        }
+        int[] variant = pack.stateVariants().wordsFor(key, currentFrameBucket);
+        return variant != null ? variant : baseFragmentWords;
+    }
+
+    /** The bucket's contribution to a long pipeline cache key: 0 while disabled, so legacy keys are bit-identical. */
+    static long stateBucketKeyMix(boolean enabled, int bucket) {
+        return enabled ? 0x9E3779B97F4A7C15L * (bucket + 1L) : 0L;
+    }
+
+    /** The bucket's contribution to a string pipeline cache key: empty while disabled, so legacy keys are identical. */
+    static String stateBucketKeySuffix(boolean enabled, int bucket) {
+        return enabled ? "#state" + bucket : "";
+    }
+
     private long nonTerrainPipeline(String programName, ActiveRenderTargets targets) {
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
+        // The format hash rides along: two scopes of the same extent/count can
+        // differ at a slot (a real format vs UNDEFINED for a null view), and
+        // those need different pipelines (VUID-08912) - the extent/count key
+        // alone would hand back the first variant for both.
         long shapeKey = shapeKeyOf(targets.width(), targets.height(),
-                targets.colorAttachments().size(), depthFormat);
+                targets.colorAttachments().size(), depthFormat)
+                ^ fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = nonTerrainPipelines.get(programName);
         if (byShape != null) {
             long existing = byShape.get(shapeKey);
@@ -1356,17 +2557,23 @@ public final class PackFrameExecutor implements AutoCloseable {
                 return existing;
             }
         }
-        String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
-                + "/" + targets.colorAttachments().size()
-                + "/" + depthFormat;
         var spec = pack.nonTerrainPrograms().program(programName).orElseThrow();
         List<Integer> colorFormats = new ArrayList<>();
         for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
             colorFormats.add(view.format());
         }
+        // The factory caches by this string, so the formats ride in it: a scope
+        // whose slot is UNDEFINED (null view) is a different pipeline from the
+        // same shape with a real format there (VUID-08912).
+        String cacheKey = programName + "@" + targets.width() + "x" + targets.height()
+                + "/" + colorFormats
+                + "/" + depthFormat
+                + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
         PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                 cacheKey,
-                spec.spirv().vertexWords(), spec.spirv().fragmentWords(), spec.spirv().geometryWords(),
+                spec.spirv().vertexWords(),
+                stateVariantFragmentWords(programName, spec.spirv().fragmentWords()),
+                spec.spirv().geometryWords(),
                 descriptors.pipelineLayout(programName),
                 // The blend spec is composed to the scope it will draw into: the spec is
                 // sized by the program's declared draw buffers, the scope by the stage's
@@ -1391,7 +2598,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                               long seatFrameId, int seatFrameSlot,
                                               PackStageSlice slice,
                                               int targetWidth, int targetHeight) {
-        float[][] clearColors = new float[outputs.size()][];
+        float[][] clearColors = lane1ClearColors(outputs.size());
         float clearDepth = 1.0f;
         int colorIndex = 0;
         for (String output : outputs) {
@@ -1400,16 +2607,95 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             var spec = attachments.spec(output);
             if (PackAttachments.isDepth(spec)) {
-                clearDepth = spec.clearColor()[0];
+                clearDepth = staticClearColorOf(spec)[0];
             } else {
-                clearColors[colorIndex++] = resolvedClearColor(spec);
+                resolvedClearColor(spec, clearColors[colorIndex]);
+                colorIndex++;
             }
         }
-        Consumer<TerrainStageProgram> binder =
-                program -> bindTerrainProgram(cmd, program, slot, env, slice,
-                        targetWidth, targetHeight);
-        return new Lane1CommandStream(context, cmd.address(), binder, clearColors, clearDepth, 0,
+        for (int i = colorIndex; i < outputs.size(); i++) {
+            clearColors[i] = null;
+        }
+        lane1BindCmd = cmd;
+        lane1BindSlot = slot;
+        lane1BindEnv = env;
+        lane1BindSlice = slice;
+        lane1BindTargetWidth = targetWidth;
+        lane1BindTargetHeight = targetHeight;
+        return new Lane1CommandStream(cmd, lane1Binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
+    }
+
+    /** The executor's clear-colour scratch, grown to {@code size} slots of {@code float[4]}. */
+    private float[][] lane1ClearColors(int size) {
+        if (lane1ClearColorsScratch.length < size) {
+            float[][] grown = new float[size][];
+            System.arraycopy(lane1ClearColorsScratch, 0, grown, 0,
+                    lane1ClearColorsScratch.length);
+            lane1ClearColorsScratch = grown;
+        }
+        for (int i = 0; i < size; i++) {
+            if (lane1ClearColorsScratch[i] == null) {
+                lane1ClearColorsScratch[i] = new float[4];
+            }
+        }
+        return lane1ClearColorsScratch;
+    }
+
+    /** A spec's stored clear colour, cloned once and then served from the cache (C-6). */
+    private float[] staticClearColorOf(PackExecutionPlan.RenderTargetSpec spec) {
+        return staticClearColors.computeIfAbsent(spec,
+                PackExecutionPlan.RenderTargetSpec::clearColor);
+    }
+
+    /**
+     * The resolved clear colour written into a reused slot
+     * instead of a fresh array (C-6): fog targets resolve against the frame's
+     * fog colour, every other target copies its (immutable) stored colour.
+     */
+    private void resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec, float[] out) {
+        if (spec.clearColorFromFog()) {
+            var fog = pack.frameState().fogColor();
+            out[0] = fog.x();
+            out[1] = fog.y();
+            out[2] = fog.z();
+            out[3] = 1.0f;
+        } else {
+            System.arraycopy(staticClearColorOf(spec), 0, out, 0, 4);
+        }
+    }
+
+    /** The scope's colour formats as its views carry them (UNDEFINED at null-view slots). */
+    private it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormatsOf(
+            ActiveRenderTargets targets) {
+        scopeColorFormatsScratch.clear();
+        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            scopeColorFormatsScratch.add(view.format());
+        }
+        return scopeColorFormatsScratch;
+    }
+
+    /** Packs colour formats + depth format + raster state flags into a 64-bit cache key. */
+    static long pipelineFormatKeyOf(List<Integer> colorFormats, int depthFormat, boolean depthWrite,
+                                    boolean faceCull, int depthCompareOrdinal) {
+        long h = 0x9E3779B97F4A7C15L;
+        int n = colorFormats.size();
+        for (int i = 0; i < n; i++) {
+            h = (h ^ colorFormats.get(i)) * 0xBF58476D1CE4E5B9L;
+        }
+        h = (h ^ ((long) n << 32) ^ (depthFormat & 0xFFFFFFFFL)) * 0x94D049BB133111EBL;
+        int flags = (depthWrite ? 1 : 0) | (faceCull ? 2 : 0) | ((depthCompareOrdinal & 0xF) << 2);
+        return h ^ flags;
+    }
+
+    /** Packs fullscreen target formats into a 64-bit cache key without per-pass list/string allocations. */
+    static long fullscreenFormatKeyOf(List<ActiveRenderTargets.RenderTargetView> colors, int depthFormat) {
+        long h = 0x9E3779B97F4A7C15L;
+        int n = colors.size();
+        for (int i = 0; i < n; i++) {
+            h = (h ^ colors.get(i).format()) * 0xBF58476D1CE4E5B9L;
+        }
+        return (h ^ ((long) n << 32) ^ (depthFormat & 0xFFFFFFFFL)) * 0x94D049BB133111EBL;
     }
 
     private void bindTerrainProgram(VkCommandBuffer cmd, TerrainStageProgram program,
@@ -1424,24 +2710,93 @@ public final class PackFrameExecutor implements AutoCloseable {
         // them, which was half of the original disconnect (VUID 07831/07832).
         String key = program.generalStream()
                 ? terrainGeneralKey(program.passKind()) : terrainKey(program.passKind());
-        List<Integer> colorFormats = new ArrayList<>();
-        for (int format : program.targetFormats().colorFormats()) {
-            colorFormats.add(format);
+        TerrainBindMode mode = terrainBindMode;
+        boolean depthPrepass = mode == TerrainBindMode.DEPTH_PREPASS;
+        boolean equalColor = mode == TerrainBindMode.EQUAL_COLOR;
+        boolean effectiveDepthWrite = depthPrepass ? true : (equalColor ? false : program.depthWrite());
+        org.soutalab.facet.core.shader.DepthCompareOp effectiveDepthOp = depthPrepass
+                ? org.soutalab.facet.core.shader.DepthCompareOp.LESS_OR_EQUAL
+                : (equalColor ? org.soutalab.facet.core.shader.DepthCompareOp.EQUAL : program.depthCompareOp());
+        int[] effectiveFragmentWords;
+        BlendStateSpec effectiveBlendSpec;
+        if (depthPrepass) {
+            effectiveFragmentWords = fragmentHasDiscard(program.spirv().fragmentWords())
+                    ? program.depthPrepassFragmentWords()
+                    : null;
+            effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
+        } else {
+            // The (program, bucket) variant is the colour pass' fragment
+            // module (q-0487); the EQUAL colour pass' early-fragment-tests
+            // injection composes on top of whichever variant was selected.
+            // The depth prepass keeps its own DCE module in the branch above
+            // and stays bucket-independent.
+            effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
+            if (equalColor && effectiveFragmentWords != null
+                    && !noAnvOpt) {
+                effectiveFragmentWords = org.soutalab.facet.shader.compiler.SpirvAnvOptimizer
+                        .injectEarlyFragmentTests(effectiveFragmentWords);
+            }
+            effectiveBlendSpec = program.blendSpec();
         }
+
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
-        String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                + "/" + program.depthWrite() + "/" + program.faceCullEnabled()
-                + "/" + program.depthCompareOp();
-        PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
-                cacheKey,
-                program.spirv().vertexWords(), program.spirv().fragmentWords(),
-                program.spirv().geometryWords(),
-                descriptors.pipelineLayout(key),
-                colorFormats, depthFormat, program.blendSpec(),
-                depthFormat != 0, program.depthWrite(), program.faceCullEnabled(),
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, program.depthCompareOp());
-        long pipeline = pipelines.graphicsPipeline(request);
+        // The pipeline's rendering formats must mirror the scope it draws into:
+        // at a slot the scope carries as a null view (VK_FORMAT_UNDEFINED), the
+        // pipeline format must be UNDEFINED too, or the draw violates
+        // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The variant is
+        // keyed on the effective list, so a program gets one pipeline per
+        // active-colour mask it actually draws under.
+        // C-9 (CPU-LEVER-SCAN-PACKRECORD-2026-12-07): with no terrain scope
+        // override the effective list IS the program's own format list, so use
+        // it directly instead of rebuilding an ArrayList with boxed Integers
+        // on every bind. The masked copy is only built when a scope override
+        // is active. The program's list is registration-time data and is never
+        // mutated here; the miss path below only reads it.
+        List<Integer> colorFormats;
+        if (terrainScopeColorFormats == null) {
+            colorFormats = program.targetFormats().colorFormats();
+        } else {
+            colorFormats = new ArrayList<>();
+            for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
+                int format = program.targetFormats().colorFormats().get(i);
+                if (i < terrainScopeColorFormats.size()
+                        && terrainScopeColorFormats.getInt(i) == 0) {
+                    format = 0;
+                }
+                colorFormats.add(format);
+            }
+        }
+        boolean bucketKeyed = stateSpecEnabled && mode != TerrainBindMode.DEPTH_PREPASS;
+        long shapeKey = pipelineFormatKeyOf(colorFormats, depthFormat,
+                effectiveDepthWrite, program.faceCullEnabled(), effectiveDepthOp.ordinal())
+                ^ ((long) mode.ordinal() << 48)
+                ^ stateBucketKeyMix(bucketKeyed, currentFrameBucket);
+        it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
+        long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
+        if (pipeline == 0L) {
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
+                    + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
+                    + "/" + effectiveDepthOp + "/" + mode
+                    + stateBucketKeySuffix(bucketKeyed, currentFrameBucket);
+            int[] effectiveVertexWords = (depthPrepass && program.depthPrepassVertexWords() != null)
+                    ? program.depthPrepassVertexWords()
+                    : program.spirv().vertexWords();
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    effectiveVertexWords, effectiveFragmentWords,
+                    program.spirv().geometryWords(),
+                    descriptors.pipelineLayout(key),
+                    colorFormats, depthFormat, effectiveBlendSpec,
+                    depthFormat != 0, effectiveDepthWrite, program.faceCullEnabled(),
+                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, effectiveDepthOp);
+            pipeline = pipelines.graphicsPipeline(request);
+            if (byShape == null) {
+                byShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                terrainPipelines.put(key, byShape);
+            }
+            byShape.put(shapeKey, pipeline);
+        }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // The factory's pipelines declare VK_DYNAMIC_STATE_FRONT_FACE: issue the baked base
         // at the bind, as bindGraphics does for the fullscreen seats. These passes render
@@ -1472,6 +2827,693 @@ public final class PackFrameExecutor implements AutoCloseable {
      *         no program and recorded nothing - the distinction the final stage's
      *         completion signal (and with it the Q-B promotion) is built on
      */
+    /**
+     * C-3a: swaps this pass' colour {@code LOAD_OP_CLEAR}s for {@code DONT_CARE} when
+     * the pass provably overwrites every pixel of every colour attachment it declares
+     * - blending disabled, full RGBA write mask, full viewport (the caller checks the
+     * viewport before calling). A {@code null} blend spec is the pipeline factory's
+     * opaque default, which is exactly the same overwrite.
+     */
+    /**
+     * Optimizes colour attachment load/store ops for one fullscreen pass per attachment:
+     * <ul>
+     *   <li>An attachment with {@code colorWriteMask == 0}, or an unflipped attachment
+     *       whose fragment output location is statically unwritten by the SPIR-V module,
+     *       skips both load and store via {@code VK_NULL_HANDLE} + {@code DONT_CARE/DONT_CARE}
+     *       when not awaiting its frame-head clear (preserving Vulkan 1.3 dynamic rendering
+     *       pipeline format compatibility).</li>
+     *   <li>On a full-viewport pass, each individually opaque attachment (blending off,
+     *       full RGBA write mask) drops {@code LOAD_OP_CLEAR} (and {@code LOAD_OP_LOAD} when
+     *       the fragment shader has no discard) to {@code DONT_CARE}, even when another
+     *       attachment in the same multi-MRT pass blends.</li>
+     * </ul>
+     */
+    static ActiveRenderTargets optimizeFullscreenColorTargets(
+            ActiveRenderTargets targets,
+            List<String> outputs,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            int fragmentOutputMask) {
+        return optimizeFullscreenColorTargets(targets, outputs, flipTargets, blendSpec,
+                fullViewport, fragmentHasDiscard, fragmentOutputMask, List.of());
+    }
+
+    static ActiveRenderTargets optimizeFullscreenColorTargets(
+            ActiveRenderTargets targets,
+            List<String> outputs,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard,
+            int fragmentOutputMask,
+            java.util.Collection<String> deadOutputs) {
+        List<ActiveRenderTargets.RenderTargetView> origColors = targets.colorAttachments();
+        int colors = origColors.size();
+        if (colors == 0) {
+            return targets;
+        }
+        BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
+        boolean includeLoad = !fragmentHasDiscard;
+        int nonDepthOutputs = 0;
+        if (outputs != null) {
+            for (String outputName : outputs) {
+                if (!outputName.startsWith("depthtex") && !outputName.startsWith("shadowtex")) {
+                    nonDepthOutputs++;
+                }
+            }
+        }
+        boolean namesAligned = outputs != null && nonDepthOutputs == colors;
+        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        int outIdx = 0;
+        for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
+            String outputName = null;
+            if (namesAligned) {
+                while (outIdx < outputs.size()) {
+                    String candidate = outputs.get(outIdx++);
+                    if (!candidate.startsWith("depthtex") && !candidate.startsWith("shadowtex")) {
+                        outputName = candidate;
+                        break;
+                    }
+                }
+            }
+            ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
+            AttachmentBlendSpec state = covering != null
+                    ? covering.forAttachment(colorIdx)
+                    : AttachmentBlendSpec.opaque();
+            boolean writtenByShader = fragmentOutputMask < 0
+                    || (colorIdx < 31 && (fragmentOutputMask & (1 << colorIdx)) != 0);
+            boolean flipped = !namesAligned
+                    || (flipTargets != null && outputName != null && flipTargets.contains(outputName));
+            boolean dead = deadOutputs != null && outputName != null && deadOutputs.contains(outputName);
+
+            ActiveRenderTargets.RenderTargetView next = view;
+            if (dead && view.imageViewHandle() != 0L) {
+                // A nulled view must carry VK_FORMAT_UNDEFINED: without the
+                // dynamicRenderingUnusedAttachments feature, a pipeline whose
+                // rendering format at this slot is a real format violates
+                // VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912. The
+                // fullscreen pipeline key reads formats from these views, so
+                // the UNDEFINED here is what keys the matching variant.
+                next = new ActiveRenderTargets.RenderTargetView(
+                        0L, 0,
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE);
+            } else if (view.imageViewHandle() != 0L
+                    && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
+                    && (state.colorWriteMask() == 0 || (!writtenByShader && !flipped))) {
+                next = new ActiveRenderTargets.RenderTargetView(
+                        0L, 0,
+                        ActiveRenderTargets.LoadOp.DONT_CARE,
+                        ActiveRenderTargets.StoreOp.DONT_CARE);
+            } else if (fullViewport
+                    && writtenByShader
+                    && view.imageViewHandle() != 0L
+                    && !state.blendEnabled()
+                    && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
+                    && (view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR
+                        || (includeLoad && view.loadOp() == ActiveRenderTargets.LoadOp.LOAD))) {
+                next = new ActiveRenderTargets.RenderTargetView(
+                        view.imageViewHandle(), view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp());
+            }
+
+            if (next != view) {
+                if (updated == null) {
+                    updated = new ArrayList<>(origColors);
+                }
+                updated.set(colorIdx, next);
+            }
+        }
+        if (updated == null) {
+            return targets;
+        }
+        return new ActiveRenderTargets(updated, targets.depthAttachment(),
+                targets.width(), targets.height());
+    }
+
+    /**
+     * Rewrites {@code FinalPass} swapchain colour attachment {@code LoadOp} to
+     * {@code DONT_CARE} when the pass is full-viewport, opaque (blending off, full RGBA
+     * write mask), and its fragment shader has no discard. Never nulls the image view or
+     * drops {@code StoreOp.STORE}, and never touches the depth attachment.
+     */
+    static ActiveRenderTargets optimizeSwapchainColorTargets(
+            ActiveRenderTargets swapchain,
+            BlendStateSpec blendSpec,
+            boolean fullViewport,
+            boolean fragmentHasDiscard) {
+        if (swapchain == null || !fullViewport || fragmentHasDiscard) {
+            return swapchain;
+        }
+        List<ActiveRenderTargets.RenderTargetView> origColors = swapchain.colorAttachments();
+        int colors = origColors.size();
+        if (colors == 0) {
+            return swapchain;
+        }
+        BlendStateSpec covering = blendSpec == null ? null : blendSpec.covering(colors);
+        List<ActiveRenderTargets.RenderTargetView> updated = null;
+        for (int colorIdx = 0; colorIdx < colors; colorIdx++) {
+            ActiveRenderTargets.RenderTargetView view = origColors.get(colorIdx);
+            AttachmentBlendSpec state = covering != null
+                    ? covering.forAttachment(colorIdx)
+                    : AttachmentBlendSpec.opaque();
+            if (view.imageViewHandle() != 0L
+                    && !state.blendEnabled()
+                    && state.colorWriteMask() == AttachmentBlendSpec.WRITE_RGBA
+                    && (view.loadOp() == ActiveRenderTargets.LoadOp.LOAD
+                        || view.loadOp() == ActiveRenderTargets.LoadOp.CLEAR)) {
+                if (updated == null) {
+                    updated = new ArrayList<>(origColors);
+                }
+                updated.set(colorIdx, new ActiveRenderTargets.RenderTargetView(
+                        view.imageViewHandle(), view.format(),
+                        ActiveRenderTargets.LoadOp.DONT_CARE, view.storeOp()));
+            }
+        }
+        if (updated == null) {
+            return swapchain;
+        }
+        return new ActiveRenderTargets(updated, swapchain.depthAttachment(),
+                swapchain.width(), swapchain.height());
+    }
+
+    /**
+     * Scans a SPIR-V fragment module for {@code OpVariable ... Output} declarations and
+     * returns a bitmask of their {@code Location} decorations (bit {@code i} = location
+     * {@code i}, for {@code 0 <= i < 31}). Returns {@code -1} (conservatively treating all
+     * locations as written) when the module is null, malformed, or declares no located
+     * outputs.
+     */
+    static int fragmentOutputLocationMask(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return -1;
+        }
+        java.util.Map<Integer, Integer> idToLocation = new java.util.HashMap<>();
+        int mask = 0;
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                return -1;
+            }
+            if (opcode == 71 && wordCount >= 4 && words[i + 2] == 30) {
+                // OpDecorate <target> Location <loc>
+                idToLocation.put(words[i + 1], words[i + 3]);
+            } else if (opcode == 59 && wordCount >= 4 && words[i + 3] == 3) {
+                // OpVariable <type> <id> Output (StorageClassOutput = 3)
+                Integer loc = idToLocation.get(words[i + 2]);
+                if (loc != null && loc >= 0 && loc < 31) {
+                    mask |= (1 << loc);
+                }
+            }
+            i += wordCount;
+        }
+        return mask == 0 ? -1 : mask;
+    }
+
+    private ActiveRenderTargets discardClearLoadsWhenOpaque(String programKey,
+                                                            ActiveRenderTargets targets,
+                                                            List<String> outputs,
+                                                            List<String> flipTargets,
+                                                            BlendStateSpec blendSpec,
+                                                            boolean fullViewport,
+                                                            List<String> deadOutputs) {
+        ProgramInfo info = programs.get(programKey);
+        boolean hasDiscard = info == null || info.fragmentHasDiscard;
+        int outputMask = info == null ? -1 : info.fragmentOutputMask;
+        return optimizeFullscreenColorTargets(
+                targets, outputs, flipTargets, blendSpec, fullViewport, hasDiscard, outputMask,
+                deadOutputs);
+    }
+
+    /**
+     * Whether this fullscreen pass overwrites every colour output opaquely:
+     * blending disabled and a full RGBA write mask on every colour attachment,
+     * and a fragment program with no discard. Only then may an output's prior
+     * contents be dropped at its attachment transition (UNDEFINED discard,
+     * PR #571 seat 4a) - the C-3a load-op twin of this predicate lives in
+     * {@link #discardClearLoadsWhenOpaque}.
+     */
+    private boolean isOpaqueFullOverwrite(String programKey, List<String> outputs,
+                                          BlendStateSpec blendSpec) {
+        if (outputs == null || outputs.isEmpty()) {
+            return false;
+        }
+        int colorCount = 0;
+        for (String output : outputs) {
+            if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
+                colorCount++;
+            }
+        }
+        if (colorCount == 0) {
+            return false;
+        }
+        if (blendSpec != null) {
+            BlendStateSpec covering = blendSpec.covering(colorCount);
+            for (int i = 0; i < colorCount; i++) {
+                AttachmentBlendSpec state = covering.forAttachment(i);
+                if (state.blendEnabled() || state.colorWriteMask() != AttachmentBlendSpec.WRITE_RGBA) {
+                    return false;
+                }
+            }
+        }
+        ProgramInfo info = programs.get(programKey);
+        return info != null && !info.fragmentHasDiscard;
+    }
+
+    private boolean programReadsTarget(String programKey, String targetName) {
+        ProgramInfo info = programs.get(programKey);
+        if (info == null) {
+            return false;
+        }
+        if (!info.readTargetNamesComputed) {
+            info.readTargetNames = new java.util.HashSet<>(info.nameByBinding.values());
+            info.readTargetNamesComputed = true;
+        }
+        return info.readTargetNames.contains(targetName);
+    }
+
+    /**
+     * Scans a SPIR-V module header+instructions for fragment discard opcodes
+     * ({@code OpKill}=252, {@code OpDemoteToHelperInvocation}=238,
+     * {@code OpTerminateInvocation}=4416). Returns {@code true} conservatively
+     * when the module is null or malformed.
+     */
+    static boolean fragmentHasDiscard(int[] words) {
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return true;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int wordCount = words[i] >>> 16;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount <= 0) {
+                return true;
+            }
+            if (opcode == 252 || opcode == 238 || opcode == 4416) {
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    /** Upper depth bound for hardware Early-Z sky rejection (strictly below cleared sky 1.0). */
+    static final float SKY_EARLY_Z_MAX_DEPTH_BOUNDS = 0.999999f;
+    /** Probe name under {@code -Dfacet.debug.probes} for toggling read-only depth Early-Z (default on). */
+    static final String READ_ONLY_DEPTH_EARLY_Z_PROBE = "facet.pack.readOnlyDepthEarlyZ";
+
+    private final Map<String, String> earlyZDepthTargetCache = new HashMap<>();
+    private final Map<String, Boolean> fragCoordZReadCache = new HashMap<>();
+
+    /**
+     * Pure-function eligibility gate for binding {@code depthtex0} as a read-only depth
+     * attachment ({@code VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL}, {@code STORE_OP_NONE})
+     * with hardware Depth Bounds Test {@code [0.0, 0.999999]} on a fullscreen pass.
+     */
+    static boolean isFullscreenReadOnlyDepthEarlyZEligible(
+            boolean probeEnabled,
+            boolean depthBoundsEnabled,
+            boolean isSwapchain,
+            boolean depthAvailable,
+            boolean outputsContainsDepth,
+            boolean flipTargetsContainsDepth,
+            int depthWidth,
+            int depthHeight,
+            ActiveRenderTargets colorTargets,
+            BlendStateSpec blendSpec,
+            boolean readsDepthAsSampled,
+            boolean readsDepthAsStorage,
+            boolean skyDiscardProven) {
+        if (!probeEnabled || !depthBoundsEnabled || isSwapchain || !depthAvailable
+                || outputsContainsDepth || flipTargetsContainsDepth
+                || !readsDepthAsSampled || readsDepthAsStorage || !skyDiscardProven
+                || colorTargets == null || colorTargets.depthAttachment() != null) {
+            return false;
+        }
+        if (depthWidth != colorTargets.width() || depthHeight != colorTargets.height()) {
+            return false;
+        }
+        List<ActiveRenderTargets.RenderTargetView> colors = colorTargets.colorAttachments();
+        for (int i = 0; i < colors.size(); i++) {
+            if (colors.get(i).loadOp() == ActiveRenderTargets.LoadOp.CLEAR) {
+                return false;
+            }
+            if (blendSpec != null && blendSpec.forAttachment(i).blendEnabled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Universal Vulkan 1.0 read-only Early-Z gate for GPUs without {@code depthBounds}
+     * (including Intel Gen9.5 UHD 630 ANV and software/mobile drivers): binds {@code depthtex0}
+     * as {@code DEPTH_READ_ONLY_OPTIMAL} ({@code STORE_OP_NONE}) with {@code depthTest=true},
+     * {@code depthWrite=false}, {@code depthCompareOp=GREATER}, and viewport
+     * {@code minDepth=maxDepth=1.0f} so hardware Early-Z rejects sky pixels ({@code depth == 1.0})
+     * before invoking the fragment shader.
+     */
+    static boolean isFullscreenReadOnlyDepthTestEarlyZEligible(
+            boolean probeEnabled,
+            boolean isSwapchain,
+            boolean depthAvailable,
+            boolean outputsContainsDepth,
+            boolean flipTargetsContainsDepth,
+            int depthWidth,
+            int depthHeight,
+            ActiveRenderTargets colorTargets,
+            BlendStateSpec blendSpec,
+            boolean readsDepthAsSampled,
+            boolean readsDepthAsStorage,
+            boolean skyDiscardProven,
+            boolean readsFragCoordZ) {
+        if (readsFragCoordZ) {
+            return false;
+        }
+        return isFullscreenReadOnlyDepthEarlyZEligible(
+                probeEnabled, true, isSwapchain, depthAvailable,
+                outputsContainsDepth, flipTargetsContainsDepth,
+                depthWidth, depthHeight, colorTargets, blendSpec,
+                readsDepthAsSampled, readsDepthAsStorage, skyDiscardProven);
+    }
+
+    /**
+     * Conservatively checks whether a fragment SPIR-V module may read {@code gl_FragCoord.z}.
+     * Returns {@code false} when {@code BuiltIn FragCoord} is absent or only lanes 0/1 (xy) are read.
+     */
+    static boolean fragmentReadsFragCoordZ(int[] fragWords) {
+        if (fragWords == null || fragWords.length < 5 || fragWords[0] != 0x07230203) {
+            return true;
+        }
+        java.util.Set<Integer> fragCoordVars = new java.util.HashSet<>();
+        Map<Integer, Integer> intConsts = new HashMap<>();
+        int i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (count <= 0 || i + count > fragWords.length) {
+                return true;
+            }
+            // OpDecorate(71): target, decoration(11=BuiltIn), BuiltIn(15=FragCoord)
+            if (opcode == 71 && count >= 4 && fragWords[i + 2] == 11 && fragWords[i + 3] == 15) {
+                fragCoordVars.add(fragWords[i + 1]);
+            } else if (opcode == 43 && count == 4) { // OpConstant (32-bit int/uint)
+                intConsts.put(fragWords[i + 2], fragWords[i + 3]);
+            }
+            i += count;
+        }
+        if (fragCoordVars.isEmpty()) {
+            return false;
+        }
+        java.util.Set<Integer> fragCoordLoads = new java.util.HashSet<>();
+        i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (opcode == 65 && count >= 5 && fragCoordVars.contains(fragWords[i + 3])) {
+                // OpAccessChain: base is FragCoord, check first index
+                Integer lane = intConsts.get(fragWords[i + 4]);
+                if (lane == null || lane < 0 || lane > 1) {
+                    return true;
+                }
+            } else if (opcode == 61 && count >= 4 && fragCoordVars.contains(fragWords[i + 3])) {
+                // OpLoad of whole FragCoord vec4
+                fragCoordLoads.add(fragWords[i + 2]);
+            }
+            i += count;
+        }
+        if (fragCoordLoads.isEmpty()) {
+            return false;
+        }
+        // Verify every use of a loaded FragCoord vec4 only extracts lanes 0 or 1.
+        i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (opcode == 81 && count >= 5 && fragCoordLoads.contains(fragWords[i + 3])) {
+                // OpCompositeExtract: allow only lane 0 or 1
+                int lane = fragWords[i + 4];
+                if (lane < 0 || lane > 1) {
+                    return true;
+                }
+            } else if (opcode == 79 && count >= 6
+                    && (fragCoordLoads.contains(fragWords[i + 3]) || fragCoordLoads.contains(fragWords[i + 4]))) {
+                // OpVectorShuffle: allow only lanes 0 or 1
+                for (int k = 5; k < count; k++) {
+                    int lane = fragWords[i + k];
+                    if (lane < 0 || lane > 1) {
+                        return true;
+                    }
+                }
+            } else if (opcode != 61) {
+                for (int k = 1; k < count; k++) {
+                    if (fragCoordLoads.contains(fragWords[i + k])) {
+                        return true;
+                    }
+                }
+            }
+            i += count;
+        }
+        return false;
+    }
+
+    /**
+     * Conservatively checks whether a fragment SPIR-V module provably discards sky pixels
+     * ({@code depth >= 1.0} / {@code depth == 1.0} read from a binding in {@code depthBindings})
+     * before storing any fragment output, without writing {@code gl_FragDepth}.
+     */
+    /**
+     * Resolves which depth attachment ({@code "depthtex0"} or {@code "depthtex1"}) the shader
+     * provably uses for sky discard (sampled-only, non-storage), or {@code ""} when none.
+     */
+    private static String resolveEarlyZDepthTarget(ProgramInfo info, int[] fragWords) {
+        if (info == null || fragWords == null) {
+            return "";
+        }
+        String[] candidates = {"depthtex0", "depthtex1"};
+        for (String candidate : candidates) {
+            boolean sampled = false;
+            boolean storage = false;
+            Set<Integer> bindings = null;
+            for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
+                String name = info.nameByBinding.get(binding.binding());
+                if (candidate.equals(name)) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                        storage = true;
+                    } else if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                            || binding.kind() == DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                        sampled = true;
+                        if (bindings == null) {
+                            bindings = new java.util.HashSet<>(2);
+                        }
+                        bindings.add(binding.binding());
+                    }
+                }
+            }
+            if (sampled && !storage && bindings != null && spirvProvesSkyDiscard(fragWords, bindings)) {
+                return candidate;
+            }
+        }
+        return "";
+    }
+
+    static boolean spirvProvesSkyDiscard(int[] fragWords, Set<Integer> depthBindings) {
+        if (fragWords == null || fragWords.length < 5 || fragWords[0] != 0x07230203
+                || depthBindings == null || depthBindings.isEmpty()) {
+            return false;
+        }
+        if (fragmentWritesDepth(fragWords)) {
+            return false;
+        }
+        Map<Integer, Integer> varToBinding = new HashMap<>();
+        Map<Integer, Integer> varToSet = new HashMap<>();
+        Set<Integer> outputVars = new java.util.HashSet<>();
+        Set<Integer> functionVars = new java.util.HashSet<>();
+        int float32TypeId = 0;
+        Set<Integer> skyThresholdConsts = new java.util.HashSet<>();
+        Set<Integer> depthDerivedIds = new java.util.HashSet<>();
+        Set<Integer> skyCondIds = new java.util.HashSet<>();
+
+        int i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (wc <= 0 || i + wc > fragWords.length) {
+                return false;
+            }
+            if (op == 71 && wc >= 4) {
+                if (fragWords[i + 2] == 33) {
+                    varToBinding.put(fragWords[i + 1], fragWords[i + 3]);
+                } else if (fragWords[i + 2] == 34) {
+                    varToSet.put(fragWords[i + 1], fragWords[i + 3]);
+                }
+            } else if (op == 22 && wc == 3 && fragWords[i + 2] == 32 && float32TypeId == 0) {
+                float32TypeId = fragWords[i + 1];
+            } else if (op == 43 && wc == 4 && float32TypeId != 0 && fragWords[i + 1] == float32TypeId) {
+                float val = Float.intBitsToFloat(fragWords[i + 3]);
+                if (val >= 0.9999f && val <= 1.0f) {
+                    skyThresholdConsts.add(fragWords[i + 2]);
+                }
+            } else if (op == 59 && wc >= 4 && fragWords[i + 3] == 3) {
+                // OpVariable ... Output (StorageClass 3)
+                outputVars.add(fragWords[i + 2]);
+            } else if (op == 59 && wc >= 4 && fragWords[i + 3] == 7) {
+                // OpVariable ... Function (StorageClass 7)
+                functionVars.add(fragWords[i + 2]);
+            }
+            i += wc;
+        }
+        if (skyThresholdConsts.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<Integer, Integer> e : varToBinding.entrySet()) {
+            if (varToSet.getOrDefault(e.getKey(), 0) == 0 && depthBindings.contains(e.getValue())) {
+                depthDerivedIds.add(e.getKey());
+            }
+        }
+        if (depthDerivedIds.isEmpty()) {
+            return false;
+        }
+
+        // Collect blocks that immediately discard before any Output store, plus
+        // pure trampoline blocks (no Output store, unconditional OpBranch to a discard block).
+        Set<Integer> immediateDiscardBlocks = new java.util.HashSet<>();
+        Map<Integer, Integer> pureBranchTarget = new HashMap<>();
+        int currentBlock = -1;
+        boolean blockWroteOutput = false;
+        i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (op == 248 && wc >= 2) {
+                // OpLabel
+                currentBlock = fragWords[i + 1];
+                blockWroteOutput = false;
+            } else if (op == 62 && wc >= 3 && outputVars.contains(fragWords[i + 1])) {
+                // OpStore to Output
+                blockWroteOutput = true;
+            } else if ((op == 252 || op == 4416 || op == 5380) && currentBlock >= 0 && !blockWroteOutput) {
+                // OpKill / OpTerminateInvocation / OpDemoteToHelperInvocation
+                immediateDiscardBlocks.add(currentBlock);
+            } else if (op == 249 && wc >= 2 && currentBlock >= 0 && !blockWroteOutput) {
+                // OpBranch <targetLabel>
+                pureBranchTarget.put(currentBlock, fragWords[i + 1]);
+            }
+            i += wc;
+        }
+        if (immediateDiscardBlocks.isEmpty()) {
+            return false;
+        }
+        for (int hop = 0; hop < 3; hop++) {
+            boolean added = false;
+            for (Map.Entry<Integer, Integer> e : pureBranchTarget.entrySet()) {
+                if (immediateDiscardBlocks.contains(e.getValue()) && immediateDiscardBlocks.add(e.getKey())) {
+                    added = true;
+                }
+            }
+            if (!added) {
+                break;
+            }
+        }
+
+        // Track depth sample -> scalar extract -> comparison against >= 0.9999f..1.0f -> conditional discard
+        // before any Output store in the entry block.
+        Set<Integer> nonSkyCondIds = new java.util.HashSet<>();
+        boolean sawOutputStore = false;
+        i = 5;
+        while (i < fragWords.length) {
+            int wc = (fragWords[i] >>> 16) & 0xFFFF;
+            int op = fragWords[i] & 0xFFFF;
+            if (op == 62 && wc >= 3) {
+                int ptr = fragWords[i + 1];
+                int obj = fragWords[i + 2];
+                if (outputVars.contains(ptr)) {
+                    sawOutputStore = true;
+                } else if (functionVars.contains(ptr)) {
+                    if (depthDerivedIds.contains(obj)) {
+                        depthDerivedIds.add(ptr);
+                    } else {
+                        depthDerivedIds.remove(ptr);
+                    }
+                    if (skyCondIds.contains(obj)) {
+                        skyCondIds.add(ptr);
+                        nonSkyCondIds.remove(ptr);
+                    } else if (nonSkyCondIds.contains(obj)) {
+                        nonSkyCondIds.add(ptr);
+                        skyCondIds.remove(ptr);
+                    } else {
+                        skyCondIds.remove(ptr);
+                        nonSkyCondIds.remove(ptr);
+                    }
+                }
+            } else if (op == 61 && wc >= 4) {
+                int resId = fragWords[i + 2];
+                int ptr = fragWords[i + 3];
+                if (depthDerivedIds.contains(ptr)) {
+                    depthDerivedIds.add(resId);
+                }
+                if (skyCondIds.contains(ptr)) {
+                    skyCondIds.add(resId);
+                }
+                if (nonSkyCondIds.contains(ptr)) {
+                    nonSkyCondIds.add(resId);
+                }
+            } else if ((op == 65 || op == 66 || op == 79 || op == 81 || op == 83
+                    || op == 100 || op == 115 || op == 86 || op == 87 || op == 88 || op == 89
+                    || op == 90 || op == 95)
+                    && wc >= 4 && depthDerivedIds.contains(fragWords[i + 3])) {
+                // OpLoad / AccessChain / VectorShuffle / CompositeExtract / CopyObject / FConvert / Sample / Fetch
+                depthDerivedIds.add(fragWords[i + 2]);
+            } else if (op == 168 && wc >= 4) {
+                // OpLogicalNot: invert sky / non-sky predicate
+                if (skyCondIds.contains(fragWords[i + 3])) {
+                    nonSkyCondIds.add(fragWords[i + 2]);
+                } else if (nonSkyCondIds.contains(fragWords[i + 3])) {
+                    skyCondIds.add(fragWords[i + 2]);
+                }
+            } else if ((op == 180 || op == 181 || op == 186 || op == 187 || op == 190 || op == 191) && wc >= 5) {
+                // OpFOrdEqual(180)/OpFUnordEqual(181) / OpFOrdGreaterThan(186)/Unord(187)
+                // / OpFOrdGreaterThanEqual(190)/Unord(191): depth >= 1.0 (or depth == 1.0 / depth > 0.9999)
+                int lhs = fragWords[i + 3];
+                int rhs = fragWords[i + 4];
+                if ((depthDerivedIds.contains(lhs) && skyThresholdConsts.contains(rhs))
+                        || ((op == 180 || op == 181) && depthDerivedIds.contains(rhs) && skyThresholdConsts.contains(lhs))) {
+                    skyCondIds.add(fragWords[i + 2]);
+                }
+            } else if ((op == 184 || op == 185 || op == 188 || op == 189) && wc >= 5) {
+                // OpFOrdLessThan(184)/Unord(185) / OpFOrdLessThanEqual(188)/Unord(189)
+                int lhs = fragWords[i + 3];
+                int rhs = fragWords[i + 4];
+                if (skyThresholdConsts.contains(lhs) && depthDerivedIds.contains(rhs)) {
+                    // 1.0 <= depth or 0.9999 < depth -> true means sky
+                    skyCondIds.add(fragWords[i + 2]);
+                } else if ((op == 184 || op == 185) && depthDerivedIds.contains(lhs) && skyThresholdConsts.contains(rhs)) {
+                    // depth < 1.0 -> false means sky
+                    nonSkyCondIds.add(fragWords[i + 2]);
+                }
+            } else if (op == 250 && wc >= 4 && !sawOutputStore) {
+                // OpBranchConditional <cond> <trueLabel> <falseLabel>
+                if (skyCondIds.contains(fragWords[i + 1])
+                        && immediateDiscardBlocks.contains(fragWords[i + 2])) {
+                    return true;
+                }
+                if (nonSkyCondIds.contains(fragWords[i + 1])
+                        && immediateDiscardBlocks.contains(fragWords[i + 3])) {
+                    return true;
+                }
+            }
+            i += wc;
+        }
+        return false;
+    }
+
     private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
                                    org.soutalab.facet.core.shader.SpirvModuleBundle program,
                                    List<String> inputs, List<String> outputs,
@@ -1479,57 +3521,167 @@ public final class PackFrameExecutor implements AutoCloseable {
                                    int slot, PackFrameEnvironment env,
                                    ActiveRenderTargets swapchain, List<String> flipTargets,
                                    BlendStateSpec blendSpec,
-                                   PackExecutionPlan.PassViewport viewport) {
+                                   PackExecutionPlan.PassViewport viewport,
+                                   PackExecutionPlan.HalfResPassPlan halfResPlan,
+                                   List<String> deadOutputs) {
         if (program == null) {
             return false;
         }
+        if (swapchain == null && shouldRunHalfRes(halfResPlan, outputs)) {
+            return runHalfResFullscreenPass(cmd, key, program, outputs, barrier, slot, env,
+                    flipTargets, blendSpec, halfResPlan);
+        }
         applyBarrier(cmd, barrier);
-        // Every attachment this program binds reaches its read layout here,
-        // before the rendering scope opens; descriptor resolution inside the
-        // scope records no transitions (the renderpass-barrier seat). The
-        // plan's input list stays as the graph record; the bindings are the
-        // operative truth, including storage-bound inputs the list's sampled
-        // reading would have missed.
-        transitionProgramInputs(cmd, key);
         ActiveRenderTargets targets;
+        boolean useReadOnlyDepthBoundsEarlyZ = false;
+        boolean useReadOnlyDepthTestEarlyZ = false;
+        boolean useReadOnlyDepthEarlyZ = false;
         if (swapchain != null) {
-            targets = swapchain;
+            ProgramInfo info = programs.get(key);
+            boolean hasDiscard = info == null || info.fragmentHasDiscard;
+            boolean fullViewport = viewport == null || viewport.isFull();
+            transitionProgramInputs(cmd, key);
+            targets = optimizeSwapchainColorTargets(swapchain, blendSpec, fullViewport, hasDiscard);
         } else {
+            targets = attachments.activeTargets(outputs, true, flipTargets);
+            boolean fullViewport = viewport == null || viewport.isFull();
+            targets = discardClearLoadsWhenOpaque(key, targets, outputs, flipTargets, blendSpec, fullViewport, deadOutputs);
+
+            String earlyZDepthTarget = earlyZDepthTargetCache.get(key);
+            if (earlyZDepthTarget == null) {
+                earlyZDepthTarget = resolveEarlyZDepthTarget(programs.get(key), program.fragmentWords());
+                earlyZDepthTargetCache.put(key, earlyZDepthTarget);
+            }
+            boolean skyDiscardProven = !earlyZDepthTarget.isEmpty();
+            boolean depthAvailable = skyDiscardProven
+                    && attachments.has(earlyZDepthTarget)
+                    && attachments.readView(earlyZDepthTarget) != VK_NULL_HANDLE
+                    && attachments.formatOf(earlyZDepthTarget) != 0;
+            int depthW = depthAvailable ? attachments.widthOf(earlyZDepthTarget) : 0;
+            int depthH = depthAvailable ? attachments.heightOf(earlyZDepthTarget) : 0;
+            boolean outHasDepth = skyDiscardProven && outputs.contains(earlyZDepthTarget);
+            boolean flipHasDepth = skyDiscardProven && flipTargets.contains(earlyZDepthTarget);
+            useReadOnlyDepthBoundsEarlyZ = isFullscreenReadOnlyDepthEarlyZEligible(
+                    readOnlyDepthEarlyZEnabled,
+                    context.depthBoundsEnabled(),
+                    false,
+                    depthAvailable,
+                    outHasDepth,
+                    flipHasDepth,
+                    depthW,
+                    depthH,
+                    targets,
+                    blendSpec,
+                    skyDiscardProven,
+                    false,
+                    skyDiscardProven);
+            if (!useReadOnlyDepthBoundsEarlyZ && skyDiscardProven) {
+                boolean readsFragCoordZ = fragCoordZReadCache.computeIfAbsent(key,
+                        k -> fragmentReadsFragCoordZ(program.fragmentWords()));
+                useReadOnlyDepthTestEarlyZ = isFullscreenReadOnlyDepthTestEarlyZEligible(
+                        readOnlyDepthEarlyZEnabled,
+                        false,
+                        depthAvailable,
+                        outHasDepth,
+                        flipHasDepth,
+                        depthW,
+                        depthH,
+                        targets,
+                        blendSpec,
+                        skyDiscardProven,
+                        false,
+                        skyDiscardProven,
+                        readsFragCoordZ);
+            }
+            useReadOnlyDepthEarlyZ = useReadOnlyDepthBoundsEarlyZ || useReadOnlyDepthTestEarlyZ;
+            // Every attachment this program binds reaches its read layout here,
+            // before the rendering scope opens; descriptor resolution inside the
+            // scope records no transitions (the renderpass-barrier seat). When
+            // read-only depth Early-Z is active, the chosen depth target transitions
+            // directly to VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL so the depth
+            // attachment and sampled descriptor share the exact same legal layout (VUID=0).
+            transitionProgramInputs(cmd, key, useReadOnlyDepthEarlyZ ? earlyZDepthTarget : null);
             // A flipped output renders into the alternate (write) image and is
             // published by the flip after the pass; an unflipped output renders
             // into the image later passes read - writing it to the alternate
             // image would bury it where no reader looks. The flip list itself
             // is decided once, at plan construction (flip parity, canonical in
             // docs/shaderpack-semantics.md); this seat only applies it.
+            boolean fullOpaqueNoDiscard = (viewport == null || viewport.isFull())
+                    && isOpaqueFullOverwrite(key, outputs, blendSpec);
+            // Dead outputs are dropped to VK_NULL_HANDLE and never touched by
+            // the rendering scope, so skip their attachment layout transitions.
             for (String output : outputs) {
-                attachments.transitionToAttachment(cmd, output, flipTargets.contains(output));
+                if (deadOutputs != null && deadOutputs.contains(output)) {
+                    continue;
+                }
+                boolean flip = flipTargets.contains(output);
+                boolean discardPrev = fullOpaqueNoDiscard
+                        && (flip || !programReadsTarget(key, output));
+                attachments.transitionToAttachment(cmd, output, flip, discardPrev);
             }
-            targets = attachments.activeTargets(outputs, true, flipTargets);
-        }
-        List<Integer> colorFormats = new ArrayList<>();
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            colorFormats.add(view.format());
+            // C-1 (q-facet-v040-0510): reuse the targets built above instead of
+            // building them a second time. activeTargets consumes the armed
+            // clear state (clearArmed) as a side effect, so the old second
+            // build always downgraded an armed LOAD_OP_CLEAR to LOAD_OP_LOAD;
+            // reusing the first build restores the intended clear semantics.
+            if (useReadOnlyDepthEarlyZ) {
+                ActiveRenderTargets.RenderTargetView roDepth = new ActiveRenderTargets.RenderTargetView(
+                        attachments.readView(earlyZDepthTarget),
+                        attachments.formatOf(earlyZDepthTarget),
+                        ActiveRenderTargets.LoadOp.LOAD,
+                        ActiveRenderTargets.StoreOp.NONE);
+                targets = new ActiveRenderTargets(
+                        targets.colorAttachments(), roDepth, targets.width(), targets.height());
+            }
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
-        String cacheKey = key + "@" + colorFormats + "/" + depthFormat;
-        PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
-                cacheKey,
-                program.vertexWords(), program.fragmentWords(), null,
-                descriptors.pipelineLayout(key),
-                // The pass' blend state, composed from its blend.* directives in
-                // draw-buffer order (audit EXE-03): the spec is widened to the
-                // attached colour count the same way the non-terrain path widens
-                // its own, so a scope attaching more colours than the program
-                // declares pads with no-write instead of reading past the spec.
-                // Before this the request hardwired null - the factory's opaque
-                // default - and every fullscreen draw overwrote opaquely.
-                // EST-02 (c): the depth comparison is spec-carried; this seat
-                // resolves no program value, so it passes DEFAULT.
-                colorFormats, depthFormat,
-                blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
-        long pipeline = pipelines.graphicsPipeline(request);
+        long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
+                ^ (useReadOnlyDepthBoundsEarlyZ ? 0x9E3779B97F4A7C15L : 0L)
+                ^ (useReadOnlyDepthTestEarlyZ ? 0xBF58476D1CE4E5B9L : 0L)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
+        it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
+        long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
+        if (pipeline == 0L) {
+            List<Integer> colorFormats = new ArrayList<>();
+            for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+                colorFormats.add(view.format());
+            }
+            String cacheKey = key + "@" + colorFormats + "/" + depthFormat
+                    + (useReadOnlyDepthBoundsEarlyZ ? "#roDepthBounds"
+                            : (useReadOnlyDepthTestEarlyZ ? "#roDepthTestGreater" : ""))
+                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.vertexWords(),
+                    stateVariantFragmentWords(key, program.fragmentWords()), null,
+                    descriptors.pipelineLayout(key),
+                    // The pass' blend state, composed from its blend.* directives in
+                    // draw-buffer order (audit EXE-03): the spec is widened to the
+                    // attached colour count the same way the non-terrain path widens
+                    // its own, so a scope attaching more colours than the program
+                    // declares pads with no-write instead of reading past the spec.
+                    // Before this the request hardwired null - the factory's opaque
+                    // default - and every fullscreen draw overwrote opaquely.
+                    // EST-02 (c): the depth comparison is spec-carried; universal
+                    // read-only Early-Z uses GREATER against viewport depth=1.0f.
+                    colorFormats, depthFormat,
+                    blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
+                    useReadOnlyDepthTestEarlyZ, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    useReadOnlyDepthTestEarlyZ
+                            ? org.soutalab.facet.core.shader.DepthCompareOp.GREATER
+                            : org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT,
+                    true,
+                    useReadOnlyDepthBoundsEarlyZ,
+                    0.0f,
+                    SKY_EARLY_Z_MAX_DEPTH_BOUNDS);
+            pipeline = pipelines.graphicsPipeline(request);
+            if (fsByShape == null) {
+                fsByShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                fullscreenPipelines.put(key, fsByShape);
+            }
+            fsByShape.put(fsKey, pipeline);
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             if (swapchain != null) {
                 // The final stage renders into the shared frame target, whose colour
@@ -1537,11 +3689,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                 // it is in (FRAME_TARGET_COLOR_LAYOUT), not the attachment-optimal
                 // layout the pack-owned targets are transitioned to.
                 beginRendering(cmd, stack, targets, null, FRAME_TARGET_COLOR_LAYOUT);
+            } else if (useReadOnlyDepthEarlyZ) {
+                beginRendering(cmd, stack, targets, clearColorsOf(outputs),
+                        VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                        VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL);
             } else {
                 beginRendering(cmd, stack, targets, clearColorsOf(outputs));
             }
             try {
-                PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 float vpX = 0f;
                 float vpY = 0f;
                 float vpW = targets.width();
@@ -1553,18 +3708,18 @@ public final class PackFrameExecutor implements AutoCloseable {
                     vpY = viewport.offsetY() * targets.height();
                     vpW = viewport.scale() * targets.width();
                     vpH = viewport.scale() * targets.height();
-                    org.lwjgl.vulkan.VkViewport.Buffer scaled =
-                            org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-                    scaled.get(0)
-                            .x(vpX)
-                            .y(vpY)
-                            .width(vpW)
-                            .height(vpH)
-                            .minDepth(0f).maxDepth(1f);
-                    vkCmdSetViewport(cmd, 0, scaled);
                 }
+                float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
+                PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
+                        vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
                 if (swapchain != null) {
                     applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
+                } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {
+                    // Compiled with facet_fragCoordScaleBias push constant, running at full-res:
+                    // push identity (1.0, 0.0) so gl_FragCoord.xy is untouched.
+                    vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
+                            PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
+                            stack.floats(1.0f, 0.0f));
                 }
                 bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
                         PackStageSlice.FULLSCREEN);
@@ -1574,6 +3729,179 @@ public final class PackFrameExecutor implements AutoCloseable {
                 endRendering(cmd);
             }
         }
+        flipTargets.forEach(attachments::flip);
+        return true;
+    }
+
+    private boolean runFullscreenPass(VkCommandBuffer cmd, String key,
+                                   org.soutalab.facet.core.shader.SpirvModuleBundle program,
+                                   List<String> inputs, List<String> outputs,
+                                   PackExecutionPlan.BarrierSpec barrier,
+                                   int slot, PackFrameEnvironment env,
+                                   ActiveRenderTargets swapchain, List<String> flipTargets,
+                                   BlendStateSpec blendSpec,
+                                   PackExecutionPlan.PassViewport viewport) {
+        return runFullscreenPass(cmd, key, program, inputs, outputs, barrier, slot, env,
+                swapchain, flipTargets, blendSpec, viewport, null, List.of());
+    }
+
+    private boolean shouldRunHalfRes(PackExecutionPlan.HalfResPassPlan plan, List<String> outputs) {
+        if (plan == null || !halfResCompositeEnabled || outputs.isEmpty()) {
+            return false;
+        }
+        if (plan.tier() >= 2 && !halfResTier2Enabled) {
+            return false;
+        }
+        return lastViewWidth >= 4 && lastViewHeight >= 4;
+    }
+
+    /**
+     * Executes a RenderGraph-selected low-frequency fullscreen pass into pooled half-resolution
+     * scratch targets and immediately reconstructs each full-resolution output target via
+     * {@link PackBilateralUpsampler} (bilinear, depth-guided bilateral, or depth+color guided).
+     */
+    private boolean runHalfResFullscreenPass(
+            VkCommandBuffer cmd,
+            String key,
+            org.soutalab.facet.core.shader.SpirvModuleBundle program,
+            List<String> outputs,
+            PackExecutionPlan.BarrierSpec barrier,
+            int slot,
+            PackFrameEnvironment env,
+            List<String> flipTargets,
+            BlendStateSpec blendSpec,
+            PackExecutionPlan.HalfResPassPlan halfResPlan) {
+        applyBarrier(cmd, barrier);
+        transitionProgramInputs(cmd, key);
+
+        // 1. Acquire pooled half-res scratch targets matching each output's VkFormat.
+        halfResScratchList.clear();
+        for (int i = 0; i < outputs.size(); i++) {
+            String outName = outputs.get(i);
+            if (!attachments.has(outName)) {
+                return false;
+            }
+            int fmt = attachments.formatOf(outName);
+            PackAttachments.HalfResScratch scratch = attachments.acquireHalfResScratch(fmt, i);
+            attachments.transitionHalfResToAttachment(scratch);
+            halfResScratchList.add(scratch);
+        }
+        ActiveRenderTargets halfTargets = attachments.halfResActiveTargets(halfResScratchList);
+
+        // 2. Look up or build the fullscreen graphics pipeline (same VkFormat list as full-res).
+        long fsKey = fullscreenFormatKeyOf(halfTargets.colorAttachments(), 0)
+                ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
+        it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
+        long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
+        if (pipeline == 0L) {
+            List<Integer> colorFormats = new ArrayList<>();
+            for (ActiveRenderTargets.RenderTargetView view : halfTargets.colorAttachments()) {
+                colorFormats.add(view.format());
+            }
+            String cacheKey = key + "@" + colorFormats + "/0"
+                    + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
+            PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
+                    cacheKey,
+                    program.vertexWords(),
+                    stateVariantFragmentWords(key, program.fragmentWords()), null,
+                    descriptors.pipelineLayout(key),
+                    colorFormats, 0,
+                    blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
+                    false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT);
+            pipeline = pipelines.graphicsPipeline(request);
+            if (fsByShape == null) {
+                fsByShape = new it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap();
+                fullscreenPipelines.put(key, fsByShape);
+            }
+            fsByShape.put(fsKey, pipeline);
+        }
+
+        // 3. Execute the pass at half resolution into the scratch targets.
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            beginRendering(cmd, stack, halfTargets, null);
+            try {
+                PackPipelineFactory.bindGraphics(cmd, pipeline, halfTargets.width(), halfTargets.height());
+                if (halfResPlan.fragCoordScaled()) {
+                    // Maps half-res pixel center (ix+0.5, iy+0.5) to full-res (2*ix+1.5, 2*iy+1.5),
+                    // hitting the 2x2 block interior and exact (W-0.5, H-0.5) at the top-right corner.
+                    vkCmdPushConstants(cmd, descriptors.pipelineLayout(key),
+                            PackDescriptorManager.PACK_PUSH_STAGE_FLAGS, 0,
+                            stack.floats(2.0f, 0.5f));
+                }
+                bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env,
+                        PackStageSlice.FULLSCREEN);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+            } finally {
+                endRendering(cmd);
+            }
+        }
+
+        // 4. Transition scratch targets to SHADER_READ_ONLY_OPTIMAL, ensure depth/guide inputs are
+        //    readable, and transition full-res destination outputs to COLOR_ATTACHMENT_OPTIMAL.
+        boolean needsDepth = false;
+        boolean needsColor0Guide = false;
+        for (int i = 0; i < outputs.size(); i++) {
+            attachments.transitionHalfResToSampled(halfResScratchList.get(i));
+            String outName = outputs.get(i);
+            attachments.transitionToAttachment(cmd, outName, flipTargets.contains(outName));
+            PackExecutionPlan.UpsampleMode mode = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(outName),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL
+                    || mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED) {
+                needsDepth = true;
+            }
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED) {
+                needsColor0Guide = true;
+            }
+        }
+        if (needsDepth && attachments.has("depthtex0")) {
+            attachments.transitionReadToSampled(cmd, "depthtex0", false);
+        }
+        if (needsColor0Guide && attachments.has("colortex0")) {
+            attachments.transitionReadToSampled(cmd, "colortex0", false);
+        }
+        attachments.flushBarriers(cmd);
+
+        // 5. Acquire full-res destination views (updates clearArmed / mipDirty identically to full-res)
+        //    and run the graphics upsampler per output target.
+        ActiveRenderTargets fullTargets = attachments.activeTargets(outputs, true, flipTargets);
+        long fullDepthView = (needsDepth && attachments.has("depthtex0"))
+                ? attachments.readView("depthtex0") : VK_NULL_HANDLE;
+        long fullColor0GuideView = (needsColor0Guide && attachments.has("colortex0"))
+                ? attachments.readView("colortex0") : VK_NULL_HANDLE;
+        var fs = pack.frameState();
+        float nearPlane = fs.nearPlane;
+        float farPlane = fs.farPlane;
+
+        List<ActiveRenderTargets.RenderTargetView> fullColorViews = fullTargets.colorAttachments();
+        for (int i = 0; i < outputs.size() && i < fullColorViews.size(); i++) {
+            String outName = outputs.get(i);
+            PackAttachments.HalfResScratch scratch = halfResScratchList.get(i);
+            ActiveRenderTargets.RenderTargetView dstView = fullColorViews.get(i);
+            PackExecutionPlan.UpsampleMode mode = halfResPlan.outputUpsamples().getOrDefault(
+                    org.soutalab.facet.core.shader.PackImageNames.canonical(outName),
+                    PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL);
+            long guideView = (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED)
+                    ? fullColor0GuideView : VK_NULL_HANDLE;
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_COLOR_GUIDED
+                    && guideView == VK_NULL_HANDLE) {
+                mode = PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL;
+            }
+            if (mode == PackExecutionPlan.UpsampleMode.DEPTH_BILATERAL
+                    && fullDepthView == VK_NULL_HANDLE) {
+                mode = PackExecutionPlan.UpsampleMode.BILINEAR;
+            }
+            bilateralUpsampler.recordUpsample(
+                    cmd, slot, currentFrameId, mode,
+                    dstView.format(), dstView.imageViewHandle(),
+                    scratch.view, fullDepthView, guideView,
+                    scratch.width, scratch.height,
+                    attachments.width(outName), attachments.height(outName),
+                    nearPlane, farPlane);
+        }
+
         flipTargets.forEach(attachments::flip);
         return true;
     }
@@ -1614,13 +3942,37 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PresentFlip.fragCoordBias(borrowed, height)));
     }
 
+    /** The fullscreen path's clear-colour scratch, twin of {@link #lane1ClearColorsScratch}. */
+    private float[][] fullscreenClearColorsScratch = new float[0][];
+
     private float[][] clearColorsOf(List<String> outputs) {
-        float[][] clearColors = new float[outputs.size()][];
+        // P-2 (q-facet-v040-0667): serve the clear colours from the executor's
+        // reused scratch instead of allocating an outer array (plus one
+        // float[4] per fog-cleared output) on every fullscreen pass of every
+        // frame. The only reader (beginRendering, both call sites below)
+        // consumes the values synchronously before this method can run again,
+        // the same discipline the Lane 1 path's scratch already relies on.
+        // Slots past the filled prefix are nulled exactly as the fresh array's
+        // untouched slots were.
+        float[][] clearColors = fullscreenClearColorsScratch;
+        if (clearColors.length < outputs.size()) {
+            float[][] grown = new float[outputs.size()][];
+            System.arraycopy(clearColors, 0, grown, 0, clearColors.length);
+            clearColors = grown;
+            fullscreenClearColorsScratch = grown;
+        }
         int colorIndex = 0;
         for (String output : outputs) {
             if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
-                clearColors[colorIndex++] = resolvedClearColor(attachments.spec(output));
+                if (clearColors[colorIndex] == null) {
+                    clearColors[colorIndex] = new float[4];
+                }
+                resolvedClearColor(attachments.spec(output), clearColors[colorIndex]);
+                colorIndex++;
             }
+        }
+        for (int i = colorIndex; i < outputs.size(); i++) {
+            clearColors[i] = null;
         }
         return clearColors;
     }
@@ -1631,9 +3983,60 @@ public final class PackFrameExecutor implements AutoCloseable {
      * resolves against the frame state's fog colour; every other target uses
      * its spec colour unchanged.
      */
-    private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
-        var fog = pack.frameState().fogColor();
-        return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
+    private void runLodTier1Compose(VkCommandBuffer cmd,
+                                    org.soutalab.facet.core.lod.PackLodDriver driver,
+                                    int seatFrameSlot,
+                                    long seatFrameId) {
+        if (!attachments.has("colortex0") || !attachments.has("depthtex1")) {
+            return;
+        }
+        attachments.transitionToAttachment(cmd, "colortex0", false);
+        attachments.transitionReadToSampled(cmd, "depthtex1");
+        attachments.flushBarriers(cmd);
+
+        long colorView = attachments.readAttachmentView("colortex0");
+        int colorFmt = attachments.formatOf("colortex0");
+        long depth1View = attachments.readView("depthtex1");
+        int w = attachments.width("colortex0");
+        int h = attachments.height("colortex0");
+        if (colorView == 0L || depth1View == 0L || w <= 0 || h <= 0) {
+            return;
+        }
+
+        var fs = pack.frameState();
+        float[] mv = new float[16];
+        float[] proj = new float[16];
+        org.joml.Matrix4fc gmv = fs.gbufferModelView();
+        mv[0] = gmv.m00(); mv[1] = gmv.m01(); mv[2] = gmv.m02(); mv[3] = gmv.m03();
+        mv[4] = gmv.m10(); mv[5] = gmv.m11(); mv[6] = gmv.m12(); mv[7] = gmv.m13();
+        mv[8] = gmv.m20(); mv[9] = gmv.m21(); mv[10] = gmv.m22(); mv[11] = gmv.m23();
+        mv[12] = gmv.m30(); mv[13] = gmv.m31(); mv[14] = gmv.m32(); mv[15] = gmv.m33();
+        org.joml.Matrix4fc gp = fs.gbufferProjection();
+        proj[0] = gp.m00(); proj[1] = gp.m01(); proj[2] = gp.m02(); proj[3] = gp.m03();
+        proj[4] = gp.m10(); proj[5] = gp.m11(); proj[6] = gp.m12(); proj[7] = gp.m13();
+        proj[8] = gp.m20(); proj[9] = gp.m21(); proj[10] = gp.m22(); proj[11] = gp.m23();
+        proj[12] = gp.m30(); proj[13] = gp.m31(); proj[14] = gp.m32(); proj[15] = gp.m33();
+
+        var sun = fs.shadowLightPosition;
+        var fog = fs.fogColor();
+        float fogEnd = Math.max(128.0f, fs.farPlane);
+        float fogStart = fogEnd * 0.55f;
+
+        VulkanCommandStream stream = new VulkanCommandStream() {
+            @Override public long nativeCommandBuffer() { return cmd.address(); }
+            @Override public void beginRendering(ActiveRenderTargets targets) {}
+            @Override public void endRendering() {}
+            @Override public void bindTerrainProgram(org.soutalab.facet.core.shader.TerrainStageProgram p) {}
+            @Override public int frameSlot() { return seatFrameSlot; }
+            @Override public long frameId() { return seatFrameId; }
+        };
+
+        driver.recordPackComposePass(
+                stream, seatFrameSlot, null,
+                colorView, colorFmt, depth1View, 0L,
+                w, h, mv, proj,
+                sun.x(), sun.y(), sun.z(),
+                fog.x(), fog.y(), fog.z(), fogStart, fogEnd);
     }
 
     private void runComputePass(VkCommandBuffer cmd, String passName,
@@ -1684,7 +4087,10 @@ public final class PackFrameExecutor implements AutoCloseable {
                     Math.max(1, absolute.groupsZ()));
             return;
         }
-        int[] localSize = SpirvReflection.reflect(words).computeLocalSize();
+        ProgramInfo info = programs.get(key);
+        int[] localSize = info != null && info.computeLocalSize != null
+                ? info.computeLocalSize
+                : SpirvReflection.reflect(words).computeLocalSize();
         int localX = localSize != null ? Math.max(localSize[0], 1) : 1;
         int localY = localSize != null ? Math.max(localSize[1], 1) : 1;
         int extentX = lastViewWidth;
@@ -1716,7 +4122,32 @@ public final class PackFrameExecutor implements AutoCloseable {
      * violation, and one never recorded is the VUID-00344 family. Custom
      * images live in GENERAL permanently and need no transition.
      */
+    /**
+     * Whether the pass program {@code programKey} asks for {@code name}'s mip chain
+     * (C-1a / B-2). Shadow targets follow pack-wide shadow mipmap directives and
+     * stay enabled; registered passes with an empty {@code mipmappedInputs} list
+     * return {@code false} for colour targets so mip generation is skipped.
+     */
+    private boolean mipRequested(String programKey, String name) {
+        return isMipRequested(mipmappedInputsByProgram, programKey, name);
+    }
+
+    static boolean isMipRequested(Map<String, List<String>> mipmappedInputsByProgram,
+                                  String programKey, String targetName) {
+        if (targetName != null
+                && (targetName.startsWith("shadowtex") || targetName.startsWith("shadowcolor"))) {
+            return true;
+        }
+        List<String> needed = mipmappedInputsByProgram.get(programKey);
+        return needed == null || needed.contains(targetName);
+    }
+
     private void transitionProgramInputs(VkCommandBuffer cmd, String programKey) {
+        transitionProgramInputs(cmd, programKey, null);
+    }
+
+    private void transitionProgramInputs(VkCommandBuffer cmd, String programKey,
+                                         String readOnlyDepthTarget) {
         ProgramInfo info = programs.get(programKey);
         if (info == null) {
             return;
@@ -1728,8 +4159,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             switch (binding.kind()) {
                 case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, name);
-                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER ->
-                        attachments.transitionReadToSampled(cmd, name);
+                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER -> {
+                    if (readOnlyDepthTarget != null && readOnlyDepthTarget.equals(name)) {
+                        attachments.transitionReadToDepthReadOnly(cmd, name);
+                    } else {
+                        long consumerStages =
+                                PackAttachments.pipelineStageMaskForShaderStages(binding.stageMask());
+                        attachments.transitionReadToSampled(cmd, name,
+                                mipRequested(programKey, name), consumerStages);
+                    }
+                }
                 default -> {
                 }
             }
@@ -1763,6 +4202,25 @@ public final class PackFrameExecutor implements AutoCloseable {
      * debt exists only on allocation frames (the first frame, a resize, an
      * undeclared index's scratch), so the steady-state frame records none.
      */
+    private void recordPackHiZFromDepth(VkCommandBuffer cmd, int slot) {
+        long depthImg = attachments.readImage("depthtex0");
+        if (depthImg != VK_NULL_HANDLE) {
+            int w = attachments.widthOf("depthtex0");
+            int h = attachments.heightOf("depthtex0");
+            int fmt = attachments.formatOf("depthtex0");
+            int layout = attachments.readLayout("depthtex0");
+            if (w > 0 && h > 0 && fmt != 0 && layout != VK_IMAGE_LAYOUT_UNDEFINED
+                    && terrainDriver.recordPackHiZBuild(cmd.address(), depthImg, w, h, fmt, layout, slot)) {
+                // C-2a: the Hi-Z build leaves depthtex0 in SHADER_READ_ONLY_OPTIMAL
+                // (it only samples it), never in GENERAL - the round trip to a
+                // storage layout is what forced Gen9.5 to decompress and resync
+                // the Hi-Z/CCS state every frame. Publishing the layout here keeps
+                // the tracker's next boundary a no-op.
+                attachments.noteReadLayout("depthtex0", VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            }
+        }
+    }
+
     private void recordArenaZeroFills(VkCommandBuffer cmd) {
         List<PackSsboArena.PendingZeroFill> fills = ssboArena.drainPendingZeroFills();
         if (fills.isEmpty()) {
@@ -1772,18 +4230,22 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkCmdFillBuffer(cmd, fill.buffer(), 0L, fill.sizeBytes(), 0);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkMemoryBarrier.Buffer barrier =
-                    org.lwjgl.vulkan.VkMemoryBarrier.calloc(1, stack);
-            barrier.get(0).sType(VK_STRUCTURE_TYPE_MEMORY_BARRIER)
-                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT
-                            | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_VERTEX_SHADER_BIT
-                            | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT
-                            | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                            | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                    0, barrier, null, null);
+            org.lwjgl.vulkan.VkMemoryBarrier2.Buffer barrier =
+                    org.lwjgl.vulkan.VkMemoryBarrier2.calloc(1, stack);
+            barrier.get(0).sType$Default()
+                    .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                    .srcAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_TRANSFER_WRITE_BIT)
+                    .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT)
+                    .dstAccessMask(org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_READ_BIT
+                            | org.lwjgl.vulkan.VK13.VK_ACCESS_2_SHADER_WRITE_BIT
+                            | org.lwjgl.vulkan.VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+            org.lwjgl.vulkan.VkDependencyInfo dep = org.lwjgl.vulkan.VkDependencyInfo.calloc(stack)
+                    .sType$Default()
+                    .pMemoryBarriers(barrier);
+            org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dep);
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
     }
@@ -1792,11 +4254,53 @@ public final class PackFrameExecutor implements AutoCloseable {
                          int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
         ProgramInfo info = programs.get(programKey);
+        boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
+        int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
+        long stamp = 0L;
+        if (cacheable) {
+            // U-2: while every input resolution reads is unchanged since the
+            // snapshot for this (slot, slice) was resolved, the set already
+            // carries exactly those writes - skip the resolution and the
+            // write diff, and record only the bind below.
+            stamp = resolutionStamp(info, slot, env);
+            if (info.writtenBySlotSlice[flag]
+                    && info.lastWritesBySlotSlice[flag] != null
+                    && info.resolvedStampBySlotSlice[flag] == stamp) {
+                org.soutalab.facet.vulkan.BackendCallCounters.noteU2StampHit();
+                u2StampHits++;
+                // K-13: the skipped resolution would have re-noted every
+                // fallback its writes fell to; replay the stored notes so
+                // the census keeps its per-resolution counting.
+                java.util.List<PackTextures.FallbackReason> notes =
+                        info.fallbackNotesBySlotSlice[flag];
+                if (notes != null) {
+                    for (PackTextures.FallbackReason reason : notes) {
+                        PackTextures.noteFallback(reason, currentFrameId);
+                    }
+                }
+                try (MemoryStack stack = MemoryStack.stackPush()) {
+                    vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                            0, stack.longs(set), null);
+                }
+                return;
+            }
+            u2StampMisses++;
+        } else {
+            u2StampUncacheable++;
+        }
+        if (cacheable) {
+            org.soutalab.facet.vulkan.BackendCallCounters.noteU2StampMiss();
+        }
         List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
-        if (info == null || slot < 0 || slot >= framesInFlight) {
+        capturingFallbacks = false;
+        if (cacheable) {
+            // K-13: keep the resolution's fallback notes beside its snapshot.
+            info.fallbackNotesBySlotSlice[flag] = fallbackCaptureScratch.isEmpty()
+                    ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+        }
+        if (!cacheable) {
             descriptors.writeSet(set, resolved);
         } else {
-            int flag = slot * SLICE_COUNT + slice.ordinal();
             long resizeGen = attachments.resizeGeneration();
             boolean forceFull = !info.writtenBySlotSlice[flag]
                     || info.writtenResizeGenBySlotSlice[flag] != resizeGen
@@ -1835,11 +4339,107 @@ public final class PackFrameExecutor implements AutoCloseable {
                     descriptors.writeSet(set, diff);
                 }
             }
+            // The set now carries the snapshot's writes, resolved from the
+            // inputs the stamp was taken over (U-2).
+            info.resolvedStampBySlotSlice[flag] = stamp;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             vkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
                     0, stack.longs(set), null);
         }
+    }
+
+    /**
+     * The U-2 resolution stamp: a fold of every input {@link #resolveWrites}
+     * and {@link #imageWriteInto} can read for one (program, slot), taken in
+     * O(1) field reads - the owners' mutation versions (attachments, custom
+     * textures, custom images, the SSBO arena), the uniform ring's buffer
+     * handle (its stage offset is a pure function of slot and slice), the
+     * window draw ring's and the dummy's handles, the environment's four
+     * outside-plan supplies (atlas, lightmap, normals, specular - the only
+     * names {@code env.texture} can answer), and, for a program with terrain
+     * fetch bindings, this slot's fetch buffer handles and ranges (the fetch
+     * write carries {@code range.range()} alongside the handle, so a
+     * capacity-only change must move the stamp too). Any change to a
+     * resolved write moves at least one component, so an equal stamp means
+     * resolution would reproduce the cached snapshot exactly.
+     */
+    private long resolutionStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
+        long stamp = attachments.resizeGeneration();
+        if (!info.pingPongReadMaskComputed) {
+            // C-11: restrict the ping-pong component to the targets this program
+            // can read. The global hash invalidated every program's snapshot when
+            // any single target flipped (fullscreen passes flip at their tail, so
+            // later programs re-resolved in full even when the flipped target was
+            // not among their inputs).
+            long low = 0L;
+            long[] extra = null;
+            for (String name : new java.util.HashSet<>(info.nameByBinding.values())) {
+                if (name == null) {
+                    continue;
+                }
+                int bit = attachments.pingPongBitOf(name);
+                if (bit < 0) {
+                    continue;
+                }
+                if (bit < 64) {
+                    low |= 1L << bit;
+                } else {
+                    int word = (bit - 64) >>> 6;
+                    if (extra == null) {
+                        extra = new long[word + 1];
+                    } else if (word >= extra.length) {
+                        extra = java.util.Arrays.copyOf(extra, word + 1);
+                    }
+                    extra[word] |= 1L << (bit & 63);
+                }
+            }
+            info.pingPongReadMaskLow = low;
+            info.pingPongReadMaskExtra = extra;
+            info.pingPongReadMaskComputed = true;
+        }
+        stamp = stamp * 31 + attachments.pingPongStateHashMasked(
+                info.pingPongReadMaskLow, info.pingPongReadMaskExtra);
+        stamp = stamp * 31 + textures.textureVersion();
+        stamp = stamp * 31 + customImages.imageVersion();
+        stamp = stamp * 31 + uniforms.bufferHandle();
+        stamp = stamp * 31 + ssboArena.arenaVersion();
+        stamp = stamp * 31 + (windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L);
+        stamp = stamp * 31 + (dummyStorageBuffer != null ? dummyStorageBuffer.bufferHandle() : 0L);
+        if (env != null) {
+            stamp = foldEnvTexture(stamp, env, "tex");
+            stamp = foldEnvTexture(stamp, env, "lightmap");
+            stamp = foldEnvTexture(stamp, env, "normals");
+            stamp = foldEnvTexture(stamp, env, "specular");
+        }
+        if (info.hasFetchBindings) {
+            org.soutalab.facet.core.shader.TerrainFetchBuffers fetchBuffers =
+                    terrainDriver.terrainFetchBuffers(slot);
+            if (fetchBuffers == null) {
+                stamp = stamp * 31 + 0x5eedL;
+            } else {
+                stamp = stamp * 31 + fetchBuffers.descs().buffer();
+                stamp = stamp * 31 + fetchBuffers.descs().range();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.axisQuads().range();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().buffer();
+                stamp = stamp * 31 + fetchBuffers.generalQuads().range();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().buffer();
+                stamp = stamp * 31 + fetchBuffers.auxColumn().range();
+                stamp = stamp * 31 + fetchBuffers.textureRects().buffer();
+                stamp = stamp * 31 + fetchBuffers.textureRects().range();
+            }
+        }
+        return stamp;
+    }
+
+    private static long foldEnvTexture(long stamp, PackFrameEnvironment env, String name) {
+        var resolved = env.texture(name);
+        if (resolved.isEmpty()) {
+            return stamp * 31;
+        }
+        stamp = stamp * 31 + resolved.get().imageView();
+        return stamp * 31 + resolved.get().sampler();
     }
 
     /**
@@ -1857,6 +4457,9 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private List<PackDescriptorManager.Write> resolveWrites(
             String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
+        resolvingProgramKey = programKey;
+        fallbackCaptureScratch.clear();
+        capturingFallbacks = true;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = writesScratch;
         writes.clear();
@@ -1932,7 +4535,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
                 case SAMPLER -> writes.add(borrowWriteSlot(writeSlotPool, writes.size())
                         .setSamplerOnly(binding.binding(),
-                                textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(true, true), false,
+                                textures.sampler(true, true, false,
                                         samplerMipChain(name, info.textureStage))));
                 case COMBINED_IMAGE_SAMPLER, SAMPLED_IMAGE, STORAGE_IMAGE ->
                         writes.add(imageWriteInto(borrowWriteSlot(writeSlotPool, writes.size()),
@@ -1958,6 +4561,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private List<PackDescriptorManager.Write> resolveMaterialWrites(
             String programKey, PackFrameEnvironment env,
             PackFrameEnvironment.ResolvedTexture drawTexture) {
+        // K-12: material resolution reads resolvingProgramKey at the
+        // imageWriteInto sampler LOD seat, so it must name its own program -
+        // never whatever program resolved last. Before U-2 the bindSet call
+        // ahead of this seat always re-ran resolveWrites for this program;
+        // a U-2 cache hit skips that, so the ambient key could otherwise be
+        // a different program's. (Today's material split is atlas-only and
+        // atlas spellings name no attachment, so the LOD seat is not
+        // reached from here - but that is an invariant of the split, not of
+        // this seat, and this line is what enforces it here.)
+        resolvingProgramKey = programKey;
+        capturingFallbacks = false;
         ProgramInfo info = programs.get(programKey);
         ArrayList<PackDescriptorManager.Write> writes = materialWritesScratch;
         writes.clear();
@@ -2010,7 +4624,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             return true;
         }
         if (attachments.has(name)) {
-            return attachments.hasMipChain(name);
+            return attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name);
         }
         if (customImages.has(name)) {
             return false;
@@ -2088,8 +4702,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 }
             }
             if (name != null && attachments.has(name)) {
+                int layout = attachments.readLayout(name) == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                        ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 return slot.setSampledImage(binding.binding(),
-                        attachments.readView(name));
+                        attachments.readView(name), layout);
             }
             if (name != null && customImages.has(name)) {
                 return slot.setSampledImageGeneral(binding.binding(),
@@ -2134,10 +4751,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         if (name != null && attachments.has(name)) {
-            boolean nearest = pack.executionPlan().targetNamed(name)
+            var targetSpec = pack.executionPlan().targetNamed(name);
+            boolean nearest = targetSpec
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
-            if (shadowSampler && !nearest && pack.executionPlan().targetNamed(name)
+            if (shadowSampler && !nearest && targetSpec
                     .map(spec -> spec.kind()
                                     == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
                             && !spec.hardwareFiltering())
@@ -2145,20 +4763,26 @@ public final class PackFrameExecutor implements AutoCloseable {
                 nearest = true;
             }
             long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
-                            !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
-                            true),
-                    shadowSampler, attachments.hasMipChain(name));
+                    !nearest && !PackCustomImages.isIntegerFormat(attachments.formatOf(name)),
+                    true,
+                    shadowSampler,
+                    attachments.hasMipChain(name) && mipRequested(resolvingProgramKey, name));
+            int layout = attachments.readLayout(name) == VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                    ? VK_IMAGE_LAYOUT_DEPTH_READ_ONLY_OPTIMAL
+                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             return slot.setCombinedImage(binding.binding(),
-                    attachments.readView(name), sampler);
+                    attachments.readView(name), sampler, layout);
         }
-        if (name != null && customImages.has(name)) {
-            long sampler = textures.sampler(
-                    new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(
-                            !PackCustomImages.isIntegerFormat(customImages.formatOf(name)), true),
-                    shadowSampler, false);
-            return slot.setCombinedImageGeneral(binding.binding(),
-                    customImages.view(name), sampler);
+        if (name != null) {
+            PackCustomImages.ResolvedImage custom = customImages.resolved(name);
+            if (custom != null) {
+                long sampler = textures.sampler(
+                        !PackCustomImages.isIntegerFormat(custom.format()),
+                        true,
+                        shadowSampler, false);
+                return slot.setCombinedImageGeneral(binding.binding(),
+                        custom.view(), sampler);
+            }
         }
         if (name != null) {
             var resolved = env.texture(name);
@@ -2180,7 +4804,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         noteImageFallback(name, false);
         PackTextures.TextureImage fallback = textures.fallback(declaredType);
         long fallbackSampler = shadowSampler
-                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true, false)
+                ? textures.sampler(false, true, true, false)
                 : fallback.sampler();
         return slot.setCombinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
@@ -2207,6 +4831,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             reason = PackTextures.FallbackReason.NAME_UNRESOLVED;
         }
         PackTextures.noteFallback(reason, currentFrameId);
+        if (capturingFallbacks) {
+            fallbackCaptureScratch.add(reason);
+        }
     }
 
     /** The executor's dummy storage buffer: the always-written SSBO fallback. */
@@ -2262,6 +4889,27 @@ public final class PackFrameExecutor implements AutoCloseable {
     private static final long WINDOW_STAGING_BYTES = 16L * 1024L * 1024L;
 
     private WindowStaging[] windowStaging;
+    private PackGpuVertexRepack gpuVertexRepack;
+
+    private PackGpuVertexRepack ensureGpuVertexRepack() {
+        if (gpuVertexRepack == null) {
+            gpuVertexRepack = new PackGpuVertexRepack(context, framesInFlight);
+        }
+        return gpuVertexRepack;
+    }
+
+    PackGpuVertexRepack.PreparedDraw lookupGpuRepacked(long inputId, boolean shadow) {
+        return gpuVertexRepack != null ? gpuVertexRepack.lookup(inputId, shadow) : null;
+    }
+    private PackRepackCache repackCache;
+
+    PackRepackCache repackCache() {
+        if (repackCache == null) {
+            repackCache = new PackRepackCache(context.physicalDevice(), context.device(),
+                    framesInFlight);
+        }
+        return repackCache;
+    }
     private PackGpuBuffer windowDrawRing;
     private int windowDrawCursor;
     private int handDrawTraceCount;
@@ -2352,8 +5000,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             staging.current = 0;
             staging.cursor = 0L;
         }
+        if (repackCache != null) {
+            repackCache.beginFrame();
+        }
         windowDrawCursor = 0;
         windowFrameSerial++;
+        java.util.Arrays.fill(windowDrawTemplateSerial, -1L);
         retiredWindowDrawRings.removeIf(retired -> {
             if (windowFrameSerial - retired.retiredAtSerial() > framesInFlight) {
                 retired.ring().close();
@@ -2442,7 +5094,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * S-4, kept in the new form: the initialisation used to copy the whole
      * slice so a field the patch does not touch carried the right stage's
      * value; the record now starts from the same values, copied field by
-     * field - the eight per-draw fields only, never the whole 2.5-4 KB
+     * field - the nine per-draw fields only, never the whole 2.5-4 KB
      * block). A field the plan does not declare starts at zero, the record's
      * defined default. The window patches the record with the draw's own
      * values before binding. Null when the ring is full for this frame (a
@@ -2459,6 +5111,12 @@ public final class PackFrameExecutor implements AutoCloseable {
                                      int localIndex) {
         return Math.floorMod(slot, framesInFlight) * windowDrawCapacity + localIndex;
     }
+
+    /** Per-(frame, stageSlice) pre-built 352B draw-record templates: populated once per slice per frame. */
+    private final java.lang.foreign.MemorySegment[] windowDrawTemplates =
+            new java.lang.foreign.MemorySegment[SLICE_COUNT];
+    private final long[] windowDrawTemplateSerial = new long[SLICE_COUNT];
+    private int[] windowDrawFieldPlanOffsets;
 
     WindowDraw nextWindowDraw(int slot, PackStageSlice stageSlice) {
         if (pack.executionPlan().uniformLayout().blockSizeBytes() <= 0) {
@@ -2479,18 +5137,44 @@ public final class PackFrameExecutor implements AutoCloseable {
                 * org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES;
         java.lang.foreign.MemorySegment record = windowDrawRing.slice(offset,
                 org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
-        java.lang.foreign.MemorySegment frame = uniforms.stageSegment(slot, stageSlice);
-        for (org.soutalab.facet.core.shader.PackDrawData.Field field
-                : org.soutalab.facet.core.shader.PackDrawData.FIELDS) {
-            int planOffset = windowUniformFieldOffset(field.planName());
-            if (planOffset >= 0) {
-                java.lang.foreign.MemorySegment.copy(frame, planOffset, record,
-                        field.offsetBytes(), field.sizeBytes());
-            } else {
-                record.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
-            }
-        }
+        java.lang.foreign.MemorySegment template = windowDrawTemplate(slot, stageSlice);
+        java.lang.foreign.MemorySegment.copy(template, 0L, record, 0L,
+                org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES);
         return new WindowDraw(recordIndex, record);
+    }
+
+    private java.lang.foreign.MemorySegment windowDrawTemplate(int slot, PackStageSlice stageSlice) {
+        int sliceIdx = stageSlice.ordinal();
+        java.lang.foreign.MemorySegment template = windowDrawTemplates[sliceIdx];
+        if (template == null) {
+            template = java.lang.foreign.MemorySegment.ofArray(
+                    new byte[org.soutalab.facet.core.shader.PackDrawData.STRIDE_BYTES]);
+            windowDrawTemplates[sliceIdx] = template;
+            windowDrawTemplateSerial[sliceIdx] = -1L;
+        }
+        if (windowDrawTemplateSerial[sliceIdx] != windowFrameSerial) {
+            if (windowDrawFieldPlanOffsets == null) {
+                var fields = org.soutalab.facet.core.shader.PackDrawData.FIELDS;
+                windowDrawFieldPlanOffsets = new int[fields.size()];
+                for (int i = 0; i < fields.size(); i++) {
+                    windowDrawFieldPlanOffsets[i] = windowUniformFieldOffset(fields.get(i).planName());
+                }
+            }
+            java.lang.foreign.MemorySegment frame = uniforms.stageSegment(slot, stageSlice);
+            var fields = org.soutalab.facet.core.shader.PackDrawData.FIELDS;
+            for (int i = 0; i < fields.size(); i++) {
+                var field = fields.get(i);
+                int planOffset = windowDrawFieldPlanOffsets[i];
+                if (planOffset >= 0) {
+                    java.lang.foreign.MemorySegment.copy(frame, planOffset, template,
+                            field.offsetBytes(), field.sizeBytes());
+                } else {
+                    template.asSlice(field.offsetBytes(), field.sizeBytes()).fill((byte) 0);
+                }
+            }
+            windowDrawTemplateSerial[sliceIdx] = windowFrameSerial;
+        }
+        return template;
     }
 
     /**
@@ -2534,88 +5218,210 @@ public final class PackFrameExecutor implements AutoCloseable {
      * range, at the offset the lowered program's push block declares. False
      * when the material allocation failed (a counted staging skip).
      */
+    // Per-window Set 0 / Set 1 descriptor bind diff: avoids re-resolving and
+    // re-binding identical frame & material descriptor sets on consecutive Lane 2
+    // draws within one window call (reset on every window entry via resetWindowBindDiff).
+    private String diffWindowProgram;
+    private int diffWindowSlot = -1;
+    private PackStageSlice diffWindowSlice;
+    private long diffWindowRingHandle;
+    private long diffWindowLayout;
+    private long diffWindowSet1;
+    private long diffWindowTexView;
+    private long diffWindowTexSampler;
+    private boolean diffWindowTexValid;
+
+    void resetWindowBindDiff() {
+        diffWindowProgram = null;
+        diffWindowSlot = -1;
+        diffWindowSlice = null;
+        diffWindowRingHandle = 0L;
+        diffWindowLayout = 0L;
+        diffWindowSet1 = 0L;
+        diffWindowTexView = 0L;
+        diffWindowTexSampler = 0L;
+        diffWindowTexValid = false;
+    }
+
     boolean bindWindowDrawSets(VkCommandBuffer cmd, String programName, int slot,
                                PackStageSlice slice, PackFrameEnvironment env,
                                PackFrameEnvironment.ResolvedTexture drawTexture,
                                int drawIndex) {
-        bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
-        ProgramInfo info = programs.get(programName);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            return bindWindowDrawSets(cmd, stack, programName, slot, slice, env,
+                    drawTexture != null ? drawTexture.imageView() : 0L,
+                    drawTexture != null ? drawTexture.sampler() : 0L,
+                    drawIndex);
+        }
+    }
+
+    boolean bindWindowDrawSets(VkCommandBuffer cmd, MemoryStack stack, String programName,
+                               int slot, PackStageSlice slice, PackFrameEnvironment env,
+                               long textureView, long textureSampler, int drawIndex) {
+        long ringHandle = windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L;
         long layout = descriptors.pipelineLayout(programName);
+        boolean set0Same = programName.equals(diffWindowProgram)
+                && slot == diffWindowSlot
+                && slice == diffWindowSlice
+                && ringHandle == diffWindowRingHandle
+                && layout == diffWindowLayout;
+        if (!set0Same) {
+            bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
+            diffWindowProgram = programName;
+            diffWindowSlot = slot;
+            diffWindowSlice = slice;
+            diffWindowRingHandle = ringHandle;
+            diffWindowLayout = layout;
+            diffWindowSet1 = 0L;
+            diffWindowTexValid = false;
+        }
+        ProgramInfo info = programs.get(programName);
         if (info != null && !info.materialBindings.isEmpty()) {
-            List<PackDescriptorManager.Write> writes =
-                    resolveMaterialWrites(programName, env, drawTexture);
-            if (writes.isEmpty()) {
-                return false;
-            }
-            // Every material write of a program names the same resolved
-            // texture (the atlas spellings all resolve to the one atlas or
-            // the one captured texture), so the first write's handles are
-            // the cache key the whole list stands for.
-            PackDescriptorManager.Write first = writes.get(0);
-            long set = descriptors.materialSet(programName,
-                    first.imageView(), first.sampler(), writes);
-            if (set == 0L) {
-                return false;
-            }
-            if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
-                handDrawTraceCount++;
-                System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
-                        + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
-                        + " drawTexView=0x" + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
-                        + " matBindings=" + info.materialBindings
-                        + " firstWriteBinding=" + first.binding()
-                        + " firstWriteName=" + info.nameByBinding.get(first.binding())
-                        + " firstWriteView=0x" + Long.toHexString(first.imageView())
-                        + " firstWriteSampler=0x" + Long.toHexString(first.sampler())
-                        + " set1=0x" + Long.toHexString(set));
-            }
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                        stack.longs(set), null);
+            boolean sameTexture = set0Same && diffWindowTexValid && diffWindowSet1 != 0L
+                    && textureView == diffWindowTexView
+                    && textureSampler == diffWindowTexSampler;
+            if (!sameTexture) {
+                // Fast path: probe the slot's persistent material-set cache before
+                // allocating ResolvedTexture or resolving material writes.
+                long set = textureView != 0L
+                        ? descriptors.cachedMaterialSet(programName, textureView, textureSampler)
+                        : 0L;
+                if (set == 0L) {
+                    PackFrameEnvironment.ResolvedTexture drawTexture = textureView != 0L
+                            ? new PackFrameEnvironment.ResolvedTexture(textureView, textureSampler)
+                            : null;
+                    List<PackDescriptorManager.Write> writes =
+                            resolveMaterialWrites(programName, env, drawTexture);
+                    if (writes.isEmpty()) {
+                        return false;
+                    }
+                    // Every material write of a program names the same resolved
+                    // texture (the atlas spellings all resolve to the one atlas or
+                    // the one captured texture), so the first write's handles are
+                    // the cache key the whole list stands for.
+                    PackDescriptorManager.Write first = writes.get(0);
+                    set = descriptors.materialSet(programName,
+                            first.imageView(), first.sampler(), writes);
+                    if (set == 0L) {
+                        return false;
+                    }
+                    if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
+                        handDrawTraceCount++;
+                        System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
+                                + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
+                                + " drawTexView=0x" + Long.toHexString(textureView)
+                                + " matBindings=" + info.materialBindings
+                                + " firstWriteBinding=" + first.binding()
+                                + " firstWriteName=" + info.nameByBinding.get(first.binding())
+                                + " firstWriteView=0x" + Long.toHexString(first.imageView())
+                                + " firstWriteSampler=0x" + Long.toHexString(first.sampler())
+                                + " set1=0x" + Long.toHexString(set));
+                    }
+                }
+                if (set != diffWindowSet1) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                            stack.longs(set), null);
+                    diffWindowSet1 = set;
+                }
+                diffWindowTexView = textureView;
+                diffWindowTexSampler = textureSampler;
+                diffWindowTexValid = true;
             }
         } else if (programName.startsWith("gbuffers_hand") && handDrawTraceCount < 4) {
             handDrawTraceCount++;
             System.out.println("[Facet] FACET_HAND_TRACE_DRAW #" + handDrawTraceCount
                     + " program=" + programName + " slot=" + slot + " drawIndex=" + drawIndex
                     + " NO_MATERIAL_BINDINGS drawTexView=0x"
-                    + Long.toHexString(drawTexture != null ? drawTexture.imageView() : 0L)
+                    + Long.toHexString(textureView)
                     + " allBindings=" + (info != null ? info.nameByBinding : "null"));
         }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
-            push.putInt(0, drawIndex);
-            vkCmdPushConstants(cmd, layout,
-                    PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
-                    org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
-        }
+        java.nio.ByteBuffer push = stack.malloc(Integer.BYTES);
+        push.putInt(0, drawIndex);
+        vkCmdPushConstants(cmd, layout,
+                PackDescriptorManager.PACK_PUSH_STAGE_FLAGS,
+                org.soutalab.facet.core.shader.PackDrawData.PUSH_OFFSET_BYTES, push);
         return true;
     }
 
     // ------------------------------------------------------------------ timings
+
+    static java.util.Set<String> parseSkipStages(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
+            }
+        }
+        return out.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(out);
+    }
+
+    static boolean shouldSkipStage(java.util.Set<String> skipStages, String stage, String label, String passName) {
+        if (skipStages.isEmpty()) {
+            return false;
+        }
+        if (stage != null && skipStages.contains(stage.toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        if (label != null && skipStages.contains(label.toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        return passName != null && skipStages.contains(passName.toLowerCase(java.util.Locale.ROOT));
+    }
 
     private void createTimestampPool() {
         if (!GpuPassTimingReport.enabled()) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkQueryPoolCreateInfo poolInfo =
-                    org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
-                            .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
-                            .queryType(VK_QUERY_TYPE_TIMESTAMP)
-                            .queryCount(MAX_STAGE_QUERIES * framesInFlight);
-            java.nio.LongBuffer handle = stack.mallocLong(1);
-            if (vkCreateQueryPool(context.device(), poolInfo, null, handle) == VK_SUCCESS) {
-                timestampPool = handle.get(0);
-            }
             org.lwjgl.vulkan.VkPhysicalDeviceProperties properties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.physicalDevice(), properties);
             timestampPeriodNanos = properties.limits().timestampPeriod();
+            java.nio.IntBuffer familyCount = stack.mallocInt(1);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), familyCount, null);
+            org.lwjgl.vulkan.VkQueueFamilyProperties.Buffer families =
+                    org.lwjgl.vulkan.VkQueueFamilyProperties.calloc(familyCount.get(0), stack);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), familyCount, families);
+            int family = Math.min(context.queueFamilyIndex(), families.capacity() - 1);
+            long validBits = family >= 0
+                    ? Integer.toUnsignedLong(families.get(family).timestampValidBits()) : 0L;
+            timestampMask = org.soutalab.facet.vulkan.FrameCoordinator.timestampMaskForBits(validBits);
+            java.nio.LongBuffer handle = stack.mallocLong(1);
+            if (timestampMask != 0L && timestampPeriodNanos > 0.0) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo poolInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK_QUERY_TYPE_TIMESTAMP)
+                                .queryCount(MAX_STAGE_QUERIES * framesInFlight);
+                if (vkCreateQueryPool(context.device(), poolInfo, null, handle) == VK_SUCCESS) {
+                    timestampPool = handle.get(0);
+                }
+            }
+            if (org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled()
+                    && context.pipelineStatisticsQuerySupported()) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo statsInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK_QUERY_TYPE_PIPELINE_STATISTICS)
+                                .queryCount(PACK_STATS_QUERIES_PER_SLOT * framesInFlight)
+                                .pipelineStatistics(org.soutalab.facet.vulkan.TerrainStatisticsReport.STATISTICS_MASK);
+                if (vkCreateQueryPool(context.device(), statsInfo, null, handle) == VK_SUCCESS) {
+                    pipelineStatsPool = handle.get(0);
+                }
+            }
         }
     }
 
     private int writeTimestamp(VkCommandBuffer cmd, int slot) {
-        if (timestampPool == 0L || stageQueryCursor >= MAX_STAGE_QUERIES - 1) {
+        if (timestampPool == 0L) {
+            return -1;
+        }
+        if (stageQueryCursor >= MAX_STAGE_QUERIES - 1) {
+            timingSpansDroppedCapacity++;
             return -1;
         }
         int index = slot * MAX_STAGE_QUERIES + stageQueryCursor++;
@@ -2623,41 +5429,130 @@ public final class PackFrameExecutor implements AutoCloseable {
         return index;
     }
 
-    private void recordStageSpan(String stage, int startQuery, int endQuery) {
-        if (startQuery >= 0 && endQuery >= 0) {
-            stageQueryNames.add(stage + "\n" + startQuery + "\n" + endQuery);
+    static String timingLabel(PackExecutionPlan.OrderedPass pass) {
+        String stage = stageNameOf(pass);
+        if (stage.equals("composite")) {
+            return COMPOSITE_TIMING_PREFIX + pass.name();
+        }
+        if (stage.equals("deferred")) {
+            return DEFERRED_TIMING_PREFIX + pass.name();
+        }
+        if (stage.equals("gbuffers")) {
+            return GBUFFERS_TIMING_PREFIX + pass.name();
+        }
+        return stage;
+    }
+
+    private void recordStageSpan(String label, int startQuery, int endQuery) {
+        if (activeTimingSlot < 0) {
+            return;
+        }
+        int count = pendingSpanCounts[activeTimingSlot];
+        if (count < MAX_STAGE_QUERIES) {
+            pendingSpanNames[activeTimingSlot][count] = label;
+            pendingSpanStarts[activeTimingSlot][count] = startQuery;
+            pendingSpanEnds[activeTimingSlot][count] = endQuery;
+            pendingSpanCounts[activeTimingSlot] = count + 1;
+        }
+    }
+
+    static void mergeStageTiming(Map<String, Long> sums, String label, long delta) {
+        sums.merge(label, delta, Long::sum);
+        if (label.startsWith(COMPOSITE_TIMING_PREFIX)) {
+            sums.merge("composite", delta, Long::sum);
+        } else if (label.startsWith(DEFERRED_TIMING_PREFIX)) {
+            sums.merge("deferred", delta, Long::sum);
+        } else if (label.startsWith(GBUFFERS_TIMING_PREFIX)) {
+            sums.merge("gbuffers", delta, Long::sum);
         }
     }
 
     private void readBackTimings(int slot) {
-        List<String> pendingSpans = pendingSpansBySlot.getOrDefault(slot, List.of());
-        if (timestampPool == 0L || pendingSpans.isEmpty()) {
+        readBackPipelineStats(slot);
+        if (timestampPool == 0L || slot < 0 || slot >= framesInFlight) {
+            return;
+        }
+        int spanCount = pendingSpanCounts[slot];
+        if (spanCount <= 0) {
+            return;
+        }
+        // Read only the written prefix of this slot's query range. The frame
+        // writes queries sequentially from index 0 and writeTimestamp stops
+        // one short of MAX_STAGE_QUERIES, so the tail of the range is reset
+        // but never written; a whole-range read without PARTIAL_BIT returns
+        // VK_NOT_READY forever on that unwritten tail and the harvest stays
+        // empty (S7 wave 1 diagnosis, S7-WAVE1-2026-12-03 §2.3). The prefix
+        // length is the largest span end the frame actually recorded, plus
+        // one; every query below it was written by construction.
+        String[] spanNames = pendingSpanNames[slot];
+        int[] spanStarts = pendingSpanStarts[slot];
+        int[] spanEnds = pendingSpanEnds[slot];
+        int slotBase = slot * MAX_STAGE_QUERIES;
+        int queryCount = 0;
+        for (int i = 0; i < spanCount; i++) {
+            int end = spanEnds[i] - slotBase;
+            queryCount = Math.max(queryCount, end + 1);
+        }
+        if (queryCount <= 0) {
+            pendingSpanCounts[slot] = 0;
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            java.nio.LongBuffer results = stack.mallocLong(MAX_STAGE_QUERIES);
+            // With WITH_AVAILABILITY_BIT each result is (value, availability)
+            // at a 16-byte stride; PARTIAL_BIT keeps the call at VK_SUCCESS
+            // even if a prefix query is somehow not ready yet, and the
+            // availability word then decides which spans may be read.
+            java.nio.LongBuffer results = stack.mallocLong(queryCount * 2);
             int result = vkGetQueryPoolResults(context.device(), timestampPool,
-                    slot * MAX_STAGE_QUERIES, MAX_STAGE_QUERIES,
-                    results, 8L, VK_QUERY_RESULT_64_BIT);
+                    slotBase, queryCount,
+                    results, 16L, VK_QUERY_RESULT_64_BIT
+                            | VK_QUERY_RESULT_PARTIAL_BIT
+                            | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
             if (result != VK_SUCCESS) {
                 return;
             }
-            Map<String, Long> sums = new LinkedHashMap<>();
-            for (String span : pendingSpans) {
-                String[] parts = span.split("\n");
-                int start = Integer.parseInt(parts[1]) - slot * MAX_STAGE_QUERIES;
-                int end = Integer.parseInt(parts[2]) - slot * MAX_STAGE_QUERIES;
-                long delta = (long) ((results.get(end) - results.get(start)) * timestampPeriodNanos);
-                if (delta > 0L) {
-                    sums.merge(parts[0], delta, Long::sum);
+            Map<String, Long> sums = timingSumsScratch;
+            sums.clear();
+            for (int i = 0; i < spanCount; i++) {
+                int start = spanStarts[i] - slotBase;
+                int end = spanEnds[i] - slotBase;
+                if (results.get(start * 2 + 1) == 0L || results.get(end * 2 + 1) == 0L) {
+                    timingSpansUnavailable++;
+                    continue;
+                }
+                long ticks = org.soutalab.facet.vulkan.FrameCoordinator.timestampDeltaTicks(
+                        results.get(start * 2), results.get(end * 2), timestampMask);
+                if (ticks > 0L) {
+                    long delta = (long) (ticks * timestampPeriodNanos);
+                    if (delta > 0L) {
+                        mergeStageTiming(sums, spanNames[i], delta);
+                    }
                 }
             }
+            if (sums.containsKey("composite")) {
+                // Keep the total and all visible sub-spans from the same harvest.
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(COMPOSITE_TIMING_PREFIX));
+            }
+            if (sums.containsKey("deferred")) {
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(DEFERRED_TIMING_PREFIX));
+            }
+            if (sums.containsKey("gbuffers")) {
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(GBUFFERS_TIMING_PREFIX));
+            }
+            if (pack.terrainPrograms().hasShadowPass() && !sums.containsKey("shadow")) {
+                // S-4 reuse frames omit the shadow pass; report 0 ns rather than carrying over
+                // the previous rendered shadow frame's duration.
+                sums.put("shadow", 0L);
+            }
+            if (pack.terrainPrograms().hasShadowPass()) {
+                shadowReuse.noteShadowGpuTimeNanos(sums.getOrDefault("shadow", 0L));
+            }
             stageTimingsNanos.putAll(sums);
-            pendingSpansBySlot.remove(slot);
+            pendingSpanCounts[slot] = 0;
         }
     }
 
-    /** Stage timings in nanoseconds, keyed by stage (shadow/gbuffers/deferred/composite/final/begin). */
+    /** Stage totals and individual composite pass timings, in nanoseconds. */
     public Map<String, Long> stageTimingsNanos() {
         return Map.copyOf(stageTimingsNanos);
     }
@@ -2666,10 +5561,70 @@ public final class PackFrameExecutor implements AutoCloseable {
     public void reportTimings(long frameId) {
         GpuPassTimingReport.printIfDue(frameId, Map.of(), stageTimingsNanos,
                 0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "");
+        if (pipelineStatsPool != 0L
+                && org.soutalab.facet.vulkan.TerrainStatisticsReport.windowDue(frameId)) {
+            int resident = -1;
+            int mainVis = -1;
+            int shadowVis = -1;
+            if (terrainDriver instanceof org.soutalab.facet.vulkan.terrain.lane1.TerrainDrawStage ds) {
+                var vg = ds.visibilityGraph();
+                resident = vg.lastMainSectionCount();
+                mainVis = vg.lastMainVisibleCount();
+                shadowVis = vg.lastShadowVisibleCount();
+            }
+            System.out.printf(java.util.Locale.ROOT,
+                    "[Facet] FACET_PACK_TERRAIN_STATS frame=%d visGraph=%b resident=%d mainVis=%d shadowVis=%d"
+                            + " shadowIaVerts=%d shadowVs=%d shadowFs=%d"
+                            + " gbufIaVerts=%d gbufVs=%d gbufFs=%d%n",
+                    frameId,
+                    org.soutalab.facet.vulkan.terrain.lane1.SectionVisibilityGraph.isEnabled(),
+                    resident, mainVis, shadowVis,
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS]);
+        }
+    }
+
+    private void readBackPipelineStats(int slot) {
+        if (pipelineStatsPool == 0L || slot < 0 || slot >= framesInFlight) {
+            return;
+        }
+        int strideLongs = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_LONGS_PER_QUERY;
+        long strideBytes = org.soutalab.facet.vulkan.TerrainStatisticsReport.RESULT_STRIDE_BYTES;
+        int flags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_PARTIAL_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            java.nio.LongBuffer buf = stack.mallocLong(strideLongs);
+            if (statsShadowRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastShadowStats.length; i++) {
+                        lastShadowStats[i] = buf.get(i);
+                    }
+                }
+            }
+            if (statsGbufRecorded[slot]) {
+                int rc = vkGetQueryPoolResults(context.device(), pipelineStatsPool,
+                        slot * PACK_STATS_QUERIES_PER_SLOT + 1, 1, buf, strideBytes, flags);
+                if (rc == VK_SUCCESS && buf.get(org.soutalab.facet.vulkan.TerrainStatisticsReport.COUNTERS) != 0L) {
+                    for (int i = 0; i < lastGbufStats.length; i++) {
+                        lastGbufStats[i] = buf.get(i);
+                    }
+                }
+            }
+        }
     }
 
     /** Notes the active pack's name for the pipeline creation record (Q9-5). */
     public void notePackIdentity(String packName) {
+        if (!java.util.Objects.equals(this.activePackIdentity, packName)) {
+            this.activePackIdentity = packName;
+            shadowReuse.invalidate();
+            attachments.invalidateTerrainShadowSnapshot();
+        }
         pipelines.notePack(packName);
     }
 
@@ -2687,6 +5642,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 + " skippedFinal=" + skippedFinalPasses
                 + " openRenderingDepth=" + renderingDepth
                 + " stageTimings=" + stageTimingsNanos.keySet()
+                + " shadowCache=[" + shadowReuse.diagnosticsSummary() + "]"
                 + " correspondence=[" + PackFrameCorrespondence.summary() + "]";
     }
 
@@ -2696,8 +5652,13 @@ public final class PackFrameExecutor implements AutoCloseable {
             vkDestroyQueryPool(context.device(), timestampPool, null);
             timestampPool = 0L;
         }
+        if (pipelineStatsPool != 0L) {
+            vkDestroyQueryPool(context.device(), pipelineStatsPool, null);
+            pipelineStatsPool = 0L;
+        }
         descriptors.close();
         pipelines.close();
+        bilateralUpsampler.close();
         centerDepthSampler.close();
         if (attachmentReadback != null) {
             attachmentReadback.close();
@@ -2710,6 +5671,14 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (dummyStorageBuffer != null) {
             dummyStorageBuffer.close();
             dummyStorageBuffer = null;
+        }
+        if (gpuVertexRepack != null) {
+            gpuVertexRepack.close();
+            gpuVertexRepack = null;
+        }
+        if (repackCache != null) {
+            repackCache.close();
+            repackCache = null;
         }
         if (windowStaging != null) {
             for (WindowStaging staging : windowStaging) {
@@ -2727,5 +5696,27 @@ public final class PackFrameExecutor implements AutoCloseable {
             retired.ring().close();
         }
         retiredWindowDrawRings.clear();
+    }
+
+    static boolean hasPlannedShadowPass(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean needsShadowUniformSlice(PackExecutionPlan plan) {
+        for (PackExecutionPlan.OrderedPass pass : plan.passes()) {
+            if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                return true;
+            }
+            if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute
+                    && compute.stage() == PackExecutionPlan.OrderedPass.ComputeStage.SHADOW) {
+                return true;
+            }
+        }
+        return false;
     }
 }

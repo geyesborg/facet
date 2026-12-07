@@ -26,6 +26,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 final class TerrainDrawStageIndirectFallbackContractTest {
 
     @Test
+    void indirectBatchesRespectTheUnsignedDeviceLimit() {
+        int first = Lane1TerrainFrontend.indirectBatchSize(1025, 1024);
+        org.junit.jupiter.api.Assertions.assertEquals(1024, first);
+        org.junit.jupiter.api.Assertions.assertEquals(1,
+                Lane1TerrainFrontend.indirectBatchSize(1025 - first, 1024));
+        org.junit.jupiter.api.Assertions.assertEquals(1025,
+                Lane1TerrainFrontend.indirectBatchSize(1025, -1));
+    }
+
+    @Test
     void fallsBackToCpuSinkWhenIndirectSinkReportsUnavailable() {
         TerrainSectionStore store = new TerrainSectionStore(
                 new HostSlabSpace(1 << 20),

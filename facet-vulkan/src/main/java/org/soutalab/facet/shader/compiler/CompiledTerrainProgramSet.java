@@ -54,8 +54,13 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
 
     @Override
     public Optional<TerrainStageProgram> programFor(TerrainPassKind kind) {
+        return Optional.ofNullable(programOrNull(kind));
+    }
+
+    @Override
+    public TerrainStageProgram programOrNull(TerrainPassKind kind) {
         Objects.requireNonNull(kind, "kind");
-        return Optional.ofNullable(programs.get(kind));
+        return programs.get(kind);
     }
 
     @Override
@@ -78,6 +83,15 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
             throw new IllegalStateException("TerrainPackProgramSet has been closed");
         }
         uniformPacker.writeFrame(packUniformUbo, ctx, frameState, slice);
+    }
+
+    @Override
+    public void patchStageUniforms(MemorySegment targetSliceUbo, MemorySegment baseGbufferUbo,
+                                   FrameContext ctx, PackStageSlice slice) {
+        if (closed) {
+            throw new IllegalStateException("TerrainPackProgramSet has been closed");
+        }
+        uniformPacker.patchStageSlice(targetSliceUbo, baseGbufferUbo, ctx, frameState, slice);
     }
 
     @Override

@@ -125,6 +125,28 @@ public final class FacetCompetitors {
                     "the shader pipeline. Facet now interprets shader packs itself, and the"
                             + " Facet + Demonica combination is no longer supported; remove Demonica"
                             + " - see docs/mod-compatibility.md"},
+            // EntityCulling, both builds (policy decided 2026-11-30, issue #429 section 1;
+            // enabled now that Facet's own per-entity / block-entity occlusion culling has
+            // landed, PR #469): each build runs its own CPU-ray occlusion culling over the
+            // entity and block-entity render seats, which is exactly the culling Facet now
+            // performs itself with the per-AABB Hi-Z test (hysteresis, velocity padding,
+            // time-dispersed retests), so the two would double-cull the same subjects with
+            // independent verdicts. Both jars carry modid "entityculling" (their mcmod.info),
+            // so the builds are told apart by package, not by modid. Markers are the mods'
+            // @Mod classes, verified in entityculling-1.12.2-1.6.3.jar (tr7zw, Modrinth,
+            // sha1 fb22f03b297ca7b1bb7c6d5948e46c12e0a24446) and in
+            // EntityCulling-1.12.2-6.5.0.jar (meldexun, Modrinth, sha1
+            // cf4a4a6b11b1721fbda1edeb32bdc3b1ac3a8560).
+            {"dev/tr7zw/entityculling/EntityCullingMod.class", "EntityCulling (entityculling, tr7zw)",
+                    "the entity / block-entity occlusion culling, which Facet performs itself"
+                            + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
+                            + " implementation supersedes it, remove EntityCulling"
+                            + " - see docs/mod-compatibility.md"},
+            {"meldexun/entityculling/EntityCulling.class", "Entity Culling (entityculling, meldexun)",
+                    "the entity / block-entity occlusion culling, which Facet performs itself"
+                            + " with its per-AABB Hi-Z test (issue #429 section 1); Facet's"
+                            + " implementation supersedes it, remove Entity Culling"
+                            + " - see docs/mod-compatibility.md"},
     };
 
     private FacetCompetitors() {
@@ -138,9 +160,22 @@ public final class FacetCompetitors {
         }
         StringBuilder found = collectKnown(loader);
         if (found.length() > 0) {
-            throw new IllegalStateException("Facet replaces Minecraft's renderer and cannot run with mods that"
+            throw refuse("Facet replaces Minecraft's renderer and cannot run with mods that"
                     + " replace the same parts. Remove these mods from the instance:" + found);
         }
+    }
+
+    /**
+     * Builds a startup refusal after first writing its full message to {@code System.err} (issue #734).
+     * The exception's FATAL line is routed by log4j to {@code logs/latest.log} only, so in launcher
+     * consoles (Prism/MultiMC/etc.) the game otherwise exits with code 1 and no explanation at all.
+     * {@code System.err} reaches the launcher console directly. The exception itself is unchanged:
+     * same type, same message text.
+     */
+    private static IllegalStateException refuse(String message) {
+        System.err.println(message);
+        System.err.flush();
+        return new IllegalStateException(message);
     }
 
     private static StringBuilder collectKnown(ClassLoader loader) {
@@ -196,10 +231,10 @@ public final class FacetCompetitors {
                 + " prevents Facet itself from loading";
         StringBuilder found = collectKnown(loader);
         if (found.length() > 0) {
-            throw new IllegalStateException("Facet replaces Minecraft's renderer and cannot run with mods that"
+            throw refuse("Facet replaces Minecraft's renderer and cannot run with mods that"
                     + " replace the same parts. Remove these mods from the instance:" + found + shadowLine);
         }
-        throw new IllegalStateException("Facet cannot load: another mod ships a class with the same name as"
+        throw refuse("Facet cannot load: another mod ships a class with the same name as"
                 + " Facet's loading plugin, so Facet's own plugin was replaced before it could run."
                 + " Remove these mods from the instance:" + shadowLine);
     }

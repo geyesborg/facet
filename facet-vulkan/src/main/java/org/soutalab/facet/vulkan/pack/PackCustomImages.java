@@ -11,6 +11,7 @@ import org.lwjgl.vulkan.VkFormatProperties;
 import org.lwjgl.vulkan.VkImageCreateInfo;
 import org.lwjgl.vulkan.VkDependencyInfo;
 import org.lwjgl.vulkan.VkImageMemoryBarrier2;
+import org.lwjgl.vulkan.VkMemoryBarrier2;
 import org.lwjgl.vulkan.VkImageSubresourceRange;
 import org.lwjgl.vulkan.VkImageViewCreateInfo;
 import org.lwjgl.vulkan.VkMemoryRequirements;
@@ -156,6 +157,19 @@ final class PackCustomImages implements AutoCloseable {
     private final Map<String, Owned> byImageName = new LinkedHashMap<>();
     /** Every live image, registered or not, under however many names: the destruction list. */
     private final List<Owned> liveImages = new ArrayList<>();
+
+    /** Per-frame scratch for {@link #clearFrameImages}: filled and fully consumed inside that call. */
+    private final List<Owned> clearingScratch = new ArrayList<>();
+
+    /**
+     * Monotonic version of the live image set descriptor resolution reads
+     * (U-2): bumped whenever a resize (re)creates or destroys the set.
+     */
+    private long imageVersion;
+
+    long imageVersion() {
+        return imageVersion;
+    }
     private int viewWidth = -1;
     private int viewHeight = -1;
 
@@ -181,6 +195,16 @@ final class PackCustomImages implements AutoCloseable {
     int formatOf(String name) {
         Owned owned = resolve(name);
         return owned == null ? 0 : owned.spec.format();
+    }
+
+    /** One resolved custom image: the view and format a binding binds, from a single lookup. */
+    record ResolvedImage(long view, int format) {
+    }
+
+    /** Resolves {@code name} once, or returns null when it resolves to no custom image. */
+    ResolvedImage resolved(String name) {
+        Owned owned = resolve(name);
+        return owned == null ? null : new ResolvedImage(owned.view, owned.spec.format());
     }
 
     private Owned resolve(String name) {
@@ -325,9 +349,21 @@ final class PackCustomImages implements AutoCloseable {
      * before all-command shader reads and writes begin.
      */
     void clearFrameImages(VkCommandBuffer cmd) {
-        List<Owned> clearing = new ArrayList<>();
+        clearFrameImages(cmd, java.util.Set.of());
+    }
+
+    /**
+     * PR-A: clears every {@code clear=true} custom image except those in
+     * {@code skipImageNames} (used on shadow-reuse frames to preserve custom
+     * images written exclusively by {@code ShadowPass}, such as {@code voxel_img},
+     * so downstream {@code shadowcomp.csh} reads the cached voxel volume instead
+     * of an all-zero buffer).
+     */
+    void clearFrameImages(VkCommandBuffer cmd, java.util.Set<String> skipImageNames) {
+        List<Owned> clearing = clearingScratch;
+        clearing.clear();
         for (Owned owned : liveImages) {
-            if (owned.spec != null && owned.spec.clear()) {
+            if (owned.spec != null && shouldClearFrameImage(owned.spec, skipImageNames)) {
                 clearing.add(owned);
             }
         }
@@ -338,33 +374,44 @@ final class PackCustomImages implements AutoCloseable {
             clear(cmd, owned);
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            // One batched Barrier2 for every cleared image (P0-1): the
-            // clears are transfer writes, the consumers are shader reads
-            // and writes in the fragment and compute stages - the precise
-            // stages, never ALL_COMMANDS.
-            VkImageMemoryBarrier2.Buffer barriers = VkImageMemoryBarrier2.calloc(clearing.size(), stack);
-            for (int i = 0; i < clearing.size(); i++) {
-                barriers.get(i)
-                        .sType$Default()
-                        .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
-                        .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                        .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                                | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
-                        .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .srcQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                        .dstQueueFamilyIndex(org.lwjgl.vulkan.VK13.VK_QUEUE_FAMILY_IGNORED)
-                        .image(clearing.get(i).image);
-                barriers.get(i).subresourceRange()
-                        .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                        .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
-            }
+            // One memory barrier for the whole cleared set: every cleared
+            // image already sits in GENERAL and stays in GENERAL, so the
+            // per-image barriers this replaces performed no layout
+            // transition at all - they were purely the execution and memory
+            // dependency between the transfer clears and the shader accesses
+            // that follow. A single VkMemoryBarrier2 with the same stage and
+            // access masks carries a dependency at least as strong (it
+            // covers all memory, not only these images) and skips the
+            // per-image transition bookkeeping the driver records for each
+            // image barrier - the same collapse GllessFrameTarget applies
+            // to its steady-state self-transitions. The clears are transfer
+            // writes, the consumers are shader reads and writes in the
+            // fragment, compute and vertex stages (Complementary's shadow
+            // vertex shader stores into the voxel and puddle images) - the
+            // precise stages, never ALL_COMMANDS.
+            VkMemoryBarrier2.Buffer memoryBarrier = VkMemoryBarrier2.calloc(1, stack);
+            memoryBarrier.get(0)
+                    .sType$Default()
+                    .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT)
+                    .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
+                    .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
+                    .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
             VkDependencyInfo dependency = VkDependencyInfo.calloc(stack).sType$Default()
-                    .pImageMemoryBarriers(barriers);
+                    .pMemoryBarriers(memoryBarrier);
             org.lwjgl.vulkan.VK13.vkCmdPipelineBarrier2(cmd, dependency);
             org.soutalab.facet.vulkan.BackendCallCounters.noteBarrier();
         }
+    }
+
+    /** Pure selection predicate for per-frame custom image clearing (PR-A). */
+    static boolean shouldClearFrameImage(
+            PackExecutionPlan.CustomImageSpec spec, java.util.Set<String> skipImageNames) {
+        if (spec == null || !spec.clear()) {
+            return false;
+        }
+        return skipImageNames == null || !skipImageNames.contains(spec.name());
     }
 
     /**
@@ -415,8 +462,13 @@ final class PackCustomImages implements AutoCloseable {
     /**
      * Creates one image and registers it in {@code created} the moment the
      * {@code VkImage} exists (BH6-1): the caller's failure path reaps exactly
-     * that list, so a failure in a later step (the view creation) must not
-     * leave the image as an unregistered local whose only handle is lost.
+     * that list, so a failure in a later step must not leave the image as an
+     * unregistered local whose only handle is lost. The view is deliberately
+     * not created here: a non-sparse image must be fully bound to memory
+     * before any view of it may be created
+     * (VUID-VkImageViewCreateInfo-image-01020), so the view belongs to
+     * {@link #bindImage} - the {@code PackAttachments} two-pass shape this
+     * class mirrors.
      */
     private Owned createImage(PackExecutionPlan.CustomImageSpec spec, List<Owned> created) {
         VkDevice device = context.device();
@@ -472,25 +524,18 @@ final class PackCustomImages implements AutoCloseable {
             vkGetImageMemoryRequirements(device, owned.image, requirements);
             owned.requirementSize = requirements.size();
             owned.requirementAlignment = requirements.alignment();
-
-            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
-                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
-                    .image(owned.image)
-                    .viewType(viewTypeFor(dimensionality))
-                    .format(spec.format());
-            viewInfo.subresourceRange()
-                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
-                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
-            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
-                throw new IllegalStateException("vkCreateImageView for custom image "
-                        + spec.name() + " failed");
-            }
-            owned.view = handle.get(0);
         }
         return owned;
     }
 
-    /** Claims this image's range in the slab and binds the image to it. */
+    /**
+     * Claims this image's range in the slab, binds the image to it, and only
+     * then creates the view: {@code vkCreateImageView} on a non-sparse image
+     * requires the image to be completely bound to device memory
+     * (VUID-VkImageViewCreateInfo-image-01020 - the Run 4-2 chain measured
+     * one hit per declared {@code image.*} in Complementary VERYHIGH, whose
+     * four colored-lighting images all took the old create-then-bind order).
+     */
     private void bindImage(PackExecutionPlan.CustomImageSpec spec, Owned owned) {
         VkDevice device = context.device();
         owned.allocation = slab.acquire(owned.requirementSize, owned.requirementAlignment);
@@ -498,6 +543,22 @@ final class PackCustomImages implements AutoCloseable {
                 owned.allocation.offset()) != VK_SUCCESS) {
             throw new IllegalStateException("vkBindImageMemory for custom image "
                     + spec.name() + " failed");
+        }
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkImageViewCreateInfo viewInfo = VkImageViewCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO)
+                    .image(owned.image)
+                    .viewType(viewTypeFor(spec.dimensionality()))
+                    .format(spec.format());
+            viewInfo.subresourceRange()
+                    .aspectMask(VK_IMAGE_ASPECT_COLOR_BIT)
+                    .baseMipLevel(0).levelCount(1).baseArrayLayer(0).layerCount(1);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateImageView(device, viewInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateImageView for custom image "
+                        + spec.name() + " failed");
+            }
+            owned.view = handle.get(0);
         }
     }
 
@@ -509,7 +570,8 @@ final class PackCustomImages implements AutoCloseable {
                     .srcStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT)
                     .srcAccessMask(0)
                     .dstStageMask(org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
-                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                            | org.lwjgl.vulkan.VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT)
                     .dstAccessMask(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
                     .oldLayout(VK_IMAGE_LAYOUT_UNDEFINED)
                     .newLayout(VK_IMAGE_LAYOUT_GENERAL)
@@ -553,6 +615,7 @@ final class PackCustomImages implements AutoCloseable {
     }
 
     private void destroyImages() {
+        imageVersion++;
         for (Owned owned : liveImages) {
             destroyOne(owned);
         }

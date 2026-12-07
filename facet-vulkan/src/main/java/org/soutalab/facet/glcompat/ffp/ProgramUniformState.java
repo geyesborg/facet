@@ -1,21 +1,11 @@
 package org.soutalab.facet.glcompat.ffp;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
-
 
 import org.soutalab.facet.glcompat.states.GenerationTrackedState;
 
 /**
- * Records the FFP uniform state successfully uploaded to one linked program.
- *
- * <p>Uniform values belong to a program object in OpenGL. Keeping these markers beside the program allows a previously
- * used variant to retain its uploaded values while another variant is active.</p>
+ * Remembers what a fixed-function variant has received. Uniforms persist on the
+ * program object when another variant is bound, so each variant compares draw
+ * inputs with its own last uploads.
  */
 final class ProgramUniformState extends GenerationTrackedState {
 
@@ -35,145 +25,150 @@ final class ProgramUniformState extends GenerationTrackedState {
     private static final int LINE_STIPPLE = 13;
     private static final int WEATHER_PARAMS = 14;
 
-    private float lightmapX;
-    private float lightmapY;
-    private float lineWidth;
-    private int viewportX;
-    private int viewportY;
-    private int viewportWidth;
-    private int viewportHeight;
-    private int lineStipple;
+    private int uploadedValues;
+    private float uploadedLightmapX;
+    private float uploadedLightmapY;
+    private float uploadedLineWidth;
+    private int uploadedViewportX;
+    private int uploadedViewportY;
+    private int uploadedViewportWidth;
+    private int uploadedViewportHeight;
+    private int uploadedStipple;
 
     ProgramUniformState() {
-        super(15);
+        super(WEATHER_PARAMS + 1);
     }
 
-    boolean needsWeatherParamsUpload(int generation) {
-        return needsUpload(WEATHER_PARAMS, generation);
+    boolean needsModelViewUpload(int revision) {
+        return needsUpload(MODEL_VIEW, revision);
     }
 
-    void markWeatherParamsUploaded(int generation) {
-        markUploaded(WEATHER_PARAMS, generation);
+    void markModelViewUploaded(int revision) {
+        markUploaded(MODEL_VIEW, revision);
     }
 
-    boolean needsModelViewUpload(int generation) {
-        return needsUpload(MODEL_VIEW, generation);
+    boolean needsProjectionUpload(int revision) {
+        return needsUpload(PROJECTION, revision);
     }
 
-    void markModelViewUploaded(int generation) {
-        markUploaded(MODEL_VIEW, generation);
+    void markProjectionUploaded(int revision) {
+        markUploaded(PROJECTION, revision);
     }
 
-    boolean needsProjectionUpload(int generation) {
-        return needsUpload(PROJECTION, generation);
+    boolean needsTextureMatrixUpload(int revision) {
+        return needsUpload(TEXTURE_MATRIX, revision);
     }
 
-    void markProjectionUploaded(int generation) {
-        markUploaded(PROJECTION, generation);
+    void markTextureMatrixUploaded(int revision) {
+        markUploaded(TEXTURE_MATRIX, revision);
     }
 
-    boolean needsTextureMatrixUpload(int generation) {
-        return needsUpload(TEXTURE_MATRIX, generation);
+    boolean needsLightingUpload(int revision) {
+        return needsUpload(LIGHTING, revision);
     }
 
-    void markTextureMatrixUploaded(int generation) {
-        markUploaded(TEXTURE_MATRIX, generation);
+    void markLightingUploaded(int revision) {
+        markUploaded(LIGHTING, revision);
     }
 
-    boolean needsLightingUpload(int generation) {
-        return needsUpload(LIGHTING, generation);
+    boolean needsFragmentUpload(int revision) {
+        return needsUpload(FRAGMENT, revision);
     }
 
-    void markLightingUploaded(int generation) {
-        markUploaded(LIGHTING, generation);
+    void markFragmentUploaded(int revision) {
+        markUploaded(FRAGMENT, revision);
     }
 
-    boolean needsFragmentUpload(int generation) {
-        return needsUpload(FRAGMENT, generation);
+    boolean needsColorUpload(int revision) {
+        return needsUpload(COLOR, revision);
     }
 
-    void markFragmentUploaded(int generation) {
-        markUploaded(FRAGMENT, generation);
+    void markColorUploaded(int revision) {
+        markUploaded(COLOR, revision);
     }
 
-    boolean needsColorUpload(int generation) {
-        return needsUpload(COLOR, generation);
+    boolean needsNormalUpload(int revision) {
+        return needsUpload(NORMAL, revision);
     }
 
-    void markColorUploaded(int generation) {
-        markUploaded(COLOR, generation);
+    void markNormalUploaded(int revision) {
+        markUploaded(NORMAL, revision);
     }
 
-    boolean needsNormalUpload(int generation) {
-        return needsUpload(NORMAL, generation);
+    boolean needsTexCoordUpload(int revision) {
+        return needsUpload(TEX_COORD, revision);
     }
 
-    void markNormalUploaded(int generation) {
-        markUploaded(NORMAL, generation);
+    void markTexCoordUploaded(int revision) {
+        markUploaded(TEX_COORD, revision);
     }
 
-    boolean needsTexCoordUpload(int generation) {
-        return needsUpload(TEX_COORD, generation);
+    boolean needsTexGenUpload(int revision) {
+        return needsUpload(TEX_GEN, revision);
     }
 
-    void markTexCoordUploaded(int generation) {
-        markUploaded(TEX_COORD, generation);
+    void markTexGenUploaded(int revision) {
+        markUploaded(TEX_GEN, revision);
     }
 
-    boolean needsTexGenUpload(int generation) {
-        return needsUpload(TEX_GEN, generation);
+    boolean needsClipPlaneUpload(int revision) {
+        return needsUpload(CLIP_PLANE, revision);
     }
 
-    void markTexGenUploaded(int generation) {
-        markUploaded(TEX_GEN, generation);
+    void markClipPlaneUploaded(int revision) {
+        markUploaded(CLIP_PLANE, revision);
     }
 
-    boolean needsClipPlaneUpload(int generation) {
-        return needsUpload(CLIP_PLANE, generation);
+    boolean needsWeatherParamsUpload(int revision) {
+        return needsUpload(WEATHER_PARAMS, revision);
     }
 
-    void markClipPlaneUploaded(int generation) {
-        markUploaded(CLIP_PLANE, generation);
+    void markWeatherParamsUploaded(int revision) {
+        markUploaded(WEATHER_PARAMS, revision);
     }
 
     boolean needsLightmapUpload(float x, float y) {
-        return !isInitialized(LIGHTMAP) || lightmapX != x || lightmapY != y;
+        return uploadedLightmapX != x || uploadedLightmapY != y || !hasValue(LIGHTMAP);
     }
 
     void markLightmapUploaded(float x, float y) {
-        lightmapX = x;
-        lightmapY = y;
-        markUploaded(LIGHTMAP, 0);
+        uploadedLightmapX = x;
+        uploadedLightmapY = y;
+        uploadedValues |= 1 << LIGHTMAP;
     }
 
     boolean needsLineWidthUpload(float width) {
-        return !isInitialized(LINE_WIDTH) || lineWidth != width;
+        return uploadedLineWidth != width || !hasValue(LINE_WIDTH);
     }
 
     void markLineWidthUploaded(float width) {
-        lineWidth = width;
-        markUploaded(LINE_WIDTH, 0);
+        uploadedLineWidth = width;
+        uploadedValues |= 1 << LINE_WIDTH;
     }
 
     boolean needsViewportUpload(int x, int y, int width, int height) {
-        return !isInitialized(VIEWPORT)
-            || viewportX != x || viewportY != y || viewportWidth != width || viewportHeight != height;
+        return uploadedViewportX != x || uploadedViewportY != y
+            || uploadedViewportWidth != width || uploadedViewportHeight != height || !hasValue(VIEWPORT);
     }
 
     void markViewportUploaded(int x, int y, int width, int height) {
-        viewportX = x;
-        viewportY = y;
-        viewportWidth = width;
-        viewportHeight = height;
-        markUploaded(VIEWPORT, 0);
+        uploadedViewportX = x;
+        uploadedViewportY = y;
+        uploadedViewportWidth = width;
+        uploadedViewportHeight = height;
+        uploadedValues |= 1 << VIEWPORT;
     }
 
-    boolean needsLineStippleUpload(int packedFactorPattern) {
-        return !isInitialized(LINE_STIPPLE) || lineStipple != packedFactorPattern;
+    boolean needsLineStippleUpload(int packed) {
+        return uploadedStipple != packed || !hasValue(LINE_STIPPLE);
     }
 
-    void markLineStippleUploaded(int packedFactorPattern) {
-        lineStipple = packedFactorPattern;
-        markUploaded(LINE_STIPPLE, 0);
+    void markLineStippleUploaded(int packed) {
+        uploadedStipple = packed;
+        uploadedValues |= 1 << LINE_STIPPLE;
+    }
+
+    private boolean hasValue(int category) {
+        return (uploadedValues & (1 << category)) != 0;
     }
 }

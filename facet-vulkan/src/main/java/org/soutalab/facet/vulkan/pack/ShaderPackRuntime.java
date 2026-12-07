@@ -464,6 +464,8 @@ public final class ShaderPackRuntime {
                         "injected pack frame fault (facet.vulkan.packFaultInject=" + faultInjectAt + ")");
             }
             executor.notePackIdentity(activePackName);
+            org.soutalab.facet.vulkan.FacetBackend activeBackend = org.soutalab.facet.vulkan.FacetBackends.current();
+            executor.setLodDriver(activeBackend == null ? null : activeBackend.facet$lane4PackDriver());
             boolean recorded = executor.executeFrame(cmd, ctx, env, seatFrameId, seatFrameSlot);
             executor.reportTimings(ctx.frameId());
             if (recorded && executor.lastFrameFinalCompleted()) {
@@ -556,6 +558,21 @@ public final class ShaderPackRuntime {
     /** The executor of the active pack, once built (integration + diagnostics seat). */
     public PackFrameExecutor executor() {
         return executor;
+    }
+
+    /**
+     * Pure read-only prediction of whether the active pack's executor will reuse the cached
+     * shadow map on the current seated frame (and thus skip the shadow stage). Used by the
+     * shadow supply sweeps during {@code RenderGlobal.renderEntities} to skip redundant
+     * shadow-only entity and block-entity rendering when {@code skipShadowForCacheReuse()}
+     * would discard those draws at world-pass end.
+     */
+    public boolean willReuseShadowThisFrame() {
+        PackFrameExecutor exec = this.executor;
+        if (exec == null || compiledPack == null) {
+            return false;
+        }
+        return exec.willReuseShadowThisFrame(activePackName, seatSwapchainTargets());
     }
 
     // ---- The native frame seat (S6: delegated to PackSeatState) --------------------
@@ -693,6 +710,29 @@ public final class ShaderPackRuntime {
         return DEFAULT_SEAT.nativeFrameOpen();
     }
 
+    /**
+     * One atomic read of the seat's frame identity tuple (E-3): frame id, frame
+     * slot, swapchain targets and the open flag, taken under a single seat lock.
+     * The individual accessors each lock separately, so a caller reading the
+     * values one by one can observe a torn tuple across a restamp or a frame
+     * boundary; the snapshot returns exactly the same field values (including
+     * the stale frame id a closed seat still reports and the -1 slot) as one
+     * consistent group. The frame-id consistency contract is unchanged: the
+     * restamp still renames the seat only for its own sink and ended id.
+     */
+    public record SeatSnapshot(long frameId, int frameSlot,
+                               ActiveRenderTargets swapchainTargets, boolean open) {
+    }
+
+    /** The open seat's identity tuple under one lock (see {@link SeatSnapshot}). */
+    public static SeatSnapshot seatSnapshot() {
+        PackSeatState s = DEFAULT_SEAT;
+        synchronized (s) {
+            return new SeatSnapshot(s.seatFrameId, s.seatFrameSlot, s.seatSwapchain,
+                    s.nativeFrameOpen());
+        }
+    }
+
     /** The swapchain targets of the open seat (null when no seat is open). */
     public static ActiveRenderTargets seatSwapchainTargets() {
         synchronized (DEFAULT_SEAT) {
@@ -756,6 +796,7 @@ public final class ShaderPackRuntime {
     }
 
     public boolean finishSeatedCapture(FrameContext ctx, PackFrameEnvironment env) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
         VulkanContext context;
         VkCommandBuffer cmd;
         Function<VulkanContext, PackTerrainDriver> factory;
@@ -791,6 +832,7 @@ public final class ShaderPackRuntime {
                         env == null ? "missing" : "present");
                 machine.frameFailed(frameId);
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
             return false;
         }
         if (session != null) {
@@ -809,9 +851,17 @@ public final class ShaderPackRuntime {
             }
         }
         if (recordingBegun) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
+            long packRecordStartNanos = org.soutalab.facet.vulkan.FrameBudgetTimings.enabled()
+                    ? System.nanoTime() : 0L;
             try {
                 recorded = recordFrame(context, cmd, ctx, env, factory, frameId, frameSlot);
             } finally {
+                if (packRecordStartNanos != 0L) {
+                    org.soutalab.facet.vulkan.FrameBudgetTimings.addPackRecord(
+                            System.nanoTime() - packRecordStartNanos);
+                }
+                org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
                 if (sink != null) {
                     sink.endPackRecording();
                 }
@@ -830,6 +880,7 @@ public final class ShaderPackRuntime {
         if (success && sink != null) {
             sink.promote(frameId);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
         return recorded;
     }
 
@@ -952,6 +1003,7 @@ public final class ShaderPackRuntime {
                 VkSubmitInfo submitInfo = VkSubmitInfo.calloc(stack)
                         .sType(VK_STRUCTURE_TYPE_SUBMIT_INFO)
                         .pCommandBuffers(cmdPointer);
+                context.facet$awaitAsyncPresentIdle();
                 if (vkQueueSubmit(context.queue(), submitInfo, fence) != VK_SUCCESS) {
                     throw new IllegalStateException("vkQueueSubmit failed for " + label);
                 }

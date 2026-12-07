@@ -65,6 +65,16 @@ public final class VulkanTextureRegistry {
         int width;
         int height;
         final VulkanGlTexture texture;
+        /**
+         * The {@link VulkanGlTexture#key()} the bindless slot for this entry was last written with,
+         * and whether any write has landed. A mirror rebuilds its sampler (and, on a resize, its
+         * view) in place - the record-driven filter confirmation, a reach change - without any
+         * registry call, so the slot's standing (view, sampler) pair can fall behind the mirror's
+         * current handles while every lifecycle hook stays silent. The stamp is what
+         * {@code facet$bindlessRefresh} compares against; see its note.
+         */
+        long bindlessKey;
+        boolean bindlessKeyValid;
 
         Entry(int glId, int width, int height, VulkanGlTexture texture) {
             this.glId = glId;
@@ -241,6 +251,12 @@ public final class VulkanTextureRegistry {
      */
     private int capturesRefusedWithoutGamePixels;
     /**
+     * Announcements dropped because the whole image was transparent (issue #429 section 14, the load-time
+     * pruning half): a mirror for one of these would cost an upload and VRAM for pixels nothing can show.
+     * {@link TexturePrunePolicy} owns the decision and its own counters; this one counts the seat's applications.
+     */
+    private int prunedBlankAnnouncements;
+    /**
      * Under the GL stub, readbacks that were not attempted because neither an announcement nor a captured upload held
      * pixels. The mirror keeps the content it already had, which is nothing when it never received any - and a mirror
      * whose whole content never arrived is refused by the sampling side rather than drawn.
@@ -351,8 +367,69 @@ public final class VulkanTextureRegistry {
      * whose announcements had already been used once. The cost of keeping them is one image per mirrored texture, and the
      * count of those has been measured at eight to eleven all along.
      */
+    /**
+     * Pending announced {@link java.awt.image.BufferedImage}s keyed by GL texture name, bounded by
+     * {@link #MAX_ANNOUNCED_IMAGE_BYTES} (LRU eviction on overflow) and released immediately once
+     * uploaded into the texture's Vulkan mirror. Previously every announced image stayed pinned in
+     * JVM heap for the entire session (hundreds of MB to >1 GB in a 250-mod pack).
+     */
+    static final long MAX_ANNOUNCED_IMAGE_BYTES = 64L * 1024L * 1024L;
     private final it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.awt.image.BufferedImage> announcedImages =
             new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<java.awt.image.BufferedImage>();
+    private final it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet announcedImageOrder =
+            new it.unimi.dsi.fastutil.ints.IntLinkedOpenHashSet();
+    private long announcedImageBytes;
+    private long evictedAnnouncedImages;
+
+    private static long approxImageBytes(java.awt.image.BufferedImage image) {
+        return image == null ? 0L : Math.max(4L, (long) image.getWidth() * (long) image.getHeight() * 4L);
+    }
+
+    private void putAnnouncedImage(int glTextureId, java.awt.image.BufferedImage image) {
+        java.awt.image.BufferedImage prev = this.announcedImages.put(glTextureId, image);
+        if (prev != null) {
+            this.announcedImageBytes -= approxImageBytes(prev);
+        }
+        this.announcedImageBytes += approxImageBytes(image);
+        this.announcedImageOrder.addAndMoveToLast(glTextureId);
+        while (this.announcedImageBytes > MAX_ANNOUNCED_IMAGE_BYTES && this.announcedImageOrder.size() > 1) {
+            int oldestId = this.announcedImageOrder.firstInt();
+            if (oldestId == glTextureId) {
+                break;
+            }
+            this.announcedImageOrder.removeFirstInt();
+            java.awt.image.BufferedImage evicted = this.announcedImages.remove(oldestId);
+            if (evicted != null) {
+                this.announcedImageBytes -= approxImageBytes(evicted);
+                this.evictedAnnouncedImages++;
+            }
+        }
+        if (this.announcedImageBytes < 0L) {
+            this.announcedImageBytes = 0L;
+        }
+    }
+
+    private java.awt.image.BufferedImage removeAnnouncedImage(int glTextureId) {
+        java.awt.image.BufferedImage removed = this.announcedImages.remove(glTextureId);
+        if (removed != null) {
+            this.announcedImageOrder.remove(glTextureId);
+            this.announcedImageBytes -= approxImageBytes(removed);
+            if (this.announcedImageBytes < 0L) {
+                this.announcedImageBytes = 0L;
+            }
+        }
+        return removed;
+    }
+
+    /** {@return current approximate heap bytes held by pending announced BufferedImages}. */
+    public long announcedImageBytes() {
+        return this.announcedImageBytes;
+    }
+
+    /** {@return number of pending announced BufferedImages evicted under the LRU byte cap}. */
+    public long evictedAnnouncedImages() {
+        return this.evictedAnnouncedImages;
+    }
     private final it.unimi.dsi.fastutil.ints.IntOpenHashSet staleIds =
             new it.unimi.dsi.fastutil.ints.IntOpenHashSet();
     private int inPlaceRefreshes;
@@ -392,6 +469,17 @@ public final class VulkanTextureRegistry {
         if (this.bindlessBinding != null) {
             this.bindlessBinding.onTextureRegistered(glTextureId, texture.view(), texture.sampler(),
                     texture.image());
+            // Stamp the entry with the key this write carries, so facet$bindlessRefresh can tell a
+            // slot that still names the mirror's current (view, sampler) from one an in-place
+            // rebuild left behind. Only a write with live handles stamps: the binding refuses a
+            // zero pair and leaves the standing slot untouched, so stamping one would call a slot
+            // current that was never written.
+            Entry entry = this.entries.get((int) glTextureId);
+            if (entry != null && entry.texture == texture
+                    && texture.view() != 0L && texture.sampler() != 0L) {
+                entry.bindlessKey = texture.key();
+                entry.bindlessKeyValid = true;
+            }
         }
     }
 
@@ -399,7 +487,41 @@ public final class VulkanTextureRegistry {
     private void facet$bindlessRelease(int glTextureId) {
         if (this.bindlessBinding != null) {
             this.bindlessBinding.onTextureReleased(glTextureId);
+            Entry entry = this.entries.get((int) glTextureId);
+            if (entry != null) {
+                entry.bindlessKeyValid = false;
+            }
         }
+    }
+
+    /**
+     * Rewrites one entry's bindless slot when the mirror's current (view, sampler) pair is no
+     * longer the pair the slot was written with.
+     * <p>
+     * A mirror rebuilds its sampler in place - the record-driven filter confirmation in
+     * {@code confirmSamplerStateFromRecord}, a reach change in {@code setSamplerReach} - and
+     * neither path calls back into this registry, so no lifecycle hook fires and the slot kept
+     * the creation-time sampler. The block atlas is the texture that ordering bites: its mirror
+     * is created from a whole-image upload (whose filter inference answers LINEAR) before the
+     * game records its NEAREST parameters, the confirmation then rebuilds the mirror's own
+     * sampler to NEAREST - and a draw sampling through the array form (the model/item fast
+     * path) went on sampling through the retired LINEAR sampler while the per-texture
+     * descriptor path, keyed on the generation the rebuild bumps, picked the new one up. The
+     * terrain path never saw it (it builds its own atlas sampler); the GUI path never saw it
+     * (per-texture descriptors). Held and dropped items are the draws on the array form.
+     * <p>
+     * Every consumer of a slot resolves its texture through {@link #get(int)} immediately
+     * before looking the slot up, so refreshing here - one key comparison on a path that
+     * already consults the record - closes the window at the seat that can see both sides.
+     */
+    private void facet$bindlessRefresh(int glTextureId, Entry entry) {
+        if (this.bindlessBinding == null || entry == null) {
+            return;
+        }
+        if (entry.bindlessKeyValid && entry.bindlessKey == entry.texture.key()) {
+            return;
+        }
+        facet$bindlessRegister(glTextureId, entry.texture);
     }
 
     // ------------------------------------------------------------------
@@ -622,6 +744,20 @@ public final class VulkanTextureRegistry {
      *         be built - the immediate path then refuses the batch exactly as it did before
      */
     public VulkanGlTexture publishExternalImage(int glTextureId, long image, long view, int width, int height) {
+        return publishExternalImage(glTextureId, image, view, width, height, VK_IMAGE_LAYOUT_GENERAL);
+    }
+
+    /**
+     * The same publication, with the layout the image actually rests in named by its owner.
+     * <p>
+     * The no-layout form's standing {@code GENERAL} declaration is the pair contract, and it is false for the
+     * frame colour image, which rests in {@code COLOR_ATTACHMENT_OPTIMAL} since PR #551: a wrapper born
+     * declaring GENERAL for it is the recorded-layout half of VUID-vkCmdDraw-None-09600 (the title-screen
+     * leg's ten reports, q-facet-v040-0403/0404). The owner names the resting layout here so the wrapper's
+     * record - the value descriptor paths that read the recorded layout declare - is true from birth.
+     */
+    public VulkanGlTexture publishExternalImage(int glTextureId, long image, long view, int width, int height,
+            int declaredLayout) {
         if (glTextureId == 0 || image == 0L || view == 0L || width <= 0 || height <= 0) {
             this.failureCount++;
             this.lastFailure = "an external image for GL texture " + glTextureId + " (image=0x"
@@ -648,6 +784,7 @@ public final class VulkanTextureRegistry {
         facet$dropMemoFor(glTextureId);
         if (superseded != null) {
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             // A mirror this registry created for the same name is superseded by the renderer's own live image. It is
             // this registry's object, so it is destroyed - through the retire queue, because a recorded frame may
             // still name its view. Without this the sampling side could keep resolving the empty mirror.
@@ -662,7 +799,7 @@ public final class VulkanTextureRegistry {
         }
         VulkanGlTexture shared;
         try {
-            shared = VulkanGlTexture.shareExternal(this.context, image, view, width, height, VK_IMAGE_LAYOUT_GENERAL);
+            shared = VulkanGlTexture.shareExternal(this.context, image, view, width, height, declaredLayout);
         } catch (RuntimeException | LinkageError error) {
             this.failureCount++;
             this.lastFailure = "external image for GL texture " + glTextureId + ": " + error;
@@ -680,7 +817,7 @@ public final class VulkanTextureRegistry {
         if (this.externalLogged.size() < 8 && this.externalLogged.add(glTextureId)) {
             System.out.println("[Facet] FACET_EXTERNAL_IMAGE published glTexture=" + glTextureId
                     + " image=0x" + Long.toHexString(image) + " view=0x" + Long.toHexString(view)
-                    + " size=" + width + "x" + height + " layout=GENERAL owner=renderer"
+                    + " size=" + width + "x" + height + " layout=" + shared.currentLayoutName() + " owner=renderer"
                     + " (the immediate path resolves this name through the wrapper; nothing here creates,"
                     + " resizes or frees the image)");
         }
@@ -747,6 +884,7 @@ public final class VulkanTextureRegistry {
         facet$dropMemoFor(glTextureId);
         if (superseded != null) {
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             final VulkanGlTexture retiredMirror = superseded.texture;
             VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
                 @Override
@@ -860,6 +998,7 @@ public final class VulkanTextureRegistry {
 
     private void retireExternal(int glTextureId, final VulkanGlTexture wrapper, String why) {
         this.mutations++;
+        this.context.noteImageViewRetired();
         facet$dropMemoFor(glTextureId);
         if (this.externalRetireLogs < 8) {
             this.externalRetireLogs++;
@@ -955,6 +1094,9 @@ public final class VulkanTextureRegistry {
             // The one step of the full lookup that can change with no table mutation: the sampler parameters the game
             // set after the upload. Asked of the remembered texture directly - a version compare otherwise.
             remembered.confirmSamplerStateFromRecord(glTextureId);
+            // The confirmation above may have rebuilt the sampler in place; the bindless slot does
+            // not hear about that, so it is refreshed against the mirror's current key here.
+            facet$bindlessRefresh(glTextureId, this.entries.get((int) glTextureId));
             this.memoHits++;
             return remembered;
         }
@@ -1021,6 +1163,7 @@ public final class VulkanTextureRegistry {
         }
         this.entries.remove((int) glTextureId);
         this.mutations++;
+        this.context.noteImageViewRetired();
         facet$dropMemoFor(glTextureId);
         facet$bindlessRelease(glTextureId);
         final VulkanGlTexture image = entry.texture;
@@ -1273,7 +1416,7 @@ public final class VulkanTextureRegistry {
 
     /** FBO rendering invalidates the old CPU announcement; future sampling must read the returned game texture. */
     public void invalidateRenderedTexture(int id) {
-        this.announcedImages.remove(id);
+        removeAnnouncedImage(id);
         this.staleIds.add(id);
     }
 
@@ -1304,7 +1447,14 @@ public final class VulkanTextureRegistry {
             this.externalInvalidatesIgnored++;
             return;
         }
-        this.announcedImages.put(glTextureId, image);
+        if (TexturePrunePolicy.pruneFullyTransparent(image)) {
+            // Issue #429 section 14: a fully transparent sheet draws nothing, so its mirror would only cost VRAM and
+            // an upload. The announcement is dropped here, before a mirror exists; a texture that later gains pixels
+            // is announced again and mirrored then (the decision is per announcement, never permanent).
+            this.prunedBlankAnnouncements++;
+            return;
+        }
+        putAnnouncedImage(glTextureId, image);
         this.announcementsById.put(glTextureId, this.announcementsById.get(glTextureId) + 1);
         // A generation, not the image identity: Minecraft updates a DynamicTexture in place, so the same BufferedImage
         // object arrives with different pixels. The generation changes on every announcement and is consumed when the
@@ -1917,6 +2067,7 @@ public final class VulkanTextureRegistry {
         // chain instead - level 0 is copied and the levels above it are regenerated from it, which is the
         // configuration this project measured as the closest to the GL reference, and leaves no level stale. The
         int appliedLevels = wholeTexture ? 1 : producerDepth;
+        this.lastAnnouncedAppliedLevels = appliedLevels;
         java.nio.ByteBuffer[] levelBytes = this.announceLevelBytes;
         if (levelBytes.length < appliedLevels) {
             levelBytes = new java.nio.ByteBuffer[appliedLevels];
@@ -1987,6 +2138,12 @@ public final class VulkanTextureRegistry {
      */
     private java.nio.ByteBuffer[] announceScratch = new java.nio.ByteBuffer[0];
     private java.nio.ByteBuffer[] announceLevelBytes = new java.nio.ByteBuffer[16];
+    private int lastAnnouncedAppliedLevels;
+
+    /** {@return how many mip levels the last successful {@link #announceFullPixels} call applied}. */
+    public int lastAnnouncedAppliedLevels() {
+        return this.lastAnnouncedAppliedLevels;
+    }
 
     private java.nio.ByteBuffer announceScratch(int level, int bytes) {
         if (level >= this.announceScratch.length) {
@@ -2130,6 +2287,7 @@ public final class VulkanTextureRegistry {
                 // Same contract as the int[][] producer: the pixels are in the image the descriptors sample, so the invalidation
                 // that follows does not need to read the texture back.
                 recordApplication(glTextureId, true);
+                removeAnnouncedImage(glTextureId);
                 this.filledFromAnnouncement++;
                 return true;
             } catch (RuntimeException | LinkageError error) {
@@ -2555,7 +2713,7 @@ public final class VulkanTextureRegistry {
             this.retainedAnnouncements++;
         } else {
             clearGeneration(glTextureId);
-            if (this.announcedImages.remove(glTextureId) != null) {
+            if (removeAnnouncedImage(glTextureId) != null) {
                 // A pending announcement dropped with the mirror. Counted per name because the GUI defect turns on it:
                 // an announcement that has not been turned into a mirror yet is pixels the game handed over and this
                 // method threw away - and the texture is then left to the captured upload, or to nothing.
@@ -2565,6 +2723,7 @@ public final class VulkanTextureRegistry {
         if (entry != null) {
             this.forgotten++;
             facet$bindlessRelease(glTextureId);
+            this.context.noteImageViewRetired();
             final VulkanGlTexture image = entry.texture;
             VulkanRetireQueue.retire(this.context.device().address(), new Runnable() {
                 @Override
@@ -2645,12 +2804,12 @@ public final class VulkanTextureRegistry {
     public String blitInto(int glTextureId, VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth,
             int sourceHeight, int sx, int sy, int width, int height, int xoffset, int yoffset) {
         return blitInto(glTextureId, commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
-                xoffset, yoffset, null, false);
+                xoffset, yoffset, null, false, org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL);
     }
 
     String blitInto(int glTextureId, VkCommandBuffer commandBuffer, long sourceImage, int sourceWidth,
             int sourceHeight, int sx, int sy, int width, int height, int xoffset, int yoffset,
-            VulkanOpaqueCopy opaqueCopy, boolean sourceFlipped) {
+            VulkanOpaqueCopy opaqueCopy, boolean sourceFlipped, int sourceLayout) {
         String refusal = blitRefusal(glTextureId, sourceImage, sourceWidth, sourceHeight, sx, sy, width, height,
                 xoffset, yoffset);
         if (refusal != null) {
@@ -2660,7 +2819,7 @@ public final class VulkanTextureRegistry {
         }
         Entry entry = this.entries.get((int) (glTextureId));
         String reason = entry.texture.blitRectangleFrom(commandBuffer, sourceImage, sourceWidth, sourceHeight, sx, sy,
-                width, height, xoffset, yoffset, opaqueCopy, sourceFlipped);
+                width, height, xoffset, yoffset, opaqueCopy, sourceFlipped, sourceLayout);
         if (reason != null) {
             this.blitRefusals++;
             this.lastBlitRefusal = reason;
@@ -2781,6 +2940,9 @@ public final class VulkanTextureRegistry {
         samplerEntry = this.entries.get(glTextureId);
         if (samplerEntry != null) {
             samplerEntry.texture.confirmSamplerStateFromRecord(glTextureId);
+            // As in the memoised lookup: a confirmation that rebuilt the sampler in place leaves
+            // the bindless slot naming the retired one unless it is rewritten here.
+            facet$bindlessRefresh(glTextureId, samplerEntry);
         }
         // The ownership path: when the upload hook has handed over the image this texture is being filled with, and the
         // mirrors are not copying GL's mip levels (which would need the readback), the mirror is built from those pixels.
@@ -2806,6 +2968,9 @@ public final class VulkanTextureRegistry {
                     if (current != 0) {
                         setConsumedGeneration(glTextureId, current);
                     }
+                    // Release the AWT BufferedImage immediately now that its pixels live on the GPU mirror;
+                    // keeping it pinned in announcedImages held hundreds of MB of heap across 250 mods.
+                    removeAnnouncedImage(glTextureId);
                     return converted;
                 }
                 // The announcement could not become an image - an unreadable size, a buffer that would not fit, a

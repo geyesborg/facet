@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Compiles transformed GLSL sources into Vulkan SPIR-V {@link SpirvModuleBundle}s and derives
@@ -24,17 +25,208 @@ import java.util.Objects;
  */
 public interface PackSpirvCompiler {
 
+    /**
+     * Runs the independent stage compiles of one program concurrently (see the compileLowered
+     * implementation): a pack's startup used to compile every stage of every program strictly
+     * serially on the calling thread, so the wall clock was the <em>sum</em> of all shaderc times
+     * (ComplementaryReimagined's cold startup exceeded 300 s on an RX 6400,
+     * G4REMEASURE-2026-12-07). The pool is sized to {@code ModShaderCompiler}'s in-flight limit:
+     * one program submits at most four stage compiles (vertex / fragment / geometry / depth-prepass
+     * fragment), and pack compilation itself is driven serially, so the pool can saturate the
+     * limiter for its own program but not crowd out unrelated compiles by more than that.
+     * Daemon threads: a stuck pool can never keep the process alive.
+     */
+    java.util.concurrent.ExecutorService STAGE_COMPILE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+                Thread thread = new Thread(runnable, "facet-pack-stage-compile");
+                thread.setDaemon(true);
+                return thread;
+            });
+
     record CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
-                           java.util.List<NamedDescriptorBinding> namedBindings) {
+                           java.util.List<NamedDescriptorBinding> namedBindings,
+                           @Nullable int[] depthPrepassFragmentWords,
+                           @Nullable int[] depthPrepassVertexWords,
+                           @Nullable int[] stateVariantBaseFragmentWords,
+                           @Nullable String stateVariantLoweredFragment) {
         public CompiledProgram {
             Objects.requireNonNull(spirv, "spirv");
             Objects.requireNonNull(bindings, "bindings");
             namedBindings = namedBindings == null ? java.util.List.of() : java.util.List.copyOf(namedBindings);
+            depthPrepassFragmentWords = depthPrepassFragmentWords == null ? null : depthPrepassFragmentWords.clone();
+            depthPrepassVertexWords = depthPrepassVertexWords == null ? null : depthPrepassVertexWords.clone();
+            stateVariantBaseFragmentWords = stateVariantBaseFragmentWords == null
+                    ? null : stateVariantBaseFragmentWords.clone();
+        }
+
+        public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
+                               java.util.List<NamedDescriptorBinding> namedBindings,
+                               @Nullable int[] depthPrepassFragmentWords,
+                               @Nullable int[] depthPrepassVertexWords) {
+            this(spirv, bindings, namedBindings, depthPrepassFragmentWords,
+                    depthPrepassVertexWords, null, null);
+        }
+
+        public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
+                               java.util.List<NamedDescriptorBinding> namedBindings,
+                               @Nullable int[] depthPrepassFragmentWords) {
+            this(spirv, bindings, namedBindings, depthPrepassFragmentWords, null, null, null);
+        }
+
+        public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings,
+                               java.util.List<NamedDescriptorBinding> namedBindings) {
+            this(spirv, bindings, namedBindings, null, null, null, null);
         }
 
         public CompiledProgram(SpirvModuleBundle spirv, DescriptorBindingPlan bindings) {
-            this(spirv, bindings, java.util.List.of());
+            this(spirv, bindings, java.util.List.of(), null, null, null, null);
         }
+
+        @Override
+        public @Nullable int[] depthPrepassFragmentWords() {
+            return depthPrepassFragmentWords == null ? null : depthPrepassFragmentWords.clone();
+        }
+
+        @Override
+        public @Nullable int[] depthPrepassVertexWords() {
+            return depthPrepassVertexWords == null ? null : depthPrepassVertexWords.clone();
+        }
+
+        /**
+         * The unfolded (base) fragment words the state-bucket variants are
+         * folded from (q-facet-v040-0487): non-null only when the compiler
+         * ran with probe {@code facet.pack.stateSpec} on, in which case the
+         * bundle's fragment words are these same base words (the fold no
+         * longer happens at compile time - the executor selects the folded
+         * variant per frame bucket). {@link #stateVariantLoweredFragment()}
+         * is the lowered fragment source {@link SpirvStateFoldPass} resolves
+         * its fold target from. Both stay null with the probe off, and the
+         * compiled output is then exactly the pre-wiring shape.
+         */
+        @Override
+        public @Nullable int[] stateVariantBaseFragmentWords() {
+            return stateVariantBaseFragmentWords == null
+                    ? null : stateVariantBaseFragmentWords.clone();
+        }
+    }
+
+    /**
+     * Converts fragment stage {@code layout(location = N) out ...} declarations in lowered
+     * Vulkan GLSL 450 source into plain local globals so {@code shaderc -O} dead-code-eliminates
+     * all colour/lighting/MRT computations while preserving every {@code discard} condition,
+     * every vertex-interface {@code in} location, and every {@code set/binding} descriptor index.
+     */
+    java.util.regex.Pattern FRAG_LAYOUT_OUT_PATTERN = java.util.regex.Pattern.compile(
+            "layout\\s*\\([^)]*\\blocation\\s*=\\s*\\d+[^)]*\\)\\s*out\\s+");
+
+    static @Nullable String stripFragOutputsForDepthPrepass(String loweredFragment) {
+        if (loweredFragment == null || loweredFragment.isEmpty()) {
+            return null;
+        }
+        java.util.regex.Matcher m = FRAG_LAYOUT_OUT_PATTERN.matcher(loweredFragment);
+        if (!m.find()) {
+            return null;
+        }
+        return m.replaceAll("");
+    }
+
+    /**
+     * Matches vertex stage {@code layout(location = N) ... out <type>} declarations (with optional
+     * interpolation qualifiers before or after {@code layout(...)}). Group 1 is the integer location;
+     * group 2 is the first token after {@code out} (the type name, or block name if followed by '{').
+     */
+    java.util.regex.Pattern VERT_LAYOUT_OUT_PATTERN = java.util.regex.Pattern.compile(
+            "(?:(?:flat|noperspective|smooth|centroid|sample|invariant|precise)\\s+)*"
+                    + "layout\\s*\\([^)]*\\blocation\\s*=\\s*(\\d+)[^)]*\\)\\s*"
+                    + "(?:(?:flat|noperspective|smooth|centroid|sample|invariant|precise)\\s+)*"
+                    + "out\\s+([A-Za-z_]\\w*)");
+
+    java.util.regex.Pattern VERT_OUT_BLOCK_PATTERN = java.util.regex.Pattern.compile(
+            "\\blayout\\s*\\([^)]*\\blocation\\s*=\\s*\\d+[^)]*\\)[^;{}]*\\bout\\s+[A-Za-z_]\\w*\\s*\\{");
+
+    /**
+     * Converts unreferenced vertex stage {@code layout(location = N) out ...} varying declarations
+     * in lowered Vulkan GLSL 450 source into plain module-scope globals so {@code shaderc -O}
+     * dead-code-eliminates normals, tangents, lightmaps, fog, shadow coordinates, and other
+     * shading-only varyings during {@code DEPTH_PREPASS} while preserving {@code gl_Position},
+     * built-ins, and every location in {@code requiredOutputLocations}.
+     *
+     * <p>Returns {@code null} if the source declares a location-qualified output interface block
+     * or if no output declaration is stripped.
+     */
+    static @Nullable String stripVertOutputsForDepthPrepass(
+            String loweredVertex, java.util.Set<Integer> requiredOutputLocations) {
+        if (loweredVertex == null || loweredVertex.isEmpty()) {
+            return null;
+        }
+        if (VERT_OUT_BLOCK_PATTERN.matcher(loweredVertex).find()) {
+            return null;
+        }
+        java.util.Set<Integer> required = requiredOutputLocations == null
+                ? java.util.Set.of() : requiredOutputLocations;
+        java.util.regex.Matcher m = VERT_LAYOUT_OUT_PATTERN.matcher(loweredVertex);
+        StringBuilder out = new StringBuilder(loweredVertex.length());
+        int lastEnd = 0;
+        boolean strippedAny = false;
+        while (m.find()) {
+            int loc = Integer.parseInt(m.group(1));
+            String typeToken = m.group(2);
+            boolean keep = required.contains(loc);
+            if (!keep && !required.isEmpty() && typeToken.startsWith("mat")) {
+                // Matrices occupy up to 4 consecutive locations; keep conservatively if any overlaps.
+                for (int offset = 1; offset <= 3; offset++) {
+                    if (required.contains(loc + offset)) {
+                        keep = true;
+                        break;
+                    }
+                }
+            }
+            if (!keep) {
+                out.append(loweredVertex, lastEnd, m.start());
+                out.append(typeToken);
+                lastEnd = m.end();
+                strippedAny = true;
+            }
+        }
+        if (!strippedAny) {
+            return null;
+        }
+        out.append(loweredVertex, lastEnd, loweredVertex.length());
+        return out.toString();
+    }
+
+    private static boolean spirvHasDiscardOp(int[] words) {
+        if (words == null || words.length < 5 || words[0] != SpirvModuleBundle.SPIRV_MAGIC) {
+            return false;
+        }
+        int i = 5;
+        while (i < words.length) {
+            int header = words[i];
+            int wordCount = header >>> 16;
+            int opcode = header & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                break;
+            }
+            if (opcode == 252 || opcode == 4416) { // OpKill or OpTerminateInvocation
+                return true;
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
+    /**
+     * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, also
+     * compiling a dead-code-eliminated depth-prepass fragment module for opaque terrain
+     * passes ({@code MAIN_SOLID} / {@code MAIN_CUTOUT}) that carry {@code discard}.
+     */
+    default CompiledProgram compileGraphicsOpaqueTerrain(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
     }
 
     CompiledProgram compileGraphics(
@@ -84,6 +276,22 @@ public interface PackSpirvCompiler {
      * compile it as an ordinary graphics program.
      */
     default CompiledProgram compileGraphicsFinalPass(
+            String programName,
+            String vertexGlsl,
+            String fragmentGlsl,
+            @Nullable String geometryGlsl,
+            @Nullable PackUniformLayout uniformLayout) {
+        return compileGraphics(programName, vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+    }
+
+    /**
+     * As {@link #compileGraphics(String, String, String, String, PackUniformLayout)}, for a
+     * RenderGraph-selected half-resolution fullscreen pass whose fragment stage reads
+     * {@code gl_FragCoord}: injects the branchless 8-byte {@code facet_fragCoordScaleBias} push
+     * constant at offset 0 so half-res execution maps {@code gl_FragCoord.xy} to full-res texels
+     * ({@code (2.0, 0.5)}) while full-res execution stays bit-identical ({@code (1.0, 0.0)}).
+     */
+    default CompiledProgram compileGraphicsHalfResPass(
             String programName,
             String vertexGlsl,
             String fragmentGlsl,
@@ -282,6 +490,54 @@ public interface PackSpirvCompiler {
     }
 
     /**
+     * Pack programs whose fragment modules are never lowered by {@link SpirvFloat16Pass},
+     * by source name. An entry is admitted only with presented-frame evidence that the
+     * FP16 lowering breaks that program's output while the FP32 module is correct.
+     *
+     * <p>{@code gbuffers_skybasic}: on RADV, the FP16 lowering of BSL's sky-gradient
+     * program destroys the presented sky (the upper sky and the horizon band render
+     * near-black; terrain, forest and water are unaffected). The module is 3,445 words,
+     * below the Intel size gate's 5,000-word floor, so it is lowered only where no size
+     * gate applies and the defect never appears on Intel. Evidence:
+     * FP16-646-AB-2026-12-06.md (A/B presented frames) and
+     * FP16-SKY-FIX-2026-12-06.md (program identification).
+     *
+     * <p>{@code deferred1}: excluding gbuffers_skybasic alone did not cure the sky
+     * (LEG646-SKY-2026-12-06), and the single-program bisection on the same jar
+     * (FP16-BISECT2-2026-12-06) isolated the seat here: with only deferred1 excluded
+     * via the probe, the horizon-band dark-pixel rate fell from the defective 0.0785
+     * (S0 baseline) to 0.0000, while excluding composite7 alone left it at 0.0754.
+     */
+    Set<String> FP16_EXCLUDED_PROGRAMS = Set.of("gbuffers_skybasic", "deferred1");
+
+    /**
+     * Whether {@code programName}'s fragment module is kept FP32: membership in the
+     * static {@link #FP16_EXCLUDED_PROGRAMS} set, or naming by the diagnostic probe
+     * {@code facet.pack.fp16Exclude} inside {@code -Dfacet.debug.probes} (a
+     * '+'-separated list of additional program names; the probe list itself is
+     * comma-separated, so the value cannot carry commas). The probe exists to
+     * bisect a presented-frame FP16 defect across candidate programs on one jar
+     * (LEG646-SKY-2026-12-06: the skybasic exclusion alone did not cure the sky,
+     * so the seat is another program in the sky/composite chain); a program is
+     * admitted to the static set only on the evidence that hunt produces.
+     */
+    private static boolean isFp16Excluded(String programName) {
+        if (FP16_EXCLUDED_PROGRAMS.contains(programName)) {
+            return true;
+        }
+        String extra = org.soutalab.facet.core.FacetDebugFlags.probeString("facet.pack.fp16Exclude");
+        if (extra == null || extra.isBlank()) {
+            return false;
+        }
+        for (String name : extra.split("\\+")) {
+            if (name.trim().equals(programName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Default production compiler backed by Facet's {@link ModGlslTranslator} (Vulkan GLSL 450
      * lowering + fractional pow NaN guard + std140 UBO packing) and {@link ModShaderCompiler}
      * (LWJGL shaderc + SpirvDiskCache).
@@ -310,7 +566,20 @@ public interface PackSpirvCompiler {
             ModGlslTranslator.Result lowered = uniformLayout != null
                     ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
                     : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
-            return compileLowered(programName, lowered, geometryGlsl, false);
+            return compileLowered(programName, lowered, geometryGlsl, false, false);
+        }
+
+        @Override
+        public CompiledProgram compileGraphicsOpaqueTerrain(
+                String programName,
+                String vertexGlsl,
+                String fragmentGlsl,
+                @Nullable String geometryGlsl,
+                @Nullable PackUniformLayout uniformLayout) {
+            ModGlslTranslator.Result lowered = uniformLayout != null
+                    ? ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout)
+                    : ModGlslTranslator.translatePack(vertexGlsl, fragmentGlsl, geometryGlsl);
+            return compileLowered(programName, lowered, geometryGlsl, false, true);
         }
 
         @Override
@@ -326,7 +595,7 @@ public interface PackSpirvCompiler {
             // array beside the samplers, the images and the uniform block.
             ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackWindow(
                     vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
-            return compileLowered(programName, lowered, geometryGlsl, true);
+            return compileLowered(programName, lowered, geometryGlsl, true, false);
         }
 
         @Override
@@ -342,12 +611,39 @@ public interface PackSpirvCompiler {
             // layout, so it applies with or without one).
             ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackFinalPass(
                     vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
-            return compileLowered(programName, lowered, geometryGlsl, false);
+            return compileLowered(programName, lowered, geometryGlsl, false, false);
+        }
+
+        @Override
+        public CompiledProgram compileGraphicsHalfResPass(
+                String programName,
+                String vertexGlsl,
+                String fragmentGlsl,
+                @Nullable String geometryGlsl,
+                @Nullable PackUniformLayout uniformLayout) {
+            ModGlslTranslator.Result lowered = ModGlslTranslator.translatePackHalfResPass(
+                    vertexGlsl, fragmentGlsl, geometryGlsl, uniformLayout);
+            return compileLowered(programName, lowered, geometryGlsl, false, false);
+        }
+
+        /** Unwraps one stage-compile future, keeping the serial form's exception shape. */
+        private static byte[] awaitStage(java.util.concurrent.Future<byte[]> future) {
+            try {
+                return future.get();
+            } catch (java.util.concurrent.ExecutionException failure) {
+                Throwable cause = failure.getCause();
+                throw cause instanceof RuntimeException runtime ? runtime
+                        : new IllegalStateException("pack stage compile failed", cause);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("interrupted while compiling a pack stage", interrupted);
+            }
         }
 
         private CompiledProgram compileLowered(
                 String programName, ModGlslTranslator.Result lowered,
-                @Nullable String geometryGlsl, boolean windowSupply) {
+                @Nullable String geometryGlsl, boolean windowSupply,
+                boolean compileDepthPrepass) {
             if (!lowered.ok()) {
                 throw new IllegalStateException(
                         "Failed to lower shader program '" + programName + "' to Vulkan GLSL 450: " + lowered.failure());
@@ -359,19 +655,254 @@ public interface PackSpirvCompiler {
                 throw new IllegalStateException("Failed to lower shader program '" + programName
                         + "' to Vulkan GLSL 450: the geometry stage was not lowered");
             }
-            byte[] vertBytes = ModShaderCompiler.compile(lowered.vertex(), true);
-            byte[] fragBytes = ModShaderCompiler.compile(lowered.fragment(), false);
-            int[] vertWords = bytesToWords(vertBytes);
-            int[] fragWords = bytesToWords(fragBytes);
-            int[] geomWords = lowered.geometry() == null ? null
-                    : bytesToWords(ModShaderCompiler.compileGeometry(lowered.geometry()));
+            // The stage compiles of one program are independent - vertex, fragment,
+            // geometry and the depth-prepass fragment all read only the lowered
+            // sources - so they run concurrently on STAGE_COMPILE_POOL instead of
+            // summing their shaderc times on the calling thread (the serial form
+            // is what put ComplementaryReimagined's cold startup past 300 s,
+            // G4REMEASURE-2026-12-07). Every future is awaited before any result
+            // is used, and the first failure is rethrown in the original stage
+            // order, so the observable behaviour matches the serial form apart
+            // from the wall clock.
+            java.util.concurrent.Future<byte[]> vertFuture =
+                    STAGE_COMPILE_POOL.submit(() -> ModShaderCompiler.compile(lowered.vertex(), true));
+            java.util.concurrent.Future<byte[]> fragFuture = STAGE_COMPILE_POOL.submit(() -> {
+                String fragSource = FragmentRegisterPressurePass.apply(lowered.fragment());
+                if (fragSource != lowered.fragment()) {
+                    try {
+                        return ModShaderCompiler.compile(fragSource, false);
+                    } catch (RuntimeException ignored) {
+                        // Defensive fallback: compile the untransformed lowered fragment source.
+                        return ModShaderCompiler.compile(lowered.fragment(), false);
+                    }
+                }
+                return ModShaderCompiler.compile(lowered.fragment(), false);
+            });
+            java.util.concurrent.Future<byte[]> geomFuture = lowered.geometry() == null ? null
+                    : STAGE_COMPILE_POOL.submit(
+                            () -> ModShaderCompiler.compileGeometry(lowered.geometry()));
+            String strippedPrepass = compileDepthPrepass && lowered.geometry() == null
+                    ? stripFragOutputsForDepthPrepass(lowered.fragment()) : null;
+            java.util.concurrent.Future<byte[]> prepassFragFuture = strippedPrepass == null ? null
+                    : STAGE_COMPILE_POOL.submit(() -> {
+                        try {
+                            return ModShaderCompiler.compile(strippedPrepass, false);
+                        } catch (RuntimeException ignored) {
+                            // Defensive fallback: if any pack shader fails DCE prepass
+                            // compilation, skip the alpha-discard depth prepass for
+                            // that program.
+                            return null;
+                        }
+                    });
+            byte[] vertBytes = null;
+            byte[] fragBytes = null;
+            byte[] geomBytes = null;
+            byte[] prepassBytes = null;
+            RuntimeException stageFailure = null;
+            try {
+                vertBytes = awaitStage(vertFuture);
+            } catch (RuntimeException failure) {
+                stageFailure = failure;
+            }
+            try {
+                fragBytes = awaitStage(fragFuture);
+            } catch (RuntimeException failure) {
+                if (stageFailure == null) {
+                    stageFailure = failure;
+                }
+            }
+            if (geomFuture != null) {
+                try {
+                    geomBytes = awaitStage(geomFuture);
+                } catch (RuntimeException failure) {
+                    if (stageFailure == null) {
+                        stageFailure = failure;
+                    }
+                }
+            }
+            if (prepassFragFuture != null) {
+                // Never throws for a compile failure: the callable already
+                // swallowed it into a null (the prepass is optional).
+                prepassBytes = awaitStage(prepassFragFuture);
+            }
+            if (stageFailure != null) {
+                throw stageFailure;
+            }
+            boolean constPowDisabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noConstPow");
+            int[] vertWords = constPowDisabled
+                    ? bytesToWords(vertBytes)
+                    : SpirvConstPowPass.rewrite(bytesToWords(vertBytes));
+            int[] fragRaw = bytesToWords(fragBytes);
+            int[] fragWords = SpirvRelaxedPrecisionPass.rewrite(
+                    SpirvPhiWebSplitPass.rewrite(constPowDisabled ? fragRaw : SpirvConstPowPass.rewrite(fragRaw)));
+            java.util.List<NamedDescriptorBinding> named = namedBindings(lowered);
+            org.soutalab.facet.shader.features.PackCompilerCapabilities fp16Caps =
+                    org.soutalab.facet.shader.features.PackCompilerCapabilities.active();
+            boolean fp16SizeEligible = !fp16Caps.isIntelGpu()
+                    || org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16All")
+                    || (fragWords.length >= 5_000 && fragWords.length <= 10_500);
+            boolean fp16Excluded = isFp16Excluded(programName);
+            boolean fp16Disabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noFp16");
+            int fragWordsIn = fragWords.length;
+            int fp16LoweredIds = -1;
+            // FP16 lowering stack (#646 gating + #643 forms): the exclusion set
+            // (incl. deferred1, the RADV sky seat) and the facet.pack.noFp16 kill
+            // switch gate every lowering form. Inside the gate,
+            // facet.pack.fp16TypeLevel on a shaderFloat16-enabled device selects
+            // the type-level rewrite (SpirvFp16Convert, #643); otherwise the
+            // value-level pass (SpirvFloat16Pass, #646) runs where the device
+            // capability and the Intel size window allow, with the
+            // RelaxedPrecision decoration pass (#643, ex-#599) as fallback form.
+            // Depth-derived data flow stays protected inside all passes.
+            if (!fp16Disabled && !fp16Excluded) {
+                java.util.Set<Integer> depthBindings = new java.util.HashSet<>();
+                for (NamedDescriptorBinding binding : named) {
+                    if (binding.kind() == DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                            && (binding.name().startsWith("depthtex")
+                            || binding.name().startsWith("shadowtex"))) {
+                        depthBindings.add(binding.binding());
+                    }
+                }
+                if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.fp16TypeLevel")
+                        && org.soutalab.facet.shader.features.Fp16DeviceCap.shaderFloat16Enabled()) {
+                    fragWords = SpirvFp16Convert.convertFragment(fragWords, depthBindings).words();
+                } else if (fp16Caps.shaderFloat16Supported() && fp16SizeEligible) {
+                    SpirvFloat16Pass.Result lowered16 = SpirvFloat16Pass.lowerFragment(fragWords, depthBindings);
+                    fragWords = lowered16.words();
+                    fp16LoweredIds = lowered16.loweredIds();
+                } else {
+                    fragWords = SpirvRelaxedPrecision.relaxFragment(fragWords, depthBindings).words();
+                }
+            }
+            if (fp16Caps.shaderFloat16Supported()) {
+                // One line per program per pack compile: the presented-frame
+                // FP16 defect hunt (LEG646-SKY-2026-12-06) could not separate
+                // "the exclusion set is honoured" from "another program is the
+                // seat" without per-program evidence of what was lowered.
+                System.out.println("[Facet] FACET_FP16 program=" + programName
+                        + " fragWords=" + fragWordsIn
+                        + " sizeEligible=" + fp16SizeEligible
+                        + " excluded=" + fp16Excluded
+                        + " disabled=" + fp16Disabled
+                        + " loweredIds=" + fp16LoweredIds);
+            }
+            // State-variant base capture (q-facet-v040-0487, SPEC-CONST-FULL
+            // section 4 item 1): with probe facet.pack.stateSpec ON the fold
+            // no longer happens here - the unfolded words stay the bundle's
+            // fragment module and ride the CompiledProgram together with the
+            // lowered source, so FacetPackCompiler can register them in the
+            // pack's PackStateVariants and PackFrameExecutor can select the
+            // per-bucket folded variant per frame. With the probe OFF this
+            // seat is word-identical to the pre-wiring shape (applyStateFold
+            // itself is probe-gated and returns its input).
+            int[] stateVariantBaseWords = null;
+            String stateVariantLowered = null;
+            if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
+                SpirvStateFoldPass.FoldTarget target =
+                        SpirvStateFoldPass.resolveTarget(lowered.fragment(), STATE_FOLD_FIELDS);
+                if (target != null) {
+                    stateVariantBaseWords = fragWords;
+                    stateVariantLowered = lowered.fragment();
+                    System.out.println("[Facet] FACET_STATE_SPEC program=" + programName
+                            + " binding=" + target.binding()
+                            + " members=" + target.memberIndices().size()
+                            + " variantBaseWords=" + fragWords.length
+                            + " (executor bucket selection)");
+                }
+            } else {
+                fragWords = applyStateFold(programName, fragWords, lowered.fragment());
+            }
+            int[] geomWords = geomBytes == null ? null : bytesToWords(geomBytes);
+
+            int[] depthPrepassFragWords = null;
+            int[] depthPrepassVertWords = null;
+            if (compileDepthPrepass && geomWords == null) {
+                // The prepass fragment itself was already compiled concurrently
+                // above; only the prepass vertex still compiles here, because
+                // its stripped form depends on the prepass fragment's inputs
+                // and on the final fragment's discard use.
+                if (prepassBytes != null && prepassBytes.length >= 20) {
+                    depthPrepassFragWords = bytesToWords(prepassBytes);
+                }
+                boolean hasDiscard = spirvHasDiscardOp(fragWords);
+                java.util.Set<Integer> requiredVertOutputs = null;
+                if (!hasDiscard) {
+                    requiredVertOutputs = java.util.Set.of();
+                } else if (depthPrepassFragWords != null) {
+                    java.util.Set<Integer> locs = new java.util.HashSet<>();
+                    for (org.soutalab.facet.vulkan.pack.SpirvReflection.InputDetail in
+                            : org.soutalab.facet.vulkan.pack.SpirvReflection.inputDetails(depthPrepassFragWords)) {
+                        locs.add(in.location());
+                    }
+                    requiredVertOutputs = locs;
+                }
+                if (requiredVertOutputs != null) {
+                    String strippedVert = stripVertOutputsForDepthPrepass(lowered.vertex(), requiredVertOutputs);
+                    if (strippedVert != null) {
+                        try {
+                            byte[] prepassVertBytes = ModShaderCompiler.compile(strippedVert, true);
+                            if (prepassVertBytes != null && prepassVertBytes.length >= 20) {
+                                int[] candidate = bytesToWords(prepassVertBytes);
+                                if (candidate.length < vertWords.length) {
+                                    depthPrepassVertWords = candidate;
+                                }
+                            }
+                        } catch (RuntimeException ignored) {
+                            // Defensive fallback: retain the full vertex shader for depth prepass.
+                        }
+                    }
+                }
+            }
 
             SpirvModuleBundle bundle = geomWords == null
                     ? SpirvModuleBundle.of(vertWords, fragWords)
                     : new SpirvModuleBundle(vertWords, fragWords, geomWords);
             DescriptorBindingPlan plan = buildDescriptorPlan(lowered, geometryGlsl != null,
                     windowSupply);
-            return new CompiledProgram(bundle, plan, namedBindings(lowered));
+            return new CompiledProgram(bundle, plan, named, depthPrepassFragWords, depthPrepassVertWords,
+                    stateVariantBaseWords, stateVariantLowered);
+        }
+
+        /**
+         * Pack uniform block members the clear-state profile pins to zero
+         * (SPEC-CONST-SCOPE-2026-12-06 seat 1): the low-frequency frame state
+         * that is zero in the overwhelming majority of frames - no rain, not
+         * submerged, no night vision, no blindness, no darkness effect.
+         * Folding is value-exact only while the live frame state equals the
+         * profile, so the hook stays probe-gated
+         * ({@code facet.pack.stateSpec}) until the executor selects module
+         * variants per state bucket; with the probe off the compiled module
+         * is word-identical to the pre-pass output.
+         */
+        private static final Set<String> STATE_FOLD_FIELDS = Set.of(
+                "rainStrength", "wetness", "thunderStrength", "isEyeInWater",
+                "nightVision", "blindness", "darknessFactor", "darknessLightFactor");
+
+        /**
+         * Applies {@link SpirvStateFoldPass} to a fragment module when the
+         * probe enables it and the lowered source's pack uniform block
+         * ({@code FacetModUniforms}, emitted by the translator in layout
+         * order) carries any folded field. The block's member indices are
+         * read from the lowered source itself, so the fold follows whatever
+         * layout the translator produced for this program.
+         */
+        private static int[] applyStateFold(String programName, int[] fragWords, String loweredFragment) {
+            if (!org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")) {
+                return fragWords;
+            }
+            SpirvStateFoldPass.FoldTarget target =
+                    SpirvStateFoldPass.resolveTarget(loweredFragment, STATE_FOLD_FIELDS);
+            if (target == null) {
+                return fragWords;
+            }
+            SpirvStateFoldPass.Result result =
+                    SpirvStateFoldPass.fold(fragWords, target.binding(), target.memberIndices());
+            System.out.println("[Facet] FACET_STATE_SPEC program=" + programName
+                    + " binding=" + target.binding()
+                    + " members=" + target.memberIndices().size()
+                    + " stateLoads=" + result.stateLoads()
+                    + " foldedLoads=" + result.foldedLoads());
+            return result.words();
         }
 
         @Override
@@ -384,7 +915,9 @@ public interface PackSpirvCompiler {
                                               @Nullable PackUniformLayout uniformLayout) {
             String lowered = lowerComputeSource(computeGlsl, uniformLayout);
             byte[] bytes = ModShaderCompiler.compileCompute(lowered);
-            int[] words = bytesToWords(bytes);
+            int[] rawComp = bytesToWords(bytes);
+            int[] words = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noConstPow")
+                    ? rawComp : SpirvConstPowPass.rewrite(rawComp);
             if (words.length == 0 || words[0] != SpirvModuleBundle.SPIRV_MAGIC) {
                 throw new IllegalStateException("compute compile of '" + programName
                         + "' did not produce SPIR-V");
@@ -790,8 +1323,18 @@ public interface PackSpirvCompiler {
         /** Descriptor declarations (samplers, images, buffers) with their layout spans. */
         private static List<DeclSpan> scanDescriptorSpans(String glsl) {
             List<DeclSpan> spans = new ArrayList<>();
+            // A uniform descriptor's span likewise starts at its first
+            // memory qualifier when it spells one before the layout /
+            // uniform keywords (GLSL 4.50 leaves the qualifier order
+            // free): a span that started at the uniform keyword put the
+            // inserted layout between the qualifier and the keyword -
+            // `writeonly layout(...) uniform` - the same invalid form
+            // C4-02 fixed for buffers below.
             java.util.regex.Matcher uniformMatcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\(([^)]*)\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\(([^)]*)\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
                             + "(?:[iu]?sampler\\w+|[iu]?texture\\w+|[iu]?image\\w+)\\s+\\w+"
                             + "\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;").matcher(glsl);
@@ -848,18 +1391,21 @@ public interface PackSpirvCompiler {
          *
          * <p>The executor lays compute descriptors out by the reflected
          * {@code layout(binding = N)} numbers, so the name table must carry those
-         * same numbers. The previous scan renumbered declarations from 0 grouped
-         * by category (samplers, then images, then buffers), which agrees with
-         * the reflected numbering only when the source declares its descriptors
-         * in exactly that grouped order - interleaved declarations or explicit
-         * {@code layout(binding = ...)} qualifications silently re-pointed names
-         * at other descriptors (the VUID-00344 family). Here the reflected
-         * descriptors, sorted by binding, are paired with the declarations in
-         * source order - glslang assigns unqualified bindings in declaration
-         * order, and qualified declarations keep source order in every pack
-         * audited - and each pair takes the reflected binding and kind. When the
-         * counts disagree the pairing falls back to per-kind order and drops
-         * the unmatched tail with a warning instead of guessing.
+         * same numbers. The lowered source spells every descriptor's number
+         * out ({@code assignDescriptorBindings}), so each reflected descriptor
+         * is first named by the declaration that spells its own number. That
+         * direct match is load-bearing, not an optimisation: the compiler's
+         * optimizer deletes declared descriptors the shader never reads
+         * (dead-variable elimination drops the two dozen unused pack samplers
+         * ahead of {@code shadowcomp}'s 3D set), so any positional pairing
+         * shifts every survivor onto an earlier declaration's name - the
+         * VUID-07752/07753 seat, where binding 22's {@code usampler3D} took
+         * {@code colortex0}'s 2D name and the dispatch bound a 2D view against
+         * a 3D declaration. Only a reflected descriptor whose number no
+         * declaration spells falls back to the positional pairing, against
+         * the declarations the number pass did not take (source order when
+         * the remainders agree in count, per-kind order otherwise), with the
+         * census warning kept for that case alone.
          */
         private static java.util.List<NamedDescriptorBinding> computeNamedBindings(
                 String glsl, int[] words) {
@@ -869,41 +1415,74 @@ public interface PackSpirvCompiler {
                             .reflect(words).descriptors());
             reflected.sort(java.util.Comparator.comparingInt(
                     org.soutalab.facet.vulkan.pack.SpirvReflection.DescriptorVariable::binding));
-            List<NamedDescriptorBinding> named = new ArrayList<>();
-            if (declared.size() == reflected.size()) {
-                for (int i = 0; i < declared.size(); i++) {
-                    var variable = reflected.get(i);
-                    named.add(new NamedDescriptorBinding(
-                            declared.get(i).name(), variable.binding(),
-                            kindOf(variable.kind()), declared.get(i).shadowSampler(),
-                            declared.get(i).type()));
+            java.util.Map<Integer, Integer> declaredByBinding = new java.util.HashMap<>();
+            for (int i = 0; i < declared.size(); i++) {
+                Integer explicit = declared.get(i).explicitBinding();
+                if (explicit != null) {
+                    declaredByBinding.putIfAbsent(explicit, i);
                 }
+            }
+            boolean[] consumed = new boolean[declared.size()];
+            List<NamedDescriptorBinding> named = new ArrayList<>();
+            List<org.soutalab.facet.vulkan.pack.SpirvReflection.DescriptorVariable> unresolved =
+                    new ArrayList<>();
+            for (var variable : reflected) {
+                Integer index = declaredByBinding.get(variable.binding());
+                if (index == null || consumed[index]) {
+                    unresolved.add(variable);
+                    continue;
+                }
+                consumed[index] = true;
+                DeclaredName declaration = declared.get(index);
+                named.add(new NamedDescriptorBinding(
+                        declaration.name(), variable.binding(),
+                        kindOf(variable.kind()), declaration.shadowSampler(),
+                        declaration.type()));
+            }
+            if (unresolved.isEmpty()) {
                 return List.copyOf(named);
             }
             org.soutalab.facet.shader.ShaderLogger.LOGGER.warn(
                     "Compute descriptor census mismatch: {} declarations in source,"
-                            + " {} descriptors in reflection; pairing per kind",
+                            + " {} descriptors in reflection; pairing the unnumbered remainder",
                     declared.size(), reflected.size());
-            java.util.Map<DescriptorBindingPlan.Kind, List<DeclaredName>> declaredByKind =
-                    new java.util.EnumMap<>(DescriptorBindingPlan.Kind.class);
-            for (DeclaredName declaration : declared) {
-                declaredByKind.computeIfAbsent(declaration.kind(), kind -> new ArrayList<>())
-                        .add(declaration);
-            }
-            java.util.Map<DescriptorBindingPlan.Kind, Integer> consumed =
-                    new java.util.EnumMap<>(DescriptorBindingPlan.Kind.class);
-            for (var variable : reflected) {
-                DescriptorBindingPlan.Kind kind = kindOf(variable.kind());
-                List<DeclaredName> candidates = declaredByKind.getOrDefault(kind, List.of());
-                int index = consumed.getOrDefault(kind, 0);
-                if (index < candidates.size()) {
-                    named.add(new NamedDescriptorBinding(
-                            candidates.get(index).name(), variable.binding(), kind,
-                            candidates.get(index).shadowSampler(),
-                            candidates.get(index).type()));
-                    consumed.put(kind, index + 1);
+            List<DeclaredName> remaining = new ArrayList<>();
+            for (int i = 0; i < declared.size(); i++) {
+                if (!consumed[i]) {
+                    remaining.add(declared.get(i));
                 }
             }
+            if (remaining.size() == unresolved.size()) {
+                for (int i = 0; i < remaining.size(); i++) {
+                    var variable = unresolved.get(i);
+                    named.add(new NamedDescriptorBinding(
+                            remaining.get(i).name(), variable.binding(),
+                            kindOf(variable.kind()), remaining.get(i).shadowSampler(),
+                            remaining.get(i).type()));
+                }
+            } else {
+                java.util.Map<DescriptorBindingPlan.Kind, List<DeclaredName>> declaredByKind =
+                        new java.util.EnumMap<>(DescriptorBindingPlan.Kind.class);
+                for (DeclaredName declaration : remaining) {
+                    declaredByKind.computeIfAbsent(declaration.kind(), kind -> new ArrayList<>())
+                            .add(declaration);
+                }
+                java.util.Map<DescriptorBindingPlan.Kind, Integer> consumedByKind =
+                        new java.util.EnumMap<>(DescriptorBindingPlan.Kind.class);
+                for (var variable : unresolved) {
+                    DescriptorBindingPlan.Kind kind = kindOf(variable.kind());
+                    List<DeclaredName> candidates = declaredByKind.getOrDefault(kind, List.of());
+                    int index = consumedByKind.getOrDefault(kind, 0);
+                    if (index < candidates.size()) {
+                        named.add(new NamedDescriptorBinding(
+                                candidates.get(index).name(), variable.binding(), kind,
+                                candidates.get(index).shadowSampler(),
+                                candidates.get(index).type()));
+                        consumedByKind.put(kind, index + 1);
+                    }
+                }
+            }
+            named.sort(java.util.Comparator.comparingInt(NamedDescriptorBinding::binding));
             return List.copyOf(named);
         }
 
@@ -919,16 +1498,45 @@ public interface PackSpirvCompiler {
             };
         }
 
-        /** One descriptor declaration of a compute source, in source order. */
+        /**
+         * One descriptor declaration of a compute source, in source order.
+         * {@code explicitBinding} is the {@code binding = N} the declaration's
+         * own layout qualifier spells - the lowered source always spells one
+         * ({@code assignDescriptorBindings}) - or null when it spells none.
+         */
         private record DeclaredName(String name, DescriptorBindingPlan.Kind kind,
-                                    boolean shadowSampler, String type) {
+                                    boolean shadowSampler, String type,
+                                    @Nullable Integer explicitBinding) {
+        }
+
+        private static final java.util.regex.Pattern LAYOUT_QUALIFIER_PATTERN =
+                java.util.regex.Pattern.compile("layout\\s*\\(([^)]*)\\)");
+        private static final java.util.regex.Pattern BINDING_NUMBER_PATTERN =
+                java.util.regex.Pattern.compile("binding\\s*=\\s*(\\d+)");
+
+        /**
+         * The explicit {@code binding = N} a declaration's layout qualifier
+         * spells, or null when it spells none: the same extraction
+         * {@link #declSpanOf} applies to the spans the lowering rewrites, run
+         * over the declaration's own matched text (every scan branch's match
+         * carries its layout qualifier).
+         */
+        private static Integer explicitBindingOf(String declarationText) {
+            java.util.regex.Matcher layoutMatcher =
+                    LAYOUT_QUALIFIER_PATTERN.matcher(declarationText);
+            if (!layoutMatcher.find()) {
+                return null;
+            }
+            java.util.regex.Matcher bindingMatcher =
+                    BINDING_NUMBER_PATTERN.matcher(layoutMatcher.group(1));
+            return bindingMatcher.find() ? Integer.valueOf(bindingMatcher.group(1)) : null;
         }
 
         /**
          * Scans a compute source's descriptor declarations in source order: plain
          * {@code uniform} samplers / images / blocks and {@code buffer} blocks.
-         * Only the names and flavours are kept; the binding numbers come from
-         * reflection (see {@link #computeNamedBindings}).
+         * The names, flavours and spelled binding numbers are kept; the
+         * pairing against reflection is {@link #computeNamedBindings}.
          */
         private static List<DeclaredName> scanComputeDeclarations(String glsl) {
             // One pass in true source order over every descriptor
@@ -937,32 +1545,43 @@ public interface PackSpirvCompiler {
             // must sit between them here too - collecting the forms in
             // separate passes would re-point every name after the first
             // interleaved buffer. Memory qualifiers (writeonly / readonly /
-            // ...) ride between the uniform keyword and the type in real
-            // pack sources. The scan runs on the LOWERED source, so the
+            // ...) ride on either side of the layout qualifier and the
+            // uniform / buffer keyword in real pack sources (GLSL 4.50
+            // leaves the order free), so every branch accepts a qualifier
+            // run at each of those positions. The scan runs on the LOWERED source, so the
             // folded uniform block (an unnamed-instance block) and the
             // pack's own uniform blocks appear here as UNIFORM_BUFFER
             // entries named by instance when present, else by block name;
             // buffer blocks likewise may be unnamed.
             List<DeclaredName> declared = new ArrayList<>();
             java.util.regex.Matcher matcher = java.util.regex.Pattern.compile(
-                    "(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
+                    "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "uniform\\s+(?:(?:lowp|mediump|highp)\\s+)?"
                             + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
                             + "(\\w+)\\s+(\\w+)\\s*(?:\\[\\s*(?:\\d+|\\w+)\\s*\\])?\\s*;"
                             + "|(?:layout\\s*\\([^)]*\\)\\s*)?uniform\\s+(\\w+)\\s*"
                             + "\\{[^}]*\\}\\s*(\\w+)?\\s*;"
-                            + "|(?:layout\\s*\\([^)]*\\)\\s*)?buffer\\s+(\\w+)\\s*"
+                            + "|(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "(?:layout\\s*\\([^)]*\\)\\s*)?"
+                            + "(?:(?:writeonly|readonly|coherent|volatile|restrict)\\s+)*"
+                            + "buffer\\s+(\\w+)\\s*"
                             + "\\{[^}]*\\}\\s*(\\w+)?\\s*;").matcher(glsl);
             while (matcher.find()) {
+                Integer explicitBinding = explicitBindingOf(matcher.group(0));
                 if (matcher.group(5) != null || matcher.group(6) != null) {
                     declared.add(new DeclaredName(
                             matcher.group(6) != null ? matcher.group(6) : matcher.group(5),
-                            DescriptorBindingPlan.Kind.STORAGE_BUFFER, false, null));
+                            DescriptorBindingPlan.Kind.STORAGE_BUFFER, false, null,
+                            explicitBinding));
                     continue;
                 }
                 if (matcher.group(3) != null || matcher.group(4) != null) {
                     declared.add(new DeclaredName(
                             matcher.group(4) != null ? matcher.group(4) : matcher.group(3),
-                            DescriptorBindingPlan.Kind.UNIFORM_BUFFER, false, null));
+                            DescriptorBindingPlan.Kind.UNIFORM_BUFFER, false, null,
+                            explicitBinding));
                     continue;
                 }
                 String type = matcher.group(1);
@@ -981,10 +1600,11 @@ public interface PackSpirvCompiler {
                 if (family.startsWith("sampler") || family.startsWith("texture")) {
                     declared.add(new DeclaredName(name,
                             DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER,
-                            type.contains("Shadow"), type));
+                            type.contains("Shadow"), type, explicitBinding));
                 } else if (family.startsWith("image")) {
                     declared.add(new DeclaredName(name,
-                            DescriptorBindingPlan.Kind.STORAGE_IMAGE, false, type));
+                            DescriptorBindingPlan.Kind.STORAGE_IMAGE, false, type,
+                            explicitBinding));
                 }
             }
             return declared;

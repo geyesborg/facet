@@ -58,12 +58,19 @@ public final class SectionMesher {
     private final long[] noGreedy = new long[WORDS];
     /** Cells whose state carries baked-model (general) quads; gates {@link #emitGeneralQuads}. */
     private final long[] generalCells = new long[WORDS];
+
     private final long[] shifted = new long[WORDS];
     private final long[] mask = new long[WORDS];
-    private final long[] singles = new long[WORDS];
+
+    private final boolean[] hasLayerFull = new boolean[TerrainLayer.COUNT];
+    private boolean hasLeaves;
+    private boolean hasMergeable;
+    private boolean hasGeneral;
 
     private final long[] gridKeyA = new long[256];
     private final long[] gridKeyB = new long[256];
+    private final long[] gridKeyC = new long[256];
+    private final int[] gridOverlay = new int[256];
     private final boolean[] gridFilled = new boolean[256];
     private final boolean[] gridUsed = new boolean[256];
 
@@ -80,11 +87,28 @@ public final class SectionMesher {
     /** Scratch for the sprite rectangle of the face currently being emitted ({minU, minV, sizeU, sizeV}). */
     private final float[] spriteRect = new float[4];
     /** Scratch cell coordinates for the corner-light sampling of an axis rectangle. */
-    private final int[] cornerCell = new int[3];
     /** Scratch cell coordinates of the greedy rectangle currently being emitted. */
     private final int[] greedyCell = new int[3];
     /** Scratch cell coordinates of the merge-key grid cell currently being filled. */
     private final int[] gridCell = new int[3];
+    private final SectionVisibilityBaker visibilityBaker = new SectionVisibilityBaker();
+
+    private TerrainCtm.Tile ctmTile(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                   int index, int dir, int original) {
+        TerrainCtm ctm = data.terrainCtm();
+        return ctm == null ? null : ctm.replacement(snapshot, data, index, dir, original);
+    }
+
+    private TerrainCtm.Tile ctmOverlay(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                      MesherOptions options, int index, int dir, int original) {
+        TerrainCtm ctm = data.terrainCtm();
+        if (ctm == null || options.packInUse()
+                || data.layer(snapshot.stateAt(index)) != TerrainLayer.SOLID.ordinal()) {
+            return null;
+        }
+        TerrainCtm.Tile tile = ctm.overlay(snapshot, data, index, dir, original);
+        return tile == null || tile.cell() < 0 ? null : tile;
+    }
 
     /** Meshes one snapshot into {@code out} (reset first). */
     public void mesh(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options, MeshBuffers out) {
@@ -93,9 +117,11 @@ public final class SectionMesher {
                 options.requirements().needsMidBlockColumn());
         beginPathCensus(snapshot);
         buildBoards(snapshot, data);
+        out.setSectionFlags(visibilityBaker.bake(snapshot, occl));
         applySolidify(snapshot, data, options);
         emitAxisFaces(snapshot, data, options, out);
         emitGeneralQuads(snapshot, data, out);
+        emitBlockEntityQuads(snapshot, data, out);
         emitFluids(snapshot, data, out);
         endPathCensus(snapshot);
     }
@@ -185,6 +211,10 @@ public final class SectionMesher {
         java.util.Arrays.fill(mergeable, 0L);
         java.util.Arrays.fill(noGreedy, 0L);
         java.util.Arrays.fill(generalCells, 0L);
+        java.util.Arrays.fill(hasLayerFull, false);
+        hasLeaves = false;
+        hasMergeable = false;
+        hasGeneral = false;
 
         int[] states = snapshot.states();
         for (int i = 0; i < WorldSectionSnapshot.VOLUME; i++) {
@@ -200,19 +230,25 @@ public final class SectionMesher {
                 }
             }
             if (data.isFullCube(state)) {
-                layerFull[data.layer(state)][word] |= bit;
+                int layer = data.layer(state);
+                layerFull[layer][word] |= bit;
+                hasLayerFull[layer] = true;
             }
             if (data.isLeaves(state)) {
                 leaves[word] |= bit;
+                hasLeaves = true;
             }
             if (data.cullsSameState(state)) {
                 mergeable[word] |= bit;
+                hasMergeable = true;
             }
             if (data.noGreedyWhenPack(state)) {
                 noGreedy[word] |= bit;
             }
-            if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f) {
+            if (data.generalQuadCount(state) > 0 || data.fluidHeight(state) > 0.0f
+                    || data.isDynamicModel(state)) {
                 generalCells[word] |= bit;
+                hasGeneral = true;
             }
         }
     }
@@ -222,6 +258,9 @@ public final class SectionMesher {
      * leaves its natural layer board and joins the SOLID board, so its faces emit as solid.
      */
     private void applySolidify(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options) {
+        if (!hasLeaves) {
+            return;
+        }
         if (options.leafMode() != NativeLeafCulling.Mode.SOLID
                 && options.leafMode() != NativeLeafCulling.Mode.SOLID_AGGRESSIVE) {
             return;
@@ -247,6 +286,7 @@ public final class SectionMesher {
                     long bit = 1L << (i & 63);
                     layerFull[data.layer(state)][word] &= ~bit;
                     layerFull[TerrainLayer.SOLID.ordinal()][word] |= bit;
+                    hasLayerFull[TerrainLayer.SOLID.ordinal()] = true;
                     // The swap is a material change, not a layer relabel: the cell stops being
                     // leaves for suppression (its faces must emit - that is the swap's point) and
                     // starts occluding like the solid cube it now is.
@@ -289,17 +329,40 @@ public final class SectionMesher {
 
     private void emitAxisFaces(WorldSectionSnapshot snapshot, BlockFaceData data,
                                MesherOptions options, MeshBuffers out) {
+        boolean anyLayer = false;
+        for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+            if (hasLayerFull[layer]) {
+                anyLayer = true;
+                break;
+            }
+        }
+        if (!anyLayer) {
+            return;
+        }
         int[] states = snapshot.states();
         for (int dir = 0; dir < TerrainDirs.COUNT; dir++) {
             int opp = TerrainDirs.opposite(dir);
             shiftBoard(occl[opp], WorldSectionSnapshot.offset(dir), shifted);
             for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
+                if (!hasLayerFull[layer]) {
+                    continue;
+                }
+                long anyMask = 0L;
                 for (int w = 0; w < WORDS; w++) {
-                    mask[w] = layerFull[layer][w] & ~shifted[w];
+                    long m = layerFull[layer][w] & ~shifted[w];
+                    mask[w] = m;
+                    anyMask |= m;
+                }
+                if (anyMask == 0L) {
+                    continue;
                 }
                 correctEscapedFaces(data, states, dir);
-                correctSameState(snapshot, data, states, dir);
-                correctLeafSuppression(snapshot, data, options, dir);
+                if (hasMergeable) {
+                    correctSameState(snapshot, data, states, dir);
+                }
+                if (hasLeaves) {
+                    correctLeafSuppression(snapshot, data, options, dir);
+                }
                 if (options.packInUse() || !options.greedyEnabled()) {
                     // Shader packs (packInUse) sample gl_MultiTexCoord0 directly in
                     // gbuffers_terrain without Lane 1's per-cell fract() tiling and
@@ -308,15 +371,21 @@ public final class SectionMesher {
                     // sprites in the block atlas. Emit every surviving face as a 1x1
                     // unit quad under a pack, matching the pack-OFF greedyEnabled=false
                     // arm (K2 diagnostic arm, Gate G2-31).
-                    for (int w = 0; w < WORDS; w++) {
-                        singles[w] = mask[w];
-                    }
                     emitSingles(snapshot, data, options, out, dir, layer);
-                } else {
+                } else if (hasExposedFaces(mask)) {
                     greedyLayer(snapshot, data, options, out, dir, layer);
                 }
             }
         }
+    }
+
+    static boolean hasExposedFaces(long[] mask) {
+        for (long word : mask) {
+            if (word != 0L) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -418,7 +487,7 @@ public final class SectionMesher {
     private void emitSingles(WorldSectionSnapshot snapshot, BlockFaceData data,
                              MesherOptions options, MeshBuffers out, int dir, int layer) {
         for (int w = 0; w < WORDS; w++) {
-            long bits = singles[w];
+            long bits = mask[w];
             while (bits != 0L) {
                 int bit = Long.numberOfTrailingZeros(bits);
                 bits &= bits - 1;
@@ -432,8 +501,9 @@ public final class SectionMesher {
                 if (!WorldSectionSnapshot.isInner(x, y, z)) {
                     continue;
                 }
+                long light = axisCornerFields(snapshot, data, dir, x - 1, y - 1, z - 1);
                 emitQuad(snapshot, data, options, out, dir, layer,
-                        x - 1, y - 1, z - 1, 1, 1);
+                        x - 1, y - 1, z - 1, 1, 1, light);
             }
         }
     }
@@ -444,7 +514,9 @@ public final class SectionMesher {
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
         for (int a = 0; a < WorldSectionSnapshot.INNER; a++) {
-            buildGrid(snapshot, data, options, dir, axis, uAxis, vAxis, a);
+            if (!buildGrid(snapshot, data, options, dir, axis, uAxis, vAxis, a)) {
+                continue;
+            }
             for (int v = 0; v < WorldSectionSnapshot.INNER; v++) {
                 for (int u = 0; u < WorldSectionSnapshot.INNER; u++) {
                     int g = v * 16 + u;
@@ -453,10 +525,13 @@ public final class SectionMesher {
                     }
                     long keyA = gridKeyA[g];
                     long keyB = gridKeyB[g];
+                    long keyC = gridKeyC[g];
+                    int overlay = gridOverlay[g];
                     int width = 1;
                     while (u + width < WorldSectionSnapshot.INNER) {
                         int n = v * 16 + u + width;
-                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                        if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
                             break;
                         }
                         width++;
@@ -466,7 +541,8 @@ public final class SectionMesher {
                     while (v + height < WorldSectionSnapshot.INNER) {
                         for (int du = 0; du < width; du++) {
                             int n = (v + height) * 16 + u + du;
-                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB) {
+                            if (!gridFilled[n] || gridUsed[n] || gridKeyA[n] != keyA || gridKeyB[n] != keyB
+                                    || gridKeyC[n] != keyC || gridOverlay[n] != overlay) {
                                 break grow;
                             }
                         }
@@ -480,18 +556,21 @@ public final class SectionMesher {
                     greedyCell[axis] = a;
                     greedyCell[uAxis] = u;
                     greedyCell[vAxis] = v;
+                    // Every cell in the rectangle has the same four fields. Each
+                    // outer corner therefore uses the same slot of this shared key.
                     emitQuad(snapshot, data, options, out, dir, layer,
-                            greedyCell[0], greedyCell[1], greedyCell[2], width, height);
+                            greedyCell[0], greedyCell[1], greedyCell[2], width, height, keyC);
                 }
             }
         }
     }
 
     /** Fills the 16&times;16 merge-key grid of one (dir, slice) from the current face mask. */
-    private void buildGrid(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
-                           int dir, int axis, int uAxis, int vAxis, int slice) {
+    private boolean buildGrid(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
+                              int dir, int axis, int uAxis, int vAxis, int slice) {
         java.util.Arrays.fill(gridFilled, false);
         java.util.Arrays.fill(gridUsed, false);
+        boolean anyFilled = false;
         int[] cell = gridCell;
         cell[axis] = slice + 1;
         for (int v = 0; v < WorldSectionSnapshot.INNER; v++) {
@@ -504,9 +583,17 @@ public final class SectionMesher {
                 }
                 int g = v * 16 + u;
                 gridFilled[g] = true;
+                anyFilled = true;
                 int state = snapshot.stateAt(i);
                 int texture = data.faceTexture(state, dir);
+                TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, i, dir, texture);
+                gridOverlay[g] = overlay == null ? -1 : overlay.texture();
                 int cellKey = data.faceCell(state, dir);
+                TerrainCtm.Tile tile = ctmTile(snapshot, data, i, dir, texture);
+                if (tile != null && tile.cell() >= 0) {
+                    texture = tile.texture();
+                    cellKey = tile.cell();
+                }
                 int sky = snapshot.faceSkyLight(i, dir);
                 int block = snapshot.faceBlockLight(i, dir);
                 int tint = snapshot.tintAt(i, data.faceTintIndex(state, dir));
@@ -534,8 +621,23 @@ public final class SectionMesher {
                     keyB |= (long) (data.lightValue(state) & 0xF) << 56;
                 }
                 gridKeyB[g] = keyB;
+                // The unit face's own four corner fields (the values axisCornerFields
+                // would emit for this face alone), packed 16 bits per corner in the
+                // cu + 2 * cv slot order. A merged rectangle carries only its four
+                // outer corners and the GPU interpolates the corner light / AO across
+                // the whole rectangle, where vanilla interpolates per unit face - so
+                // faces may merge only when their unit corner fields agree exactly.
+                // Neighbouring faces share the corner values at their common edge, so
+                // exact agreement forces the field to be constant across the merged
+                // rectangle and the interpolation reproduces vanilla's; a step edge's
+                // darkening then stays within the faces whose corners actually change
+                // instead of stretching into a band across a whole terrace (the
+                // banding seat, DIAG-BANDING-SEAT-2026-12-03).
+                gridKeyC[g] = axisCornerFields(snapshot, data, dir,
+                        cell[0] - 1, cell[1] - 1, cell[2] - 1);
             }
         }
+        return anyFilled;
     }
 
     /**
@@ -544,7 +646,7 @@ public final class SectionMesher {
      */
     private void emitQuad(WorldSectionSnapshot snapshot, BlockFaceData data, MesherOptions options,
                           MeshBuffers out, int dir, int layer,
-                          int cellX, int cellY, int cellZ, int extentU, int extentV) {
+                          int cellX, int cellY, int cellZ, int extentU, int extentV, long light) {
         int axis = TerrainDirs.AXIS[dir];
         int uAxis = TerrainDirs.uAxis(dir);
         int vAxis = TerrainDirs.vAxis(dir);
@@ -569,12 +671,19 @@ public final class SectionMesher {
 
         int tint = snapshot.tintAt(snapIndex, data.faceTintIndex(state, dir));
         int flags = tint != WorldSectionSnapshot.NO_TINT ? PackedAxisQuad.FLAG_TINT_PRESENT : 0;
+        int texture = data.faceTexture(state, dir);
+        TerrainCtm.Tile overlay = ctmOverlay(snapshot, data, options, snapIndex, dir, texture);
         int cellKey = data.faceCell(state, dir);
+        TerrainCtm.Tile tile = ctmTile(snapshot, data, snapIndex, dir, texture);
+        if (tile != null && tile.cell() >= 0) {
+            texture = tile.texture();
+            cellKey = tile.cell();
+        }
         PackedAxisQuad quad = PackedAxisQuad.of(
                 cornerX, cornerY, cornerZ,
                 axis, TerrainDirs.NEGATIVE[dir],
                 extentU, extentV,
-                data.faceTexture(state, dir),
+                texture,
                 PackedAxisQuad.cellU(cellKey), PackedAxisQuad.cellV(cellKey),
                 snapshot.faceSkyLight(snapIndex, dir), snapshot.faceBlockLight(snapIndex, dir),
                 TerrainDirs.SHADE[dir],
@@ -593,17 +702,30 @@ public final class SectionMesher {
         float midU = 0.0f;
         float midV = 0.0f;
         if (options.requirements().midTexCoord()) {
-            data.spriteRect(data.faceTexture(state, dir), spriteRect);
+            data.spriteRect(texture, spriteRect);
             midU = spriteRect[0] + spriteRect[2] * 0.5f;
             midV = spriteRect[1] + spriteRect[3] * 0.5f;
         }
-        axisCornerFields(snapshot, data, dir, cellX, cellY, cellZ, extentU, extentV);
         if (out.midBlockEnabled()) {
             axisMidBlockFields(dir, data.lightValue(state));
         }
         out.addAxisQuad(layer, quad, aux,
-                cornerFields[0] | (cornerFields[1] << 16),
-                cornerFields[2] | (cornerFields[3] << 16), midU, midV, midBlockFields);
+                (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
+        // Built-in terrain draws CUTOUT after SOLID with an equal-depth test.
+        if (overlay != null) {
+            int overlayCell = overlay.cell();
+            PackedAxisQuad decal = PackedAxisQuad.of(cornerX, cornerY, cornerZ, axis,
+                    TerrainDirs.NEGATIVE[dir], extentU, extentV, overlay.texture(),
+                    PackedAxisQuad.cellU(overlayCell), PackedAxisQuad.cellV(overlayCell),
+                    quad.skyLight(), quad.blockLight(), quad.shade(), 0, 0, 0, 0, 255);
+            if (options.requirements().midTexCoord()) {
+                data.spriteRect(overlay.texture(), spriteRect);
+                midU = spriteRect[0] + spriteRect[2] * 0.5f;
+                midV = spriteRect[1] + spriteRect[3] * 0.5f;
+            }
+            out.addAxisQuad(TerrainLayer.CUTOUT.ordinal(), decal, aux,
+                    (int) light, (int) (light >>> 32), midU, midV, midBlockFields);
+        }
     }
 
     /**
@@ -737,12 +859,13 @@ public final class SectionMesher {
         int eaIndex = WorldSectionSnapshot.index(fx + sax, fy + say, fz + saz);
         int ebIndex = WorldSectionSnapshot.index(fx + sbx, fy + sby, fz + sbz);
         int diagIndex = WorldSectionSnapshot.index(fx + sax + sbx, fy + say + sby, fz + saz + sbz);
-        boolean diagUsed = isTranslucentAt(snapshot, data,
-                fx + sax + TerrainDirs.DX[dir], fy + say + TerrainDirs.DY[dir],
-                fz + saz + TerrainDirs.DZ[dir])
-                || isTranslucentAt(snapshot, data,
-                fx + sbx + TerrainDirs.DX[dir], fy + sby + TerrainDirs.DY[dir],
-                fz + sbz + TerrainDirs.DZ[dir]);
+        // Gate the diagonal sample on the translucency of the two tangent edge cells
+        // themselves (Forge VertexLighterSmoothAo / MC 1.14+ fix for MC-138211). Sampling
+        // one cell further out along dir (ea+dir, eb+dir) caused ceilings/overhangs two
+        // blocks above a floor to force diagUsed=false even when one edge cell was open air,
+        // double-counting the opaque edge's AO and darkening unoccluded corners asymmetrically.
+        boolean diagUsed = data.isTranslucent(snapshot.stateAt(eaIndex))
+                || data.isTranslucent(snapshot.stateAt(ebIndex));
         int center = sampleLight(snapshot, fIndex, emission);
         int ea = sampleLight(snapshot, eaIndex, emission);
         int eb = sampleLight(snapshot, ebIndex, emission);
@@ -767,42 +890,54 @@ public final class SectionMesher {
     }
 
     /**
-     * The corner fields of an axis rectangle, in slot order {@code cu + 2 * cv} (cu along the
-     * face's +U axis, cv along +V, from the rectangle's minimum corner) - the order the axis
-     * vertex shader's post-mirror corner indexes. Each slot samples at the rectangle's own
-     * corner cell: merged rectangles therefore carry the true corner values of their four
-     * outer corners and the GPU interpolates between them, where vanilla (which never merges)
-     * would interpolate per unit face.
+     * Packs a unit axis face's corner fields, 16 bits per slot in {@code cu + 2 * cv}
+     * order, from the face's minimum U/V corner.
      */
-    private void axisCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data, int dir,
-                                  int cellX, int cellY, int cellZ, int extentU, int extentV) {
+    private long axisCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data, int dir,
+                                  int cellX, int cellY, int cellZ) {
         int uAxis = TerrainDirs.uAxis(dir);
-        int vAxis = TerrainDirs.vAxis(dir);
         int a0 = VANILLA_CORNER_A[dir];
         int b0 = VANILLA_CORNER_B[dir];
         int axisA = TerrainDirs.AXIS[a0];
         int axisB = TerrainDirs.AXIS[b0];
         int compA = dirComponent(a0, axisA);
         int compB = dirComponent(b0, axisB);
-        int[] cc = cornerCell;
-        cc[0] = cellX;
-        cc[1] = cellY;
-        cc[2] = cellZ;
+        int x = cellX + 1;
+        int y = cellY + 1;
+        int z = cellZ + 1;
+        int state = snapshot.stateAt(WorldSectionSnapshot.index(x, y, z));
+        int emission = data.lightValue(state);
+        if (!data.modelAmbientOcclusion(state)) {
+            // The flat-lighter form, as in generalCornerFields: a model that opts
+            // out of AO takes the face cell's own sample at every corner with the
+            // unoccluded AO step, never the smooth corner average. (No vanilla
+            // full cube opts out; a modded one would darken exactly as the door
+            // did, and the merge key's exact-agreement rule keeps these flat
+            // fields from ever merging with a smooth neighbour's.)
+            int center = sampleLight(snapshot, WorldSectionSnapshot.index(
+                    x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
+                    z + TerrainDirs.DZ[dir]), emission);
+            int flat = ((center & 0xFF) * 4) | (((center >> 8) * 4) << 6) | (15 << 12);
+            long fields = 0L;
+            for (int slot = 0; slot < 4; slot++) {
+                fields |= (flat & 0xFFFFL) << (16 * slot);
+            }
+            return fields;
+        }
+        long fields = 0L;
         for (int cv = 0; cv <= 1; cv++) {
             for (int cu = 0; cu <= 1; cu++) {
-                cc[uAxis] = (uAxis == 0 ? cellX : uAxis == 1 ? cellY : cellZ) + (cu == 1 ? extentU - 1 : 0);
-                cc[vAxis] = (vAxis == 0 ? cellX : vAxis == 1 ? cellY : cellZ) + (cv == 1 ? extentV - 1 : 0);
-                int emission = data.lightValue(snapshot.stateAt(
-                        WorldSectionSnapshot.index(cc[0] + 1, cc[1] + 1, cc[2] + 1)));
                 int signU = cu == 1 ? 1 : -1;
                 int signV = cv == 1 ? 1 : -1;
                 int signA = (axisA == uAxis ? signU : signV) * compA;
                 int signB = (axisB == uAxis ? signU : signV) * compB;
-                cornerFields[cu + 2 * cv] = cornerLightField(snapshot, data,
-                        cc[0] + 1 + TerrainDirs.DX[dir], cc[1] + 1 + TerrainDirs.DY[dir],
-                        cc[2] + 1 + TerrainDirs.DZ[dir], dir, signA, signB, emission);
+                int field = cornerLightField(snapshot, data,
+                        x + TerrainDirs.DX[dir], y + TerrainDirs.DY[dir],
+                        z + TerrainDirs.DZ[dir], dir, signA, signB, emission);
+                fields |= (field & 0xFFFFL) << (16 * (cu + 2 * cv));
             }
         }
+        return fields;
     }
 
     /**
@@ -817,11 +952,18 @@ public final class SectionMesher {
      * geometric corner form here is the same four-sample average evaluated at the corner's
      * actual quadrant, which is exact for the flush full-face quads models overwhelmingly
      * emit and a strict improvement over one flat value for the rest.
+     *
+     * <p>{@code flatLight} forces the flat form (four times F's sample, AO step 15)
+     * regardless of {@code dir}: the form a state whose model opts out of ambient
+     * occlusion takes, because vanilla renders such a model through the flat lighter
+     * ({@link BlockFaceData#modelAmbientOcclusion}) - the door in a doorway, whose
+     * smooth corner AO averaged the flanking wall blocks' 0.2 occlusion weight into
+     * every corner and rendered the whole door dark.
      */
     private void generalCornerFields(WorldSectionSnapshot snapshot, BlockFaceData data,
                                      int faceIndex, int dir, int emission, float[] positions,
-                                     int originX, int originY, int originZ) {
-        if (dir < 0) {
+                                     int originX, int originY, int originZ, boolean flatLight) {
+        if (dir < 0 || flatLight) {
             int center = sampleLight(snapshot, faceIndex, emission);
             // The flat form's AO step is 15 (unoccluded 1.0), fixed - not the cell's
             // aoLightValue: that value is the occlusion weight this block casts on its
@@ -878,6 +1020,9 @@ public final class SectionMesher {
     }
 
     private void emitGeneralQuads(WorldSectionSnapshot snapshot, BlockFaceData data, MeshBuffers out) {
+        if (!hasGeneral) {
+            return;
+        }
         // Gated on the generalCells board buildBoards raises (earlyS7 rank 6): the
         // ungated form walked all 4,096 inner cells of every section to find the
         // handful whose state carries baked-model quads. The bits are walked in
@@ -916,13 +1061,29 @@ public final class SectionMesher {
             return;
         }
         int count = data.generalQuadCount(state);
+        // A dynamic-model state (R-143) pools no quads: its geometry is the
+        // per-cell records the scanner captured from the extended state into the
+        // snapshot. The records carry the pool layout, so everything below -
+        // culling, light, corner fields, the quad write - is shared verbatim.
+        boolean dynamic = count == 0 && data.isDynamicModel(state);
+        if (dynamic) {
+            count = snapshot.dynamicQuadCount(i);
+        }
         if (count == 0) {
             return;
         }
         int layer = data.layer(state);
         boolean liquid = data.isLiquid(state);
         for (int q = 0; q < count; q++) {
-            data.readGeneralQuad(state, q, quadView);
+            quadView.layerFace = -1;
+            if (dynamic) {
+                snapshot.readDynamicQuad(i, q, quadView);
+                // The snapshot record carries no no-greedy flag; the state's own
+                // row answers it, as readGeneralQuad answers it for pooled quads.
+                quadView.noGreedyWhenPack = data.noGreedyWhenPack(state);
+            } else {
+                data.readGeneralQuad(state, q, quadView);
+            }
             // Facing culling (D11-a candidate A-2): a quad baked for one facing
             // is dropped when the neighbouring cell in that direction occludes
             // the opposite side - the buried faces of full cubes that escaped
@@ -930,6 +1091,19 @@ public final class SectionMesher {
             // wrote out unconditionally (six 84 B quads per buried cell).
             // Same-material thinning (C-3) rides in the same test: liquid
             // interiors and same-state breakables, which occludes() never sees.
+            //
+            // #429 section 10 (SpecialFaceCullRules): the state's signed duplicate
+            // quads draw identical geometry twice in the same cell, so every
+            // occurrence after the first is dropped. Opaque records only -
+            // blending the same translucent quad twice is not the same as once -
+            // and the mask is never consulted for the per-cell dynamic records
+            // (their geometry is not a function of the state).
+            if (!dynamic && data.generalQuadDuplicate(state, q)
+                    && SpecialFaceCullRules.duplicateDroppable(
+                            data.isTranslucent(state), quadView.alpha)) {
+                noteEmittedGeneral(state, quadView.textureIndex, false);
+                continue;
+            }
             int cullFace = quadView.cullFace;
             if (cullFace >= 0 && cullFace < TerrainDirs.COUNT
                     && generalQuadCulled(data, state,
@@ -949,7 +1123,24 @@ public final class SectionMesher {
             // quad normal's dominant axis instead, so a cross quad on a
             // slope read the (sky=0, block=0) interior of the hill its
             // diagonal normal pointed into and rendered pitch black.
-            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace : -1;
+            // Belt correction (FIX-AO-BELT-LAYER-STATIC-2026-12-03, premise
+            // corrected by DIAG-AO-BELT-2026-12-04): an internal quad whose
+            // record carries a layer facing - a planar quad with a declared
+            // face (the IE conveyor belt's top quad, declared UP at y=0.13) -
+            // takes that facing's cell exactly as a facing quad does, because
+            // the GL reference's Forge lighter shifts every vertex half a
+            // cell along its normal before sampling, regardless of which
+            // list the quad came from or the state's shape flags. Internal
+            // quads without a declared face (cross plants) record -1 and
+            // keep the flat own-cell form above.
+            int faceDir = (cullFace >= 0 && cullFace < TerrainDirs.COUNT) ? cullFace
+                    : (quadView.layerFace >= 0 && quadView.layerFace < TerrainDirs.COUNT)
+                            ? quadView.layerFace : -1;
+            int texture = quadView.textureIndex;
+            TerrainCtm.Tile tile = liquid ? null : ctmTile(snapshot, data, i, faceDir, texture);
+            if (tile != null) {
+                texture = tile.texture();
+            }
             int lightIndex = faceDir < 0 ? i : i + WorldSectionSnapshot.offset(faceDir);
             int sky = snapshot.skyLightAt(lightIndex);
             int block = snapshot.blockLightAt(lightIndex);
@@ -966,14 +1157,15 @@ public final class SectionMesher {
                 generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
             }
             generalCornerFields(snapshot, data, lightIndex, faceDir,
-                    data.lightValue(state), generalPositions, x - 1, y - 1, z - 1);
+                    data.lightValue(state), generalPositions, x - 1, y - 1, z - 1,
+                    !data.modelAmbientOcclusion(state));
             // mc_midTexCoord (Q8): the average of the quad's four corner atlas
             // UVs - the corners' sprite-local UVs composed with the sprite's
             // atlas rectangle, the same composition the vertex stage applies.
             float midU = 0.0f;
             float midV = 0.0f;
             if (out.midEnabled()) {
-                data.spriteRect(quadView.textureIndex, spriteRect);
+                data.spriteRect(texture, spriteRect);
                 float localU = 0.0f;
                 float localV = 0.0f;
                 for (int c = 0; c < 4; c++) {
@@ -1000,14 +1192,90 @@ public final class SectionMesher {
                             quadView.positions[c * 3 + 2], emission);
                 }
             }
-            out.addGeneralQuad(layer, generalPositions, quadView.textureIndex,
+            // The texture changes independently of the four sprite-local words (carryLocal).
+            out.addGeneralQuad(layer, generalPositions, texture,
                     lightWord, quadView.normalPacked, flags, quadView.uvPacked,
                     quadView.shade, quadView.alpha,
                     cornerFields[0] | (cornerFields[1] << 16),
                     cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                     aux, midBlockFields);
-            noteEmittedGeneral(state, quadView.textureIndex, true);
+            noteEmittedGeneral(state, texture, true);
             countPath(state, false);
+        }
+    }
+
+    /**
+     * Emits the static block-entity quads the scanner's producer captured into the
+     * snapshot (#429 section 2, PERF-BUG-HUNT C-3), through the general path's own
+     * write: the records carry the pool layout, take their own cell's light with the
+     * flat corner form (their records declare no facing, like an internal model
+     * quad), and ride the block state's own layer unless the entity texture requires
+     * an alpha test. The mc_Entity id always comes from the block state. Positions are
+     * block-local in the record and may leave the cell (a large chest spans two
+     * cells) - the cell origin offset below is the only translation, exactly as a
+     * general cell's quads are placed.
+     */
+    private void emitBlockEntityQuads(WorldSectionSnapshot snapshot, BlockFaceData data,
+                                      MeshBuffers out) {
+        if (!snapshot.hasBeQuads()) {
+            return;
+        }
+        for (int t = 0; t < snapshot.beTouchedCount(); t++) {
+            int i = snapshot.beTouchedCell(t);
+            int x = i % WorldSectionSnapshot.SIZE;
+            int z = (i / WorldSectionSnapshot.SIZE) % WorldSectionSnapshot.SIZE;
+            int y = i / (WorldSectionSnapshot.SIZE * WorldSectionSnapshot.SIZE);
+            int state = snapshot.stateAt(i);
+            int count = snapshot.beQuadCount(i);
+            if (count == 0) {
+                continue;
+            }
+            int layer = snapshot.beTouchedCutout(t) ? TerrainLayer.CUTOUT.ordinal() : data.layer(state);
+            int sky = snapshot.skyLightAt(i);
+            int block = snapshot.blockLightAt(i);
+            int lightWord = (sky * 17) | ((block * 17) << 8);
+            for (int q = 0; q < count; q++) {
+                snapshot.readBeQuad(i, q, quadView);
+                int texture = quadView.textureIndex;
+                for (int c = 0; c < 4; c++) {
+                    generalPositions[c * 3] = quadView.positions[c * 3] + (x - 1);
+                    generalPositions[c * 3 + 1] = quadView.positions[c * 3 + 1] + (y - 1);
+                    generalPositions[c * 3 + 2] = quadView.positions[c * 3 + 2] + (z - 1);
+                }
+                generalCornerFields(snapshot, data, i, -1,
+                        data.lightValue(state), generalPositions, x - 1, y - 1, z - 1, false);
+                float midU = 0.0f;
+                float midV = 0.0f;
+                if (out.midEnabled()) {
+                    data.spriteRect(texture, spriteRect);
+                    float localU = 0.0f;
+                    float localV = 0.0f;
+                    for (int c = 0; c < 4; c++) {
+                        localU += GeneralQuad.unpackUvU(quadView.uvPacked[c]);
+                        localV += GeneralQuad.unpackUvV(quadView.uvPacked[c]);
+                    }
+                    midU = spriteRect[0] + spriteRect[2] * (localU * 0.25f);
+                    midV = spriteRect[1] + spriteRect[3] * (localV * 0.25f);
+                }
+                short aux = out.auxEnabled() ? data.mcEntityId(state) : 0;
+                if (out.midBlockEnabled()) {
+                    int emission = data.lightValue(state);
+                    for (int c = 0; c < 4; c++) {
+                        midBlockFields[c] = packMidBlockLocal(
+                                quadView.positions[c * 3],
+                                quadView.positions[c * 3 + 1],
+                                quadView.positions[c * 3 + 2], emission);
+                    }
+                }
+                out.addGeneralQuad(layer, generalPositions, texture,
+                        lightWord, quadView.normalPacked, 0, quadView.uvPacked,
+                        quadView.shade, quadView.alpha,
+                        cornerFields[0] | (cornerFields[1] << 16),
+                        cornerFields[2] | (cornerFields[3] << 16), midU, midV,
+                        aux, midBlockFields);
+                noteEmittedGeneral(state, texture, true);
+                countPath(state, false);
+            }
         }
     }
 
@@ -1095,7 +1363,7 @@ public final class SectionMesher {
             int lightWord = (sky * 17) | ((block * 17) << 8);
             int[] uvs = writeLiquidFace(bx, by, bz, dir, h00, h01, h11, h10);
             generalCornerFields(snapshot, data, lightIndex, dir, emission,
-                    generalPositions, bx, by, bz);
+                    generalPositions, bx, by, bz, false);
             int tex = data.faceTexture(state, dir);
             float midU = 0.0f;
             float midV = 0.0f;
@@ -1285,7 +1553,7 @@ public final class SectionMesher {
                         int lightWord = (sky * 17) | ((block * 17) << 8);
                         writeFluidFace(x - 1, y - 1, z - 1, dir, top);
                         generalCornerFields(snapshot, data, ni, dir, data.lightValue(fluid),
-                                generalPositions, x - 1, y - 1, z - 1);
+                                generalPositions, x - 1, y - 1, z - 1, false);
                         // mc_midTexCoord (Q8): a fluid face samples the full sprite
                         // (FULL_SPRITE_UV_PACKED), so the centre of its UVs is the centre
                         // of the fluid face sprite's atlas rectangle.
@@ -1313,6 +1581,7 @@ public final class SectionMesher {
                                 lightWord, GeneralQuad.packNormal(
                                         TerrainDirs.DX[dir], TerrainDirs.DY[dir], TerrainDirs.DZ[dir]), flags,
                                 GeneralQuad.FULL_SPRITE_UV_PACKED, TerrainDirs.SHADE[dir],
+                                data.fluidAlpha(fluid),
                                 cornerFields[0] | (cornerFields[1] << 16),
                                 cornerFields[2] | (cornerFields[3] << 16), midU, midV,
                                 aux, midBlockFields);

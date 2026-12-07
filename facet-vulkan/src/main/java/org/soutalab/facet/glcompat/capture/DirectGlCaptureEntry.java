@@ -151,6 +151,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_CLEAR = 29;          // (mask) -> pending clear of the owned frame image
     public static final int SEM_CLEAR_COLOR = 30;    // (r,g,b,a) -> the colour glClear will use
     public static final int SEM_CLEAR_DEPTH = 31;    // (d) -> the depth glClear will use
+    public static final int SEM_CLEAR_STENCIL = 82;  // (s) -> the stencil glClear will use
     public static final int SEM_BUFFER_SUBDATA = 32; // (target,offset,size,data) -> into the recorded storage
     public static final int SEM_LINE_WIDTH = 33;      // (w) -> recorded raster line width
     public static final int SEM_USE_PROGRAM = 34;     // (program) -> recorded current program
@@ -160,6 +161,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_BIND_VERTEX_ARRAY = 38; // (vao) -> recorded vertex array binding
     public static final int SEM_TEXIMAGE_PIXELS = 39; // (target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
+    public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
+    public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
@@ -335,11 +338,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
      * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
      * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
-     * ledger the present path consumes).</li>
+     * ledger the present path consumes);</li>
+     * <li>{@code GL_ARB_framebuffer_object} and {@code GL_EXT_framebuffer_object} (the
+     * gen/delete/bind/is/status rows carry substantive semantics - {@code SEM_GEN},
+     * {@code SEM_DELETE}, {@code SEM_BIND_FRAMEBUFFER}, {@code SEM_IS_OBJECT},
+     * {@code SEM_FBO_COMPLETE}, {@code SEM_STATUS} for the two parameter queries - and the
+     * attach/storage/mipmap rows carry direct routes to the same {@code GLSMFramebuffer}
+     * destinations the legacy name switch already served them through, so the sink executes
+     * the whole defining set; measured as a live compat seat on 2026-12-07: VoxelMap reads
+     * {@code GL_EXT_framebuffer_object} once at class load and, finding it false, never
+     * creates the framebuffer its minimap renders through).</li>
      * </ul>
      * Deliberate under-claims, recorded rather than argued around: families whose defining
-     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the framebuffer
-     * attach family, the shader lifecycle family, instanced draws, {@code glWaitSync},
+     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the shader
+     * lifecycle family, instanced draws, {@code glWaitSync},
      * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
      * unadvertised until those rows gain substantive semantics or direct routes;
      * {@code GL_ARB_draw_indirect} is incomplete on this surface - glDrawElementsIndirect
@@ -358,7 +370,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             "GL_ARB_copy_image",
             "GL_ARB_multi_draw_indirect",
             "GL_ARB_compute_shader",
-            "GL_ARB_clip_control");
+            "GL_ARB_clip_control",
+            "GL_ARB_framebuffer_object",
+            "GL_EXT_framebuffer_object");
 
     /**
      * {@return the extension-name set {@link #installFirstCapabilities()} hands to the
@@ -906,6 +920,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_TEXSUBIMAGE:
                 VulkanTextureRegistry.captureStore().texSubImage(CaptureUploadContext.current(), c);
                 return 0L;
+            case SEM_TEXSUBIMAGE_NAMED:
+                // The DSA spelling names its texture in slot 0: the patch files under that name, exactly
+                // where the transformer's glTexSubImageNamed route puts the same call.
+                VulkanTextureRegistry.captureStore().texSubImageForName(CaptureUploadContext.current(),
+                        (int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], (int) c[5], (int) c[6],
+                        (int) c[7], c[8]);
+                return 0L;
+            case SEM_TEXIMAGE_NAMED_PIXELS:
+                VulkanTextureRegistry.captureStore().texImageForName(CaptureUploadContext.current(), c);
+                return 0L;
             case SEM_COMPRESSED_TEXIMAGE:
                 // The compressed image lands in the converter's BC sampled image: the
                 // bytes are the format's own blocks and pass through untouched.
@@ -935,6 +959,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case SEM_CLEAR_DEPTH:
                 double depth = "glClearDepth".equals(fn.name) ? d(c[0]) : (double) f(c[0]);
                 FramebufferClearState.current().clearDepth(Math.max(0.0D, Math.min(1.0D, depth)));
+                return 0L;
+            case SEM_CLEAR_STENCIL:
+                GLSMDepthStencilAlpha.glClearStencil((int) c[0]);
                 return 0L;
             case SEM_LINE_WIDTH:
                 GlsmImmediateState.current().lineWidth(f(c[0]));
@@ -1033,6 +1060,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                         GLSMMatrices.glMultMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
                     }
                     MATRIX_MULTIPLY_APPLIED.incrementAndGet();
+                    propagateMatrixToLane2Mirror(fn, c[0], false);
                 }
                 return 0L;
             case SEM_LOAD_MATRIX:
@@ -1042,6 +1070,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                     } else {
                         GLSMMatrices.glLoadMatrix(MemoryUtil.memFloatBuffer(c[0], 16));
                     }
+                    propagateMatrixToLane2Mirror(fn, c[0], true);
                 }
                 return 0L;
             case SEM_MATRIX_XFORM:
@@ -1238,6 +1267,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     /** The clear latch: the HAL clear seat issues the mask against the bound draw framebuffer. */
     private void recordClear(int mask) {
+        if ((mask & 0x0400) != 0) {
+            // Lane 2's clear machinery owns only colour (0x4000) and depth (0x0100); stencil clears
+            // (e.g. FP2's preRender glClearStencil(127) + glClear(GL_STENCIL_BUFFER_BIT)) must reach
+            // Lane 3's DirectGlFramebufferController so vkCmdClearAttachments resets the stencil
+            // attachment before stencil-tested draws run.
+            DirectGlExecutor.EXECUTOR.clear(0x0400);
+        }
         mask = FramebufferClearState.effectiveClearMask(mask);
         FramebufferClearState.current().issue(mask, FramebufferBindings.current().drawFramebuffer(),
                 FramebufferBindings.current().drawIsMain());
@@ -1294,7 +1330,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 if (backend != null) backend.setDepthTest(enabled);
                 break;
             }
-            case 0x0B86: { // GL_ALPHA_TEST
+            case 0x0BC0: { // GL_ALPHA_TEST
                 org.soutalab.facet.vulkan.FacetBackend backend = FacetBackends.current();
                 if (backend != null) backend.setAlphaTestEnabled(enabled);
                 break;
@@ -1369,9 +1405,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
                 return vulkan != null ? vulkan.facet$depthTestEnabled() : GlsmEnableState.current().enabled(0x0B71);
             }
-            case 0x0B86: { // GL_ALPHA_TEST
+            case 0x0BC0: { // GL_ALPHA_TEST
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
-                return vulkan != null ? vulkan.facet$alphaTestEnabled() : GlsmEnableState.current().enabled(0x0B86);
+                return vulkan != null ? vulkan.facet$alphaTestEnabled() : GlsmEnableState.current().enabled(0x0BC0);
             }
             case 0x0B50: { // GL_LIGHTING
                 Lane2ImmediateRecorder vulkan = vulkanBackend();
@@ -2673,11 +2709,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             address = MemoryUtil.memAddress(storage) + address;
         }
         Lane2ImmediateRecorder vulkan = vulkanBackend();
-        if (vulkan != null) {
-            vulkan.facet$getTexImage(NativeTextureBindings.current().texture2d(), level, format, type,
-                    address, capacity);
+        boolean served = vulkan != null && vulkan.facet$getTexImage(NativeTextureBindings.current().texture2d(), level, format, type,
+                address, capacity);
+        if (!served && getTexImageUnservedLogs < 8) {
+            int texture = NativeTextureBindings.current().texture2d();
+            // An unserved screenshot read is otherwise invisible: the service names its own gate on
+            // its FACET_GET_TEX_IMAGE_REFUSED line, and this line carries the bound name the read was
+            // asked for, so the two together say what was bound and why nothing came back. A null
+            // backend is the one refusal the service never sees, so it is named here too.
+            getTexImageUnservedLogs++;
+            System.out.println("[Facet] FACET_GET_TEX_IMAGE_UNSERVED texture=" + texture
+                    + " level=" + level + " format=0x" + Integer.toHexString(format)
+                    + " type=0x" + Integer.toHexString(type)
+                    + (vulkan == null ? " gate=no-vulkan-backend" : ""));
         }
     }
+
+    /** How many unserved {@code glGetTexImage} reads have been logged at this entry. */
+    private static int getTexImageUnservedLogs;
 
 
     // ---- framebuffer attachment record, ported from the monolith (E4-b2) ---------------------
@@ -3556,6 +3605,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     private void statusAnswer(GlFn fn, long[] c) {
         if (fn.name.equals("glGetFramebufferAttachmentParameteriv")
+                || fn.name.equals("glGetFramebufferAttachmentParameterivEXT")
+                || fn.name.equals("glGetFramebufferAttachmentParameterivARB")
                 || fn.name.equals("glGetNamedFramebufferAttachmentParameteriv")) {
             // (target-or-fbo, attachment, pname, params*) - the one status row whose out slot is c[3].
             // Answered from the attachment table, as the shipped stub answered it: a colour
@@ -3900,7 +3951,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             case 0x0B50: return sharedEnabled(0x0B50) ? 1 : 0; // GL_LIGHTING
             case 0x0B60: return sharedEnabled(0x0B60) ? 1 : 0; // GL_FOG
             case 0x0B71: return sharedEnabled(0x0B71) ? 1 : 0; // GL_DEPTH_TEST
-            case 0x0BC0: return sharedEnabled(0x0B86) ? 1 : 0; // GL_ALPHA_TEST
+            case 0x0BC0: return sharedEnabled(0x0BC0) ? 1 : 0; // GL_ALPHA_TEST
             case 0x0C11: return sharedEnabled(0x0C11) ? 1 : 0; // GL_SCISSOR_TEST
             // The delivered frame is RGBA8 colour with D24 depth and no stencil. Mods probe these to pick a format or
             // a shadow path; the old answer was zero for every one of them, which reads as "no colour bits at all".
@@ -4212,6 +4263,13 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 // identity here therefore does two things at once: every section but the camera's own is culled, and
                 // the surviving geometry is drawn with clip coordinates equal to camera-relative world coordinates.
                 float[] mirrored = mirroredMatrix(pname);
+                if (pname == 0x0BA7 && mirrored != null
+                        && org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                                == org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+                    // R-287 bundle 3 discriminator: what projection a guest
+                    // actually reads back under ReversedZ.
+                    org.soutalab.facet.vulkan.R287DepthCensus.noteProjRead(mirrored);
+                }
                 for (int i = 0; i < 16; i++) {
                     putFloatOrDouble(out, i, mirrored != null ? mirrored[i] : (i % 5 == 0 ? 1.0f : 0.0f), asDouble);
                 }
@@ -4317,7 +4375,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, 1.0f, asDouble);
                 putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
-            case 0x0B05: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
+            case 0x0B06: // GL_CURRENT_RASTER_TEXTURE_COORDS - GL's initial (0,0,0,1)
             case 0x845F: // GL_CURRENT_RASTER_SECONDARY_COLOR - the spec's initial value, in all four components
                 // OpenGL Compatibility Profile spec Table 23.13 initial value; glRasterPos is refused, so the
                 // raster secondary colour can never move off (0, 0, 0, 1).
@@ -4327,7 +4385,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
                 putFloatOrDouble(out, 3, 1.0f, asDouble);
                 return;
-            case 0x0B06: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
+            case 0x0B07: // GL_CURRENT_RASTER_POSITION - GL's initial (0,0,0,1)
                 putFloatOrDouble(out, 0, 0.0f, asDouble);
                 putFloatOrDouble(out, 1, 0.0f, asDouble);
                 putFloatOrDouble(out, 2, 0.0f, asDouble);
@@ -4357,6 +4415,47 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * it is a culling frustum and a camera transform. The backend publishes what its own hooks observed, so the two
      * agree on what the frame's matrices are.
      */
+    /**
+     * R-287 bundle 3 (DESIGN-R287-RESIDUAL-BY-NEON-2026-12-03 §3.4 Rx 2): under
+     * {@code GL_ZERO_TO_ONE} a guest that replaces {@code gluPerspective} with
+     * its own reversed-Z matrix (FP2's {@code MatrixHelper.reversedZ}, a raw
+     * {@code glMultMatrix}) has no mixin owner feeding the Lane 2 mirror - the
+     * one-owner rule above leaves the mirror holding the forward matrix
+     * {@code applyDerivedProjection} wrote, and the guest reads that forward
+     * matrix back through {@code glGetFloat(GL_PROJECTION_MATRIX)}. So while
+     * ZERO_TO_ONE is in force and the active mode is GL_PROJECTION, the raw
+     * multiply/load is applied to the Lane 2 mirror as well. The
+     * GluProjectionMixin guard keeps a real {@code gluPerspective} call (whose
+     * HEAD hook already fed the mirror) from being applied twice. In forward
+     * mode and for MODELVIEW/TEXTURE nothing changes.
+     */
+    private static void propagateMatrixToLane2Mirror(GlFn fn, long address, boolean load) {
+        if (org.soutalab.facet.vulkan.ClipControlState.current().depthMode()
+                != org.soutalab.facet.vulkan.ClipControlState.ZERO_TO_ONE) {
+            return;
+        }
+        Lane2StateMirror mirror = Lane2StateMirror.current();
+        if (mirror.matrixMode() != 0x1701 || Boolean.TRUE.equals(Lane2StateMirror.GLU_PERSPECTIVE_ACTIVE.get())) {
+            return;
+        }
+        if (fn.name.endsWith("d")) {
+            java.nio.DoubleBuffer doubles = MemoryUtil.memDoubleBuffer(address, 16);
+            float[] floats = new float[16];
+            for (int i = 0; i < 16; i++) {
+                floats[i] = (float) doubles.get(i);
+            }
+            if (load) {
+                mirror.immediate().loadMatrix(floats);
+            } else {
+                mirror.immediate().multiplyMatrix(floats);
+            }
+        } else if (load) {
+            mirror.immediate().loadMatrixBuffer(MemoryUtil.memFloatBuffer(address, 16));
+        } else {
+            mirror.immediate().multiplyMatrixBuffer(MemoryUtil.memFloatBuffer(address, 16));
+        }
+    }
+
     private static float[] mirroredMatrix(int pname) {
         Lane2ImmediateRecorder vulkan = vulkanBackend();
         if (vulkan == null) {
@@ -4473,7 +4572,7 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0B60) ? 1 : 0));
                 return;
             case 0x0BC0: // GL_ALPHA_TEST
-                MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0B86) ? 1 : 0));
+                MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0BC0) ? 1 : 0));
                 return;
             case 0x0DE1: // GL_TEXTURE_2D
                 MemoryUtil.memPutByte(out, (byte) (sharedEnabled(0x0DE1) ? 1 : 0));
@@ -4679,6 +4778,15 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * with stride zero), compute dispatch routes to the GLSM program door its transformed
      * callers already use, {@code glClipControl} routes to the clip control ledger, and
      * {@code glTextureBarrier} routes to the barrier door under the texture-fetch bit.
+     * <p>
+     * The framebuffer attach family (bind-renderbuffer, the texture/renderbuffer attach calls,
+     * renderbuffer storage, mipmap generation, in core and ARB/EXT spellings) routes to the
+     * same {@code GLSMFramebuffer} / {@code GLSMTextures} destinations the legacy name switch
+     * below already sends them to, so execution is unchanged; the routes exist so the
+     * family's implementation is provable to {@link #isImplemented(String)} and the
+     * framebuffer-object extensions can be advertised (2026-12-07, VoxelMap seat: the mod
+     * gates its whole FBO map path on {@code GL_EXT_framebuffer_object} and silently fell
+     * back when the flag read false, even though every call it makes was already served).
      */
     private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
             buildDirectRoutes();
@@ -4701,6 +4809,38 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
+        // The framebuffer attach family: the destinations are the name switch's own, verbatim.
+        for (String name : new String[] {"glBindRenderbuffer", "glBindRenderbufferEXT", "glBindRenderbufferARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]));
+        }
+        for (String name : new String[] {"glFramebufferTexture2D", "glFramebufferTexture2DEXT",
+                "glFramebufferTexture2DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4]));
+        }
+        for (String name : new String[] {"glFramebufferTexture1D", "glFramebufferTexture1DEXT",
+                "glFramebufferTexture1DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4]));
+        }
+        for (String name : new String[] {"glFramebufferTexture3D", "glFramebufferTexture3DEXT",
+                "glFramebufferTexture3DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4], (int) c[5]));
+        }
+        for (String name : new String[] {"glFramebufferRenderbuffer", "glFramebufferRenderbufferEXT",
+                "glFramebufferRenderbufferARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3]));
+        }
+        for (String name : new String[] {"glRenderbufferStorage", "glRenderbufferStorageEXT",
+                "glRenderbufferStorageARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glRenderbufferStorage((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3]));
+        }
+        for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
+            routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
+        }
         return java.util.Collections.unmodifiableMap(routes);
     }
 

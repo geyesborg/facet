@@ -208,4 +208,27 @@ class ForgeBlockFaceDataCanonicalUvTest {
                 List.of(), TerrainDirs.SOUTH),
                 "an empty face routes nowhere");
     }
+
+    @Test
+    void quadWithoutReadableUvElementEscapesToGeneral() {
+        TextureAtlasSprite sprite = sprite();
+        net.minecraft.client.renderer.vertex.VertexFormat noUvFormat =
+                new net.minecraft.client.renderer.vertex.VertexFormat()
+                        .addElement(DefaultVertexFormats.POSITION_3F)
+                        .addElement(DefaultVertexFormats.COLOR_4UB)
+                        .addElement(DefaultVertexFormats.NORMAL_3B)
+                        .addElement(DefaultVertexFormats.PADDING_1B);
+        int[] data = new int[20];
+        for (int c = 0; c < 4; c++) {
+            int base = c * 5;
+            data[base] = Float.floatToRawIntBits(FACE_CORNERS[TerrainDirs.SOUTH][c][0]);
+            data[base + 1] = Float.floatToRawIntBits(FACE_CORNERS[TerrainDirs.SOUTH][c][1]);
+            data[base + 2] = Float.floatToRawIntBits(FACE_CORNERS[TerrainDirs.SOUTH][c][2]);
+            data[base + 3] = -1;
+            data[base + 4] = 127 << 8;
+        }
+        BakedQuad noUv = new BakedQuad(data, -1, EnumFacing.SOUTH, sprite, true, noUvFormat);
+        assertFalse(ForgeBlockFaceData.hasCanonicalFullSpriteUv(noUv, TerrainDirs.SOUTH),
+                "a quad whose UVs cannot be read must escape to the general pool");
+    }
 }

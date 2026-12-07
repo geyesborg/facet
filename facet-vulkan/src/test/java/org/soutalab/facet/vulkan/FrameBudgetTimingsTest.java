@@ -46,15 +46,46 @@ class FrameBudgetTimingsTest {
     }
 
     @Test
+    void slotSpanOutsideFenceExcludesTheWaitItWraps() {
+        // The frame head's slot span wraps the fence wait it contains: filing the whole span as the
+        // slot bucket would subtract the wait twice in the split (once as fence, once inside slot) and
+        // crush the remainder to zero on GPU-bound scenes. The filed span is what stands around the
+        // wait - the batch flush and the completion poll - and a fence delta larger than the span (a
+        // mid-frame slot wait filed under fence while this span was open) floors at zero, never negative.
+        assertEquals(300_000L, FrameBudgetTimings.slotSpanOutsideFence(26_400_000L, 26_100_000L),
+                "the span outside the fence wait is what the slot bucket files");
+        assertEquals(0L, FrameBudgetTimings.slotSpanOutsideFence(100_000L, 200_000L),
+                "an over-covering fence delta floors at zero");
+        assertEquals(500_000L, FrameBudgetTimings.slotSpanOutsideFence(500_000L, 0L),
+                "a slot span with no fence wait inside it passes through whole");
+    }
+
+    @Test
     void otherIsTheUnaccountedRemainder() {
         long[] sample = FrameBudgetTimings.split(16_000_000L, 1_000_000L, 4_000_000L, 300_000L, 200_000L, 0L,
                 100_000L, 9_000_000L, 2_000_000L);
 
-        assertEquals(10, sample.length, "frame, six spans, gpu, terrainGpu and other");
+        assertEquals(12, sample.length, "frame, eight CPU spans, gpu, terrainGpu and other");
         assertEquals(16_000_000L, sample[0], "the interval the player sees");
-        assertEquals(9_000_000L, sample[7], "the GPU's own window time is reported");
-        assertEquals(2_000_000L, sample[8], "the GPU's own terrain time is reported");
-        assertEquals(10_400_000L, sample[9], "16.0 ms frame minus the 5.6 ms the renderer accounted for");
+        assertEquals(0L, sample[7], "legacy overload leaves acquire at zero");
+        assertEquals(0L, sample[8], "legacy overload leaves packRecord at zero");
+        assertEquals(9_000_000L, sample[9], "the GPU's own window time is reported");
+        assertEquals(2_000_000L, sample[10], "the GPU's own terrain time is reported");
+        assertEquals(10_400_000L, sample[11], "16.0 ms frame minus the 5.6 ms the renderer accounted for");
+    }
+
+    @Test
+    void acquireAndPackRecordAreSubtractedFromOther() {
+        long[] sample = FrameBudgetTimings.split(16_000_000L, 1_000_000L, 2_000_000L, 300_000L, 200_000L, 0L,
+                100_000L, 2_400_000L, 3_500_000L, 9_000_000L, 2_000_000L);
+
+        assertEquals(12, sample.length, "frame, eight CPU spans, gpu, terrainGpu and other");
+        assertEquals(2_400_000L, sample[7], "acquire wait is reported in its own bucket");
+        assertEquals(3_500_000L, sample[8], "packRecord is reported in its own bucket");
+        assertEquals(9_000_000L, sample[9], "gpu passes through untouched");
+        assertEquals(2_000_000L, sample[10], "terrainGpu passes through untouched");
+        assertEquals(6_500_000L, sample[11],
+                "16.0 ms frame minus (1.0 + 2.0 + 0.3 + 0.2 + 0.0 + 0.1 + 2.4 + 3.5) = 6.5 ms");
     }
 
     @Test
@@ -65,8 +96,8 @@ class FrameBudgetTimingsTest {
                 12_000_000L);
         long[] withoutGpu = FrameBudgetTimings.split(20_000_000L, 1_000_000L, 1_000_000L, 0L, 0L, 0L, 0L, 0L, 0L);
 
-        assertEquals(withoutGpu[9], withGpu[9], "a GPU-heavy frame's other must not shrink");
-        assertEquals(18_000_000L, withGpu[9]);
+        assertEquals(withoutGpu[11], withGpu[11], "a GPU-heavy frame's other must not shrink");
+        assertEquals(18_000_000L, withGpu[11]);
     }
 
     @Test
@@ -77,8 +108,8 @@ class FrameBudgetTimingsTest {
         long[] sample = FrameBudgetTimings.split(10_000_000L, 1_000_000L, 1_000_000L, 0L, 0L, 0L, 0L, 0L,
                 25_000_000L);
 
-        assertEquals(25_000_000L, sample[8], "the terrain measurement stands as read back");
-        assertEquals(8_000_000L, sample[9], "other is still the frame minus the CPU spans alone");
+        assertEquals(25_000_000L, sample[10], "the terrain measurement stands as read back");
+        assertEquals(8_000_000L, sample[11], "other is still the frame minus the CPU spans alone");
     }
 
     @Test
@@ -87,14 +118,14 @@ class FrameBudgetTimingsTest {
         // is then shorter than the parts that claim it, and the floor is zero rather than a negative remainder.
         long[] sample = FrameBudgetTimings.split(5_000_000L, 4_000_000L, 4_000_000L, 1_000_000L, 0L, 0L, 0L, 0L, 0L);
 
-        assertEquals(0L, sample[9], "the floor, not a negative");
+        assertEquals(0L, sample[11], "the floor, not a negative");
     }
 
     @Test
     void aFrameWithNothingMeasuredLeavesTheWholeIntervalUnaccounted() {
         long[] sample = FrameBudgetTimings.split(33_000_000L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
 
-        assertEquals(33_000_000L, sample[9], "all of it is unattributed, which is the honest answer");
+        assertEquals(33_000_000L, sample[11], "all of it is unattributed, which is the honest answer");
     }
 
     @Test

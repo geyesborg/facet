@@ -85,9 +85,9 @@ class Lane1FrontFaceContractTest {
     @Test
     void theTranscriptionIsTheShadersOwnText() {
         String shader = Lane1Shaders.AXIS_VERTEX;
-        assertTrue(shader.contains(
-                        "const vec2 CORNERS[6] = vec2[](vec2(0,0), vec2(1,0), vec2(0,1), vec2(0,1), vec2(1,0), vec2(1,1));"),
-                "the corner table the winding arithmetic transcribes");
+        assertTrue(shader.contains("uint cornerIndex = uint(gl_VertexIndex) & 3u;"));
+        assertTrue(shader.contains("vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);"),
+                "the axis indices select corners (0,0), (1,0), (0,1), (1,1)");
         assertTrue(shader.contains(
                         "if (negativeFacing == (axis == 2u)) {"),
                 "the winding mirror fires exactly when negativeFacing == (axis == 2)");
@@ -106,23 +106,32 @@ class Lane1FrontFaceContractTest {
 
     @Test
     void everyAxisFaceWindsCounterClockwiseSeenFromOutside() {
-        for (int axis = 0; axis < 3; axis++) {
-            for (boolean negativeFacing : new boolean[]{false, true}) {
-                double[] outward = axisUnit(axis);
-                if (negativeFacing) {
-                    outward = new double[]{-outward[0], -outward[1], -outward[2]};
-                }
-                for (int triangle = 0; triangle < 2; triangle++) {
-                    double[] p0 = corner(axis, negativeFacing, CORNERS[triangle * 3]);
-                    double[] p1 = corner(axis, negativeFacing, CORNERS[triangle * 3 + 1]);
-                    double[] p2 = corner(axis, negativeFacing, CORNERS[triangle * 3 + 2]);
-                    double[] normal = cross(sub(p1, p0), sub(p2, p0));
-                    for (int component = 0; component < 3; component++) {
-                        assertEquals(outward[component], normal[component], 0.0,
-                                "axis " + axis + ", negativeFacing " + negativeFacing
-                                        + ", triangle " + triangle
-                                        + ": the edge cross product is the outward normal,"
-                                        + " so the face winds GL counter-clockwise from outside");
+        double[][] cornersFlip = {
+                {0, 0}, {1, 0}, {1, 1},
+                {0, 0}, {1, 1}, {0, 1},
+        };
+        assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
+                        "corner = vec2(corner.y, 1.0 - corner.x);"),
+                "the flipped diagonal is the corner rotation that realizes the flip table's winding");
+        for (double[][] table : new double[][][]{CORNERS, cornersFlip}) {
+            for (int axis = 0; axis < 3; axis++) {
+                for (boolean negativeFacing : new boolean[]{false, true}) {
+                    double[] outward = axisUnit(axis);
+                    if (negativeFacing) {
+                        outward = new double[]{-outward[0], -outward[1], -outward[2]};
+                    }
+                    for (int triangle = 0; triangle < 2; triangle++) {
+                        double[] p0 = corner(axis, negativeFacing, table[triangle * 3]);
+                        double[] p1 = corner(axis, negativeFacing, table[triangle * 3 + 1]);
+                        double[] p2 = corner(axis, negativeFacing, table[triangle * 3 + 2]);
+                        double[] normal = cross(sub(p1, p0), sub(p2, p0));
+                        for (int component = 0; component < 3; component++) {
+                            assertEquals(outward[component], normal[component], 0.0,
+                                    "axis " + axis + ", negativeFacing " + negativeFacing
+                                            + ", triangle " + triangle
+                                            + ": the edge cross product is the outward normal,"
+                                            + " so the face winds GL counter-clockwise from outside");
+                        }
                     }
                 }
             }

@@ -54,6 +54,38 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void terrainCensusLinesAreNeverLimited() {
+        // The census prints once a second while a world is set, so the per-tag limit of 16 covered the first
+        // fifteen seconds of the 2026-12-03 Android run and the silence after it was misread as the terrain
+        // setup path stopping - the census stopping was the limit, not the terrain
+        // (FIX-ANDROID-TERRAIN7-2026-12-03). The tag shares the exemption; its volume stays bounded by its
+        // own one-second throttle, not by this limit.
+        for (int i = 0; i < FacetLogLimiter.LIMIT + 120; i++) {
+            assertTrue(FacetLogLimiter.admit(
+                    "[Facet] FACET_TERRAIN_CENSUS driver resident=245 terrainSetupCalls=" + i));
+        }
+        assertTrue(FacetLogLimiter.isUnlimited("FACET_TERRAIN_CENSUS"));
+    }
+
+    @Test
+    void menuGroupCensusPassesUpToItsRaisedLimit() {
+        // The recorder caps the menu census at 512 lines; the global per-tag limit of 16
+        // cut it off inside the loading phase of the 2026-12-07 FTB session (every admitted
+        // line was frame 0), so the tag carries a raised limit matched to the recorder's
+        // cap - finite, not the unlimited set - and neighbouring tags keep the global one.
+        int raised = FacetLogLimiter.limitFor("FACET_MENU_GROUP");
+        assertTrue(raised > FacetLogLimiter.LIMIT);
+        assertEquals(FacetLogLimiter.limit(), FacetLogLimiter.limitFor("FACET_MENU_GROUP_NEIGHBOUR"));
+        int admitted = 0;
+        for (int i = 0; i < raised + 50; i++) {
+            if (FacetLogLimiter.admit("[Facet] FACET_MENU_GROUP frame=0 texture=" + i)) {
+                admitted++;
+            }
+        }
+        assertEquals(raised, admitted);
+    }
+
+    @Test
     void eachTagPassesItsLimitAndNoMore() {
         String line = "[Facet] FACET_LIMITER_TEST_TAG n";
         int admitted = 0;

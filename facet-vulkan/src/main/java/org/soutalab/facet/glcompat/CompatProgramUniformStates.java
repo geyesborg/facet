@@ -1,86 +1,156 @@
 package org.soutalab.facet.glcompat;
-/*
- * Converted natively into facet from Actinium's GLSM (Angelica lineage).
- * Original: com.gtnewhorizons.angelica.glsm, Actinium-Dev/Actinium @ ce77eed9.
- * License: LGPL-3.0 (with Mesa MIT pockets where the original file notes them).
- * See THIRD_PARTY_NOTICES.md. The supplier backend SPI (RenderBackend /
- * BackendManager) was NOT carried over; execution bottoms out on facet's
- * own DirectGlVulkanSink through DirectGlExecutor.
- */
-
-
-import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
-import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
 
 /**
- * Stores compat uniform state by linked OpenGL program identifier.
- *
- * <p>Program locations are valid for every shared GL context, while upload generations are only mutated by the
- * cache-owning context. Lifecycle tokens prevent a completed lookup from publishing locations after the program has
- * been relinked or deleted on another shared context.</p>
+ * Publishes locations for linked programs across shared contexts. Registry operations
+ * share a monitor so a link can publish its locations only while its epoch is current.
+ * The context that owns the source state alone records uploads. It may still hold a
+ * reference after a relink or delete, so removal also invalidates that reference.
  */
 final class CompatProgramUniformStates {
 
-    /** State entries keyed by their OpenGL program identifier. */
-    private final Int2ObjectOpenHashMap<CompatProgramUniformState> states = new Int2ObjectOpenHashMap<>();
-    private final Int2LongOpenHashMap lifecycleEpochs = new Int2LongOpenHashMap();
-    private long nextLifecycleEpoch;
+    private static final int INITIAL_CAPACITY = 16;
 
-    /**
-     * Removes all cached locations and upload generations for a program before linking or deleting it.
-     */
+    private int[] keys = new int[INITIAL_CAPACITY];
+    private long[] epochs = new long[INITIAL_CAPACITY];
+    private CompatProgramUniformState[] values = new CompatProgramUniformState[INITIAL_CAPACITY];
+    private int size;
+
+    private long lastEpoch;
+
+    private boolean memoPresent;
+    private int memoProgram;
+    private CompatProgramUniformState memoState;
+
     synchronized long invalidate(int program) {
-        CompatProgramUniformState state = states.remove(program);
-        if (state != null) {
-            state.invalidate();
+        clearMemo(program);
+        int slot = findSlot(program);
+        CompatProgramUniformState retired = values[slot];
+        if (retired != null) {
+            retired.invalidate();
+            removeAt(slot);
+            slot = findSlot(program);
         }
 
-        long lifecycleEpoch = ++nextLifecycleEpoch;
-        lifecycleEpochs.put(program, lifecycleEpoch);
-        return lifecycleEpoch;
+        // Keep the new epoch even when there are no locations to publish.
+        long epoch = ++lastEpoch;
+        if (epoch == 0) {
+            epoch = ++lastEpoch;
+        }
+        slot = reserve(program, slot);
+        epochs[slot] = epoch;
+        return epoch;
     }
 
-    /**
-     * Stores locations from a successful link when the program exposes at least one compat uniform and has not been
-     * invalidated since its locations were queried.
-     *
-     * @param lifecycleEpoch returned before the link began
-     * @param locations in {@link CompatUniformManager} index order
-     */
-    synchronized boolean storeLinkedProgram(int program, long lifecycleEpoch, int[] locations) {
-        if (lifecycleEpochs.getOrDefault(program, 0L) != lifecycleEpoch) {
+    synchronized boolean storeLinkedProgram(int program, long epoch, int[] locations) {
+        clearMemo(program);
+        int slot = findSlot(program);
+        if (epochs[slot] != epoch) {
             return false;
         }
 
-        boolean hasAny = false;
         for (int location : locations) {
             if (location != -1) {
-                hasAny = true;
-                break;
+                CompatProgramUniformState linkedState = new CompatProgramUniformState(locations);
+                slot = reserve(program, slot);
+                values[slot] = linkedState;
+                return true;
             }
         }
-
-        if (hasAny) {
-            states.put(program, new CompatProgramUniformState(locations));
-            return true;
-        }
-
         return false;
     }
 
-    /**
-     * Gets the location and upload state for a program.
-     *
-     * @return {@code null} when the program has no compat uniforms
-     */
     synchronized CompatProgramUniformState get(int program) {
-        return states.get(program);
+        if (memoPresent && memoProgram == program) {
+            return memoState;
+        }
+        memoState = values[findSlot(program)];
+        memoProgram = program;
+        memoPresent = true;
+        return memoState;
     }
 
-    /**
-     * Reports whether a linked program currently has cached compat locations.
-     */
     synchronized boolean contains(int program) {
-        return states.containsKey(program);
+        return values[findSlot(program)] != null;
+    }
+
+    private void clearMemo(int program) {
+        if (memoPresent && memoProgram == program) {
+            memoPresent = false;
+            memoState = null;
+        }
+    }
+
+    private int findSlot(int program) {
+        int mask = keys.length - 1;
+        int slot = home(program, mask);
+        while (keys[slot] != program && occupied(slot)) {
+            slot = (slot + 1) & mask;
+        }
+        return slot;
+    }
+
+    private boolean occupied(int slot) {
+        // Key zero is legal. Its row is live if it has an epoch or locations.
+        return keys[slot] != 0 || epochs[slot] != 0 || values[slot] != null;
+    }
+
+    private static int home(int program, int mask) {
+        int mixed = program * 0x9E3779B9;
+        return (mixed ^ (mixed >>> 16)) & mask;
+    }
+
+    private int reserve(int program, int slot) {
+        if (occupied(slot)) {
+            return slot;
+        }
+        if ((size + 1L) * 10 >= keys.length * 7L) {
+            grow();
+            slot = findSlot(program);
+        }
+        keys[slot] = program;
+        size++;
+        return slot;
+    }
+
+    private void removeAt(int gap) {
+        int mask = keys.length - 1;
+        int slot = (gap + 1) & mask;
+        while (occupied(slot)) {
+            int home = home(keys[slot], mask);
+            // Move the entry if its probe from home would encounter the gap first.
+            if (((gap - home) & mask) < ((slot - home) & mask)) {
+                keys[gap] = keys[slot];
+                epochs[gap] = epochs[slot];
+                values[gap] = values[slot];
+                gap = slot;
+            }
+            slot = (slot + 1) & mask;
+        }
+        keys[gap] = 0;
+        epochs[gap] = 0;
+        values[gap] = null;
+        size--;
+    }
+
+    private void grow() {
+        int[] oldKeys = keys;
+        long[] oldEpochs = epochs;
+        CompatProgramUniformState[] oldValues = values;
+        int capacity = oldKeys.length * 2;
+        int[] newKeys = new int[capacity];
+        long[] newEpochs = new long[capacity];
+        CompatProgramUniformState[] newValues = new CompatProgramUniformState[capacity];
+
+        keys = newKeys;
+        epochs = newEpochs;
+        values = newValues;
+        for (int i = 0; i < oldKeys.length; i++) {
+            if (oldKeys[i] != 0 || oldEpochs[i] != 0 || oldValues[i] != null) {
+                int slot = findSlot(oldKeys[i]);
+                keys[slot] = oldKeys[i];
+                epochs[slot] = oldEpochs[i];
+                values[slot] = oldValues[i];
+            }
+        }
     }
 }

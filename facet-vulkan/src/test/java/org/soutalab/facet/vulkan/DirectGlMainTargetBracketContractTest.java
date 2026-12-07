@@ -202,13 +202,15 @@ class DirectGlMainTargetBracketContractTest {
         assertTrue(end > start, "the publication block ends before layout recording begins");
         String seat = source.substring(start, end);
         assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT"),
-                "the published colour layout is the owner's render layout");
+                "the published colour layout is the owner's main render layout");
         assertTrue(seat.contains("frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
                 "the published depth layout is the owner's render layout");
         // The defect this pins: the seat once read the frame-head tracked snapshot and
         // substituted VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL whenever it differed,
         // declaring at every resume a layout the main colour image never has - the owner
-        // holds it in GENERAL at all times. The confirmation leg measured that as
+        // holds it in COLOR_RENDER_LAYOUT at all times (GENERAL when this was written;
+        // the attachment-optimal layout since the colour-layout conversion - either way
+        // the constant, never a value synthesised at this seat). The confirmation leg measured that as
         // VUID-vkCmdBeginRendering-pRenderingInfo-09592, and the probe families recorded
         // under the invalid begin never landed in the image. The published pair therefore
         // derives from the owner's render layouts, never from the tracked snapshot.
@@ -304,21 +306,15 @@ class DirectGlMainTargetBracketContractTest {
         // The idiom of DirectGlFrameGateContractTest: a device allocated without its
         // constructor, so the buffer's constructor only stores the reference and nothing on
         // the paths asserted here ever calls natively on it.
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        VkDevice device = (VkDevice) unsafe.allocateInstance(VkDevice.class);
+        VkDevice device = TestInstances.allocate(VkDevice.class);
         return new VkCommandBuffer(1L, device);
     }
 
     /** A held draw's vertex buffer whose host buffer was never created: handle zero, dead. */
     private static Object deadBufferRec() throws Exception {
-        var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
-        Object hostBuffer = unsafe.allocateInstance(
+        Object hostBuffer = TestInstances.allocate(
                 Class.forName("org.soutalab.facet.vulkan.VulkanHostBuffer"));
-        Object rec = unsafe.allocateInstance(
+        Object rec = TestInstances.allocate(
                 Class.forName("org.soutalab.facet.vulkan.VulkanDirectGlSink$BufferRec"));
         Field buffer = rec.getClass().getDeclaredField("buffer");
         buffer.setAccessible(true);

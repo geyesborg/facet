@@ -46,6 +46,17 @@ public enum VulkanMemoryProfile {
         return deviceLocalHostVisibleCoherent ? DGPU_REBAR : DGPU_STAGED;
     }
 
+    /**
+     * Standard non-ReBAR discrete GPUs expose a 256 MiB PCIe BAR aperture as
+     * DEVICE_LOCAL | HOST_VISIBLE | HOST_COHERENT. A heap must be strictly larger than
+     * 256 MiB to qualify as a true Resizable BAR (ReBAR) aperture.
+     */
+    static final long LEGACY_BAR_MAX_BYTES = 256L * 1024L * 1024L;
+
+    public static boolean isRebarHeapSize(long heapSizeBytes) {
+        return heapSizeBytes > LEGACY_BAR_MAX_BYTES;
+    }
+
     public static VulkanMemoryProfile fromDevice(VkPhysicalDevice device) {
         VkPhysicalDeviceProperties properties = VkPhysicalDeviceProperties.calloc();
         VkPhysicalDeviceMemoryProperties memory = VkPhysicalDeviceMemoryProperties.calloc();
@@ -56,10 +67,17 @@ public enum VulkanMemoryProfile {
                     | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
                     | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
             boolean combo = false;
+            int heapCount = memory.memoryHeapCount();
             for (int i = 0; i < memory.memoryTypeCount(); i++) {
                 if ((memory.memoryTypes(i).propertyFlags() & wanted) == wanted) {
-                    combo = true;
-                    break;
+                    int heapIndex = memory.memoryTypes(i).heapIndex();
+                    long heapSize = (heapIndex >= 0 && heapIndex < heapCount)
+                            ? memory.memoryHeaps(heapIndex).size()
+                            : 0L;
+                    if (isRebarHeapSize(heapSize)) {
+                        combo = true;
+                        break;
+                    }
                 }
             }
             return select(properties.deviceType(), combo);

@@ -1,0 +1,478 @@
+package org.soutalab.facet.vulkan.hud;
+
+import org.soutalab.facet.vulkan.VulkanContext;
+import org.soutalab.facet.vulkan.VulkanDepthFormat;
+import org.soutalab.facet.vulkan.hal.TransientAttachmentSlab;
+
+import java.util.EnumMap;
+import java.util.Map;
+
+/**
+ * The live owner of the HUD cache machinery: one {@link HudScheduler} and one
+ * {@link HudCacheTarget}, plus the static bridge the forge122 control point
+ * ({@code HudCacheController}) drives and the Lane 2 recorder feeds.
+ * <p>
+ * The split of responsibilities is the ruling's §2.2.1 seat map made literal. The forge side owns
+ * the decisions that need Minecraft state (the vanilla fingerprint, the structural invalidations,
+ * the element classification); this class owns the Vulkan-side state (the measured scheduler and
+ * the slab-backed target) and nothing else. The recorder's part is measurement only: it reports
+ * how many {@code gui}-bracket groups a finished frame actually closed, which becomes the next
+ * frame's group-count hint, because the group sequence of a frame is only known once it has been
+ * drawn.
+ * <p>
+ * OFF guarantee: until {@link #configure(boolean, int)} enables the cache, every entry point is a
+ * no-op, the target is never created and {@link Snapshot#allocatedBytes()} reads 0 - the ruling's
+ * "OFF 時 0 MB・実行 0 行" stated as numbers a test can read.
+ * <p>
+ * The recorder-side composite and redirect seat ({@link CompositeSeat}) is registered by
+ * {@code VulkanBackendAdapter} when {@code Lane2ImmediateRecorder} is constructed, and
+ * unregistered on teardown. {@link #compositeWired()} reports whether a live seat is currently
+ * registered — never a hard-coded {@code true} — and {@link #canSkipCachedElements()} ANDs it
+ * with {@link #presentable()} and {@code !rebuilding()}, so element skipping can only engage on
+ * a HIT frame behind a real, bound composite seat and a completed front face.
+ */
+public final class HudCacheRuntime {
+
+    /**
+     * The recorder-side seat owning the two GPU operations the HUD cache needs:
+     * redirecting cached-element draws into {@link HudCacheTarget}'s back face on a MISS frame,
+     * and compositing {@link HudCacheTarget}'s completed front face onto the frame image with
+     * premultiplied-over blending (depth off).
+     */
+    public interface CompositeSeat {
+        /**
+         * Switches the recorder's immediate-draw target between main ({@code active == false}) and
+         * the HUD cache's back face ({@code active == true}), flushing pending font/immediate draws
+         * at the boundary so groups never bleed across targets.
+         */
+        void setHudCacheRedirect(boolean active);
+
+        /**
+         * Composites the completed front face onto the frame image with premultiplied-over
+         * ({@code ONE, ONE_MINUS_SRC_ALPHA}, depth off).
+         */
+        void compositeHudCacheFront(HudCacheTarget target, int frontFace);
+    }
+
+    /** Why the cache was invalidated, counted for the instrument line. */
+    public enum Invalidation {
+        STRUCTURAL,
+        VANILLA,
+        REFRESH,
+        CONFIG
+    }
+
+    /** An immutable read of the runtime's counters, for the instrument line and tests. */
+    public record Snapshot(boolean enabled, int refreshHz, boolean bound, boolean allocated,
+                           long allocatedBytes, int frontFace, long cyclesCompleted,
+                           long cyclesAbandoned, HudScheduler.StartReason lastStartReason,
+                           long invalidations, long passesCompleted, long framesHeaded) {
+    }
+
+    private static final long FALLBACK_GROUP_NANOS = 20_000L;
+    private static final long DEFAULT_BUDGET_NANOS = 1_500_000L;
+    private static final int MAX_PASSES = 8;
+
+    private static boolean enabled;
+    private static int refreshHz = 20;
+    private static VulkanContext context;
+    private static HudCacheTarget target;
+    private static HudScheduler scheduler;
+    private static CompositeSeat compositeSeat;
+    private static boolean passInFlight;
+    private static boolean redirectActive;
+    private static boolean backFaceNeedsClear;
+    private static int lastGuiGroupCount;
+    private static long passesCompleted;
+    private static long framesHeaded;
+    private static long compositesRecorded;
+    private static long redirectTransitions;
+    private static final Map<Invalidation, Long> INVALIDATIONS = new EnumMap<>(Invalidation.class);
+
+    private HudCacheRuntime() {
+    }
+
+    /** Pushes the config values in. Disabling releases the target's images at the next frame head. */
+    public static synchronized void configure(boolean useHudCache, int hudCacheRefreshHz) {
+        boolean was = enabled;
+        enabled = useHudCache;
+        refreshHz = Math.max(10, Math.min(60, hudCacheRefreshHz));
+        if (scheduler != null) {
+            scheduler.setBudgetNanos(budgetNanos());
+        }
+        if (was && !enabled) {
+            count(Invalidation.CONFIG);
+            if (redirectActive && compositeSeat != null) {
+                compositeSeat.setHudCacheRedirect(false);
+            }
+            redirectActive = false;
+            backFaceNeedsClear = false;
+            if (target != null) {
+                target.releaseImages();
+            }
+            passInFlight = false;
+        }
+    }
+
+    private static long budgetNanos() {
+        // One pass per frame at most the refresh slice of a frame: the budget is the
+        // per-frame redraw allowance the partition plans against.
+        return DEFAULT_BUDGET_NANOS;
+    }
+
+    /**
+     * The production binding seat, called once from {@code VulkanBackendAdapter}'s constructor.
+     * Only the context is kept; the target (and its slab) is created lazily at the first enabled
+     * frame head, when the frame colour format is settled rather than provisional.
+     */
+    public static synchronized void bind(VulkanContext vulkanContext) {
+        context = vulkanContext;
+        if (scheduler == null) {
+            scheduler = new HudScheduler(FALLBACK_GROUP_NANOS, budgetNanos(), MAX_PASSES);
+        }
+    }
+
+    /** Test seat: installs a scheduler without any device, so cycles can be driven head-less. */
+    static synchronized void bindForTest(HudScheduler testScheduler) {
+        scheduler = testScheduler;
+        context = null;
+        target = null;
+    }
+
+    /** Test seat: installs a scheduler and a device-free target (e.g. backed by a recording fake). */
+    static synchronized void bindForTest(HudScheduler testScheduler, HudCacheTarget testTarget) {
+        scheduler = testScheduler;
+        context = null;
+        target = testTarget;
+    }
+
+    /**
+     * Registers the live recorder-side composite seat. Called by {@code VulkanBackendAdapter}
+     * once {@code Lane2ImmediateRecorder} is constructed. Passing {@code null} unregisters it.
+     */
+    public static synchronized void registerCompositeSeat(CompositeSeat seat) {
+        if (redirectActive && compositeSeat != null && compositeSeat != seat) {
+            compositeSeat.setHudCacheRedirect(false);
+            redirectActive = false;
+        }
+        compositeSeat = seat;
+    }
+
+    /** Unregisters {@code seat} if it is the currently bound composite seat (idempotent teardown). */
+    public static synchronized void unregisterCompositeSeat(CompositeSeat seat) {
+        if (seat != null && compositeSeat == seat) {
+            if (redirectActive) {
+                seat.setHudCacheRedirect(false);
+                redirectActive = false;
+            }
+            compositeSeat = null;
+        }
+    }
+
+    /** {@return the last finished frame's gui group count, the next frame's hint}. */
+    public static synchronized int groupCountHint() {
+        return lastGuiGroupCount;
+    }
+
+    /** The recorder's feed: how many gui-bracket groups the finished frame closed. */
+    public static synchronized void noteGuiFrameGroups(int groupCount) {
+        if (groupCount >= 0) {
+            lastGuiGroupCount = groupCount;
+        }
+    }
+
+    private static long groupsClassified;
+    private static long groupsCacheable;
+
+    /** The recorder's per-group feed: the classification gate's verdict for one gui group. */
+    public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
+        groupsClassified++;
+        if (category != null && category.cacheable()) {
+            groupsCacheable++;
+        }
+    }
+
+    public static synchronized long groupsClassified() {
+        return groupsClassified;
+    }
+
+    public static synchronized long groupsCacheable() {
+        return groupsCacheable;
+    }
+
+    /**
+     * Frame head, driven by the forge controller at the head of {@code GuiIngameForge.func_175180_a}.
+     *
+     * @return the pass range to build this frame, or null when no cycle is due
+     */
+    public static synchronized HudPassPartition.Range onFrameHead(int width, int height, int groupCountHint) {
+        if (!enabled || scheduler == null) {
+            return null;
+        }
+        framesHeaded++;
+        ensureTarget(width, height);
+        HudPassPartition.Range range = scheduler.beginFrame(Math.max(1, groupCountHint), null);
+        passInFlight = range != null;
+        backFaceNeedsClear = passInFlight;
+        return range;
+    }
+
+    /** Frame tail: files the measured gui wall time against the pass handed out at the head. */
+    public static synchronized void onFrameEnd(long guiNanos) {
+        if (redirectActive) {
+            setRedirectToBackFace(false);
+        }
+        if (!enabled || scheduler == null || !passInFlight) {
+            return;
+        }
+        passInFlight = false;
+        backFaceNeedsClear = false;
+        scheduler.completePass(guiNanos);
+        passesCompleted++;
+    }
+
+    /** {@return whether the current frame is rebuilding the back face (MISS frame)}. */
+    public static synchronized boolean rebuilding() {
+        return enabled && passInFlight;
+    }
+
+    /**
+     * {@return whether cached overlay elements may be skipped on this frame}.
+     * <p>
+     * True only when the cache is enabled, this frame is a HIT frame (not rebuilding), a completed
+     * front face is allocated, and a real recorder-side composite seat is bound.
+     */
+    public static synchronized boolean canSkipCachedElements() {
+        return enabled && !passInFlight && presentable() && compositeSeat != null;
+    }
+
+    /**
+     * Switches the recorder's immediate-draw target between main and the HUD cache back face.
+     * No-op when OFF, when no composite seat is wired, or when no rebuild pass is in flight.
+     */
+    public static synchronized void setRedirectToBackFace(boolean active) {
+        if (!enabled || compositeSeat == null) {
+            if (redirectActive && compositeSeat != null) {
+                compositeSeat.setHudCacheRedirect(false);
+                redirectTransitions++;
+            }
+            redirectActive = false;
+            return;
+        }
+        boolean next = active && passInFlight && target != null && target.allocated();
+        if (next == redirectActive) {
+            return;
+        }
+        redirectActive = next;
+        redirectTransitions++;
+        compositeSeat.setHudCacheRedirect(next);
+    }
+
+    /**
+     * Composites the completed front face onto the frame image if the cache is enabled, a
+     * composite seat is wired, and a completed front face stands allocated. No-op when OFF.
+     */
+    public static synchronized void compositeFrontIfReady() {
+        if (!enabled || compositeSeat == null || !presentable()) {
+            return;
+        }
+        compositeSeat.compositeHudCacheFront(target, scheduler.frontFace());
+        compositesRecorded++;
+    }
+
+    /** {@return the currently allocated HUD cache target, or {@code null} when OFF/unbound}. */
+    public static synchronized HudCacheTarget target() {
+        return target;
+    }
+
+    /** {@return the face index the in-progress rebuild writes into}. */
+    public static synchronized int backFace() {
+        return scheduler == null ? HudCacheTarget.BACK : scheduler.backFace();
+    }
+
+    /**
+     * Consumes the one-shot clear flag for the current rebuild frame's first back-face pass.
+     * Returns {@code true} once per rebuild frame so the first attach clears to transparent black
+     * and depth 1.0 while later passes in the same frame load what earlier elements drew.
+     */
+    public static synchronized boolean consumeBackFaceClear() {
+        if (!backFaceNeedsClear) {
+            return false;
+        }
+        backFaceNeedsClear = false;
+        return true;
+    }
+
+    /**
+     * Reusable single-lock handoff for {@code Lane2ImmediateRecorder.recordImmediateOnlyPass}:
+     * acquires the allocated back-face target, active back-face index, and one-shot clear flag
+     * under a single monitor entry with zero per-window heap allocation.
+     */
+    public static final class BackFacePass {
+        public HudCacheTarget target;
+        public int backFace;
+        public boolean needsClear;
+    }
+
+    /**
+     * Ensures the target matches {@code width x height} and, when allocated with matching shape
+     * and formats and non-zero handles, populates {@code out} with the target, active back-face
+     * index, and consumes the one-shot clear flag in one synchronized call.
+     *
+     * @return {@code true} when {@code out} holds a usable back-face target for this pass
+     */
+    public static synchronized boolean acquireBackFacePass(int width, int height,
+                                                           int colorFormat, int depthFormat,
+                                                           BackFacePass out) {
+        out.target = null;
+        out.backFace = HudCacheTarget.BACK;
+        out.needsClear = false;
+        if (!enabled || width <= 0 || height <= 0) {
+            return false;
+        }
+        ensureTarget(width, height);
+        HudCacheTarget current = target;
+        if (current == null || !current.allocated()
+                || current.width() != width || current.height() != height
+                || current.colorFormat() != colorFormat || current.depthFormat() != depthFormat) {
+            return false;
+        }
+        int face = scheduler == null ? HudCacheTarget.BACK : scheduler.backFace();
+        if (current.faceImage(face) == 0L || current.faceView(face) == 0L
+                || current.depthImage() == 0L || current.depthView() == 0L) {
+            return false;
+        }
+        out.target = current;
+        out.backFace = face;
+        if (backFaceNeedsClear) {
+            backFaceNeedsClear = false;
+            out.needsClear = true;
+        }
+        return true;
+    }
+
+    /** Ensures the target matches the recorder's pixel extent (no-op when already equal or OFF). */
+    public static synchronized boolean ensureTargetSize(int width, int height) {
+        if (!enabled || width <= 0 || height <= 0) {
+            return false;
+        }
+        ensureTarget(width, height);
+        return target != null && target.allocated();
+    }
+
+    public static synchronized long compositesRecorded() {
+        return compositesRecorded;
+    }
+
+    public static synchronized long redirectTransitions() {
+        return redirectTransitions;
+    }
+
+    /** Immediate invalidation from the forge control point (structural or fingerprint). */
+    public static synchronized void invalidate(Invalidation kind) {
+        count(kind);
+        if (scheduler != null) {
+            scheduler.invalidate();
+        }
+    }
+
+    /** The bounded periodic refresh (tick-synced) from the forge control point. */
+    public static synchronized void requestRefresh() {
+        count(Invalidation.REFRESH);
+        if (scheduler != null) {
+            scheduler.requestRefresh();
+        }
+    }
+
+    private static void count(Invalidation kind) {
+        INVALIDATIONS.merge(kind, 1L, Long::sum);
+    }
+
+    /** {@return whether a completed front face exists and stands allocated}. */
+    public static synchronized boolean presentable() {
+        return scheduler != null && scheduler.cyclesCompleted() > 0
+                && target != null && target.allocated();
+    }
+
+    /**
+     * {@return whether a live recorder-side composite seat is currently registered}.
+     * The forge controller ANDs this into its skip gate ({@link #canSkipCachedElements()}), so
+     * element skipping can never engage unless a real composite seat is bound.
+     */
+    public static synchronized boolean compositeWired() {
+        return compositeSeat != null;
+    }
+
+    private static void ensureTarget(int width, int height) {
+        if (context == null || width <= 0 || height <= 0) {
+            return;
+        }
+        if (target == null) {
+            int memoryType = context.memoryTypeIndex(0xFFFFFFFF,
+                    org.lwjgl.vulkan.VK13.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, "hud cache target");
+            TransientAttachmentSlab slab = new TransientAttachmentSlab(context.device(), memoryType);
+            target = new HudCacheTarget(new HudCacheTarget.VulkanImages(context.device()), slab,
+                    context.facet$frameColorFormat(), VulkanDepthFormat.chosen());
+        }
+        target.allocate(width, height, context.facet$frameColorFormat(), VulkanDepthFormat.chosen());
+    }
+
+    public static synchronized Snapshot snapshot() {
+        long invalidations = 0L;
+        for (long value : INVALIDATIONS.values()) {
+            invalidations += value;
+        }
+        return new Snapshot(enabled, refreshHz, context != null,
+                target != null && target.allocated(),
+                target == null ? 0L : target.allocatedBytes(),
+                scheduler == null ? HudCacheTarget.FRONT : scheduler.frontFace(),
+                scheduler == null ? 0L : scheduler.cyclesCompleted(),
+                scheduler == null ? 0L : scheduler.cyclesAbandoned(),
+                scheduler == null ? HudScheduler.StartReason.FIRST : scheduler.lastStartReason(),
+                invalidations, passesCompleted, framesHeaded);
+    }
+
+    /** The instrument line (CELTIUM_HUD_CACHE seat of the ruling's §2.3 item 4). */
+    public static synchronized String hudCacheLine() {
+        Snapshot s = snapshot();
+        return "FACET_HUD_CACHE enabled=" + s.enabled()
+                + " allocated=" + s.allocated()
+                + " allocatedBytes=" + s.allocatedBytes()
+                + " frontFace=" + s.frontFace()
+                + " cyclesCompleted=" + s.cyclesCompleted()
+                + " cyclesAbandoned=" + s.cyclesAbandoned()
+                + " lastStart=" + s.lastStartReason()
+                + " invalidations=" + s.invalidations()
+                + " structural=" + INVALIDATIONS.getOrDefault(Invalidation.STRUCTURAL, 0L)
+                + " vanilla=" + INVALIDATIONS.getOrDefault(Invalidation.VANILLA, 0L)
+                + " refresh=" + INVALIDATIONS.getOrDefault(Invalidation.REFRESH, 0L)
+                + " passes=" + s.passesCompleted()
+                + " groupsClassified=" + groupsClassified
+                + " groupsCacheable=" + groupsCacheable
+                + " framesHeaded=" + s.framesHeaded()
+                + " composites=" + compositesRecorded
+                + " presentable=" + presentable()
+                + " compositeWired=" + compositeWired();
+    }
+
+    /** Test/reset seat: clears every static so one test cannot leak state into the next. */
+    static synchronized void resetForTest() {
+        enabled = false;
+        refreshHz = 20;
+        context = null;
+        target = null;
+        scheduler = null;
+        compositeSeat = null;
+        passInFlight = false;
+        redirectActive = false;
+        backFaceNeedsClear = false;
+        lastGuiGroupCount = 0;
+        passesCompleted = 0L;
+        framesHeaded = 0L;
+        compositesRecorded = 0L;
+        redirectTransitions = 0L;
+        groupsClassified = 0L;
+        groupsCacheable = 0L;
+        INVALIDATIONS.clear();
+    }
+}

@@ -50,6 +50,20 @@ class PackFrameCorrespondenceTest {
     }
 
     @Test
+    void aLaterPresentSweepsEarlierUnpresentedFrames() {
+        String before = PackFrameCorrespondence.summary();
+        PackFrameCorrespondence.notePackFrame(900_020L, List.of("final"), false);
+        PackFrameCorrespondence.notePackFrame(900_021L, List.of("final"), false);
+        // Presenting the later frame counts it as pack and sweeps the earlier
+        // unpresented record, so presenting that frame afterwards is normal.
+        PackFrameCorrespondence.notePresent(900_021L, 1L, 0, true);
+        PackFrameCorrespondence.notePresent(900_020L, 1L, 0, true);
+        String after = PackFrameCorrespondence.summary();
+        assertEquals(1, counter(after, "presentPack") - counter(before, "presentPack"));
+        assertEquals(1, counter(after, "presentNormal") - counter(before, "presentNormal"));
+    }
+
+    @Test
     void anUnpresentedPackFrameCountsNoPresent() {
         String before = PackFrameCorrespondence.summary();
         PackFrameCorrespondence.notePackFrame(900_010L, List.of("final"), false);

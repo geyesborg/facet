@@ -4,9 +4,11 @@
 package org.soutalab.facet.vulkan.pack;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * A minimal SPIR-V reflection reader for the pack executor: entry-point interface variables
@@ -33,14 +35,21 @@ public final class SpirvReflection {
     private static final int OP_TYPE_STRUCT = 30;
     private static final int OP_TYPE_POINTER = 32;
     private static final int OP_CONSTANT = 43;
+    private static final int OP_FUNCTION_CALL = 57;
     private static final int OP_VARIABLE = 59;
+    private static final int OP_LOAD = 61;
+    private static final int OP_ACCESS_CHAIN = 65;
+    private static final int OP_IN_BOUNDS_ACCESS_CHAIN = 66;
     private static final int OP_DECORATE = 71;
     private static final int OP_MEMBER_DECORATE = 72;
+    private static final int OP_IMAGE_FETCH = 95;
+    private static final int OP_IMAGE = 100;
 
     // Decorations.
     private static final int DECORATION_BLOCK = 2;
     private static final int DECORATION_BUFFER_BLOCK = 3;
     private static final int DECORATION_BUILT_IN = 11;
+    private static final int DECORATION_NON_WRITABLE = 24;
     private static final int DECORATION_LOCATION = 30;
     private static final int DECORATION_BINDING = 33;
     private static final int DECORATION_DESCRIPTOR_SET = 34;
@@ -106,6 +115,108 @@ public final class SpirvReflection {
                               int bitWidth, int signedness) {
     }
 
+    /**
+     * Returns the set of descriptor binding numbers for {@code UniformConstant} variables
+     * (samplers/images) that are actually referenced by {@code OpLoad}, {@code OpAccessChain},
+     * or {@code OpFunctionCall} in the given SPIR-V module. Returns {@code null} for trivial/dummy
+     * modules ({@code words == null || words.length <= 5}) so callers can fall back to declared
+     * bindings in synthetic unit tests.
+     */
+    public static Set<Integer> usedUniformConstantBindings(int[] words) {
+        if (words == null || words.length <= 5) {
+            return null;
+        }
+        Map<Integer, Integer> bindingById = new LinkedHashMap<>();
+        Set<Integer> uniformConstantIds = new HashSet<>();
+        Set<Integer> referencedIds = new HashSet<>();
+        int i = 5;
+        while (i < words.length) {
+            int header = words[i];
+            int wordCount = (header >>> 16) & 0xFFFF;
+            int opcode = header & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                break;
+            }
+            if (opcode == OP_DECORATE && wordCount >= 4 && words[i + 2] == DECORATION_BINDING) {
+                bindingById.put(words[i + 1], words[i + 3]);
+            } else if (opcode == OP_VARIABLE && wordCount >= 4 && words[i + 3] == STORAGE_UNIFORM_CONSTANT) {
+                uniformConstantIds.add(words[i + 2]);
+            } else if ((opcode == OP_LOAD || opcode == OP_ACCESS_CHAIN || opcode == OP_IN_BOUNDS_ACCESS_CHAIN)
+                    && wordCount >= 4) {
+                referencedIds.add(words[i + 3]);
+            } else if (opcode == OP_FUNCTION_CALL && wordCount >= 5) {
+                for (int k = 4; k < wordCount; k++) {
+                    referencedIds.add(words[i + k]);
+                }
+            }
+            i += wordCount;
+        }
+        Set<Integer> usedBindings = new HashSet<>();
+        for (int varId : uniformConstantIds) {
+            if (referencedIds.contains(varId)) {
+                Integer binding = bindingById.get(varId);
+                if (binding != null) {
+                    usedBindings.add(binding);
+                }
+            }
+        }
+        return usedBindings;
+    }
+
+    /**
+     * Returns whether the given SPIR-V module performs {@code OpImageFetch} ({@code texelFetch})
+     * on the {@code UniformConstant} variable decorated with {@code binding}. Returns {@code true}
+     * for trivial/dummy modules ({@code words == null || words.length <= 5}) for unit tests.
+     */
+    public static boolean usesImageFetchOnBinding(int[] words, int binding) {
+        if (words == null || words.length <= 5) {
+            return true;
+        }
+        Set<Integer> targetVarIds = new HashSet<>();
+        Map<Integer, Integer> varIdToBinding = new LinkedHashMap<>();
+        Set<Integer> uniformConstantIds = new HashSet<>();
+        Set<Integer> loadedTargetIds = new HashSet<>();
+        Set<Integer> imageTargetIds = new HashSet<>();
+        int i = 5;
+        while (i < words.length) {
+            int header = words[i];
+            int wordCount = (header >>> 16) & 0xFFFF;
+            int opcode = header & 0xFFFF;
+            if (wordCount <= 0 || i + wordCount > words.length) {
+                break;
+            }
+            if (opcode == OP_DECORATE && wordCount >= 4 && words[i + 2] == DECORATION_BINDING) {
+                varIdToBinding.put(words[i + 1], words[i + 3]);
+            } else if (opcode == OP_VARIABLE && wordCount >= 4 && words[i + 3] == STORAGE_UNIFORM_CONSTANT) {
+                int varId = words[i + 2];
+                uniformConstantIds.add(varId);
+                Integer b = varIdToBinding.get(varId);
+                if (b != null && b == binding) {
+                    targetVarIds.add(varId);
+                }
+            } else if (opcode == OP_LOAD && wordCount >= 4) {
+                int resultId = words[i + 2];
+                int pointerId = words[i + 3];
+                if (targetVarIds.contains(pointerId)) {
+                    loadedTargetIds.add(resultId);
+                }
+            } else if (opcode == OP_IMAGE && wordCount >= 4) {
+                int resultId = words[i + 2];
+                int sampledImageId = words[i + 3];
+                if (loadedTargetIds.contains(sampledImageId)) {
+                    imageTargetIds.add(resultId);
+                }
+            } else if (opcode == OP_IMAGE_FETCH && wordCount >= 4) {
+                int imageId = words[i + 3];
+                if (imageTargetIds.contains(imageId) || loadedTargetIds.contains(imageId)) {
+                    return true;
+                }
+            }
+            i += wordCount;
+        }
+        return false;
+    }
+
     /** Everything the executor reflects from one module. */
     public record ModuleInfo(
             List<DescriptorVariable> descriptors,
@@ -160,7 +271,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -303,7 +414,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -421,7 +532,7 @@ public final class SpirvReflection {
         while (i < words.length) {
             int wordCount = (words[i] >>> 16) & 0xFFFF;
             int opcode = words[i] & 0xFFFF;
-            if (wordCount == 0) {
+            if (wordCount == 0 || i + wordCount > words.length) {
                 break;
             }
             switch (opcode) {
@@ -501,6 +612,91 @@ public final class SpirvReflection {
             }
         }
         return new ClipCullUsage(clipCapability, cullCapability, clip, cull);
+    }
+
+    /**
+     * {@return whether the module declares a writable storage descriptor}: a
+     * storage image or storage buffer variable that does not carry the
+     * {@code NonWritable} decoration. A separate walk from {@link #reflect} for
+     * the same reason as {@link #clipCullUsage}: that one keeps only what the
+     * format assembly consumes, and this one exists so the pipeline factory
+     * can gate a vertex-processing stage against
+     * {@code vertexPipelineStoresAndAtomics} before the module reaches the
+     * driver - a writable storage variable in a vertex or geometry stage on a
+     * device created without the feature is
+     * VUID-RuntimeSpirv-NonWritable-06341's shape (Complementary's
+     * colored-lighting voxelization, whose {@code voxel_img} / {@code puddle_img}
+     * vertex stores measured four hits per fixture GPU in the Run 4-2 chain).
+     * Only descriptor variables (a set/binding decoration present) are read;
+     * a {@code NonWritable} decoration on the variable is the declaration
+     * that the stage never writes, and it answers the gate on its own.
+     */
+    public static boolean declaresWritableStorage(int[] words) {
+        Map<Integer, Integer> imageSampled = new LinkedHashMap<>();
+        Map<Integer, Integer> typeKinds = new LinkedHashMap<>();
+        Map<Integer, Integer> pointerPointee = new LinkedHashMap<>();
+        Map<Integer, Integer> arrayElement = new LinkedHashMap<>();
+        Map<Integer, Integer> structDecorations = new LinkedHashMap<>();
+        Set<Integer> boundVariables = new HashSet<>();
+        Set<Integer> nonWritable = new HashSet<>();
+        Map<Integer, int[]> variables = new LinkedHashMap<>(); // id -> [resultTypeId, storageClass]
+
+        int i = 5; // skip header
+        while (i < words.length) {
+            int wordCount = (words[i] >>> 16) & 0xFFFF;
+            int opcode = words[i] & 0xFFFF;
+            if (wordCount == 0 || i + wordCount > words.length) {
+                break;
+            }
+            switch (opcode) {
+                case OP_TYPE_IMAGE -> {
+                    typeKinds.put(words[i + 1], OP_TYPE_IMAGE);
+                    imageSampled.put(words[i + 1], wordCount >= 8 ? words[i + 7] : 0);
+                }
+                case OP_TYPE_SAMPLER -> typeKinds.put(words[i + 1], OP_TYPE_SAMPLER);
+                case OP_TYPE_SAMPLED_IMAGE -> typeKinds.put(words[i + 1], OP_TYPE_SAMPLED_IMAGE);
+                case OP_TYPE_ARRAY, OP_TYPE_RUNTIME_ARRAY -> {
+                    typeKinds.put(words[i + 1], opcode);
+                    arrayElement.put(words[i + 1], words[i + 2]);
+                }
+                case OP_TYPE_STRUCT -> typeKinds.put(words[i + 1], OP_TYPE_STRUCT);
+                case OP_TYPE_POINTER -> pointerPointee.put(words[i + 1], words[i + 3]);
+                case OP_DECORATE -> {
+                    int target = words[i + 1];
+                    int decoration = words[i + 2];
+                    if (decoration == DECORATION_BLOCK || decoration == DECORATION_BUFFER_BLOCK) {
+                        structDecorations.put(target, decoration);
+                    } else if (decoration == DECORATION_BINDING) {
+                        boundVariables.add(target);
+                    } else if (decoration == DECORATION_NON_WRITABLE) {
+                        nonWritable.add(target);
+                    }
+                }
+                case OP_VARIABLE -> variables.put(words[i + 2], new int[]{words[i + 1], words[i + 3]});
+                default -> {
+                }
+            }
+            i += wordCount;
+        }
+
+        for (Map.Entry<Integer, int[]> entry : variables.entrySet()) {
+            int id = entry.getKey();
+            int storage = entry.getValue()[1];
+            if (storage != STORAGE_UNIFORM_CONSTANT && storage != STORAGE_UNIFORM
+                    && storage != STORAGE_STORAGE_BUFFER) {
+                continue;
+            }
+            if (!boundVariables.contains(id) || nonWritable.contains(id)) {
+                continue;
+            }
+            int pointee = pointerPointee.getOrDefault(entry.getValue()[0], -1);
+            DescriptorKind kind = descriptorKind(pointee, typeKinds, arrayElement,
+                    structDecorations, storage, imageSampled);
+            if (kind == DescriptorKind.STORAGE_IMAGE || kind == DescriptorKind.STORAGE_BUFFER) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The declared element count of one type: an array's constant length, a vector's width, else 1. */

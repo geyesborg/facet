@@ -1,13 +1,18 @@
 package org.soutalab.facet.forge.mixin.core;
 
 import net.minecraft.client.gui.FontRenderer;
+import net.minecraft.client.resources.IResourceManager;
 import net.minecraft.util.ResourceLocation;
+import org.soutalab.facet.impl.font.FacetFontAtlas;
 import org.soutalab.facet.impl.font.FacetFontGlyphCapture;
+import org.soutalab.facet.impl.font.FontPackResources;
+import org.soutalab.facet.impl.font.PackFont;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
@@ -47,6 +52,8 @@ public abstract class FontRendererMixin {
     @Final
     private byte[] glyphWidth;
     @Shadow
+    private boolean unicodeFlag;
+    @Shadow
     private float posX;
     @Shadow
     private float posY;
@@ -78,6 +85,9 @@ public abstract class FontRendererMixin {
     /** The GL name the font atlas is bound under, cached like {@link #facet$fontTextureName}; 0 until resolved. */
     private int facet$atlasTextureName;
 
+    private PackFont.Metrics facet$packFont;
+    private ResourceLocation facet$packFontLocation;
+
     /**
      * Binds the whole-font atlas when the unit no longer holds it, mirroring the cached-bind pattern the sheet paths
      * use. {@return false} only while the atlas is not built, which sends the caller down the per-page path.
@@ -90,15 +100,15 @@ public abstract class FontRendererMixin {
         // standard-galactic sheet, a custom font mod) resolves its glyphs out of its own locationFontTexture, and
         // routing those through the atlas would draw ascii.png's glyphs where the custom sheet's belong.
         if (!VANILLA_ASCII.equals(this.locationFontTexture)
-                || !org.soutalab.facet.impl.font.FacetFontAtlas.active()) {
+                || !FacetFontAtlas.active()) {
             return false;
         }
-        if (facet$atlasTextureName == 0 || facet$boundTexture2D() != facet$atlasTextureName) {
+        if (facet$atlasTextureName != FacetFontAtlas.textureName() || facet$boundTexture2D() != facet$atlasTextureName) {
             // Before the bind, not after: the capture's open segment was written for the texture the unit still
             // holds, and its append keys by the bound texture - flushing after the bind would hand the earlier
             // glyphs over under the atlas (BH21-1).
             FacetFontGlyphCapture.flushBeforeFontTextureRebind();
-            bindTexture(org.soutalab.facet.impl.font.FacetFontAtlas.location());
+            bindTexture(FacetFontAtlas.location());
             facet$atlasTextureName = facet$boundTexture2D();
             FacetFontGlyphCapture.noteFontTextureRebind();
         }
@@ -131,7 +141,7 @@ public abstract class FontRendererMixin {
         FacetFontGlyphCapture.beginGlyph();
         if (FacetFontGlyphCapture.fastPathAvailable() && facet$bindAtlas()) {
             float atlasAdvance = FacetFontGlyphCapture.fastAtlasGlyph(this.glyphWidth, this.charWidth,
-                    this.posX, this.posY, (char) ch, italic, false);
+                    this.posX, this.posY, (char) ch, italic, false, facet$packFont);
             if (atlasAdvance >= 0.0F) {
                 info.setReturnValue(Float.valueOf(atlasAdvance));
                 return;
@@ -142,11 +152,12 @@ public abstract class FontRendererMixin {
                 // Flush before the bind, as in facet$bindAtlas: the open segment belongs to the texture the unit
                 // still holds (BH21-1).
                 FacetFontGlyphCapture.flushBeforeFontTextureRebind();
-                bindTexture(this.locationFontTexture);
+                bindTexture(facet$defaultFontLocation(this.locationFontTexture));
                 facet$fontTextureName = facet$boundTexture2D();
                 FacetFontGlyphCapture.noteFontTextureRebind();
             }
-            float advance = FacetFontGlyphCapture.fastDefaultGlyph(this.charWidth, this.posX, this.posY, ch, italic);
+            float advance = FacetFontGlyphCapture.fastDefaultGlyph(
+                    this.charWidth, this.posX, this.posY, ch, italic, facet$packFont);
             if (advance >= 0.0F) {
                 info.setReturnValue(Float.valueOf(advance));
                 return;
@@ -166,7 +177,7 @@ public abstract class FontRendererMixin {
         FacetFontGlyphCapture.beginGlyph();
         if (FacetFontGlyphCapture.fastPathAvailable() && facet$bindAtlas()) {
             float atlasAdvance = FacetFontGlyphCapture.fastAtlasGlyph(this.glyphWidth, this.charWidth,
-                    this.posX, this.posY, ch, italic, true);
+                    this.posX, this.posY, ch, italic, true, null);
             if (atlasAdvance >= 0.0F) {
                 info.setReturnValue(Float.valueOf(atlasAdvance));
                 return;
@@ -261,9 +272,108 @@ public abstract class FontRendererMixin {
         return FacetFontGlyphCapture.tableCharIndex(table, ch);
     }
 
-    /** A font reload can change character widths, so the sign renderer's cached line splits are dropped. */
+    @ModifyArg(method = "func_78266_a", at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/FontRenderer;bindTexture(Lnet/minecraft/util/ResourceLocation;)V",
+            remap = false),
+            require = 0)
+    private ResourceLocation facet$defaultFontLocation(ResourceLocation original) {
+        return facet$packFontLocation != null ? facet$packFontLocation : original;
+    }
+
+    @Inject(method = "func_181559_a", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$renderPackSpace(char ch, boolean italic, CallbackInfoReturnable<Float> info) {
+        if (!unicodeFlag && facet$packFont != null && (ch == ' ' || ch == 160)) {
+            info.setReturnValue((float) facet$packFont.space());
+        }
+    }
+
+    @Inject(method = "func_78263_a", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$measurePackSpace(char ch, CallbackInfoReturnable<Integer> info) {
+        if (!unicodeFlag && facet$packFont != null && (ch == ' ' || ch == 160)) {
+            info.setReturnValue(facet$packFont.space());
+        }
+    }
+
+    /** Rebuild metrics after vanilla has restored its widths, including when a pack was removed. */
     @Inject(method = "func_110549_a", at = @At("RETURN"), require = 0)
-    private void facet$dropSignTextCache(net.minecraft.client.resources.IResourceManager manager, CallbackInfo info) {
+    private void facet$reloadPackFont(IResourceManager manager, CallbackInfo info) {
+        PackFont.Page page = FontPackResources.load(manager, this.locationFontTexture);
+        facet$packFont = page == null ? null : page.metrics();
+        facet$packFontLocation = page == null || page.path().equals(locationFontTexture.getPath()) ? null
+                : new ResourceLocation(locationFontTexture.getNamespace(), page.path());
+        if (facet$packFont != null) facet$packFont.install(charWidth);
+        this.facet$fontTextureName = 0;
+        this.facet$unicodeTextureName = 0;
+        this.facet$atlasTextureName = 0;
         org.soutalab.facet.impl.render.producer.SignTextCache.invalidate();
+        // The reload rebuilds charWidth/glyphWidth from the packs, so every width and wrap answer this renderer
+        // memoised describes the previous tables (issue #429 section 11).
+        facet$textLayoutCache.invalidate("resource-reload");
+    }
+
+    // ------------------------------------------------------------------------------------------------
+    // Text layout cache (issue #429 section 11): a bounded memo of the vanilla answers to the two text
+    // measurements the game repeats every frame. Nothing is reimplemented - the RETURN injection stores
+    // what the vanilla body just returned, and a later identical call is answered from the store at HEAD.
+    //
+    // The cache lives on the renderer instance, never in a static: vanilla creates FontRenderer instances
+    // with different unicodeFlag/locale settings (the enchanting table's standard galactic sheet, a mod's
+    // own font), and a width measured under one must never be served to another.
+    // ------------------------------------------------------------------------------------------------
+
+    /** Kill switch: {@code -Dfacet.debug.probes=facet.textLayoutCache=false}. */
+    private static final boolean FACET_TEXT_LAYOUT_CACHE =
+            !"false".equals(org.soutalab.facet.core.FacetDebugFlags.probeString("facet.textLayoutCache", "true"));
+
+    /** This renderer's own memo; one per FontRenderer, dropped with it. */
+    @org.spongepowered.asm.mixin.Unique
+    private final org.soutalab.facet.impl.font.FacetTextLayoutCache facet$textLayoutCache =
+            new org.soutalab.facet.impl.font.FacetTextLayoutCache();
+
+    @Inject(method = "func_78256_a", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$cachedStringWidth(String text, CallbackInfoReturnable<Integer> info) {
+        if (!FACET_TEXT_LAYOUT_CACHE) {
+            return;
+        }
+        Integer cached = facet$textLayoutCache.width(text);
+        if (cached != null) {
+            info.setReturnValue(cached);
+        }
+    }
+
+    @Inject(method = "func_78256_a", at = @At("RETURN"), require = 0)
+    private void facet$storeStringWidth(String text, CallbackInfoReturnable<Integer> info) {
+        if (FACET_TEXT_LAYOUT_CACHE) {
+            facet$textLayoutCache.storeWidth(text, info.getReturnValueI());
+        }
+    }
+
+    @Inject(method = "func_78271_c", at = @At("HEAD"), cancellable = true, require = 0)
+    private void facet$cachedWrap(String text, int wrapWidth, CallbackInfoReturnable<java.util.List<String>> info) {
+        if (!FACET_TEXT_LAYOUT_CACHE) {
+            return;
+        }
+        java.util.List<String> cached = facet$textLayoutCache.wrap(text, wrapWidth);
+        if (cached != null) {
+            info.setReturnValue(cached);
+        }
+    }
+
+    @Inject(method = "func_78271_c", at = @At("RETURN"), require = 0)
+    private void facet$storeWrap(String text, int wrapWidth, CallbackInfoReturnable<java.util.List<String>> info) {
+        if (FACET_TEXT_LAYOUT_CACHE) {
+            facet$textLayoutCache.storeWrap(text, wrapWidth, info.getReturnValue());
+        }
+    }
+
+    /** {@code setUnicodeFlag} routes every glyph through a different width table: the memo is for one mode only. */
+    @Inject(method = "func_78264_a", at = @At("RETURN"), require = 0)
+    private void facet$dropTextLayoutCacheOnUnicodeToggle(boolean unicode, CallbackInfo info) {
+        facet$textLayoutCache.invalidate(unicode ? "unicode-on" : "unicode-off");
+    }
+
+    /** {@return this renderer's text layout memo, for the F3 line and for diagnostics}. */
+    public org.soutalab.facet.impl.font.FacetTextLayoutCache facet$textLayoutCache() {
+        return facet$textLayoutCache;
     }
 }

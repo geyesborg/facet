@@ -1,0 +1,572 @@
+package org.soutalab.facet.shader.compiler;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Semantic-preserving GLSL 450 structural pass for high-register-pressure fragment shaders.
+ *
+ * <p>Large shaderpack fragment shaders (such as Complementary {@code gbuffers_water}) commonly
+ * declare 100+ mutable top-level globals initialized from uniforms and math expressions.
+ * {@code glslang} lowers those initializers into the entry block of {@code main()}, keeping
+ * dozens of derived scalars/vectors live across the entire shader body and exhausting GRF
+ * registers on narrow-register GPUs (e.g., Intel UHD 630 ANV SIMD8 128 GRF).
+ *
+ * <p>When a fragment shader exceeds the structural global-initializer pressure threshold
+ * ({@link #DEFAULT_MIN_RO_GLOBALS}), this pass applies two pack-agnostic, semantic-preserving
+ * transformations:
+ * <ol>
+ *   <li><b>Read-only initialized global sinking</b>: top-level mutable globals that are never
+ *       reassigned, never passed to {@code out}/{@code inout} parameters, have pure
+ *       control-flow-independent initializers (no texture/derivative/image/atomic ops and no
+ *       dependency on any mutated global), and are not shadowed by parameters or locals are
+ *       rewritten into zero-argument helper functions {@code facet_rg_<name>()} evaluated at
+ *       each use site instead of hoisted to {@code main()} entry.</li>
+ *   <li><b>Branch-nested texture-loop unroll guard</b>: {@code for}/{@code while} loops nested
+ *       inside conditional branches whose bodies contain texture fetches are annotated with
+ *       {@code [[dont_unroll]]} ({@code GL_EXT_control_flow_attributes}) to prevent NIR from
+ *       unrolling cold multi-sample loops and amplifying peak live registers across the main
+ *       shader body.</li>
+ * </ol>
+ */
+public final class FragmentRegisterPressurePass {
+
+    /** Minimum count of eligible read-only initialized globals required to activate the pass. */
+    public static final int DEFAULT_MIN_RO_GLOBALS = 64;
+
+    /**
+     * Upper bound on transitive helper-inlining expansion weight for a single sunk global.
+     * Without this cap, chained read-only globals (e.g. Complementary {@code gbuffers_water}
+     * atmospheric/lighting DAGs where each global references 2-4 earlier globals) expand
+     * exponentially ($2^N$) during {@code shaderc -O} function inlining, spiking compile time
+     * past 30 s and native RSS past 5 GB (OOM exit 137). Leaving any node whose transitive
+     * weight would exceed this cap as a plain global breaks the DAG into bounded trees while
+     * still sinking leaf and shallow globals.
+     */
+    static final int MAX_EXPANSION_WEIGHT = 8;
+
+    private static final int MIN_BRANCH_LOOP_BODY_LINES = 5;
+    private static final String CFA_EXTENSION = "#extension GL_EXT_control_flow_attributes : enable";
+    private static final String HELPER_PREFIX = "facet_rg_";
+
+    private static final Set<String> SUPPORTED_TYPES = Set.of(
+            "float", "int", "uint", "bool",
+            "vec2", "vec3", "vec4",
+            "ivec2", "ivec3", "ivec4",
+            "uvec2", "uvec3", "uvec4",
+            "bvec2", "bvec3", "bvec4",
+            "mat2", "mat3", "mat4",
+            "mat2x2", "mat2x3", "mat2x4",
+            "mat3x2", "mat3x3", "mat3x4",
+            "mat4x2", "mat4x3", "mat4x4"
+    );
+
+    private static final Pattern TOP_LEVEL_INIT_DECL = Pattern.compile(
+            "^((?:highp|mediump|lowp)\\s+)?([A-Za-z_]\\w*)\\s+([A-Za-z_]\\w*)\\s*=\\s*(.+);$");
+
+    private static final Pattern TOP_LEVEL_ANY_DECL = Pattern.compile(
+            "^((?:highp|mediump|lowp)\\s+)?([A-Za-z_]\\w*)\\s+([A-Za-z_]\\w*)\\b.*$");
+
+    private static final Pattern IMPURE_EXPR = Pattern.compile(
+            "\\b(dFdx|dFdy|dFdxCoarse|dFdyCoarse|dFdxFine|dFdyFine|fwidth|fwidthCoarse|fwidthFine"
+                    + "|texture|textureLod|textureGrad|textureProj|textureProjLod|textureProjGrad"
+                    + "|textureOffset|textureLodOffset|textureGradOffset|textureGather|texture2D"
+                    + "|texelFetch|texelFetchOffset|imageLoad|imageStore|imageAtomic\\w*"
+                    + "|atomic\\w*|discard|barrier|memoryBarrier\\w*)\\s*\\(");
+
+    private static final Pattern TEXTURE_CALL = Pattern.compile(
+            "\\b(texture|textureLod|textureGrad|textureProj|textureOffset|texelFetch|texture2D)\\s*\\(");
+
+    private static final Pattern FUNC_HEADER = Pattern.compile(
+            "^\\s*(?:(?:highp|mediump|lowp)\\s+)?[A-Za-z_]\\w*\\s+([A-Za-z_]\\w*)\\s*\\(([^)]*)\\)\\s*\\{?");
+
+    private static final Pattern LOOP_START = Pattern.compile("^([ \\t]*)(for|while)\\s*\\(");
+
+    private static final Pattern IDENTIFIER = Pattern.compile("\\b[A-Za-z_]\\w*\\b");
+
+    private static final String[] SKIP_PREFIXES = {
+            "#", "//", "/*", "const ", "uniform ", "in ", "out ", "inout ", "layout",
+            "struct ", "flat ", "noperspective ", "smooth ", "centroid ", "sample ",
+            "invariant ", "precise ", "patch ", "buffer ", "shared ", "return ", "else "
+    };
+
+    private FragmentRegisterPressurePass() {
+    }
+
+    /**
+     * Applies the register-pressure structural pass to Vulkan GLSL 450 fragment shader source
+     * using {@link #DEFAULT_MIN_RO_GLOBALS}.
+     */
+    public static String apply(String fragmentGlsl) {
+        return apply(fragmentGlsl, DEFAULT_MIN_RO_GLOBALS);
+    }
+
+    /**
+     * Applies the register-pressure structural pass with a caller-specified threshold on the
+     * number of eligible read-only initialized globals.
+     */
+    public static String apply(String fragmentGlsl, int minRoGlobalsThreshold) {
+        if (fragmentGlsl == null || fragmentGlsl.isEmpty()) {
+            return fragmentGlsl;
+        }
+        String[] lines = fragmentGlsl.split("\n", -1);
+        String[] codeLines = stripCommentsPerLine(lines);
+
+        // 1. Discover top-level mutable globals and out/inout function parameters.
+        Set<String> outInoutFuncs = findFunctionsWithOutOrInoutParams(codeLines);
+        Map<String, Integer> topLevelGlobalDeclLine = new HashMap<>();
+        List<CandidateGlobal> rawCandidates = new ArrayList<>();
+
+        int depth = 0;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = codeLines[i].trim();
+            if (depth == 0 && !trimmed.isEmpty() && !startsWithAny(trimmed, SKIP_PREFIXES)) {
+                if (trimmed.endsWith(";") && !trimmed.contains("{") && !trimmed.contains("}")) {
+                    Matcher anyM = TOP_LEVEL_ANY_DECL.matcher(trimmed);
+                    if (anyM.matches() && SUPPORTED_TYPES.contains(anyM.group(2))) {
+                        String body = trimmed.substring(0, trimmed.length() - 1);
+                        List<String> parts = splitTopLevelCommas(body);
+                        if (parts.size() > 1) {
+                            // Record all names from multi-declarator as top-level globals (not candidates).
+                            for (int p = 0; p < parts.size(); p++) {
+                                String part = parts.get(p).trim();
+                                String nm = p == 0 ? anyM.group(3) : leadingIdentifier(part);
+                                if (nm != null) {
+                                    topLevelGlobalDeclLine.putIfAbsent(nm, i);
+                                }
+                            }
+                        } else {
+                            topLevelGlobalDeclLine.putIfAbsent(anyM.group(3), i);
+                            Matcher initM = TOP_LEVEL_INIT_DECL.matcher(trimmed);
+                            if (initM.matches()) {
+                                String qual = initM.group(1) != null ? initM.group(1) : "";
+                                String type = initM.group(2);
+                                String name = initM.group(3);
+                                String expr = initM.group(4).trim();
+                                if (SUPPORTED_TYPES.contains(type) && !expr.isEmpty()) {
+                                    rawCandidates.add(new CandidateGlobal(i, qual + type, name, expr));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            depth += braceDelta(codeLines[i]);
+        }
+
+        if (rawCandidates.isEmpty()) {
+            return fragmentGlsl;
+        }
+
+        // 2. Identify which top-level mutable globals are mutated anywhere in the shader.
+        Set<String> mutatedGlobals = new HashSet<>();
+        for (Map.Entry<String, Integer> entry : topLevelGlobalDeclLine.entrySet()) {
+            if (isMutatedAnywhere(codeLines, entry.getKey(), entry.getValue(), outInoutFuncs)) {
+                mutatedGlobals.add(entry.getKey());
+            }
+        }
+
+        // 3. Filter candidates with strict semantic-preservation guards.
+        Map<Integer, CandidateGlobal> eligibleByLine = new LinkedHashMap<>();
+        for (CandidateGlobal cand : rawCandidates) {
+            if (mutatedGlobals.contains(cand.name)) {
+                continue;
+            }
+            if (IMPURE_EXPR.matcher(cand.expr).find()) {
+                continue;
+            }
+            if (referencesAny(cand.expr, mutatedGlobals)) {
+                continue;
+            }
+            if (isUsedBeforeLine(codeLines, cand.name, cand.lineIndex)) {
+                continue;
+            }
+            if (isShadowedOrFunctionName(codeLines, cand.name, cand.lineIndex)) {
+                continue;
+            }
+            if (isMutatedAnywhere(codeLines, cand.name, cand.lineIndex, outInoutFuncs)) {
+                continue;
+            }
+            eligibleByLine.put(cand.lineIndex, cand);
+        }
+
+        if (eligibleByLine.size() < minRoGlobalsThreshold) {
+            return fragmentGlsl;
+        }
+
+        // 4. Rewrite eligible read-only globals into 0-arg helper functions, capping
+        //    transitive expansion weight to prevent exponential shaderc -O inlining blowup.
+        String[] rewrittenLines = new String[lines.length];
+        Map<String, String> activeReplacements = new HashMap<>();
+        Map<String, Integer> sunkWeights = new HashMap<>();
+        for (int i = 0; i < lines.length; i++) {
+            CandidateGlobal cand = eligibleByLine.get(i);
+            if (cand != null) {
+                int weight = computeExpansionWeight(cand.expr, sunkWeights);
+                if (weight <= MAX_EXPANSION_WEIGHT) {
+                    String expr = replaceIdentifiersInCode(cand.expr, activeReplacements);
+                    rewrittenLines[i] = cand.fullType + " " + HELPER_PREFIX + cand.name
+                            + "() { return " + expr + "; }";
+                    activeReplacements.put(cand.name, HELPER_PREFIX + cand.name + "()");
+                    sunkWeights.put(cand.name, weight);
+                } else if (!activeReplacements.isEmpty()) {
+                    // Keep as a plain global to break exponential DAG fan-out; still rewrite
+                    // references to earlier sunk helpers in its initializer.
+                    rewrittenLines[i] = replaceIdentifiersPreservingComments(lines[i], activeReplacements);
+                } else {
+                    rewrittenLines[i] = lines[i];
+                }
+            } else if (!activeReplacements.isEmpty()) {
+                rewrittenLines[i] = replaceIdentifiersPreservingComments(lines[i], activeReplacements);
+            } else {
+                rewrittenLines[i] = lines[i];
+            }
+        }
+
+        // 5. Annotate branch-nested texture-fetching loops with [[dont_unroll]].
+        String afterSink = String.join("\n", rewrittenLines);
+        return annotateBranchTextureLoops(afterSink);
+    }
+
+    /**
+     * Adds {@code [[dont_unroll]]} to {@code for}/{@code while} loops nested inside a conditional
+     * branch (brace depth &gt;= 2) whose body spans at least {@link #MIN_BRANCH_LOOP_BODY_LINES}
+     * lines and performs a texture fetch.
+     */
+    static String annotateBranchTextureLoops(String glsl) {
+        String[] lines = glsl.split("\n", -1);
+        String[] codeLines = stripCommentsPerLine(lines);
+        List<Integer> markedIndices = new ArrayList<>();
+
+        int depth = 0;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = codeLines[i].trim();
+            if (depth >= 2 && LOOP_START.matcher(codeLines[i]).find()
+                    && !trimmed.contains("dont_unroll") && !trimmed.contains("unroll")) {
+                int bdepth = 0;
+                boolean foundOpen = false;
+                StringBuilder body = new StringBuilder();
+                int bodyLines = 0;
+                for (int j = i; j < Math.min(lines.length, i + 120); j++) {
+                    body.append(codeLines[j]).append('\n');
+                    bodyLines++;
+                    if (codeLines[j].indexOf('{') >= 0) {
+                        foundOpen = true;
+                    }
+                    bdepth += braceDelta(codeLines[j]);
+                    if (foundOpen && bdepth == 0) {
+                        break;
+                    }
+                }
+                if (foundOpen && bdepth == 0
+                        && bodyLines >= MIN_BRANCH_LOOP_BODY_LINES
+                        && TEXTURE_CALL.matcher(body).find()) {
+                    markedIndices.add(i);
+                }
+            }
+            depth += braceDelta(codeLines[i]);
+        }
+
+        if (markedIndices.isEmpty()) {
+            return glsl;
+        }
+
+        for (int idx : markedIndices) {
+            lines[idx] = LOOP_START.matcher(lines[idx]).replaceFirst("$1[[dont_unroll]] $2 (");
+        }
+        return ensureCfaExtension(lines);
+    }
+
+    private static String ensureCfaExtension(String[] lines) {
+        for (String line : lines) {
+            if (line.contains("GL_EXT_control_flow_attributes")) {
+                return String.join("\n", lines);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        boolean inserted = false;
+        for (int i = 0; i < lines.length; i++) {
+            sb.append(lines[i]);
+            if (i + 1 < lines.length) {
+                sb.append('\n');
+            }
+            if (!inserted && lines[i].trim().startsWith("#version")) {
+                sb.append(CFA_EXTENSION).append('\n');
+                inserted = true;
+            }
+        }
+        return sb.toString();
+    }
+
+    private static Set<String> findFunctionsWithOutOrInoutParams(String[] codeLines) {
+        Set<String> result = new HashSet<>();
+        int depth = 0;
+        for (String line : codeLines) {
+            if (depth == 0) {
+                Matcher m = FUNC_HEADER.matcher(line);
+                if (m.find()) {
+                    String params = m.group(2);
+                    if (params.contains("out ") || params.contains("inout ")) {
+                        result.add(m.group(1));
+                    }
+                }
+            }
+            depth += braceDelta(line);
+        }
+        return result;
+    }
+
+    private static boolean isMutatedAnywhere(
+            String[] codeLines, String name, int declLine, Set<String> outInoutFuncs) {
+        String quoted = Pattern.quote(name);
+        // Assignment (including compound and swizzle/index target) or ++/--
+        Pattern mutPat = Pattern.compile(
+                "(?<!\\.)\\b" + quoted + "(?:\\.[xyzwrgba]+|\\[[^\\]]*\\])?\\s*(?:[+\\-*/%&|^]?=(?!=)|<<=|>>=|\\+\\+|--)"
+                        + "|(?:\\+\\+|--)\\s*\\b" + quoted + "\\b");
+        for (int i = 0; i < codeLines.length; i++) {
+            if (i == declLine) {
+                continue;
+            }
+            String line = codeLines[i];
+            if (!line.contains(name)) {
+                continue;
+            }
+            if (mutPat.matcher(line).find()) {
+                return true;
+            }
+            // Conservatively reject if passed to any function that has an out/inout parameter.
+            for (String fn : outInoutFuncs) {
+                if (line.contains(fn + "(") && isIdentifierPresentOutsideDot(line, name)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isUsedBeforeLine(String[] codeLines, String name, int declLine) {
+        for (int i = 0; i < declLine; i++) {
+            if (isIdentifierPresentOutsideDot(codeLines[i], name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isShadowedOrFunctionName(String[] codeLines, String name, int declLine) {
+        String quoted = Pattern.quote(name);
+        Pattern shadowDecl = Pattern.compile(
+                "\\b(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|struct\\s+\\w+)\\s+"
+                        + quoted + "\\b");
+        Pattern funcCallOrDef = Pattern.compile("(?<!\\.)\\b" + quoted + "\\s*\\(");
+        for (int i = 0; i < codeLines.length; i++) {
+            if (i == declLine) {
+                continue;
+            }
+            String line = codeLines[i];
+            if (!line.contains(name)) {
+                continue;
+            }
+            if (shadowDecl.matcher(line).find() || funcCallOrDef.matcher(line).find()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int computeExpansionWeight(String expr, Map<String, Integer> sunkWeights) {
+        if (sunkWeights.isEmpty()) {
+            return 1;
+        }
+        int weight = 1;
+        Matcher m = IDENTIFIER.matcher(expr);
+        while (m.find()) {
+            int start = m.start();
+            if (start > 0 && expr.charAt(start - 1) == '.') {
+                continue;
+            }
+            Integer depWeight = sunkWeights.get(m.group());
+            if (depWeight != null) {
+                weight += depWeight;
+                if (weight > MAX_EXPANSION_WEIGHT) {
+                    return weight;
+                }
+            }
+        }
+        return weight;
+    }
+
+    private static boolean referencesAny(String expr, Set<String> names) {
+        if (names.isEmpty()) {
+            return false;
+        }
+        Matcher m = IDENTIFIER.matcher(expr);
+        while (m.find()) {
+            int start = m.start();
+            if (start > 0 && expr.charAt(start - 1) == '.') {
+                continue;
+            }
+            if (names.contains(m.group())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isIdentifierPresentOutsideDot(String line, String name) {
+        if (!line.contains(name)) {
+            return false;
+        }
+        Matcher m = IDENTIFIER.matcher(line);
+        while (m.find()) {
+            if (m.group().equals(name)) {
+                int start = m.start();
+                if (start == 0 || line.charAt(start - 1) != '.') {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String replaceIdentifiersInCode(String code, Map<String, String> replacements) {
+        if (replacements.isEmpty() || code.isEmpty()) {
+            return code;
+        }
+        Matcher m = IDENTIFIER.matcher(code);
+        StringBuilder sb = null;
+        int last = 0;
+        while (m.find()) {
+            String tok = m.group();
+            String rep = replacements.get(tok);
+            if (rep == null) {
+                continue;
+            }
+            int start = m.start();
+            int end = m.end();
+            if (start > 0 && code.charAt(start - 1) == '.') {
+                continue;
+            }
+            // Do not replace if immediately followed by '(' (function call/declaration)
+            int next = end;
+            while (next < code.length() && (code.charAt(next) == ' ' || code.charAt(next) == '\t')) {
+                next++;
+            }
+            if (next < code.length() && code.charAt(next) == '(') {
+                continue;
+            }
+            if (sb == null) {
+                sb = new StringBuilder(code.length() + 32);
+            }
+            sb.append(code, last, start).append(rep);
+            last = end;
+        }
+        if (sb == null) {
+            return code;
+        }
+        sb.append(code, last, code.length());
+        return sb.toString();
+    }
+
+    private static String replaceIdentifiersPreservingComments(String line, Map<String, String> replacements) {
+        String trimmed = line.trim();
+        if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+            return line;
+        }
+        int lineComment = line.indexOf("//");
+        if (lineComment >= 0) {
+            String codePart = line.substring(0, lineComment);
+            String commentPart = line.substring(lineComment);
+            return replaceIdentifiersInCode(codePart, replacements) + commentPart;
+        }
+        return replaceIdentifiersInCode(line, replacements);
+    }
+
+    private static String[] stripCommentsPerLine(String[] lines) {
+        String[] out = new String[lines.length];
+        boolean inBlock = false;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            StringBuilder sb = new StringBuilder(line.length());
+            int j = 0;
+            while (j < line.length()) {
+                if (inBlock) {
+                    int end = line.indexOf("*/", j);
+                    if (end < 0) {
+                        break;
+                    }
+                    inBlock = false;
+                    j = end + 2;
+                } else if (j + 1 < line.length() && line.charAt(j) == '/' && line.charAt(j + 1) == '/') {
+                    break;
+                } else if (j + 1 < line.length() && line.charAt(j) == '/' && line.charAt(j + 1) == '*') {
+                    inBlock = true;
+                    j += 2;
+                } else {
+                    sb.append(line.charAt(j));
+                    j++;
+                }
+            }
+            out[i] = sb.toString();
+        }
+        return out;
+    }
+
+    private static List<String> splitTopLevelCommas(String s) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        int depth = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '(' || c == '[' || c == '{') {
+                depth++;
+            } else if (c == ')' || c == ']' || c == '}') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                parts.add(cur.toString());
+                cur.setLength(0);
+                continue;
+            }
+            cur.append(c);
+        }
+        parts.add(cur.toString());
+        return parts;
+    }
+
+    private static String leadingIdentifier(String s) {
+        Matcher m = IDENTIFIER.matcher(s);
+        return m.find() && m.start() == 0 ? m.group() : null;
+    }
+
+    private static boolean startsWithAny(String s, String[] prefixes) {
+        for (String p : prefixes) {
+            if (s.startsWith(p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int braceDelta(String line) {
+        int d = 0;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '{') {
+                d++;
+            } else if (c == '}') {
+                d--;
+            }
+        }
+        return d;
+    }
+
+    private record CandidateGlobal(int lineIndex, String fullType, String name, String expr) {
+    }
+}

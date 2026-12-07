@@ -2,6 +2,7 @@ package org.soutalab.facet.forge.terrain;
 
 import org.soutalab.facet.core.geometry.GeneralQuad;
 import org.soutalab.facet.core.geometry.PackedAxisQuad;
+import org.soutalab.facet.vulkan.terrain.lane1.TerrainSectionStore;
 
 import java.util.Arrays;
 
@@ -9,8 +10,8 @@ import java.util.Arrays;
  * The reusable output of one section mesh: axis quads and general quads, each grouped by layer
  * (SOLID, CUTOUT, TRANSLUCENT in that order) so the section store can lay a section's quads down
  * as one contiguous, layer-ordered range per slab. Buffers grow to the largest section seen and
- * are then reused for every later build - a mesher worker owns one instance and allocates
- * nothing per section once warm.
+ * are reused for later builds. Translucent ordering metadata belongs to the completed
+ * mesh and can outlive the pooled buffers.
  * <p>
  * Axis quads are stored as their four packed words. When the mesh ran with an auxiliary column
  * (a pack asked for {@code mc_Entity}), a parallel {@code short} per quad of both kinds is
@@ -44,8 +45,7 @@ public final class MeshBuffers {
     private final int[][] axisLight = new int[TerrainLayer.COUNT][];
     private final float[][] axisMid = new float[TerrainLayer.COUNT][];
     private final int[][] axisMidBlock = new int[TerrainLayer.COUNT][];
-    private final float[][] generalPositions = new float[TerrainLayer.COUNT][];
-    private final int[][] generalMeta = new int[TerrainLayer.COUNT][];
+    private final int[][] generalWords = new int[TerrainLayer.COUNT][];
     private final short[][] generalAux = new short[TerrainLayer.COUNT][];
     private final int[][] generalLight = new int[TerrainLayer.COUNT][];
     private final float[][] generalMid = new float[TerrainLayer.COUNT][];
@@ -54,6 +54,7 @@ public final class MeshBuffers {
     private boolean auxEnabled;
     private boolean midEnabled;
     private boolean midBlockEnabled;
+    private int sectionFlags;
 
     // The distinct texture indices this build's quads sample, in first-use order. The
     // animation gate's residency ledger (AnimatedTextureActivity) is fed from this set:
@@ -66,6 +67,18 @@ public final class MeshBuffers {
     private int[] distinctTextures = new int[64];
     private int distinctTextureCount;
 
+    private TerrainSectionStore.TranslucentMeta translucentMeta;
+    private final int[] preparedFaceCounts = new int[12];
+    private boolean faceBucketsPrepared;
+    // Worker-local scratch for prepareFaceBuckets() (zero GC once pooled buffers are warm).
+    private byte[] bucketFaces = new byte[0];
+    private int[] bucketDstOf = new int[0];
+    private int[] bucketTmpAxis = new int[0];
+    private int[] bucketTmpLight = new int[0];
+    private short[] bucketTmpAux = new short[0];
+    private float[] bucketTmpMid = new float[0];
+    private int[] bucketTmpMidBlock = new int[0];
+
     public MeshBuffers() {
         for (int layer = 0; layer < TerrainLayer.COUNT; layer++) {
             axisWords[layer] = new int[256 * 4];
@@ -73,8 +86,7 @@ public final class MeshBuffers {
             axisLight[layer] = new int[256 * 2];
             axisMid[layer] = new float[256 * 2];
             axisMidBlock[layer] = new int[256 * 4];
-            generalPositions[layer] = new float[256 * 12];
-            generalMeta[layer] = new int[256 * 9];
+            generalWords[layer] = new int[256 * GeneralQuad.WORD_COUNT];
             generalAux[layer] = new short[256];
             generalLight[layer] = new int[256 * 2];
             generalMid[layer] = new float[256 * 2];
@@ -95,9 +107,12 @@ public final class MeshBuffers {
     public void reset(boolean aux, boolean mid, boolean midBlock) {
         Arrays.fill(axisCounts, 0);
         Arrays.fill(generalCounts, 0);
+        translucentMeta = null;
+        faceBucketsPrepared = false;
         this.auxEnabled = aux;
         this.midEnabled = mid;
         this.midBlockEnabled = midBlock;
+        this.sectionFlags = 0;
         distinctTextureCount = 0;
         if (++textureStampSerial == Integer.MAX_VALUE) {
             Arrays.fill(textureStamps, 0);
@@ -139,6 +154,14 @@ public final class MeshBuffers {
 
     public boolean auxEnabled() {
         return auxEnabled;
+    }
+
+    public int sectionFlags() {
+        return sectionFlags;
+    }
+
+    public void setSectionFlags(int sectionFlags) {
+        this.sectionFlags = sectionFlags;
     }
 
     public boolean midEnabled() {
@@ -184,6 +207,13 @@ public final class MeshBuffers {
             System.arraycopy(midBlock, 0, axisMidBlock[layer], count * 4, 4);
         }
         axisCounts[layer] = count + 1;
+        if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
+            // A post-build append (the LittleTiles drain append) invalidates the
+            // worker-prepared translucent reduction; toRaw re-prepares on demand.
+            translucentMeta = null;
+        } else {
+            faceBucketsPrepared = false;
+        }
         noteTextureIndex(quad.textureIndex());
     }
 
@@ -238,22 +268,25 @@ public final class MeshBuffers {
                     "shade and alpha must be byte values 0..255: " + shade + ", " + alpha);
         }
         int count = generalCounts[layer];
-        if ((count + 1) * 12 > generalPositions[layer].length) {
-            generalPositions[layer] = Arrays.copyOf(generalPositions[layer], generalPositions[layer].length * 2);
-            generalMeta[layer] = Arrays.copyOf(generalMeta[layer], generalMeta[layer].length * 2);
+        if ((count + 1) * GeneralQuad.WORD_COUNT > generalWords[layer].length) {
+            generalWords[layer] = Arrays.copyOf(generalWords[layer], generalWords[layer].length * 2);
             generalAux[layer] = Arrays.copyOf(generalAux[layer], generalAux[layer].length * 2);
             generalLight[layer] = Arrays.copyOf(generalLight[layer], generalLight[layer].length * 2);
             generalMid[layer] = Arrays.copyOf(generalMid[layer], generalMid[layer].length * 2);
             generalMidBlock[layer] = Arrays.copyOf(generalMidBlock[layer], generalMidBlock[layer].length * 2);
         }
-        System.arraycopy(positions, 0, generalPositions[layer], count * 12, 12);
-        int meta = count * 9;
-        generalMeta[layer][meta] = textureIndex;
-        generalMeta[layer][meta + 1] = lightWord;
-        generalMeta[layer][meta + 2] = normalPacked;
-        generalMeta[layer][meta + 3] = flags;
-        System.arraycopy(uvPacked, 0, generalMeta[layer], meta + 4, 4);
-        generalMeta[layer][meta + 8] = shade | (alpha << 8);
+        int[] words = generalWords[layer];
+        int base = count * GeneralQuad.WORD_COUNT;
+        for (int i = 0; i < 12; i++) {
+            words[base + i] = Float.floatToRawIntBits(positions[i]);
+        }
+        int meta = base + 12;
+        words[meta] = textureIndex;
+        words[meta + 1] = lightWord;
+        words[meta + 2] = normalPacked;
+        words[meta + 3] = flags;
+        System.arraycopy(uvPacked, 0, words, meta + 4, 4);
+        words[meta + 8] = shade | (alpha << 8);
         generalAux[layer][count] = aux;
         generalLight[layer][count * 2] = cornerLight0;
         generalLight[layer][count * 2 + 1] = cornerLight1;
@@ -263,6 +296,9 @@ public final class MeshBuffers {
             System.arraycopy(midBlock, 0, generalMidBlock[layer], count * 4, 4);
         }
         generalCounts[layer] = count + 1;
+        if (layer == TerrainSectionStore.LAYER_TRANSLUCENT) {
+            translucentMeta = null;
+        }
         noteTextureIndex(textureIndex);
     }
 
@@ -291,14 +327,174 @@ public final class MeshBuffers {
         return generalLight[layer];
     }
 
-    /** One layer's general-quad positions: {@code generalCount(layer) * 12} valid entries. */
-    public float[] generalPositions(int layer) {
-        return generalPositions[layer];
+    /**
+     * Stable O(N) 6-direction face bucketing of SOLID & CUTOUT axis quads on the mesh worker
+     * thread (over ordinary cached Java arrays), keeping parallel light and auxiliary arrays in
+     * exact lockstep so the render thread's upload never reads back slab memory.
+     */
+    void prepareFaceBuckets() {
+        Arrays.fill(preparedFaceCounts, 0);
+        for (int layer = 0; layer < TerrainSectionStore.LAYER_TRANSLUCENT; layer++) {
+            int count = axisCounts[layer];
+            if (count <= 0) {
+                continue;
+            }
+            int[] words = axisWords[layer];
+            int[] counts = new int[6];
+            if (bucketFaces.length < count) {
+                bucketFaces = new byte[count];
+                bucketDstOf = new int[count];
+            }
+            byte[] faces = bucketFaces;
+            int distinct = 0;
+            for (int i = 0; i < count; i++) {
+                int word0 = words[i * 4];
+                int axis = (word0 >>> 18) & 3;
+                int neg = (word0 >>> 20) & 1;
+                int face = Math.min(5, axis * 2 + neg);
+                faces[i] = (byte) face;
+                if (counts[face]++ == 0) {
+                    distinct++;
+                }
+            }
+            System.arraycopy(counts, 0, preparedFaceCounts, layer * 6, 6);
+            if (distinct <= 1) {
+                continue;
+            }
+            int[] offsets = new int[6];
+            int sum = 0;
+            for (int f = 0; f < 6; f++) {
+                offsets[f] = sum;
+                sum += counts[f];
+            }
+            int[] dstOf = bucketDstOf;
+            for (int i = 0; i < count; i++) {
+                dstOf[i] = offsets[faces[i]]++;
+            }
+            int wordLen = count * 4;
+            if (bucketTmpAxis.length < wordLen) {
+                bucketTmpAxis = new int[wordLen];
+            }
+            int[] tmpAxis = bucketTmpAxis;
+            for (int i = 0; i < count; i++) {
+                int s = i * 4;
+                int d = dstOf[i] * 4;
+                tmpAxis[d] = words[s];
+                tmpAxis[d + 1] = words[s + 1];
+                tmpAxis[d + 2] = words[s + 2];
+                tmpAxis[d + 3] = words[s + 3];
+            }
+            System.arraycopy(tmpAxis, 0, words, 0, wordLen);
+
+            int[] light = axisLight[layer];
+            int lightLen = count * 2;
+            if (light != null && light.length >= lightLen) {
+                if (bucketTmpLight.length < lightLen) {
+                    bucketTmpLight = new int[lightLen];
+                }
+                int[] tmpLight = bucketTmpLight;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 2;
+                    int d = dstOf[i] * 2;
+                    tmpLight[d] = light[s];
+                    tmpLight[d + 1] = light[s + 1];
+                }
+                System.arraycopy(tmpLight, 0, light, 0, lightLen);
+            }
+            if (auxEnabled) {
+                short[] aux = axisAux[layer];
+                if (bucketTmpAux.length < count) {
+                    bucketTmpAux = new short[count];
+                }
+                short[] tmp = bucketTmpAux;
+                for (int i = 0; i < count; i++) {
+                    tmp[dstOf[i]] = aux[i];
+                }
+                System.arraycopy(tmp, 0, aux, 0, count);
+            }
+            if (midEnabled) {
+                float[] mid = axisMid[layer];
+                int midLen = count * 2;
+                if (bucketTmpMid.length < midLen) {
+                    bucketTmpMid = new float[midLen];
+                }
+                float[] tmp = bucketTmpMid;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 2;
+                    int d = dstOf[i] * 2;
+                    tmp[d] = mid[s];
+                    tmp[d + 1] = mid[s + 1];
+                }
+                System.arraycopy(tmp, 0, mid, 0, midLen);
+            }
+            if (midBlockEnabled) {
+                int[] mb = axisMidBlock[layer];
+                int mbLen = count * 4;
+                if (bucketTmpMidBlock.length < mbLen) {
+                    bucketTmpMidBlock = new int[mbLen];
+                }
+                int[] tmp = bucketTmpMidBlock;
+                for (int i = 0; i < count; i++) {
+                    int s = i * 4;
+                    int d = dstOf[i] * 4;
+                    tmp[d] = mb[s];
+                    tmp[d + 1] = mb[s + 1];
+                    tmp[d + 2] = mb[s + 2];
+                    tmp[d + 3] = mb[s + 3];
+                }
+                System.arraycopy(tmp, 0, mb, 0, mbLen);
+            }
+        }
+        faceBucketsPrepared = true;
     }
 
-    /** One layer's general-quad meta words: {@code generalCount(layer) * 9} valid entries. */
+    boolean faceBucketsPrepared() {
+        return faceBucketsPrepared;
+    }
+
+    int[] preparedFaceCounts() {
+        return faceBucketsPrepared ? preparedFaceCounts : null;
+    }
+
+    void prepareTranslucentMeta() {
+        int layer = TerrainSectionStore.LAYER_TRANSLUCENT;
+        translucentMeta = TerrainSectionStore.reducePackedTranslucent(
+                axisWords[layer], axisCounts[layer], generalWords[layer], generalCounts[layer]);
+    }
+
+    TerrainSectionStore.TranslucentMeta translucentMeta() {
+        return translucentMeta;
+    }
+
+    void clearTranslucentMeta() {
+        translucentMeta = null;
+    }
+
+    /** One layer's packed general quads, in slab word order. */
+    public int[] generalWords(int layer) {
+        return generalWords[layer];
+    }
+
+    /** A position snapshot for callers that inspect the mesh as separate columns. */
+    public float[] generalPositions(int layer) {
+        float[] positions = new float[generalCounts[layer] * 12];
+        for (int quad = 0; quad < generalCounts[layer]; quad++) {
+            for (int i = 0; i < 12; i++) {
+                positions[quad * 12 + i] =
+                        Float.intBitsToFloat(generalWords[layer][quad * GeneralQuad.WORD_COUNT + i]);
+            }
+        }
+        return positions;
+    }
+
+    /** A metadata snapshot for callers that inspect the mesh as separate columns. */
     public int[] generalMeta(int layer) {
-        return generalMeta[layer];
+        int[] meta = new int[generalCounts[layer] * 9];
+        for (int quad = 0; quad < generalCounts[layer]; quad++) {
+            System.arraycopy(generalWords[layer], quad * GeneralQuad.WORD_COUNT + 12,
+                    meta, quad * 9, 9);
+        }
+        return meta;
     }
 
     /** One layer's axis mid-texcoord values: {@code axisCount(layer) * 2} valid entries. */
@@ -378,9 +574,12 @@ public final class MeshBuffers {
 
     public GeneralQuad generalQuad(int layer, int i) {
         float[] positions = new float[12];
-        System.arraycopy(generalPositions[layer], i * 12, positions, 0, 12);
-        int meta = i * 9;
-        int[] m = generalMeta[layer];
+        int base = i * GeneralQuad.WORD_COUNT;
+        for (int cornerWord = 0; cornerWord < 12; cornerWord++) {
+            positions[cornerWord] = Float.intBitsToFloat(generalWords[layer][base + cornerWord]);
+        }
+        int meta = base + 12;
+        int[] m = generalWords[layer];
         int[] uvPacked = new int[4];
         System.arraycopy(m, meta + 4, uvPacked, 0, 4);
         int shadeWord = m[meta + 8];

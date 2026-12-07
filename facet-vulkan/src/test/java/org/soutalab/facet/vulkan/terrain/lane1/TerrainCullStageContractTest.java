@@ -3,6 +3,8 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
+import org.lwjgl.vulkan.VkDrawIndexedIndirectCommand;
+import org.soutalab.facet.shader.transform.FacetTerrainFetch;
 import org.soutalab.facet.core.frame.ActiveRenderTargets;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
@@ -16,6 +18,7 @@ import org.soutalab.facet.core.shader.SpirvModuleBundle;
 import org.soutalab.facet.core.shader.TerrainPassKind;
 import org.soutalab.facet.core.shader.TerrainStageProgram;
 
+import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -32,7 +35,7 @@ import static org.soutalab.facet.vulkan.terrain.lane1.FrustumExtractor.DepthConv
 class TerrainCullStageContractTest {
 
     @Test
-    void computeCullEmitsPackedDrawsInSixLayerStreamRegions() {
+    void computeCullEmitsPackedDrawsForOpaqueLayers() {
         String shader = Lane1Shaders.CULL_COMPUTE;
         assertTrue(shader.contains("layout(local_size_x = 64) in;"));
         assertTrue(shader.contains("vec4 planes[6];"));
@@ -46,19 +49,77 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("binding = 4) readonly buffer Ranges"));
         assertTrue(shader.contains("if (quadCount == 0u) return;"));
         assertTrue(shader.contains("uint index = atomicAdd(counts[region], 1u);"));
-        assertTrue(shader.contains("(region * pc.regionStride + index) * 4u"));
-        assertTrue(shader.contains("commands[base + 0u] = quadCount * 6u;"));
-        assertTrue(shader.contains("commands[base + 1u] = 1u;"));
-        assertTrue(shader.contains("commands[base + 2u] = firstQuad * 6u;"));
-        assertTrue(shader.contains("commands[base + 3u] = slot;"));
         assertTrue(shader.contains("if (!frustumVisible(mn, mx)) return;"));
         assertTrue(shader.contains("atomicAdd(counts[6], 1u);"));
-        assertTrue(shader.contains("layer < 3u"));
+        assertTrue(shader.contains("layer < 2u"));
+        assertTrue(Lane1Shaders.SHADOW_CULL_COMPUTE.contains("layer < 2u"));
         assertTrue(shader.contains("slot * 12u + layer * 4u"));
-        assertTrue(shader.contains("emitCommand(layer * 2u, ranges[range + 1u],"));
-        assertTrue(shader.contains("uint(d.axisOffset / 16u) + ranges[range], slot);"));
+        // A-9 (q-facet-v040-0153) + q-facet-v040-0193: neither axis layer goes
+        // out as one whole-range command any more; both emit per-face runs
+        // through emitAxisRuns under the camera-side keep mask, fed by the
+        // FaceCounts buffer (faceBase = layer * 6 selects the layer's counts).
+        assertTrue(shader.contains("binding = 7) readonly buffer FaceCounts"));
+        assertTrue(shader.contains("uint quads = faceCounts[slot * 12u + faceBase + face];"));
+        assertTrue(shader.contains(
+                "emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
+        assertFalse(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
         assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
-        assertTrue(shader.contains("uint(d.generalOffset / 84u) + ranges[range + 2u], slot);"));
+        assertTrue(shader.contains("(uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);"));
+    }
+
+    @Test
+    void mainAndShadowCullWriteTheVulkanIndexedIndirectLayout() {
+        assertEquals(20, VkDrawIndexedIndirectCommand.SIZEOF);
+        assertEquals(0, VkDrawIndexedIndirectCommand.INDEXCOUNT);
+        assertEquals(4, VkDrawIndexedIndirectCommand.INSTANCECOUNT);
+        assertEquals(8, VkDrawIndexedIndirectCommand.FIRSTINDEX);
+        assertEquals(12, VkDrawIndexedIndirectCommand.VERTEXOFFSET);
+        assertEquals(16, VkDrawIndexedIndirectCommand.FIRSTINSTANCE);
+        // Both culls' axis regions carry up to three runs per section (SOLID
+        // since A-9, q-facet-v040-0153; CUTOUT since q-facet-v040-0193), so the
+        // region bases are the shared 0, 3, 4, 7 stride layout instead of the
+        // plain region slot.
+        for (String cullShader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
+            assertTrue(cullShader.contains("region == 1u ? 3u * pc.regionStride"));
+            assertTrue(cullShader.contains("region == 2u ? 4u * pc.regionStride"));
+            assertTrue(cullShader.contains(": 7u * pc.regionStride;"));
+            assertTrue(cullShader.contains("(regionBase + index) * 5u"));
+        }
+        for (String shader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
+            assertTrue(shader.contains("commands[base + 0u] = quadCount * 6u;"));
+            assertTrue(shader.contains("commands[base + 1u] = 1u;"));
+            assertTrue(shader.contains("commands[base + 2u] = 0u;"));
+            assertTrue(shader.contains("commands[base + 3u] = firstQuad * 4u;"));
+            assertTrue(shader.contains("commands[base + 4u] = slot;"));
+        }
+    }
+
+    @Test
+    void indexedDrawPreservesBothStreamsTriangleOrderAtNonzeroSlabOffset() {
+        int firstQuad = 100_003;
+        for (boolean general : new boolean[]{false, true}) {
+            String builtIn = general ? Lane1Shaders.GENERAL_VERTEX : Lane1Shaders.AXIS_VERTEX;
+            String pack = FacetTerrainFetch.headerGlsl(general);
+            String cornerDecode = general ? "int corner = gl_VertexIndex & 3;"
+                    : "uint cornerIndex = uint(gl_VertexIndex) & 3u;";
+            for (String vertex : List.of(builtIn, pack)) {
+                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u"));
+                assertFalse(vertex.contains("uint(gl_VertexIndex) / 6u"));
+                assertTrue(vertex.contains(cornerDecode));
+            }
+            IntBuffer indices = IntBuffer.allocate(12);
+            Lane1QuadIndices.fill(indices, 2, general);
+            indices.flip();
+            int[] expectedCorners = general ? new int[]{0, 1, 2, 0, 2, 3}
+                    : new int[]{0, 1, 2, 2, 1, 3};
+            for (int quad = firstQuad; quad < firstQuad + 2; quad++) {
+                for (int corner : expectedCorners) {
+                    int vertexIndex = indices.get() + firstQuad * 4;
+                    assertEquals(quad, vertexIndex / 4);
+                    assertEquals(corner, vertexIndex & 3);
+                }
+            }
+        }
     }
 
     private static final CameraPose ZERO = pose(0, 0, 0);

@@ -54,10 +54,92 @@ public final class ShaderFrameStateFeeder {
     private static final Matrix4f PREVIOUS_PROJECTION = new Matrix4f();
     /** The frame's raw GL model view, before the CS-1 normalization strips its local translation. */
     private static final Matrix4f RAW_MODEL_VIEW = new Matrix4f();
+    private static final Matrix4f SCRATCH_MAT4_A = new Matrix4f();
+    private static final Matrix4f SCRATCH_MAT4_B = new Matrix4f();
+    private static final Matrix4f SCRATCH_SUN_ROT = new Matrix4f();
+    private static final Matrix4f SCRATCH_SHADOW_VIEW = new Matrix4f();
+    private static final Matrix3f SCRATCH_MAT3 = new Matrix3f();
+    private static final Vector3f SCRATCH_VEC3_A = new Vector3f();
+    private static final Vector3f SCRATCH_SUN_DIR = new Vector3f();
+    private static final Vector3d SCRATCH_SNAPPED_POS = new Vector3d();
+    private static final float[] SCRATCH_MAT4_FLAT = new float[16];
+    private static final BlockPos.MutableBlockPos SCRATCH_BLOCK_POS = new BlockPos.MutableBlockPos();
+    private static final java.util.IdentityHashMap<net.minecraft.world.biome.Biome, Integer> BIOME_CATEGORY_CACHE =
+            new java.util.IdentityHashMap<>();
     private static boolean havePrevious;
     private static long lastFrameNanos;
     /** The dimension the previous pair was last fed in; a change snaps the pair. */
     private static int lastDimension = Integer.MIN_VALUE;
+    /**
+     * Set once {@code ShaderPackAccess.onFogSetupComplete()} has sampled GL fog state after
+     * {@code EntityRenderer.setupFog}. Once observed, {@link #fill} skips its pre-setupFog
+     * {@link #fillFog} readback (4x {@code glGetFloat} + 1x {@code glGetInteger}) that would
+     * otherwise be unconditionally overwritten milliseconds later in the same world pass.
+     */
+    private static boolean fogSetupObserved;
+
+    // Cached shadow-camera intermediates populated by fillCelestialAndShadow() and reused by
+    // buildEnvironment() in the same frame so sun/shadow trig and snap-delta math never run twice
+    // and never allocate temporary Matrix4f/Matrix3f/Vector3f/Vector3d objects.
+    private static ShaderFrameState cachedShadowState;
+    private static float cachedShadowCelestialAngle = Float.NaN;
+    private static float cachedShadowSunPathRotation = Float.NaN;
+    private static double cachedShadowCamX = Double.NaN;
+    private static double cachedShadowCamY = Double.NaN;
+    private static double cachedShadowCamZ = Double.NaN;
+    private static float cachedShadowIntervalSize = Float.NaN;
+    private static final Matrix4f CACHED_SHADOW_ROTATION = new Matrix4f();
+    private static final Vector3f CACHED_SHADOW_LIGHT_DIR = new Vector3f();
+    private static final Vector3d CACHED_SHADOW_SNAP_DELTA = new Vector3d();
+
+    // D-1 (PERF-SCOUT5): the built ShadowCamera of shadowCameraOf, cached under the
+    // function's full input key. shadowCameraOf is a pure function of (celestialAngle,
+    // sunPathRotation, cameraPosition, shadowIntervalSize, shadowProjection elements):
+    // every helper it calls takes only those values plus constants, and its result
+    // pieces are immutable or privately owned (FrustumPlanes clones its array in and
+    // out, CameraPose is a record, the light direction is a fresh Vector3f owned by
+    // the record and mutated by no caller). The projection is keyed by its
+    // 16 elements directly, not by the directive scalars it was derived from, so a
+    // stale projection in the refresh window keys exactly what the build would read.
+    private static ShadowCamera cachedSupplyShadowCamera;
+    private static ShaderFrameState cachedSupplyState;
+    private static float cachedSupplyCelestialAngle = Float.NaN;
+    private static float cachedSupplySunPathRotation = Float.NaN;
+    private static double cachedSupplyCamX = Double.NaN;
+    private static double cachedSupplyCamY = Double.NaN;
+    private static double cachedSupplyCamZ = Double.NaN;
+    private static float cachedSupplyIntervalSize = Float.NaN;
+    private static final float[] cachedSupplyProjection = new float[16];
+
+    // B1 (0.3 harvest, E7 mechanism): skip the shadow frustum's per-frame plane
+    // extraction when the combined shadow matrix's quantized key is unchanged.
+    // Lab switch facet.shadowFrustumInitCache, default off = extraction every
+    // frame (the pre-change behaviour); the 0.3 original shipped default-off
+    // for the same reason - the skip stays opt-in until a same-protocol A/B
+    // leg adopts it. See ShadowFrustumInitCache for the key design.
+    private static final boolean SHADOW_FRUSTUM_INIT_CACHE =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.shadowFrustumInitCache");
+    private static final ShadowFrustumInitCache SHADOW_FRUSTUM_CACHE = new ShadowFrustumInitCache();
+    private static final float[] SCRATCH_SHADOW_FLAT = new float[16];
+
+    /**
+     * The shadow frustum over a combined shadow matrix: through the B1
+     * quantized-key cache while its lab switch is on, the direct extraction
+     * otherwise. Both shadow seats (the environment build and
+     * {@link #shadowCameraOf}) share the one cache - they extract from the
+     * same projection * rotation product, so a hit in either is the other's
+     * hit too.
+     */
+    static FrustumPlanes shadowFrustumFromMatrix(Matrix4f combined) {
+        if (!SHADOW_FRUSTUM_INIT_CACHE) {
+            return frustumFromMatrix(combined);
+        }
+        return SHADOW_FRUSTUM_CACHE.frustum(combined.get(SCRATCH_SHADOW_FLAT),
+                () -> frustumFromMatrix(combined));
+    }
+
+    /** Reusable per-frame environment container returned by {@link #buildEnvironment}. */
+    private static final MutablePackFrameEnvironment REUSABLE_ENV = new MutablePackFrameEnvironment();
 
     /** The player-mood tracker's state (see {@link #advancePlayerMood}). */
     private static float moodValue;
@@ -67,6 +149,21 @@ public final class ShaderFrameStateFeeder {
 
     /** Natural logarithm of 2, the halflife smoothing's decay base. */
     private static final double LN_OF_2 = Math.log(2.0);
+
+    /**
+     * Fixed Iris / OptiFine shadow camera retreat distance along the light
+     * direction ({@code translate(0, 0, -100.0f)} in {@code ShadowMatrices}).
+     * Paired with the pack's {@code shadowNearPlane} / {@code shadowFarPlane}
+     * (defaults {@code 0.05f} / {@code 256.0f}), this places the player at
+     * shadow-view {@code z = -100} ({@code ndc_z ≈ -0.219}, distorted
+     * {@code shadowPos.z ≈ 0.478 < 0.5}) regardless of {@code shadowDistance}.
+     * Retreating by {@code shadowDistance} instead pushed the player to
+     * {@code z = -256} (at BSL's default {@code shadowDistance = 256}) or
+     * beyond the far plane (at Ultra's {@code 512}), causing BSL's
+     * {@code IsSampleInShadowmap} ({@code shadowPos.z < 0.5}) to reject every
+     * light-shaft raymarch sample and fall back to unoccluded sunlight in caves.
+     */
+    static final float SHADOW_CAMERA_DISTANCE = 100.0f;
 
     private ShaderFrameStateFeeder() {
     }
@@ -156,6 +253,7 @@ public final class ShaderFrameStateFeeder {
         // field from a world that is not on screen, one frame of velocity
         // spike in every TAA / motion-blur derivation.
         int dimension = world.provider.getDimension();
+        state.dimensionId = dimension;
         boolean snapPrevious = !havePrevious || dimension != lastDimension;
         lastDimension = dimension;
         readGlMatrix(GL11.GL_MODELVIEW_MATRIX, RAW_MODEL_VIEW);
@@ -206,7 +304,8 @@ public final class ShaderFrameStateFeeder {
         // (bundle L-H): sampled at the feet it disagreed with the eye
         // whenever the block underfoot differed - carpet, snow layers, the
         // block below a water surface.
-        int combinedLight = world.getCombinedLight(new BlockPos(eyeX, eyeY, eyeZ), 0);
+        SCRATCH_BLOCK_POS.setPos(eyeX, eyeY, eyeZ);
+        int combinedLight = world.getCombinedLight(SCRATCH_BLOCK_POS, 0);
         state.eyeBrightnessBlock = ((combinedLight >> 4) & 0xF) * 16;
         state.eyeBrightnessSky = ((combinedLight >> 20) & 0xF) * 16;
         // The smoothed eye brightness follows the raw pair on the pack's
@@ -256,6 +355,9 @@ public final class ShaderFrameStateFeeder {
             state.isSneaking = mc.player.isSneaking();
             state.isSprinting = mc.player.isSprinting();
             state.isOnGround = mc.player.onGround;
+            state.isFlying = mc.player.capabilities.isFlying
+                    || mc.player.isElytraFlying()
+                    || mc.player.isSpectator();
             state.isSpectator = mc.player.isSpectator();
             state.isHurt = mc.player.hurtTime > 0;
             state.isInvisible = mc.player.isInvisible();
@@ -283,16 +385,21 @@ public final class ShaderFrameStateFeeder {
         // wholesale - and the precipitation form follows the biome's own
         // snow enablement first, because canRain is false exactly where
         // snow is enabled, which used to report every snow biome as NONE.
-        BlockPos viewPos = new BlockPos(view);
-        net.minecraft.world.biome.Biome biome = world.getBiome(viewPos);
+        SCRATCH_BLOCK_POS.setPos(view.posX, view.posY, view.posZ);
+        net.minecraft.world.biome.Biome biome = world.getBiome(SCRATCH_BLOCK_POS);
         state.biomeId = net.minecraft.world.biome.Biome.getIdForBiome(biome);
-        java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
-        for (net.minecraftforge.common.BiomeDictionary.Type type
-                : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
-            biomeTypeNames.add(type.getName());
+        Integer cachedCategory = BIOME_CATEGORY_CACHE.get(biome);
+        if (cachedCategory == null) {
+            java.util.Set<String> biomeTypeNames = new java.util.HashSet<>();
+            for (net.minecraftforge.common.BiomeDictionary.Type type
+                    : net.minecraftforge.common.BiomeDictionary.getTypes(biome)) {
+                biomeTypeNames.add(type.getName());
+            }
+            cachedCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
+            BIOME_CATEGORY_CACHE.put(biome, cachedCategory);
         }
-        state.biomeCategory = BiomeCategoryMapping.categoryFor(biomeTypeNames);
-        state.biomeTemperature = biome.getTemperature(viewPos);
+        state.biomeCategory = cachedCategory;
+        state.biomeTemperature = biome.getTemperature(SCRATCH_BLOCK_POS);
         state.biomeRainfall = biome.getRainfall();
         state.biomePrecipitation = BiomeCategoryMapping.precipitationFor(
                 biome.getEnableSnow(), biome.canRain());
@@ -305,10 +412,13 @@ public final class ShaderFrameStateFeeder {
         Vec3d sky = world.getSkyColor(view, partialTicks);
         state.skyColor.set((float) sky.x, (float) sky.y, (float) sky.z);
         // The frame's fog facts off the live GL fog state (fillFog): sampled
-        // here for the feed's other consumers and re-sampled at the fog
-        // setup's return, because at this seat the host has not yet run this
-        // frame's fog setup (hunt H1-09 - see fillFog).
-        fillFog(state);
+        // here only until onFogSetupComplete() has been observed in this session;
+        // once setupFog() is confirmed active, onFogSetupComplete() unconditionally
+        // overwrites all five fog fields later in the same world pass before any
+        // rendering runs (hunt H1-09), avoiding 5 redundant GL readbacks per frame.
+        if (!fogSetupObserved) {
+            fillFog(state);
+        }
 
         // The celestial positions and the shadow pair are filled from the
         // gbuffer model view read above (fillCelestialAndShadow): the
@@ -362,6 +472,21 @@ public final class ShaderFrameStateFeeder {
         state.fogMode = GL11.glGetInteger(GL11.GL_FOG_MODE);
     }
 
+    /** Marks that {@code setupFog}'s return hook has run so {@link #fill} can skip pre-setup fog readbacks. */
+    public static void noteFogSetupObserved() {
+        fogSetupObserved = true;
+    }
+
+    /** Package-private reset for unit tests. */
+    static void resetFogSetupObservedForTest() {
+        fogSetupObserved = false;
+    }
+
+    /** Package-private accessor for unit tests. */
+    static boolean isFogSetupObservedForTest() {
+        return fogSetupObserved;
+    }
+
     // ------------------------------------------------------- celestial + shadow math
     // Pure functions of the frame's angles and the pack constants on the state: no GL
     // or Minecraft state, so the celestial and shadow seats are unit-testable
@@ -401,11 +526,17 @@ public final class ShaderFrameStateFeeder {
      * east.
      */
     static Vector3f sunDirectionWorld(float celestialAngle, float sunPathRotationDegrees) {
-        Matrix4f rotation = new Matrix4f()
+        return sunDirectionWorldInto(celestialAngle, sunPathRotationDegrees, new Matrix4f(), new Vector3f());
+    }
+
+    /** Zero-allocation variant of {@link #sunDirectionWorld}. */
+    static Vector3f sunDirectionWorldInto(float celestialAngle, float sunPathRotationDegrees,
+                                          Matrix4f scratchRot, Vector3f out) {
+        scratchRot.identity()
                 .rotateY((float) Math.toRadians(-90.0))
                 .rotateZ((float) Math.toRadians(sunPathRotationDegrees))
                 .rotateX(celestialAngle * (float) (Math.PI * 2.0));
-        return rotation.transformDirection(new Vector3f(0.0f, 1.0f, 0.0f));
+        return scratchRot.transformDirection(out.set(0.0f, 1.0f, 0.0f));
     }
 
     /** The world-space direction toward the shadow-casting body: the sun by day, the moon by night. */
@@ -433,8 +564,14 @@ public final class ShaderFrameStateFeeder {
      */
     static Matrix4f shadowViewRotation(float celestialAngle, float sunPathRotationDegrees) {
         Vector3f sun = sunDirectionWorld(celestialAngle, sunPathRotationDegrees);
-        float lightCelestial = sun.y >= 0.0f ? celestialAngle : celestialAngle - 0.5f;
-        return new Matrix4f()
+        return shadowViewRotationInto(celestialAngle, sunPathRotationDegrees, sun.y >= 0.0f, new Matrix4f());
+    }
+
+    /** Zero-allocation variant of {@link #shadowViewRotation} taking the precomputed day/night flag. */
+    static Matrix4f shadowViewRotationInto(float celestialAngle, float sunPathRotationDegrees,
+                                           boolean sunCaster, Matrix4f out) {
+        float lightCelestial = sunCaster ? celestialAngle : celestialAngle - 0.5f;
+        return out.identity()
                 .rotateX((float) Math.toRadians(90.0))
                 .rotateZ(-lightCelestial * (float) (Math.PI * 2.0))
                 .rotateX((float) Math.toRadians(sunPathRotationDegrees));
@@ -452,8 +589,14 @@ public final class ShaderFrameStateFeeder {
      */
     static Vector3d shadowSnapDeltaWorld(Matrix3fc shadowRotation, Vector3dc cameraPosition,
                                          float intervalSize) {
+        return shadowSnapDeltaWorldInto(shadowRotation, cameraPosition, intervalSize, new Vector3d());
+    }
+
+    /** Zero-allocation variant of {@link #shadowSnapDeltaWorld}. */
+    static Vector3d shadowSnapDeltaWorldInto(Matrix3fc shadowRotation, Vector3dc cameraPosition,
+                                             float intervalSize, Vector3d out) {
         if (!(intervalSize > 0.0f) || !Float.isFinite(intervalSize)) {
-            return new Vector3d();
+            return out.zero();
         }
         double cx = cameraPosition.x();
         double cy = cameraPosition.y();
@@ -464,22 +607,22 @@ public final class ShaderFrameStateFeeder {
                 + shadowRotation.m21() * cz;
         double dx = Math.round(vx / intervalSize) * (double) intervalSize - vx;
         double dy = Math.round(vy / intervalSize) * (double) intervalSize - vy;
-        return new Vector3d(
+        return out.set(
                 shadowRotation.m00() * dx + shadowRotation.m01() * dy,
                 shadowRotation.m10() * dx + shadowRotation.m11() * dy,
                 shadowRotation.m20() * dx + shadowRotation.m21() * dy);
     }
 
-    /** The shadow camera's pose: the frame camera displaced along the light direction. */
+    /** The shadow camera sits toward the light and looks along the incoming rays. */
     static CameraPose shadowCameraPose(Vector3dc cameraPosition, Vector3fc lightDir,
                                        float distance) {
         return new CameraPose(
                 cameraPosition.x() + lightDir.x() * distance,
                 cameraPosition.y() + lightDir.y() * distance,
                 cameraPosition.z() + lightDir.z() * distance,
-                (float) Math.toDegrees(Math.atan2(-lightDir.x(), lightDir.z())),
+                (float) Math.toDegrees(Math.atan2(lightDir.x(), -lightDir.z())),
                 (float) Math.toDegrees(Math.asin(
-                        Math.max(-1.0f, Math.min(1.0f, -lightDir.y())))));
+                        Math.max(-1.0f, Math.min(1.0f, lightDir.y())))));
     }
 
     /**
@@ -492,14 +635,17 @@ public final class ShaderFrameStateFeeder {
      */
     static float smoothHalfLife(float current, float target, float dtSeconds,
                                 float halfLifeUp, float halfLifeDown) {
+        if (!Float.isFinite(target)) {
+            return current;
+        }
         if (current == target) {
             return current;
         }
         float halfLife = target > current ? halfLifeUp : halfLifeDown;
-        if (halfLife <= 0.0f) {
+        if (!(halfLife > 0.0f) || !Float.isFinite(halfLife)) {
             return target;
         }
-        if (dtSeconds <= 0.0f) {
+        if (!(dtSeconds > 0.0f) || !Float.isFinite(dtSeconds)) {
             return current;
         }
         double factor = 1.0 - Math.exp(-LN_OF_2 * dtSeconds / halfLife);
@@ -517,6 +663,21 @@ public final class ShaderFrameStateFeeder {
      * boundary with it (BH22-1).
      */
     static ShadowCamera shadowCameraOf(ShaderFrameState state) {
+        // D-1 cache: the supply sweeps ask for this camera twice per frame (block-entity
+        // and entity sweeps) over a state the frame feed has already frozen. The key is
+        // the function's complete input set (see the field comment); a hit returns the
+        // previous build with zero trig and zero allocation.
+        float[] projection = state.shadowProjection.get(SCRATCH_MAT4_FLAT);
+        if (cachedSupplyShadowCamera != null && cachedSupplyState == state
+                && Float.compare(cachedSupplyCelestialAngle, state.celestialAngle) == 0
+                && Float.compare(cachedSupplySunPathRotation, state.sunPathRotation) == 0
+                && Double.compare(cachedSupplyCamX, state.cameraPosition.x) == 0
+                && Double.compare(cachedSupplyCamY, state.cameraPosition.y) == 0
+                && Double.compare(cachedSupplyCamZ, state.cameraPosition.z) == 0
+                && Float.compare(cachedSupplyIntervalSize, state.shadowIntervalSize) == 0
+                && java.util.Arrays.equals(cachedSupplyProjection, projection)) {
+            return cachedSupplyShadowCamera;
+        }
         Vector3f lightDir = shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
         // The view rotation is built from the same angle the light direction
         // above was derived from, so the frustum's frame is the view's frame.
@@ -529,16 +690,29 @@ public final class ShaderFrameStateFeeder {
                 shadowRotation.get3x3(new Matrix3f()), state.cameraPosition,
                 state.shadowIntervalSize);
         CameraPose pose = shadowCameraPose(
-                new Vector3d(state.cameraPosition).add(snapDelta), lightDir, state.shadowDistance);
+                new Vector3d(state.cameraPosition).add(snapDelta), lightDir,
+                SHADOW_CAMERA_DISTANCE);
         // The frustum is built from the projection and the view ROTATION only: its
         // planes are relative to the shadow pose above, the convention the culling
         // stage pairs them under (it shifts section AABBs by -pose). Folding the
         // view's translation into the planes as well - as projection * the full
         // model view did - displaced the frustum by the light offset a second time
         // (diagnosis T0-4c).
-        Matrix4f shadowCombined = new Matrix4f(state.shadowProjection)
+        Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
                 .mul(shadowRotation);
-        return new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+        ShadowCamera built = new ShadowCamera(lightDir, pose, shadowFrustumFromMatrix(shadowCombined));
+        cachedSupplyShadowCamera = built;
+        cachedSupplyState = state;
+        cachedSupplyCelestialAngle = state.celestialAngle;
+        cachedSupplySunPathRotation = state.sunPathRotation;
+        cachedSupplyCamX = state.cameraPosition.x;
+        cachedSupplyCamY = state.cameraPosition.y;
+        cachedSupplyCamZ = state.cameraPosition.z;
+        cachedSupplyIntervalSize = state.shadowIntervalSize;
+        // Re-read: the build above reused SCRATCH_MAT4_FLAT for the combined matrix.
+        System.arraycopy(state.shadowProjection.get(SCRATCH_MAT4_FLAT), 0,
+                cachedSupplyProjection, 0, 16);
+        return built;
     }
 
     /** The shadow camera's pieces: the casting body's direction, the pose and the frustum. */
@@ -548,48 +722,69 @@ public final class ShaderFrameStateFeeder {
     /**
      * Fills the celestial positions (view space) and the shadow matrix pair from the
      * frame's gbuffer model view, its celestial angle and the pack constants on the
-     * state ({@code sunPathRotation}, {@code shadowDistance}).
+     * state ({@code sunPathRotation}, {@code shadowDistance}). Also caches the
+     * shadow rotation, light direction, and texel-snap delta in reusable scratch
+     * buffers so {@link #buildEnvironment} avoids recomputing them or allocating
+     * temporary math objects later in the same frame.
      */
     static void fillCelestialAndShadow(ShaderFrameState state, float celestialAngle) {
-        Vector3f sunDir = sunDirectionWorld(celestialAngle, state.sunPathRotation);
+        Vector3f sunDir = sunDirectionWorldInto(
+                celestialAngle, state.sunPathRotation, SCRATCH_SUN_ROT, SCRATCH_SUN_DIR);
+        boolean sunCaster = sunDir.y >= 0.0f;
         // View space (the Iris convention): the frame's own model view carries the
         // world directions; the positions sit at the Iris radius of 100.
         state.sunPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(sunDir)).mul(100.0f));
+                SCRATCH_VEC3_A.set(sunDir)).mul(100.0f));
         state.moonPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(sunDir).negate()).mul(100.0f));
-        state.shadowLightPosition.set(sunDir.y >= 0.0f
+                SCRATCH_VEC3_A.set(sunDir).negate()).mul(100.0f));
+        state.shadowLightPosition.set(sunCaster
                 ? state.sunPosition : state.moonPosition);
         state.upPosition.set(state.gbufferModelView.transformDirection(
-                new Vector3f(0.0f, 1.0f, 0.0f)).mul(100.0f));
+                SCRATCH_VEC3_A.set(0.0f, 1.0f, 0.0f)).mul(100.0f));
 
         float distance = state.shadowDistance;
-        Vector3f lightDir = sunDir.y >= 0.0f ? sunDir : new Vector3f(sunDir).negate();
+        Vector3f lightDir = CACHED_SHADOW_LIGHT_DIR.set(sunDir);
+        if (!sunCaster) {
+            lightDir.negate();
+        }
         // The view is centred on the world origin with positions relative to the
         // main camera (the Iris shadow form): the Iris rotation sequence carries
         // the frame (see shadowViewRotation) and the eye translation rides on
         // it - the view is the rotation times the translation by -eye, the
         // lookAt composition with the sequence's rotation in the lookAt frame's
         // place.
-        Matrix4f shadowView = shadowViewRotation(celestialAngle, state.sunPathRotation);
+        Matrix4f shadowRotationMat = shadowViewRotationInto(
+                celestialAngle, state.sunPathRotation, sunCaster, CACHED_SHADOW_ROTATION);
+        Matrix4f shadowView = SCRATCH_SHADOW_VIEW.set(shadowRotationMat);
         shadowView.translate(
-                -lightDir.x * distance, -lightDir.y * distance, -lightDir.z * distance);
+                -lightDir.x * SHADOW_CAMERA_DISTANCE,
+                -lightDir.y * SHADOW_CAMERA_DISTANCE,
+                -lightDir.z * SHADOW_CAMERA_DISTANCE);
         // Texel snapping (the pack's shadowIntervalSize directive): shift the
         // view's translation by the snapped centre's view-space delta, leaving
         // the rotation untouched. The environment's shadow pose applies the
         // same world-space delta, so culling and shading stay in agreement.
-        Matrix3f shadowRotation = shadowView.get3x3(new Matrix3f());
-        Vector3d snapDeltaWorld = shadowSnapDeltaWorld(
-                shadowRotation, state.cameraPosition, state.shadowIntervalSize);
+        Matrix3f shadowRotation = shadowRotationMat.get3x3(SCRATCH_MAT3);
+        Vector3d snapDeltaWorld = shadowSnapDeltaWorldInto(
+                shadowRotation, state.cameraPosition, state.shadowIntervalSize,
+                CACHED_SHADOW_SNAP_DELTA);
         if (snapDeltaWorld.lengthSquared() > 0.0) {
             Vector3f snapDeltaView = shadowRotation.transform(
-                    new Vector3f((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
+                    SCRATCH_VEC3_A.set((float) snapDeltaWorld.x, (float) snapDeltaWorld.y,
                             (float) snapDeltaWorld.z));
             shadowView.setTranslation(
                     shadowView.m30() - snapDeltaView.x,
                     shadowView.m31() - snapDeltaView.y,
                     shadowView.m32() - snapDeltaView.z);
         }
+        cachedShadowState = state;
+        cachedShadowCelestialAngle = celestialAngle;
+        cachedShadowSunPathRotation = state.sunPathRotation;
+        cachedShadowCamX = state.cameraPosition.x;
+        cachedShadowCamY = state.cameraPosition.y;
+        cachedShadowCamZ = state.cameraPosition.z;
+        cachedShadowIntervalSize = state.shadowIntervalSize;
+
         state.shadowModelView.set(shadowView);
         state.shadowModelViewInverse.set(shadowView).invert();
         // The projection carries the pack's shadow camera directives: the near
@@ -597,10 +792,10 @@ public final class ShaderFrameStateFeeder {
         // the far plane as twice the distance), and a declared fov switches the
         // orthographic box to a perspective frustum of square aspect.
         Matrix4f shadowProjection = state.shadowFov != null
-                ? new Matrix4f().perspective(
+                ? SCRATCH_MAT4_A.identity().perspective(
                         (float) Math.toRadians(state.shadowFov), 1.0f,
                         state.shadowNearPlane, state.shadowFarPlane)
-                : new Matrix4f().ortho(
+                : SCRATCH_MAT4_A.identity().ortho(
                         -distance, distance, -distance, distance,
                         state.shadowNearPlane, state.shadowFarPlane);
         state.shadowProjection.set(shadowProjection);
@@ -627,25 +822,12 @@ public final class ShaderFrameStateFeeder {
      * or non-finite value and the caller keeps its previous near.
      */
     static float nearPlaneFromProjection(Matrix4f projection) {
-        float[] flat = projection.get(new float[16]);
-        return flat[14] / (flat[10] - 1.0f);
+        return projection.m32() / (projection.m22() - 1.0f);
     }
 
-    /**
-     * The world-space camera position for a frame viewed by the entity whose
-     * interpolated feet stand at (feetX, feetY, feetZ): the feet plus the
-     * translation column of the model view's inverse. The vanilla model view
-     * holds no world translation, so the inverse's translation is the
-     * camera's offset from the feet anchor in world axes (the eye height,
-     * the 0.05 nudge and any third-person boom, rotated back into world
-     * axes); adding the feet turns it into the absolute position the packs
-     * read. Null when the inverse carries a non-finite translation (a
-     * degenerate matrix), in which case the feeder falls back to the view
-     * entity's eye position.
-     */
     static @org.jetbrains.annotations.Nullable Vector3d cameraPositionFromModelView(
             Matrix4fc modelView, double feetX, double feetY, double feetZ) {
-        Matrix4f inverse = new Matrix4f(modelView).invert();
+        Matrix4f inverse = SCRATCH_MAT4_B.set(modelView).invert();
         double x = inverse.m30();
         double y = inverse.m31();
         double z = inverse.m32();
@@ -687,10 +869,14 @@ public final class ShaderFrameStateFeeder {
             double feetX, double feetY, double feetZ, float eyeHeight,
             boolean snapPrevious, Matrix4f previousModelView, Matrix4f previousProjection) {
         // (a) The absolute eye (W) off the raw matrix, before any stripping.
-        Vector3d camera = cameraPositionFromModelView(rawModelView, feetX, feetY, feetZ);
-        double newCamX = camera != null ? camera.x : feetX;
-        double newCamY = camera != null ? camera.y : feetY + eyeHeight;
-        double newCamZ = camera != null ? camera.z : feetZ;
+        Matrix4f inverse = SCRATCH_MAT4_B.set(rawModelView).invert();
+        double invX = inverse.m30();
+        double invY = inverse.m31();
+        double invZ = inverse.m32();
+        boolean finite = Double.isFinite(invX) && Double.isFinite(invY) && Double.isFinite(invZ);
+        double newCamX = finite ? feetX + invX : feetX;
+        double newCamY = finite ? feetY + invY : feetY + eyeHeight;
+        double newCamZ = finite ? feetZ + invZ : feetZ;
         if (snapPrevious) {
             state.previousCameraPosition.set(newCamX, newCamY, newCamZ);
         } else {
@@ -863,7 +1049,9 @@ public final class ShaderFrameStateFeeder {
     /** The packs' lightning position: the first live bolt in player space, or all zero. */
     private static void fillLightning(ShaderFrameState state, World world) {
         state.lightningBoltPosition.set(0.0f, 0.0f, 0.0f, 0.0f);
-        for (Entity entity : world.loadedEntityList) {
+        // Minecraft stores EntityLightningBolt in world.weatherEffects (via addWeatherEffect),
+        // never in world.loadedEntityList.
+        for (Entity entity : world.weatherEffects) {
             if (entity instanceof net.minecraft.entity.effect.EntityLightningBolt) {
                 state.lightningBoltPosition.set(lightningBoltPositionOf(
                         entity.posX, entity.posY, entity.posZ, state.cameraPosition));
@@ -904,13 +1092,17 @@ public final class ShaderFrameStateFeeder {
         float pitch = view.prevRotationPitch + (view.rotationPitch - view.prevRotationPitch) * partialTicks;
         CameraPose mainCamera = new CameraPose(
                 state.cameraPosition.x, state.cameraPosition.y, state.cameraPosition.z, yaw, pitch);
-        Matrix4f combined = new Matrix4f(state.gbufferProjection).mul(state.gbufferModelView);
+        Matrix4f combined = SCRATCH_MAT4_A.set(state.gbufferProjection).mul(state.gbufferModelView);
         FrustumPlanes mainFrustum = frustumFromMatrix(combined);
 
         float shadowDistance = state.shadowDistance;
-        ShadowCamera shadow = shadowCameraOf(state);
-        CameraPose shadowCamera = shadow.pose();
-        FrustumPlanes shadowFrustum = shadow.frustum();
+        ensureCachedShadowMath(state);
+        SCRATCH_SNAPPED_POS.set(state.cameraPosition).add(CACHED_SHADOW_SNAP_DELTA);
+        CameraPose shadowCamera = shadowCameraPose(
+                SCRATCH_SNAPPED_POS, CACHED_SHADOW_LIGHT_DIR, SHADOW_CAMERA_DISTANCE);
+        Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
+                .mul(CACHED_SHADOW_ROTATION);
+        FrustumPlanes shadowFrustum = shadowFrustumFromMatrix(shadowCombined);
 
         PackWeatherFeed.WeatherState weather = new PackWeatherFeed.WeatherState(
                 state.weatherParams0.x, state.weatherParams0.y, state.weatherParams0.z,
@@ -936,58 +1128,131 @@ public final class ShaderFrameStateFeeder {
             atlasNormalsTexture = backend.facet$packAtlasNormalsTexture();
             atlasSpecularTexture = backend.facet$packAtlasSpecularTexture();
         }
-        final PackFrameEnvironment.ResolvedTexture atlas = atlasTexture;
-        final PackFrameEnvironment.ResolvedTexture lightmap = lightmapTexture;
-        final PackFrameEnvironment.ResolvedTexture atlasNormals = atlasNormalsTexture;
-        final PackFrameEnvironment.ResolvedTexture atlasSpecular = atlasSpecularTexture;
+        return REUSABLE_ENV.update(mainCamera, mainFrustum, shadowCamera, shadowFrustum,
+                shadowDistance, swapchain, weather, lane2,
+                atlasTexture, lightmapTexture, atlasNormalsTexture, atlasSpecularTexture);
+    }
 
-        return new PackFrameEnvironment() {
-            @Override
-            public CameraPose mainCamera() {
-                return mainCamera;
-            }
+    /**
+     * Ensures {@link #CACHED_SHADOW_ROTATION}, {@link #CACHED_SHADOW_LIGHT_DIR}, and
+     * {@link #CACHED_SHADOW_SNAP_DELTA} match {@code state}'s current inputs. On the normal
+     * frame path {@link #fillCelestialAndShadow} already populated them for the same frame,
+     * so this is an O(1) comparison with zero trig and zero allocations.
+     */
+    static boolean ensureCachedShadowMath(ShaderFrameState state) {
+        if (cachedShadowState == state
+                && Float.compare(cachedShadowCelestialAngle, state.celestialAngle) == 0
+                && Float.compare(cachedShadowSunPathRotation, state.sunPathRotation) == 0
+                && Double.compare(cachedShadowCamX, state.cameraPosition.x) == 0
+                && Double.compare(cachedShadowCamY, state.cameraPosition.y) == 0
+                && Double.compare(cachedShadowCamZ, state.cameraPosition.z) == 0
+                && Float.compare(cachedShadowIntervalSize, state.shadowIntervalSize) == 0) {
+            return true;
+        }
+        Vector3f sunDir = sunDirectionWorldInto(
+                state.celestialAngle, state.sunPathRotation, SCRATCH_SUN_ROT, SCRATCH_SUN_DIR);
+        boolean sunCaster = sunDir.y >= 0.0f;
+        CACHED_SHADOW_LIGHT_DIR.set(sunDir);
+        if (!sunCaster) {
+            CACHED_SHADOW_LIGHT_DIR.negate();
+        }
+        shadowViewRotationInto(
+                state.celestialAngle, state.sunPathRotation, sunCaster, CACHED_SHADOW_ROTATION);
+        Matrix3f shadowRot3 = CACHED_SHADOW_ROTATION.get3x3(SCRATCH_MAT3);
+        shadowSnapDeltaWorldInto(
+                shadowRot3, state.cameraPosition, state.shadowIntervalSize,
+                CACHED_SHADOW_SNAP_DELTA);
+        cachedShadowState = state;
+        cachedShadowCelestialAngle = state.celestialAngle;
+        cachedShadowSunPathRotation = state.sunPathRotation;
+        cachedShadowCamX = state.cameraPosition.x;
+        cachedShadowCamY = state.cameraPosition.y;
+        cachedShadowCamZ = state.cameraPosition.z;
+        cachedShadowIntervalSize = state.shadowIntervalSize;
+        return false;
+    }
 
-            @Override
-            public FrustumPlanes mainFrustum() {
-                return mainFrustum;
-            }
+    /** Reusable {@link PackFrameEnvironment} avoiding per-frame anonymous-class allocation. */
+    static final class MutablePackFrameEnvironment implements PackFrameEnvironment {
+        private CameraPose mainCamera;
+        private FrustumPlanes mainFrustum;
+        private CameraPose shadowCamera;
+        private FrustumPlanes shadowFrustum;
+        private float shadowDistance;
+        private ActiveRenderTargets swapchain;
+        private PackWeatherFeed.WeatherState weather;
+        private Lane2Windows lane2;
+        private ResolvedTexture atlas;
+        private ResolvedTexture lightmap;
+        private ResolvedTexture atlasNormals;
+        private ResolvedTexture atlasSpecular;
 
-            @Override
-            public CameraPose shadowCamera() {
-                return shadowCamera;
-            }
+        MutablePackFrameEnvironment update(CameraPose mainCamera, FrustumPlanes mainFrustum,
+                                           CameraPose shadowCamera, FrustumPlanes shadowFrustum,
+                                           float shadowDistance, ActiveRenderTargets swapchain,
+                                           PackWeatherFeed.WeatherState weather, Lane2Windows lane2,
+                                           ResolvedTexture atlas, ResolvedTexture lightmap,
+                                           ResolvedTexture atlasNormals, ResolvedTexture atlasSpecular) {
+            this.mainCamera = mainCamera;
+            this.mainFrustum = mainFrustum;
+            this.shadowCamera = shadowCamera;
+            this.shadowFrustum = shadowFrustum;
+            this.shadowDistance = shadowDistance;
+            this.swapchain = swapchain;
+            this.weather = weather;
+            this.lane2 = lane2;
+            this.atlas = atlas;
+            this.lightmap = lightmap;
+            this.atlasNormals = atlasNormals;
+            this.atlasSpecular = atlasSpecular;
+            return this;
+        }
 
-            @Override
-            public FrustumPlanes shadowFrustum() {
-                return shadowFrustum;
-            }
+        @Override
+        public CameraPose mainCamera() {
+            return mainCamera;
+        }
 
-            @Override
-            public float shadowDistance() {
-                return shadowDistance;
-            }
+        @Override
+        public FrustumPlanes mainFrustum() {
+            return mainFrustum;
+        }
 
-            @Override
-            public ActiveRenderTargets swapchainTargets() {
-                return swapchain;
-            }
+        @Override
+        public CameraPose shadowCamera() {
+            return shadowCamera;
+        }
 
-            @Override
-            public PackWeatherFeed.WeatherState weather() {
-                return weather;
-            }
+        @Override
+        public FrustumPlanes shadowFrustum() {
+            return shadowFrustum;
+        }
 
-            @Override
-            public Lane2Windows lane2() {
-                return lane2;
-            }
+        @Override
+        public float shadowDistance() {
+            return shadowDistance;
+        }
 
-            @Override
-            public Optional<ResolvedTexture> texture(String name) {
-                return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap,
-                        atlasNormals, atlasSpecular);
-            }
-        };
+        @Override
+        public ActiveRenderTargets swapchainTargets() {
+            return swapchain;
+        }
+
+        @Override
+        public PackWeatherFeed.WeatherState weather() {
+            return weather;
+        }
+
+        @Override
+        public Lane2Windows lane2() {
+            return lane2;
+        }
+
+        @Override
+        public Optional<ResolvedTexture> texture(String name) {
+            return PackFrameEnvironment.resolveOutsidePlan(name, atlas, lightmap,
+                    atlasNormals, atlasSpecular);
+        }
     }
 
     /** Gribb-Hartmann frustum extraction from a combined projection*view matrix. */
@@ -999,27 +1264,21 @@ public final class ShaderFrameStateFeeder {
         // (a translation's x offset, logically at row 0 / column 3, comes back from
         // get(3, 0)), so rows read that way are the transposed matrix's rows and the
         // extracted frustum ends up around the world origin instead of the camera.
-        float[] flat = m.get(new float[16]);
-        float[][] rows = new float[4][4];
-        for (int row = 0; row < 4; row++) {
-            for (int col = 0; col < 4; col++) {
-                rows[row][col] = flat[col * 4 + row];
-            }
-        }
-        writePlane(planes, FrustumPlanes.LEFT, rows[3], rows[0], 1.0f);
-        writePlane(planes, FrustumPlanes.RIGHT, rows[3], rows[0], -1.0f);
-        writePlane(planes, FrustumPlanes.BOTTOM, rows[3], rows[1], 1.0f);
-        writePlane(planes, FrustumPlanes.TOP, rows[3], rows[1], -1.0f);
-        writePlane(planes, FrustumPlanes.NEAR, rows[3], rows[2], 1.0f);
-        writePlane(planes, FrustumPlanes.FAR, rows[3], rows[2], -1.0f);
+        float[] flat = m.get(SCRATCH_MAT4_FLAT);
+        writePlane(planes, FrustumPlanes.LEFT, flat, 3, 0, 1.0f);
+        writePlane(planes, FrustumPlanes.RIGHT, flat, 3, 0, -1.0f);
+        writePlane(planes, FrustumPlanes.BOTTOM, flat, 3, 1, 1.0f);
+        writePlane(planes, FrustumPlanes.TOP, flat, 3, 1, -1.0f);
+        writePlane(planes, FrustumPlanes.NEAR, flat, 3, 2, 1.0f);
+        writePlane(planes, FrustumPlanes.FAR, flat, 3, 2, -1.0f);
         return FrustumPlanes.of(planes);
     }
 
-    private static void writePlane(float[] out, int plane, float[] row3, float[] rowN, float sign) {
-        float a = row3[0] + sign * rowN[0];
-        float b = row3[1] + sign * rowN[1];
-        float c = row3[2] + sign * rowN[2];
-        float d = row3[3] + sign * rowN[3];
+    private static void writePlane(float[] out, int plane, float[] flat, int row3, int rowN, float sign) {
+        float a = flat[row3] + sign * flat[rowN];
+        float b = flat[4 + row3] + sign * flat[4 + rowN];
+        float c = flat[8 + row3] + sign * flat[8 + rowN];
+        float d = flat[12 + row3] + sign * flat[12 + rowN];
         float length = (float) Math.sqrt(a * a + b * b + c * c);
         if (length > 0.0f) {
             a /= length;

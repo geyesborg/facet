@@ -13,14 +13,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * production sources with zero production consumers (production drives the terrain store
  * through {@code VulkanSlabSpace} only). It now lives in :facet-vulkan's test-fixtures
  * sources, and this module's tests consume its jar through the testFixturesEmbed
- * configuration (the fixtures' standard Gradle variant carries :facet-vulkan's JVM 25
- * attribute, which this module's release-21 request cannot resolve).
+ * configuration (adopted when this module compiled at release 21 and its request could
+ * not resolve the fixtures' standard Gradle variant, which carries :facet-vulkan's JVM 25
+ * attribute; the module compiles at release 25 now, and the named configuration remains
+ * the delivery shape).
  *
  * <p>The pins are stated as code-source facts, because that is what "not in production" means
  * observably from here: the fixture class may resolve on a test classpath, but only out of the
  * test-fixtures artifact, while the production slab family must resolve out of anything but
- * that artifact. A source copy of the fixture in this module is not an alternative - this
- * module compiles at release 21, where the FFM surface the fixture names is still preview
+ * that artifact. A source copy of the fixture in this module was not an alternative in the
+ * release-21 period either - the FFM surface the fixture names was still preview there
  * (branch CI run 46504511330 measured exactly that compile failure).
  */
 class HostSlabSpaceRemovalContractTest {

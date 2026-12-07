@@ -15,6 +15,7 @@ import org.soutalab.facet.core.shader.AttachmentFormatKey;
 import org.soutalab.facet.core.shader.BlendStateSpec;
 import org.soutalab.facet.core.shader.DepthCompareOp;
 import org.soutalab.facet.core.shader.PackExecutionPlan;
+import org.soutalab.facet.core.shader.PackPlanOptimizer;
 import org.soutalab.facet.core.shader.PackSkyWeatherDirectives;
 import org.soutalab.facet.core.shader.PackExecutionPlan.BarrierSpec;
 import org.soutalab.facet.core.shader.PackExecutionPlan.PackUniformLayout;
@@ -49,7 +50,6 @@ import org.soutalab.facet.shader.shaderpack.ProgramFallbackResolver;
 import org.soutalab.facet.shader.shaderpack.ProgramSet;
 import org.soutalab.facet.shader.shaderpack.ProgramSource;
 import org.soutalab.facet.shader.shaderpack.ShaderPack;
-import org.soutalab.facet.shader.shaderpack.ShadowCullState;
 import org.soutalab.facet.shader.shaderpack.StringPair;
 import org.soutalab.facet.shader.shaderpack.loading.ProgramId;
 import org.soutalab.facet.shader.shaderpack.texture.TextureStage;
@@ -121,6 +121,34 @@ public final class FacetPackCompiler {
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
+    // PR-A: Graphics-only shadow-to-gbuffer edge when no ComputeStage.SHADOW
+    // (shadowcomp) or preceding compute pass ran. Omits COMPUTE_SHADER_BIT and
+    // SHADER_WRITE_BIT so the driver does not serialize against compute stages.
+    private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER_GRAPHICS = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    // PR-A: Graphics-only shadow-to-gbuffer edge when a graphics pass wrote a
+    // storage image/SSBO without any preceding compute pass. Covers VS/FS
+    // shader writes without COMPUTE_SHADER_BIT.
+    private static final BarrierSpec BARRIER_SHADOW_TO_GBUFFER_GRAPHICS_STORAGE = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_SHADER_READ_BIT);
+
     // The src side also covers compute writes: a stage's compute companions write
     // render targets through storage images, and the next graphics pass samples
     // them - without the compute stage/access in the src mask that edge has no
@@ -136,6 +164,32 @@ public final class FacetPackCompiler {
                     | VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
             VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
             VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+    // B-5: Graphics-only boundaries without pending compute/storage writes do not
+    // need COMPUTE_SHADER_BIT or SHADER_WRITE_BIT in a global memory barrier.
+    private static final BarrierSpec BARRIER_COLOR_ONLY = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+    private static final BarrierSpec BARRIER_GRAPHICS_TO_FRAGMENT = new BarrierSpec(
+            VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+            VK13.VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK13.VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+            VK13.VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                    | VK13.VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
 
     private static final ProgramId[] NON_TERRAIN_PROGRAM_IDS = {
             ProgramId.Basic,
@@ -182,9 +236,77 @@ public final class FacetPackCompiler {
     };
 
     private final PackSpirvCompiler spirvCompiler;
+
+    /**
+     * Program-level compile pool (q-facet-v040-0501, COMP-SHADERC-SEAT-2026-12-07
+     * residual 3): the terrain and catalog program loops used to run strictly
+     * serially on the calling thread, so between one program's stage compiles
+     * the shared stage pool (PackSpirvCompiler.STAGE_COMPILE_POOL, 4 threads)
+     * drained to the 2 stages a typical program offers. Running independent
+     * programs concurrently on this separate pool keeps the stage pool fed.
+     * Safety audit (the reason this waited for a dedicated pass): every helper
+     * the two loops call is a pure function of its arguments (slotRemap,
+     * remapFragOutputs, trimToLimits, buildBlendSpec, resolveAlphaTest,
+     * resolveDepthWrite, withFetchNames, withFetchBindings - stateless apart
+     * from the thread-safe ShaderLogger), PackSpirvCompiler's SHADERC
+     * implementation is stateless with static helpers, and the state-variant
+     * registry is ConcurrentHashMap-backed. The only shared mutable outputs
+     * (namedBindings, terrainPrograms, nonTerrainSpecs) are merged on the
+     * calling thread in the original program order, and registerStateVariant
+     * is likewise deferred to that merge, so the observable result - map
+     * iteration order, first-failure choice, log-visible registration order -
+     * matches the serial form apart from the wall clock. Shaderc in-flight
+     * concurrency stays bounded by the stage pool's 4 threads exactly as in
+     * the serial form; the one caller-thread compile inside compileLowered
+     * (the optional depth-prepass vertex) already swallows refusals into its
+     * documented fallback. Probe {@code facet.pack.programParallel=false}
+     * restores the serial form. Fullscreen and compute programs in
+     * {@code buildOrderedPasses} are likewise pre-compiled concurrently on this
+     * pool and merged sequentially in pass order so barrier tracking, state
+     * variant registration, and failure ordering stay identical to the serial
+     * form.
+     */
+    private static final java.util.concurrent.ExecutorService PROGRAM_COMPILE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+                Thread thread = new Thread(runnable, "facet-pack-program-compile");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** One terrain program's compiled output, merged in patch order. */
+    private record TerrainCompiled(TerrainStageProgram axisProgram,
+                                   TerrainStageProgram generalProgram,
+                                   PackSpirvCompiler.CompiledProgram compiled,
+                                   PackSpirvCompiler.CompiledProgram compiledGeneral) {
+    }
+
+    /** One catalog program's compiled output, merged in patch order. */
+    private record CatalogCompiled(NonTerrainProgramCatalog.ProgramSpec spec,
+                                   PackSpirvCompiler.CompiledProgram compiled) {
+    }
+
+    /** One compute program's compile outcome, merged in pass order. */
+    private record ComputeCompileOutcome(PackSpirvCompiler.CompiledProgram compiled,
+                                         RuntimeException failure) {
+    }
+
+    /**
+     * State-variant registry of the compile in flight (q-facet-v040-0487):
+     * non-null only while a {@code compile} call runs with probe
+     * {@code facet.pack.stateSpec} on; program seats register their base
+     * fragment words + lowered source here and the finished table rides the
+     * {@link CompiledShaderPack}. With the probe off the field stays null,
+     * nothing registers and the compiled pack is exactly the legacy shape.
+     */
+    private PackStateVariants activeStateVariants;
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
     private Map<ComputeSource, String> activeComputePatches;
+    /** Pre-compiled fullscreen/compute futures scoped to one buildOrderedPasses call. */
+    private Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> activePrecompiledFullscreen;
+    private Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> activePrecompiledCompute;
+    /** Target names with mipLevels == 1 (mipmapEnabled == false) for explicit-LOD-0 rewriting. */
+    private Set<String> activeSingleMipTargets;
 
     public FacetPackCompiler() {
         this(PackSpirvCompiler.SHADERC);
@@ -237,6 +359,8 @@ public final class FacetPackCompiler {
                 ? PackCompilerCapabilities.DEFAULT_VULKAN_13
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
+        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")
+                ? new PackStateVariants() : null;
 
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);
         PackDirectives directives = programSet.getPackDirectives();
@@ -259,8 +383,13 @@ public final class FacetPackCompiler {
         boolean reqMidTex = false;
         boolean reqMidBlock = false;
 
+        boolean shadowEnabled = directives.getShadowDirectives().isShadowEnabled().orElse(true);
+
         List<TerrainPatch> terrainPatches = new ArrayList<>();
         for (TerrainPassKind kind : TerrainPassKind.values()) {
+            if (!shadowEnabled && isShadowPass(kind)) {
+                continue;
+            }
             Optional<PatchedSources> patchedOpt = patchTerrainSource(
                     resolver, programSet, kind, directives, caps, enablement);
             if (patchedOpt.isEmpty()) {
@@ -289,15 +418,36 @@ public final class FacetPackCompiler {
         Map<String, List<String>> nonTerrainDrawTargets = new LinkedHashMap<>();
         List<CatalogPatch> catalogPatches = new ArrayList<>();
         for (ProgramId id : NON_TERRAIN_PROGRAM_IDS) {
+            boolean isShadow = id.getSourceName().startsWith("shadow");
+            if (!shadowEnabled && isShadow) {
+                continue;
+            }
             Optional<PatchedSources> patchedOpt = patchCatalogSource(resolver, id, caps, directives, enablement);
             if (patchedOpt.isEmpty()) {
                 continue;
             }
             PatchedSources patched = patchedOpt.get();
             ProgramSource src = patched.source();
-            boolean isShadow = id.getSourceName().startsWith("shadow");
             nonTerrainDrawTargets.put(id.getSourceName(), drawTargetNames(src.getDirectives(), isShadow));
             catalogPatches.add(new CatalogPatch(id, src, patched, isShadow));
+        }
+
+        // A flip.* directive addressed to a terrain or catalog program has
+        // no seat to land on (issue #429 section 8-1): those passes carry no
+        // flipTargets - their feedback isolation is a separate executor
+        // mechanism that never reads flip.* - so the directive is ignored,
+        // with the ignore made visible here, the same treatment compute
+        // passes get in addComputePasses. Fullscreen programs (begin /
+        // shadowcomp / prepare / deferred / composite) are not in these
+        // lists; the flip seat itself consumes their directives.
+        {
+            Set<String> warnedFlipPrograms = new LinkedHashSet<>();
+            for (TerrainPatch patch : terrainPatches) {
+                warnOnSeatlessFlips(patch.source(), warnedFlipPrograms);
+            }
+            for (CatalogPatch patch : catalogPatches) {
+                warnOnSeatlessFlips(patch.source(), warnedFlipPrograms);
+            }
         }
 
         Map<ProgramSource, PatchedSources> fullscreenPatches = new java.util.IdentityHashMap<>();
@@ -369,7 +519,6 @@ public final class FacetPackCompiler {
                 writeStainedGlassDepth);
 
         // 1. Render targets.
-        boolean shadowEnabled = directives.getShadowDirectives().isShadowEnabled().orElse(true);
         boolean hasShadow = shadowEnabled
                 && (programSet.getShadow().isPresent() || programSet.getShadowWater().isPresent());
         Set<Integer> mipmappedBuffers = collectMipmappedBuffers(programSet, resolver);
@@ -392,7 +541,12 @@ public final class FacetPackCompiler {
         // Compile phase: every stage program is lowered with its fragment outputs
         // remapped to the union slots of its declared draw buffers, and carries
         // the stage's format key plus its blend spec scattered over the union
-        // (no-write on the slots it does not declare).
+        // (no-write on the slots it does not declare). Terrain programs are
+        // independent of each other, so they compile concurrently on
+        // PROGRAM_COMPILE_POOL and merge here in patch order (q-0501).
+        boolean programParallel = org.soutalab.facet.core.FacetDebugFlags
+                .probeBool("facet.pack.programParallel", true);
+        List<java.util.concurrent.Future<TerrainCompiled>> terrainFutures = new ArrayList<>();
         for (TerrainPatch patch : terrainPatches) {
             TerrainPassKind kind = patch.kind();
             ProgramSource src = patch.source();
@@ -400,87 +554,110 @@ public final class FacetPackCompiler {
             boolean isShadowKind = isShadowPass(kind);
             List<String> union = isShadowKind ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = isShadowKind ? shadowFormats : gbufferFormats;
-            int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
-            String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
+            java.util.concurrent.Callable<TerrainCompiled> task = () -> {
+                int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
+                String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
 
-            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
-                            patched.geometry(), uniformPacker.layout()),
-                    caps);
-            PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
-                    spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(), fragment,
-                            patched.geometry(), uniformPacker.layout()),
-                    caps);
+                boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
+                        || kind == TerrainPassKind.MAIN_CUTOUT;
+                PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
+                        isOpaqueMainTerrain
+                                ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
+                                        fragment, patched.geometry(), uniformPacker.layout())
+                                : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
+                                        patched.geometry(), uniformPacker.layout()),
+                        caps);
+                PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
+                        isOpaqueMainTerrain
+                                ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
+                                        patch.general().vertex(), fragment, patched.geometry(),
+                                        uniformPacker.layout())
+                                : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
+                                        fragment, patched.geometry(), uniformPacker.layout()),
+                        caps);
+
+                BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
+                        effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
+                float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
+                        .getReference();
+                boolean depthWrite = resolveDepthWrite(kind);
+                boolean faceCull = !isShadowKind;
+
+                // Terrain programs carry LESS_OR_EQUAL explicitly, not the DEFAULT:
+                // vanilla terrain runs under GL_LEQUAL (515), set by Minecraft at
+                // startup, so an exactly coplanar overlay quad (grass_side_overlay)
+                // must pass over its base. DepthCompareOp.DEFAULT stays LESS for the
+                // non-terrain programs that share it (NEON-R363-DUAL-SPRITE ruling).
+                TerrainStageProgram generalProgram = new TerrainStageProgram(
+                        kind,
+                        compiledGeneral.spirv(),
+                        formats,
+                        blendSpec,
+                        alphaThreshold,
+                        depthWrite,
+                        faceCull,
+                        withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
+                        true,
+                        null,
+                        DepthCompareOp.LESS_OR_EQUAL,
+                        compiledGeneral.depthPrepassFragmentWords(),
+                        compiledGeneral.depthPrepassVertexWords());
+                TerrainStageProgram axisProgram = new TerrainStageProgram(
+                        kind,
+                        compiled.spirv(),
+                        formats,
+                        blendSpec,
+                        alphaThreshold,
+                        depthWrite,
+                        faceCull,
+                        withFetchBindings(src.getName(), compiled.bindings(), false),
+                        false,
+                        generalProgram,
+                        DepthCompareOp.LESS_OR_EQUAL,
+                        compiled.depthPrepassFragmentWords(),
+                        compiled.depthPrepassVertexWords());
+                return new TerrainCompiled(axisProgram, generalProgram, compiled, compiledGeneral);
+            };
+            terrainFutures.add(programParallel
+                    ? PROGRAM_COMPILE_POOL.submit(task)
+                    : java.util.concurrent.CompletableFuture.completedFuture(callUnchecked(task)));
+        }
+        for (int i = 0; i < terrainPatches.size(); i++) {
+            TerrainPassKind kind = terrainPatches.get(i).kind();
+            TerrainCompiled result = awaitProgram(terrainFutures.get(i));
             namedBindings.put("terrain:" + kind.name(),
-                    withFetchNames(compiled.namedBindings(), false));
+                    withFetchNames(result.compiled().namedBindings(), false));
             namedBindings.put("terrain:" + kind.name() + ":general",
-                    withFetchNames(compiledGeneral.namedBindings(), true));
-
-            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
-                    .getReference();
-            boolean depthWrite = resolveDepthWrite(kind);
-            boolean faceCull = !isShadowKind;
-
-            // Terrain programs carry LESS_OR_EQUAL explicitly, not the DEFAULT:
-            // vanilla terrain runs under GL_LEQUAL (515), set by Minecraft at
-            // startup, so an exactly coplanar overlay quad (grass_side_overlay)
-            // must pass over its base. DepthCompareOp.DEFAULT stays LESS for the
-            // non-terrain programs that share it (NEON-R363-DUAL-SPRITE ruling).
-            TerrainStageProgram generalProgram = new TerrainStageProgram(
-                    kind,
-                    compiledGeneral.spirv(),
-                    formats,
-                    blendSpec,
-                    alphaThreshold,
-                    depthWrite,
-                    faceCull,
-                    withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
-                    true,
-                    null,
-                    DepthCompareOp.LESS_OR_EQUAL);
-            terrainPrograms.put(kind, new TerrainStageProgram(
-                    kind,
-                    compiled.spirv(),
-                    formats,
-                    blendSpec,
-                    alphaThreshold,
-                    depthWrite,
-                    faceCull,
-                    withFetchBindings(src.getName(), compiled.bindings(), false),
-                    false,
-                    generalProgram,
-                    DepthCompareOp.LESS_OR_EQUAL));
+                    withFetchNames(result.compiledGeneral().namedBindings(), true));
+            registerStateVariant("terrain:" + kind.name(), result.compiled());
+            registerStateVariant("terrain:" + kind.name() + ":general", result.compiledGeneral());
+            terrainPrograms.put(kind, result.axisProgram());
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
                 reqMcEntity, reqNormal, reqTangent, reqMidTex, reqMidBlock);
         if (!shadowEnabled) {
-            // The pack turned shadows off: its shadow terrain programs leave the
-            // set, so hasShadowPass() is false, no shadow pass is planned below
-            // and the executor never prepares a shadow view. The programs were
-            // still compiled above - the vertex requirements they contributed
-            // stay in combinedReqs, a harmless superset for the main fetch.
+            // Defensive guard: shadow terrain kinds were already skipped during patching/compilation.
             terrainPrograms.keySet().removeIf(FacetPackCompiler::isShadowPass);
         }
         CompiledTerrainProgramSet terrainProgramSet = new CompiledTerrainProgramSet(
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
+        List<java.util.concurrent.Future<CatalogCompiled>> catalogFutures = new ArrayList<>();
         for (CatalogPatch patch : catalogPatches) {
             ProgramId id = patch.id();
             ProgramSource src = patch.source();
             PatchedSources patched = patch.patched();
             List<String> union = patch.shadow() ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = patch.shadow() ? shadowFormats : gbufferFormats;
+            java.util.concurrent.Callable<CatalogCompiled> task = () -> {
             int[] remap = slotRemap(nonTerrainDrawTargets.get(id.getSourceName()), union, src.getName());
             String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
                     spirvCompiler.compileGraphicsWindowSupply(id.getSourceName(), patched.vertex(),
                             fragment, patched.geometry(), uniformPacker.layout()),
                     caps);
-            namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
             // The program id's built-in defaults are the last word before the
             // kind default: a pack that declares no blend (and no alpha test)
@@ -512,16 +689,31 @@ public final class FacetPackCompiler {
             boolean depthWrite = resolveDepthWrite(id);
             boolean faceCull = !patch.shadow() && !isCullFreeStage(id);
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
-            nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
+            return new CatalogCompiled(new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull, depthCompareOp));
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp), compiled);
+            };
+            catalogFutures.add(programParallel
+                    ? PROGRAM_COMPILE_POOL.submit(task)
+                    : java.util.concurrent.CompletableFuture.completedFuture(callUnchecked(task)));
+        }
+        for (int i = 0; i < catalogPatches.size(); i++) {
+            String name = catalogPatches.get(i).id().getSourceName();
+            CatalogCompiled result = awaitProgram(catalogFutures.get(i));
+            namedBindings.put(name, result.compiled().namedBindings());
+            registerStateVariant(name, result.compiled());
+            nonTerrainSpecs.put(name, result.spec());
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
         // 4. Ordered pass graph (PackExecutionPlan)
         Set<String> renderTargetNames = new LinkedHashSet<>();
+        Set<String> singleMipTargets = new LinkedHashSet<>();
         for (RenderTargetSpec spec : renderTargets) {
             renderTargetNames.add(spec.name());
+            if (!spec.mipmapEnabled()) {
+                singleMipTargets.add(spec.name());
+            }
         }
         Set<String> translucentCatalogNames = new LinkedHashSet<>();
         for (CatalogPatch patch : catalogPatches) {
@@ -532,17 +724,45 @@ public final class FacetPackCompiler {
         List<OrderedPass> passes;
         this.activeFullscreenPatches = fullscreenPatches;
         this.activeComputePatches = computePatches;
+        this.activeSingleMipTargets = singleMipTargets;
         try {
             passes = buildOrderedPasses(programSet, directives, terrainProgramSet.hasShadowPass(),
                     caps, namedBindings, computeModules, computeIndirectPointers,
                     terrainDrawTargets, nonTerrainDrawTargets, renderTargetNames, uniformPacker.layout(),
                     enablement, translucentCatalogNames);
+            applyHalfResCompositePlans(renderTargets, passes, namedBindings,
+                    uniformPacker.layout(), caps);
         } finally {
             this.activeFullscreenPatches = null;
             this.activeComputePatches = null;
+            this.activeSingleMipTargets = null;
         }
         pruneUnreferencedSnapshots(renderTargets, passes, namedBindings);
         refineColorPingPong(renderTargets, passes);
+        // The load-time RenderGraph optimizer (q-facet-v040-0195, stage 1): lifetime
+        // analysis over the assembled pass list, dead-target pruning outside the
+        // executor's fixed target vocabulary, and elimination of barriers that order
+        // no declared target hazard. Appearance-invariant by construction; the counts
+        // ride the compile log below.
+        Map<String, Map<Integer, String>> bindingNamesByPass = new LinkedHashMap<>();
+        namedBindings.forEach((passName, list) -> {
+            if (list == null || list.isEmpty()) {
+                return;
+            }
+            Map<Integer, String> bySlot = new LinkedHashMap<>();
+            for (NamedDescriptorBinding b : list) {
+                if (b != null && b.name() != null && !b.name().isEmpty()) {
+                    bySlot.put(b.binding(), b.name());
+                }
+            }
+            if (!bySlot.isEmpty()) {
+                bindingNamesByPass.put(passName, bySlot);
+            }
+        });
+        PackPlanOptimizer.Result optimizedPlan = PackPlanOptimizer.optimize(
+                renderTargets, passes, bindingNamesByPass);
+        renderTargets = optimizedPlan.renderTargets();
+        passes = optimizedPlan.passes();
         PackExecutionPlan executionPlan = new PackExecutionPlan(
                 renderTargets, uniformPacker.layout(), passes, buildCustomImages(pack),
                 new PackSkyWeatherDirectives(
@@ -551,7 +771,8 @@ public final class FacetPackCompiler {
                         directives.shouldRenderStars(),
                         directives.shouldRenderSkyDisc(),
                         directives.shouldRenderWeather(),
-                        directives.shouldRenderWeatherParticles()));
+                        directives.shouldRenderWeatherParticles()),
+                null);
 
         ShaderLogger.LOGGER.info(
                 "Compiled shader pack: targets={}, uniforms={} ({} B), terrainPasses={}, nonTerrain={}, orderedPasses={}",
@@ -561,6 +782,17 @@ public final class FacetPackCompiler {
                 terrainPrograms.size(),
                 nonTerrainSpecs.size(),
                 passes.size());
+        if (!optimizedPlan.prunedTargetNames().isEmpty()
+                || !optimizedPlan.eliminatedBarrierPassNames().isEmpty()
+                || !optimizedPlan.removedNoOpPassNames().isEmpty()
+                || !optimizedPlan.deadOutputsByPass().isEmpty()) {
+            ShaderLogger.LOGGER.info(
+                    "[Facet] FACET_PACK_PLAN_OPTIMIZER prunedTargets={} eliminatedBarriers={} removedNoOpPasses={} deadOutputs={}",
+                    optimizedPlan.prunedTargetNames(),
+                    optimizedPlan.eliminatedBarrierPassNames(),
+                    optimizedPlan.removedNoOpPassNames(),
+                    optimizedPlan.deadOutputsByPass());
+        }
         // The pack's unsupplied harvested members, once per compile (R-218):
         // members no builtin, custom or declared initializer supplies read
         // the zero writer's defined zeros, and the compile says which ones
@@ -571,6 +803,12 @@ public final class FacetPackCompiler {
                 uniformPacker.unsuppliedUniformCount(),
                 uniformPacker.unsuppliedUniforms());
 
+        boolean usesCenterDepthSmooth = detectCenterDepthSmoothUsage(
+                terrainPatches, catalogPatches, orderedFullscreenPatches,
+                orderedComputePatches, namedBindings);
+
+        PackStateVariants stateVariants = this.activeStateVariants;
+        this.activeStateVariants = null;
         return new CompiledShaderPack(
                 executionPlan,
                 terrainProgramSet,
@@ -583,7 +821,124 @@ public final class FacetPackCompiler {
                 computeIndirectPointers,
                 directives.getNoiseTextureResolution(),
                 dimensionName,
-                uniformPacker.unsuppliedUniformCount());
+                uniformPacker.unsuppliedUniformCount(),
+                usesCenterDepthSmooth,
+                stateVariants);
+    }
+
+    /**
+     * Registers one program's state-variant base with the compile's registry
+     * (q-facet-v040-0487): only when the registry is live (probe
+     * {@code facet.pack.stateSpec} on), the compiled program carries a base
+     * (see {@link PackSpirvCompiler.CompiledProgram#stateVariantBaseFragmentWords()}),
+     * and the program's final fragment words still equal that base in content
+     * - a post-compile rewrite (clip/cull trim, explicit-LOD, RADV FP16) that
+     * changed the fragment words invalidates the base, and the program simply
+     * keeps the legacy single pipeline in the executor.
+     * Keys are the executor's own program keys ({@code terrain:<kind>},
+     * catalog program names, {@code pass:<pass name>}).
+     */
+    /** Runs one program-compile task inline (the serial fallback path). */
+    private static <T> T callUnchecked(java.util.concurrent.Callable<T> task) {
+        try {
+            return task.call();
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("pack program compile failed", failure);
+        }
+    }
+
+    /**
+     * Awaits one program-compile future, keeping the serial form's exception
+     * shape: a program's own RuntimeException is rethrown as-is.
+     */
+    private static <T> T awaitProgram(java.util.concurrent.Future<T> future) {
+        try {
+            return future.get();
+        } catch (java.util.concurrent.ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            throw cause instanceof RuntimeException runtime ? runtime
+                    : new IllegalStateException("pack program compile failed", cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while compiling a pack program", interrupted);
+        }
+    }
+
+    private void registerStateVariant(String executorKey, PackSpirvCompiler.CompiledProgram compiled) {
+        PackStateVariants registry = this.activeStateVariants;
+        if (registry == null || compiled == null) {
+            return;
+        }
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        String lowered = compiled.stateVariantLoweredFragment();
+        if (base == null || lowered == null || compiled.spirv() == null
+                || !java.util.Arrays.equals(base, compiled.spirv().fragmentWords())) {
+            return;
+        }
+        registry.register(executorKey, base, lowered);
+    }
+
+    /** The variant base a rewritten program keeps: its own, only when the rewrite left the fragment words unchanged in content. */
+    private static int[] stateBaseFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        if (base == null || bundle == null || bundle.fragmentWords() == null
+                || !java.util.Arrays.equals(base, bundle.fragmentWords())) {
+            return null;
+        }
+        return base;
+    }
+
+    private static String stateLoweredFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        return stateBaseFor(compiled, bundle) == null ? null : compiled.stateVariantLoweredFragment();
+    }
+
+    private static boolean detectCenterDepthSmoothUsage(
+            List<TerrainPatch> terrainPatches,
+            List<CatalogPatch> catalogPatches,
+            List<PatchedSources> fullscreenPatches,
+            List<String> computePatches,
+            Map<String, List<NamedDescriptorBinding>> namedBindings) {
+        for (List<NamedDescriptorBinding> list : namedBindings.values()) {
+            for (NamedDescriptorBinding b : list) {
+                if ("iris_centerDepthSmooth".equals(b.name())
+                        || "centerDepthSmooth".equals(b.name())) {
+                    return true;
+                }
+            }
+        }
+        for (TerrainPatch p : terrainPatches) {
+            if (patchedSourcesMentionCenterDepth(p.axis())
+                    || patchedSourcesMentionCenterDepth(p.general())) {
+                return true;
+            }
+        }
+        for (CatalogPatch p : catalogPatches) {
+            if (patchedSourcesMentionCenterDepth(p.patched())) {
+                return true;
+            }
+        }
+        for (PatchedSources p : fullscreenPatches) {
+            if (patchedSourcesMentionCenterDepth(p)) {
+                return true;
+            }
+        }
+        for (String cs : computePatches) {
+            if (cs != null && cs.contains("centerDepthSmooth")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean patchedSourcesMentionCenterDepth(PatchedSources p) {
+        if (p == null) {
+            return false;
+        }
+        return (p.vertex() != null && p.vertex().contains("centerDepthSmooth"))
+                || (p.fragment() != null && p.fragment().contains("centerDepthSmooth"))
+                || (p.geometry() != null && p.geometry().contains("centerDepthSmooth"));
     }
 
     public static List<StringPair> defaultEnvironmentDefines(PackCompilerCapabilities caps) {
@@ -650,6 +1005,219 @@ public final class FacetPackCompiler {
             return "MC_OS_LINUX";
         }
         return null;
+    }
+
+    /**
+     * One pass program's own mipmapped inputs, as target names (C-1a): the
+     * program's {@code colortexNMipmapEnabled} declarations, mapped to the
+     * {@code colortex<N>} targets the plan actually allocates. The union in
+     * {@link #collectMipmappedBuffers} stays the allocation's sizing input; this
+     * list is the per-pass read contract the executor generates chains for.
+     */
+    private static List<String> mipmappedInputNames(
+            ProgramSource source, java.util.Collection<String> renderTargetNames) {
+        return mipmappedInputNames(source, renderTargetNames, null);
+    }
+
+    /**
+     * Resolves the subset of declared {@code colortexNMipmapEnabled} targets that
+     * this pass's compiled SPIR-V can actually sample beyond mip level 0.
+     * <p>
+     * Packs routinely carry pack-wide {@code const bool colortexNMipmapEnabled = true}
+     * declarations into passes that only read level 0 (e.g. BSL {@code composite6}/
+     * {@code composite7} calling {@code texture2DLod(colortex1, uv, 0.0)}, or
+     * Complementary {@code deferred1}/{@code composite6} calling
+     * {@code texelFetch(colortex0/3, coord, 0)}). Skipping mip regeneration when the
+     * SPIR-V binary provably never reads level &gt; 0 eliminates wasted mip-chain
+     * passes with zero visual change.
+     */
+    private static List<String> mipmappedInputNames(
+            ProgramSource source, java.util.Collection<String> renderTargetNames,
+            PackSpirvCompiler.CompiledProgram compiled) {
+        java.util.TreeSet<Integer> indices =
+                new java.util.TreeSet<>(source.getDirectives().getMipmappedBuffers());
+        if (indices.isEmpty()) {
+            return List.of();
+        }
+        java.util.Set<Integer> spirvMipBindings = null;
+        java.util.Map<String, Integer> targetToBinding = null;
+        if (compiled != null && compiled.spirv() != null && compiled.spirv().fragmentWords() != null) {
+            spirvMipBindings = spirvBindingsNeedingMips(compiled.spirv().fragmentWords());
+            if (compiled.spirv().vertexWords() != null) {
+                spirvMipBindings.addAll(spirvBindingsNeedingMips(compiled.spirv().vertexWords()));
+            }
+            targetToBinding = new java.util.HashMap<>();
+            for (NamedDescriptorBinding b : compiled.namedBindings()) {
+                if (b != null) {
+                    String canon = org.soutalab.facet.core.shader.PackImageNames.canonical(b.name());
+                    targetToBinding.put(canon, b.binding());
+                }
+            }
+        }
+        List<String> names = new ArrayList<>(indices.size());
+        for (int index : indices) {
+            String name = "colortex" + index;
+            if (!renderTargetNames.contains(name)) {
+                continue;
+            }
+            if (targetToBinding != null) {
+                Integer binding = targetToBinding.get(name);
+                if (binding == null || !spirvMipBindings.contains(binding)) {
+                    continue;
+                }
+            }
+            names.add(name);
+        }
+        return List.copyOf(names);
+    }
+
+    /**
+     * Conservatively collects descriptor binding numbers in a SPIR-V module that
+     * may sample mip level &gt; 0. Returns all bindings on malformed modules.
+     */
+    public static java.util.Set<Integer> spirvBindingsNeedingMips(int[] words) {
+        java.util.Set<Integer> needed = new java.util.HashSet<>();
+        if (words == null || words.length < 5 || words[0] != 0x07230203) {
+            return needed;
+        }
+        java.util.Map<Integer, Integer> idToBinding = new java.util.HashMap<>();
+        java.util.Set<Integer> zeroConsts = new java.util.HashSet<>();
+        // Pass 1: collect Binding decorations, zero constants, and pointer/image propagation.
+        int i = 5;
+        while (i < words.length) {
+            int wc = words[i] >>> 16;
+            int op = words[i] & 0xFFFF;
+            if (wc <= 0 || i + wc > words.length) {
+                return needed;
+            }
+            if (op == 71 && wc >= 4 && words[i + 2] == 33) {
+                // OpDecorate <target> Binding <binding>
+                idToBinding.put(words[i + 1], words[i + 3]);
+            } else if (op == 43 && wc == 4) {
+                // OpConstant <type> <id> <val>: 0 (int 0 or +0.0f / -0.0f)
+                if ((words[i + 3] & 0x7FFFFFFF) == 0) {
+                    zeroConsts.add(words[i + 2]);
+                }
+            } else if (op == 46 && wc >= 3) {
+                // OpConstantNull <type> <id>
+                zeroConsts.add(words[i + 2]);
+            } else if ((op == 61 || op == 65 || op == 66 || op == 100) && wc >= 4) {
+                // OpLoad / OpAccessChain / OpInBoundsAccessChain / OpImage
+                Integer b = idToBinding.get(words[i + 3]);
+                if (b != null) {
+                    idToBinding.put(words[i + 2], b);
+                }
+            } else if (op == 86 && wc >= 5) {
+                // OpSampledImage <type> <id> <image> <sampler>
+                Integer b = idToBinding.get(words[i + 3]);
+                if (b == null) {
+                    b = idToBinding.get(words[i + 4]);
+                }
+                if (b != null) {
+                    idToBinding.put(words[i + 2], b);
+                }
+            }
+            i += wc;
+        }
+        if (idToBinding.isEmpty()) {
+            return needed;
+        }
+        // Pass 2: inspect all uses of image/sampler IDs.
+        i = 5;
+        while (i < words.length) {
+            int wc = words[i] >>> 16;
+            int op = words[i] & 0xFFFF;
+            switch (op) {
+                case 87, 89, 91, 93, 305, 307 -> {
+                    // Implicit-LOD sample ops: may always read mip > 0.
+                    if (wc >= 4) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 88, 92, 306 -> {
+                    // Explicit-LOD sample (no dref): imageOperands at i+5.
+                    if (wc >= 6) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isExplicitZeroLodOnly(words, i + 5, wc - 5, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 90, 94, 308 -> {
+                    // Explicit-LOD sample (with dref): imageOperands at i+6.
+                    if (wc >= 7) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isExplicitZeroLodOnly(words, i + 6, wc - 6, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 95, 313 -> {
+                    // OpImageFetch / OpImageSparseFetch: imageOperands optional at i+5.
+                    if (wc >= 6) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null && !isFetchZeroLodOnly(words, i + 5, wc - 5, zeroConsts)) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 57 -> {
+                    // OpFunctionCall: conservatively mark any sampler/image passed as an argument.
+                    for (int a = 4; a < wc; a++) {
+                        Integer b = idToBinding.get(words[i + a]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                case 105, 106 -> {
+                    // OpImageQueryLod / OpImageQueryLevels
+                    if (wc >= 4) {
+                        Integer b = idToBinding.get(words[i + 3]);
+                        if (b != null) {
+                            needed.add(b);
+                        }
+                    }
+                }
+                default -> {
+                    // Non-sampling ops (decorations, loads, queries of size/samples, etc.)
+                }
+            }
+            i += wc;
+        }
+        return needed;
+    }
+
+    private static boolean isExplicitZeroLodOnly(
+            int[] words, int operandsIdx, int remaining, java.util.Set<Integer> zeroConsts) {
+        if (remaining < 2) {
+            return false;
+        }
+        int mask = words[operandsIdx];
+        // Require Lod (0x02), forbid Bias (0x01) and Grad (0x04) and MinLod (0x80).
+        if ((mask & 0x02) == 0 || (mask & (0x01 | 0x04 | 0x80)) != 0) {
+            return false;
+        }
+        // Lod is the first operand when Bias (0x01) is absent.
+        return zeroConsts.contains(words[operandsIdx + 1]);
+    }
+
+    private static boolean isFetchZeroLodOnly(
+            int[] words, int operandsIdx, int remaining, java.util.Set<Integer> zeroConsts) {
+        if (remaining < 1) {
+            return true;
+        }
+        int mask = words[operandsIdx];
+        if ((mask & (0x01 | 0x04 | 0x80)) != 0) {
+            return false;
+        }
+        if ((mask & 0x02) == 0) {
+            return true;
+        }
+        return remaining >= 2 && zeroConsts.contains(words[operandsIdx + 1]);
     }
 
     /**
@@ -932,16 +1500,6 @@ public final class FacetPackCompiler {
         return images;
     }
 
-    /** The grammar's shadow-culling states in the plan's core form. */
-    private static ShadowCulling.Mode shadowCullingMode(ShadowCullState state) {
-        return switch (state) {
-            case ADVANCED -> ShadowCulling.Mode.ADVANCED;
-            case DISTANCE -> ShadowCulling.Mode.DISTANCE;
-            case SAFE_ZONE -> ShadowCulling.Mode.SAFE_ZONE;
-            case DEFAULT -> ShadowCulling.Mode.DEFAULT;
-        };
-    }
-
     /**
      * Drops the snapshot machinery no program of this pack samples (P0-2).
      * The reference oracle is the compiled programs' named bindings - the
@@ -1009,16 +1567,28 @@ public final class FacetPackCompiler {
 
     /**
      * P1-5: compute on-demand {@code pingPong} flags for {@code colortex0..N}
-     * from the compiled pass graph. Only targets actually flipped by a
-     * fullscreen pass or feedback-isolated (both sampled and written by a
-     * GBuffer/Hand stage) allocate a ping-pong pair; all other color targets
-     * allocate a single image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     * and {@code shadowcolor0..N} from the compiled pass graph. Only targets
+     * actually flipped by a fullscreen pass (including {@code shadowcomp}) or
+     * feedback-isolated (both sampled and written by a GBuffer/Hand stage)
+     * allocate a ping-pong pair; all other color targets allocate a single
+     * image, cutting VRAM and LLC pressure on iGPU/dGPU.
+     *
+     * <p>Depth targets are in scope for the same reason (q-facet-v040-0224,
+     * the VUID 00344/09600 seat): the G-buffer stage's output list always
+     * carries {@code depthtex0} as its depth attachment, and a stage whose
+     * programs also sample {@code depthtex0} (the translucent half's soft
+     * particles / water, the hand) would otherwise sample the very image the
+     * scope attaches - a same-scope feedback loop no barrier folding can
+     * legalise. {@code depthtex1}/{@code depthtex2} are never stage outputs,
+     * so only {@code depthtex0} can enter the flipped set as a depth target.
      */
     private static void refineColorPingPong(
             List<RenderTargetSpec> renderTargets, List<OrderedPass> passes) {
         Set<String> flipped = new LinkedHashSet<>();
         for (OrderedPass pass : passes) {
             if (pass instanceof OrderedPass.BeginPass p) {
+                flipped.addAll(p.flipTargets());
+            } else if (pass instanceof OrderedPass.ShadowCompositePass p) {
                 flipped.addAll(p.flipTargets());
             } else if (pass instanceof OrderedPass.PreparePass p) {
                 flipped.addAll(p.flipTargets());
@@ -1042,7 +1612,9 @@ public final class FacetPackCompiler {
         }
         for (int i = 0; i < renderTargets.size(); i++) {
             RenderTargetSpec spec = renderTargets.get(i);
-            if (spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+            if ((spec.kind() == RenderTargetSpec.Kind.COLOR_TEXTURE
+                    || spec.kind() == RenderTargetSpec.Kind.SHADOW_COLOR
+                    || spec.kind() == RenderTargetSpec.Kind.DEPTH_TEXTURE)
                     && spec.pingPong() != flipped.contains(spec.name())) {
                 renderTargets.set(i, new RenderTargetSpec(
                         spec.name(),
@@ -1077,7 +1649,15 @@ public final class FacetPackCompiler {
             PackUniformLayout uniformLayout,
             EnablementFilter enablement,
             Set<String> translucentCatalogNames) {
+        boolean programParallel = org.soutalab.facet.core.FacetDebugFlags
+                .probeBool("facet.pack.programParallel", true);
+        if (programParallel) {
+            precompileOrderedPassPrograms(programSet, directives, hasShadowPass, caps,
+                    uniformLayout, enablement);
+        }
+        try {
         List<OrderedPass> passes = new ArrayList<>();
+        BarrierTracker barriers = new BarrierTracker();
 
         // Setup compute passes head the plan: they initialise the state the
         // frame's passes consume. The executor dispatches them on its first
@@ -1086,7 +1666,7 @@ public final class FacetPackCompiler {
         addComputePasses(passes, new ComputeSource[][]{programSet.getSetup()},
                 PackExecutionPlan.OrderedPass.ComputeStage.SETUP, directives,
                 namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+                renderTargetNames, uniformLayout, enablement, barriers);
 
         // Begin passes at the head of the frame, each graphics program ahead of
         // its own compute companions (hunt H2-05: the begin graphics programs
@@ -1101,16 +1681,16 @@ public final class FacetPackCompiler {
                         enablement).ifPresent(compiled -> {
                     namedBindings.put(src.getName(), compiled.namedBindings());
                     List<String> outputs = drawBufferNames(src.getDirectives());
+                    BarrierSpec barrier = passes.isEmpty()
+                            ? BarrierSpec.NONE
+                            : barriers.consumeBeginOrShadowBarrier();
+                    barriers.noteGraphicsBindings(compiled.namedBindings());
                     passes.add(new OrderedPass.BeginPass(
                             src.getName(),
                             compiled.spirv(),
-                            unionInputs(List.of("colortex0"), compiled.namedBindings(),
-                                    renderTargetNames),
+                            boundInputs(compiled.namedBindings(), renderTargetNames),
                             outputs,
-                            // Only begin compute can precede a begin graphics pass:
-                            // the frame head is empty for the first, compute-written
-                            // for the rest.
-                            passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                            barrier,
                             fullscreenFlips(src, outputs, renderTargetNames),
                             viewportOf(src)));
                 });
@@ -1119,7 +1699,7 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{beginCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
@@ -1128,7 +1708,7 @@ public final class FacetPackCompiler {
         if (directives.isPrepareBeforeShadow()) {
             addPreparePasses(passes, programSet, directives, caps, namedBindings,
                     computeModules, computeIndirectPointers, renderTargetNames,
-                    uniformLayout, enablement);
+                    uniformLayout, enablement, barriers);
         }
 
         // Shadow stage
@@ -1164,22 +1744,29 @@ public final class FacetPackCompiler {
                         renderTargetNames);
             }
             addSampledTargets(shadowInputs, namedBindings.get("shadow"), renderTargetNames);
+            BarrierSpec shadowBarrier = passes.isEmpty()
+                    ? BarrierSpec.NONE
+                    : barriers.consumeBeginOrShadowBarrier();
+            barriers.noteDepthWrite();
+            for (TerrainPassKind kind : shadowKinds) {
+                barriers.noteGraphicsBindings(namedBindings.get("terrain:" + kind.name()));
+            }
+            barriers.noteGraphicsBindings(namedBindings.get("shadow"));
+            barriers.noteGraphicsBindings(namedBindings.get("shadow_water"));
             passes.add(new OrderedPass.ShadowPass(
                     "shadow",
                     List.copyOf(shadowKinds),
                     List.copyOf(shadowInputs),
                     List.copyOf(shadowOutputs),
-                    passes.isEmpty() ? BarrierSpec.NONE : BARRIER_COMPUTE_TO_GRAPHICS,
+                    shadowBarrier,
                     shadowDir.shouldRenderEntities(),
                     shadowDir.shouldRenderBlockEntities(),
                     shadowDir.getDistanceRenderMul(),
                     shadowDir.isDistanceRenderMulExplicit(),
                     shadowDir.getEntityShadowDistanceMul(),
                     shadowDir.shouldRenderPlayer(),
-                    new ShadowCulling(
-                            shadowCullingMode(shadowDir.getCullingState()),
-                            directives.shouldUseFrustumCulling(),
-                            shadowDir.getVoxelDistance())));
+                    new ShadowCulling(shadowDir.isSafeZoneRequested()
+                            ? shadowDir.getVoxelDistance() : 0.0f)));
 
             // The shadow stage's compute runs AFTER the shadow rendering: the
             // shadow companions (shadow.csh) and the shadowcomp programs read
@@ -1189,7 +1776,7 @@ public final class FacetPackCompiler {
             addComputePasses(passes, new ComputeSource[][]{programSet.getShadowCompute()},
                     PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                     namedBindings, computeModules, computeIndirectPointers,
-                    renderTargetNames, uniformLayout, enablement);
+                    renderTargetNames, uniformLayout, enablement, barriers);
         }
 
         // The shadowcomp programs, graphics ahead of their compute companions,
@@ -1214,22 +1801,21 @@ public final class FacetPackCompiler {
                         return;
                     }
                     namedBindings.put(src.getName(), compiled.namedBindings());
-                    List<String> floor = new ArrayList<>();
-                    for (String target : List.of("shadowtex0", "shadowcolor0")) {
-                        if (renderTargetNames.contains(target)) {
-                            floor.add(target);
-                        }
-                    }
+                    BarrierSpec shadowCompBarrier = barriers.consumeFullscreenBarrier();
+                    barriers.noteGraphicsBindings(compiled.namedBindings());
                     passes.add(new OrderedPass.ShadowCompositePass(
                             src.getName(),
                             compiled.spirv(),
-                            unionInputs(floor, compiled.namedBindings(), renderTargetNames),
+                            boundInputs(compiled.namedBindings(), renderTargetNames),
                             List.copyOf(outputs),
-                            BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
-                            // The implicit draw-buffer flips only: resolving the
-                            // explicit flip.* directives against the shadow colour
-                            // namespace is the flip seat's own work (bundle L-F).
-                            List.copyOf(outputs),
+                            shadowCompBarrier,
+                            // The flip seat decides this pass's flips too
+                            // (issue #429 section 8-1): the implicit draw-buffer
+                            // flips plus the pack's explicit flip.shadowcomp.*
+                            // directives, resolved by fullscreenFlips against
+                            // the shadow colour namespace the targets already
+                            // carry - no call-site decision of its own.
+                            fullscreenFlips(src, outputs, renderTargetNames),
                             viewportOf(src)));
                 });
             }
@@ -1237,14 +1823,14 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{shadowCompCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
         if (!directives.isPrepareBeforeShadow()) {
             addPreparePasses(passes, programSet, directives, caps, namedBindings,
                     computeModules, computeIndirectPointers, renderTargetNames,
-                    uniformLayout, enablement);
+                    uniformLayout, enablement, barriers);
         }
 
         // GBuffer stage
@@ -1313,12 +1899,14 @@ public final class FacetPackCompiler {
         // contract, split in time - while their input lists are split per half
         // (O-3, above). The depthtex semantics this order implements are
         // canonical in docs/shaderpack-semantics.md (Depth textures).
+        BarrierSpec gbufferEntryBarrier = barriers.consumeGBufferEntryBarrier(hasShadowPass);
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers",
                 opaqueKinds,
                 List.copyOf(opaqueInputs),
                 List.copyOf(gbufferOutputs),
-                hasShadowPass ? BARRIER_SHADOW_TO_GBUFFER : BarrierSpec.NONE,
+                gbufferEntryBarrier,
                 false));
         passes.add(new OrderedPass.DepthCopyPass(
                 "depthtex1-copy", "depthtex0", "depthtex1", BarrierSpec.NONE));
@@ -1332,31 +1920,35 @@ public final class FacetPackCompiler {
                     .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec deferredBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.DeferredPass(
                         src.getName(),
                         compiled.spirv(),
-                        unionInputs(List.of("colortex0", "depthtex0"), compiled.namedBindings(),
-                                renderTargetNames),
+                        boundInputs(compiled.namedBindings(), renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        deferredBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames, compiled)));
             });
             if (i < deferredCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{deferredCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
+        BarrierSpec translucentBarrier = barriers.consumeGBufferSubpassBarrier();
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.GBufferPass(
                 "gbuffers_translucent",
                 translucentKinds,
                 List.copyOf(translucentInputs),
                 List.copyOf(gbufferOutputs),
-                BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                translucentBarrier,
                 true));
 
         // The hand pass (EXE-04), seated between the depthtex2 snapshot and the
@@ -1370,11 +1962,13 @@ public final class FacetPackCompiler {
                 hasShadowPass ? List.of("shadowtex0", "shadowtex1", "shadowcolor0") : List.of());
         addSampledTargets(handInputs, namedBindings.get("gbuffers_hand"), renderTargetNames);
         addSampledTargets(handInputs, namedBindings.get("gbuffers_hand_water"), renderTargetNames);
+        BarrierSpec handBarrier = barriers.consumeGBufferSubpassBarrier();
+        barriers.noteDepthWrite();
         passes.add(new OrderedPass.HandPass(
                 "gbuffers_hand",
                 List.copyOf(handInputs),
                 List.copyOf(gbufferOutputs),
-                BARRIER_COLOR_TO_FRAGMENT_SAMPLE));
+                handBarrier));
 
         // Composite passes, each followed by its own compute companions.
         ProgramSource[] compositeSources = programSet.getComposite();
@@ -1385,22 +1979,24 @@ public final class FacetPackCompiler {
                     TextureStage.COMPOSITE_AND_FINAL, enablement).ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec compositeBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.CompositePass(
                         src.getName(),
                         compiled.spirv(),
-                        unionInputs(List.of("colortex0", "depthtex0", "depthtex1"),
-                                compiled.namedBindings(), renderTargetNames),
+                        boundInputs(compiled.namedBindings(), renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        compositeBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames, compiled)));
             });
             if (i < compositeCompute.length) {
                 addComputePasses(passes, new ComputeSource[][]{compositeCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
 
@@ -1414,13 +2010,20 @@ public final class FacetPackCompiler {
                     TextureStage.COMPOSITE_AND_FINAL, enablement, true);
             if (compiled.isPresent()) {
                 namedBindings.put(src.getName(), compiled.get().namedBindings());
+                // Presentation adds no flip (semantics F4): a flip.final.*
+                // directive is seatless here too, so warn instead of
+                // dropping it silently (issue #429 section 8-1).
+                warnOnSeatlessFlips(src, new LinkedHashSet<>());
+                BarrierSpec finalBarrier = barriers.consumeFinalBarrier();
+                barriers.noteGraphicsBindings(compiled.get().namedBindings());
                 passes.add(new OrderedPass.FinalPass(
                         src.getName(),
                         compiled.get().spirv(),
-                        unionInputs(List.of("colortex0"), compiled.get().namedBindings(), renderTargetNames),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        boundInputs(compiled.get().namedBindings(), renderTargetNames),
+                        finalBarrier,
                         viewportOf(src),
-                        fullscreenBlendSpec(src)));
+                        fullscreenBlendSpec(src),
+                        mipmappedInputNames(src, renderTargetNames, compiled.get())));
                 finalPlanned = true;
             }
         }
@@ -1447,8 +2050,8 @@ public final class FacetPackCompiler {
                 passes.add(new OrderedPass.FinalPass(
                         PRESENT_FINAL_NAME,
                         present.get().spirv(),
-                        unionInputs(List.of("colortex0"), present.get().namedBindings(), renderTargetNames),
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        boundInputs(present.get().namedBindings(), renderTargetNames),
+                        barriers.consumeFinalBarrier(),
                         PackExecutionPlan.PassViewport.FULL));
             } else {
                 ShaderLogger.LOGGER.warn(
@@ -1459,9 +2062,156 @@ public final class FacetPackCompiler {
         addComputePasses(passes, new ComputeSource[][]{programSet.getFinalCompute()},
                 PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives,
                 namedBindings, computeModules, computeIndirectPointers,
-                renderTargetNames, uniformLayout, enablement);
+                renderTargetNames, uniformLayout, enablement, barriers);
 
         return passes;
+        } finally {
+            activePrecompiledFullscreen = null;
+            activePrecompiledCompute = null;
+        }
+    }
+
+    private void precompileOrderedPassPrograms(
+            ProgramSet programSet,
+            PackDirectives directives,
+            boolean hasShadowPass,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            EnablementFilter enablement) {
+        Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> fsFutures =
+                new java.util.IdentityHashMap<>();
+        Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> csFutures =
+                new java.util.IdentityHashMap<>();
+        submitFullscreenArray(fsFutures, programSet.getBegin(), directives, caps, uniformLayout,
+                TextureStage.BEGIN, enablement, false);
+        if (directives.isPrepareBeforeShadow()) {
+            submitFullscreenArray(fsFutures, programSet.getPrepare(), directives, caps, uniformLayout,
+                    TextureStage.PREPARE, enablement, false);
+        }
+        submitFullscreenArray(fsFutures, programSet.getShadowComposite(), directives, caps, uniformLayout,
+                TextureStage.SHADOWCOMP, enablement, false);
+        if (!directives.isPrepareBeforeShadow()) {
+            submitFullscreenArray(fsFutures, programSet.getPrepare(), directives, caps, uniformLayout,
+                    TextureStage.PREPARE, enablement, false);
+        }
+        submitFullscreenArray(fsFutures, programSet.getDeferred(), directives, caps, uniformLayout,
+                TextureStage.DEFERRED, enablement, false);
+        submitFullscreenArray(fsFutures, programSet.getComposite(), directives, caps, uniformLayout,
+                TextureStage.COMPOSITE_AND_FINAL, enablement, false);
+        programSet.getCompositeFinal().ifPresent(src -> submitFullscreenOne(
+                fsFutures, src, directives, caps, uniformLayout,
+                TextureStage.COMPOSITE_AND_FINAL, enablement, true));
+
+        submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getSetup()},
+                PackExecutionPlan.OrderedPass.ComputeStage.SETUP, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, programSet.getBeginCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.BEGIN, directives, uniformLayout, enablement);
+        if (directives.isPrepareBeforeShadow()) {
+            submitComputeGroups(csFutures, programSet.getPrepareCompute(),
+                    PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives, uniformLayout, enablement);
+        }
+        if (hasShadowPass) {
+            submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getShadowCompute()},
+                    PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives, uniformLayout, enablement);
+        }
+        submitComputeGroups(csFutures, programSet.getShadowCompCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.SHADOW, directives, uniformLayout, enablement);
+        if (!directives.isPrepareBeforeShadow()) {
+            submitComputeGroups(csFutures, programSet.getPrepareCompute(),
+                    PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives, uniformLayout, enablement);
+        }
+        submitComputeGroups(csFutures, programSet.getDeferredCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.DEFERRED, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, programSet.getCompositeCompute(),
+                PackExecutionPlan.OrderedPass.ComputeStage.COMPOSITE, directives, uniformLayout, enablement);
+        submitComputeGroups(csFutures, new ComputeSource[][]{programSet.getFinalCompute()},
+                PackExecutionPlan.OrderedPass.ComputeStage.FINAL, directives, uniformLayout, enablement);
+
+        activePrecompiledFullscreen = fsFutures;
+        activePrecompiledCompute = csFutures;
+    }
+
+    private void submitFullscreenArray(
+            Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> futures,
+            ProgramSource[] sources,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
+        if (sources == null) {
+            return;
+        }
+        for (ProgramSource src : sources) {
+            submitFullscreenOne(futures, src, directives, caps, uniformLayout, stage, enablement, finalPass);
+        }
+    }
+
+    private void submitFullscreenOne(
+            Map<ProgramSource, java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>>> futures,
+            ProgramSource src,
+            PackDirectives directives,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            EnablementFilter enablement,
+            boolean finalPass) {
+        if (src == null || futures.containsKey(src)) {
+            return;
+        }
+        Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
+                ? Optional.ofNullable(activeFullscreenPatches.get(src))
+                : patchFullscreenSource(src, directives, caps, stage, enablement);
+        if (patchedOpt.isEmpty()) {
+            return;
+        }
+        PatchedSources patched = patchedOpt.get();
+        futures.put(src, PROGRAM_COMPILE_POOL.submit(() ->
+                Optional.of(compilePatchedFullscreenProgram(
+                        src.getName(), patched, caps, uniformLayout, stage, finalPass))));
+    }
+
+    private void submitComputeGroups(
+            Map<ComputeSource, java.util.concurrent.Future<ComputeCompileOutcome>> futures,
+            ComputeSource[][] groups,
+            PackExecutionPlan.OrderedPass.ComputeStage stage,
+            PackDirectives directives,
+            PackUniformLayout uniformLayout,
+            EnablementFilter enablement) {
+        if (groups == null) {
+            return;
+        }
+        for (ComputeSource[] group : groups) {
+            if (group == null) {
+                continue;
+            }
+            for (ComputeSource cs : group) {
+                if (cs == null || !cs.isValid() || enablement.disabled(cs.getName())
+                        || futures.containsKey(cs)) {
+                    continue;
+                }
+                String src = cs.getSource().orElse(null);
+                if (src == null) {
+                    continue;
+                }
+                String patched = activeComputePatches != null
+                        ? activeComputePatches.get(cs)
+                        : TransformPatcher.patchCompute(
+                                cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
+                if (patched == null) {
+                    continue;
+                }
+                futures.put(cs, PROGRAM_COMPILE_POOL.submit(() -> {
+                    try {
+                        return new ComputeCompileOutcome(
+                                spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout), null);
+                    } catch (RuntimeException failure) {
+                        return new ComputeCompileOutcome(null, failure);
+                    }
+                }));
+            }
+        }
     }
 
     /** The prepare passes, each followed by its own compute companions. */
@@ -1475,7 +2225,8 @@ public final class FacetPackCompiler {
             Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
             Set<String> renderTargetNames,
             PackUniformLayout uniformLayout,
-            EnablementFilter enablement) {
+            EnablementFilter enablement,
+            BarrierTracker barriers) {
         ProgramSource[] prepareSources = programSet.getPrepare();
         ComputeSource[][] prepareCompute = programSet.getPrepareCompute();
         for (int i = 0; i < prepareSources.length; i++) {
@@ -1484,12 +2235,14 @@ public final class FacetPackCompiler {
                     .ifPresent(compiled -> {
                 namedBindings.put(src.getName(), compiled.namedBindings());
                 List<String> outputs = drawBufferNames(src.getDirectives());
+                BarrierSpec prepareBarrier = barriers.consumeFullscreenBarrier();
+                barriers.noteGraphicsBindings(compiled.namedBindings());
                 passes.add(new OrderedPass.PreparePass(
                         src.getName(),
                         compiled.spirv(),
-                        unionInputs(List.of("colortex0"), compiled.namedBindings(), renderTargetNames),
+                        boundInputs(compiled.namedBindings(), renderTargetNames),
                         outputs,
-                        BARRIER_COLOR_TO_FRAGMENT_SAMPLE,
+                        prepareBarrier,
                         fullscreenFlips(src, outputs, renderTargetNames),
                         viewportOf(src),
                         fullscreenBlendSpec(src)));
@@ -1498,7 +2251,7 @@ public final class FacetPackCompiler {
                 addComputePasses(passes, new ComputeSource[][]{prepareCompute[i]},
                         PackExecutionPlan.OrderedPass.ComputeStage.PREPARE, directives,
                         namedBindings, computeModules, computeIndirectPointers,
-                        renderTargetNames, uniformLayout, enablement);
+                        renderTargetNames, uniformLayout, enablement, barriers);
             }
         }
     }
@@ -1561,6 +2314,25 @@ public final class FacetPackCompiler {
         return List.copyOf(flips);
     }
 
+    /**
+     * The visible ignore for a flip directive addressed to a pass with no
+     * flip seat (issue #429 section 8-1): terrain, catalog and final passes
+     * carry no {@code flipTargets}, so a {@code flip.<program>.*} directive
+     * naming one of them is unsupported and ignored - never silently. The
+     * {@code warned} set dedupes programs reached through several pass
+     * kinds in one compile.
+     */
+    private static void warnOnSeatlessFlips(ProgramSource source, Set<String> warned) {
+        if (!source.getDirectives().getExplicitFlips().isEmpty()
+                && warned.add(source.getName())) {
+            ShaderLogger.LOGGER.warn(
+                    "flip.* directives addressed to {} are unsupported and ignored;"
+                            + " that pass carries no flipTargets (flip parity lives"
+                            + " in fullscreenFlips alone)",
+                    source.getName());
+        }
+    }
+
     private void addComputePasses(
             List<OrderedPass> passes,
             ComputeSource[][] groups,
@@ -1571,14 +2343,17 @@ public final class FacetPackCompiler {
             Map<String, org.soutalab.facet.shader.shaderpack.IndirectPointer> computeIndirectPointers,
             Set<String> renderTargetNames,
             PackUniformLayout uniformLayout,
-            EnablementFilter enablement) {
+            EnablementFilter enablement,
+            BarrierTracker barriers) {
         if (groups == null) {
             return;
         }
+        boolean concurrentCompute = directives.getConcurrentCompute();
         for (ComputeSource[] group : groups) {
             if (group == null) {
                 continue;
             }
+            boolean firstInGroup = true;
             for (ComputeSource cs : group) {
                 if (cs == null || !cs.isValid()) {
                     continue;
@@ -1590,22 +2365,35 @@ public final class FacetPackCompiler {
                 if (src == null) {
                     continue;
                 }
-                String patched = activeComputePatches != null
-                        ? activeComputePatches.get(cs)
-                        : TransformPatcher.patchCompute(
-                                cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
                 PackSpirvCompiler.CompiledProgram compiled = null;
-                if (patched != null) {
-                    try {
-                        compiled = spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout);
-                    } catch (RuntimeException failure) {
-                        // One refused compute program must not take the whole
-                        // pack compile with it: the pass simply never enters
-                        // the plan, the same end state the executor's own
-                        // skip path produces for a missing module.
+                java.util.concurrent.Future<ComputeCompileOutcome> precompiledCs =
+                        activePrecompiledCompute != null ? activePrecompiledCompute.get(cs) : null;
+                if (precompiledCs != null) {
+                    ComputeCompileOutcome outcome = awaitProgram(precompiledCs);
+                    if (outcome.failure() != null) {
                         ShaderLogger.LOGGER.warn(
                                 "Compute program {} failed to compile and is skipped: {}",
-                                cs.getName(), failure.getMessage());
+                                cs.getName(), outcome.failure().getMessage());
+                    } else {
+                        compiled = outcome.compiled();
+                    }
+                } else {
+                    String patched = activeComputePatches != null
+                            ? activeComputePatches.get(cs)
+                            : TransformPatcher.patchCompute(
+                                    cs.getName(), src, textureStageOf(stage), directives.getTextureMap());
+                    if (patched != null) {
+                        try {
+                            compiled = spirvCompiler.compileCompute(cs.getName(), patched, uniformLayout);
+                        } catch (RuntimeException failure) {
+                            // One refused compute program must not take the whole
+                            // pack compile with it: the pass simply never enters
+                            // the plan, the same end state the executor's own
+                            // skip path produces for a missing module.
+                            ShaderLogger.LOGGER.warn(
+                                    "Compute program {} failed to compile and is skipped: {}",
+                                    cs.getName(), failure.getMessage());
+                        }
                     }
                 }
                 if (compiled == null) {
@@ -1696,16 +2484,128 @@ public final class FacetPackCompiler {
                 // BEGIN included (EXE-02): the executor records frame setup
                 // into the same command buffer ahead of the pass loop, and a
                 // NONE here recorded no barrier at all, leaving the frame's
-                // first dispatch unordered against that work.
+                // first dispatch unordered against that work. When the pack
+                // opts into allowConcurrentCompute=true (B-5), subsequent
+                // dispatches inside the same compute group skip the
+                // COMPUTE->COMPUTE serialization barrier.
+                BarrierSpec computeBarrier = (!firstInGroup && concurrentCompute)
+                        ? BarrierSpec.NONE
+                        : BARRIER_TO_COMPUTE;
+                firstInGroup = false;
+                barriers.noteComputeWrite();
                 passes.add(new OrderedPass.ComputePass(
                         cs.getName(),
                         null,
                         inputs,
                         outputs,
-                        BARRIER_TO_COMPUTE,
+                        computeBarrier,
                         stage,
                         dispatchShapeOf(cs)));
             }
+        }
+    }
+
+    /**
+     * Tracks pending compute/storage writes along the planned pass sequence so
+     * pure graphics-to-graphics boundaries emit {@link BarrierSpec#NONE} and
+     * rely on {@code PackAttachments}' per-image {@code VkImageMemoryBarrier2}
+     * (including equal-layout WAW/RAW attachment barriers) instead of global
+     * {@code VkMemoryBarrier2} stalls. Compute and storage-writing boundaries
+     * still emit the full compute-to-graphics global memory barrier.
+     */
+    private static final class BarrierTracker {
+        private boolean pendingComputeWrite;
+        private boolean pendingGraphicsStorageWrite;
+        private boolean pendingDepthWrite;
+
+        void noteComputeWrite() {
+            pendingComputeWrite = true;
+        }
+
+        void noteDepthWrite() {
+            // Depth attachment hazards on pure graphics boundaries are ordered
+            // per-image by PackAttachments (layout transitions and equal-layout
+            // attachment barriers).
+        }
+
+        void noteGraphicsBindings(List<NamedDescriptorBinding> bindings) {
+            if (bindings == null) {
+                return;
+            }
+            for (NamedDescriptorBinding binding : bindings) {
+                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE) {
+                    pendingGraphicsStorageWrite = true;
+                    return;
+                }
+                if (binding.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_BUFFER
+                        && !org.soutalab.facet.shader.transform.FacetTerrainFetch.isFetchBinding(binding.name())
+                        && !"facetDrawData".equals(binding.name())) {
+                    pendingGraphicsStorageWrite = true;
+                    return;
+                }
+            }
+        }
+
+        BarrierSpec consumeBeginOrShadowBarrier() {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
+                pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COMPUTE_TO_GRAPHICS;
+            }
+            return BarrierSpec.NONE;
+        }
+
+        BarrierSpec consumeGBufferEntryBarrier(boolean hasShadowPass) {
+            if (pendingComputeWrite) {
+                pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER;
+            }
+            if (pendingGraphicsStorageWrite) {
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER_GRAPHICS_STORAGE;
+            }
+            if (hasShadowPass) {
+                pendingDepthWrite = false;
+                return BARRIER_SHADOW_TO_GBUFFER_GRAPHICS;
+            }
+            if (pendingDepthWrite) {
+                pendingDepthWrite = false;
+                return BARRIER_GRAPHICS_TO_FRAGMENT;
+            }
+            return BarrierSpec.NONE;
+        }
+
+        BarrierSpec consumeGBufferSubpassBarrier() {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
+                pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            return BarrierSpec.NONE;
+        }
+
+        BarrierSpec consumeFullscreenBarrier() {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
+                pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            return BarrierSpec.NONE;
+        }
+
+        BarrierSpec consumeFinalBarrier() {
+            if (pendingComputeWrite || pendingGraphicsStorageWrite) {
+                pendingComputeWrite = false;
+                pendingGraphicsStorageWrite = false;
+                pendingDepthWrite = false;
+                return BARRIER_COLOR_TO_FRAGMENT_SAMPLE;
+            }
+            return BarrierSpec.NONE;
         }
     }
 
@@ -1826,7 +2726,7 @@ public final class FacetPackCompiler {
         }
         Map<PatchShaderType, String> transformed = TransformPatcher.patchFacetTerrain(
                 vsh, gsh, fsh, directives.getTextureMap(), stream,
-                directives.shouldUseSeparateAo());
+                directives.shouldUseSeparateAo(), kind.isShadow());
         if (transformed == null) {
             return Optional.empty();
         }
@@ -1849,7 +2749,46 @@ public final class FacetPackCompiler {
                 bakeAlphaTest(patchedFsh, resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)),
                 stage);
         String patchedGsh = bakeRenderStage(transformed.get(PatchShaderType.GEOMETRY), stage);
+        // PR-A: opaque terrain shadow passes (SHADOW_SOLID, SHADOW_CUTOUT) never render
+        // entities or held items, so entityId and currentRenderedItemId are provably -1.
+        // Baking them as compile-time constants lets shaderc -O dead-code-eliminate
+        // entity/item discard branches (e.g. if (entityId > 0) ... discard;) and restore
+        // hardware Early-Z on SHADOW_SOLID without changing the frame UBO layout.
+        if ((kind == TerrainPassKind.SHADOW_SOLID || kind == TerrainPassKind.SHADOW_CUTOUT)
+                && isShadowOpaqueEarlyZEnabled()) {
+            patchedVsh = bakeShadowTerrainIds(patchedVsh);
+            patchedFsh = bakeShadowTerrainIds(patchedFsh);
+            patchedGsh = bakeShadowTerrainIds(patchedGsh);
+        }
         return Optional.of(new PatchedSources(src, patchedVsh, patchedFsh, patchedGsh));
+    }
+
+    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowOpaqueEarlyZ=0}). */
+    static boolean isShadowOpaqueEarlyZEnabled() {
+        return org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.shadowOpaqueEarlyZ", true);
+    }
+
+    private static final java.util.regex.Pattern ENTITY_ID_DECLARATION =
+            java.util.regex.Pattern.compile(
+                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+entityId(?:\\s*=\\s*[^;,]+)?\\s*;");
+
+    private static final java.util.regex.Pattern CURRENT_RENDERED_ITEM_ID_DECLARATION =
+            java.util.regex.Pattern.compile(
+                    "uniform\\s+(?:(?:highp|mediump|lowp)\\s+)?int\\s+currentRenderedItemId(?:\\s*=\\s*[^;,]+)?\\s*;");
+
+    /**
+     * Replaces {@code entityId} and {@code currentRenderedItemId} uniform declarations
+     * with compile-time {@code const int ... = -1;} constants for opaque terrain shadow
+     * variants ({@code SHADOW_SOLID} and {@code SHADOW_CUTOUT}).
+     */
+    static String bakeShadowTerrainIds(String source) {
+        if (source == null) {
+            return null;
+        }
+        String baked = ENTITY_ID_DECLARATION.matcher(source)
+                .replaceAll("const int entityId = -1;");
+        return CURRENT_RENDERED_ITEM_ID_DECLARATION.matcher(baked)
+                .replaceAll("const int currentRenderedItemId = -1;");
     }
 
     /** The MC_RENDER_STAGE_* ordinal a terrain pass kind draws under, main and shadow alike. */
@@ -1941,8 +2880,14 @@ public final class FacetPackCompiler {
         // without it the catalog programs' custom-texture sampler renames never
         // fire, because AttributeParameters carried a null map and the texture
         // transformer returns immediately on one.
+        // The clip-plane emulation follows the device's clip feature: with it,
+        // the injection's zero writes stay (the R-358 seat); without it, the
+        // injection would declare eight clip distances the device cannot
+        // serve and every catalog program would fail the pipeline gate
+        // (FIX-ANDROID-LAYER8-2026-12-03).
         Map<PatchShaderType, String> transformed = TransformPatcher.patchAttributes(
-                vsh, gsh, fsh, InputAvailability.ALL, directives.getTextureMap());
+                vsh, gsh, fsh, InputAvailability.ALL, directives.getTextureMap(),
+                caps.clipDistanceSupported());
         if (transformed == null) {
             return Optional.empty();
         }
@@ -2195,16 +3140,135 @@ public final class FacetPackCompiler {
             TextureStage stage,
             EnablementFilter enablement,
             boolean finalPass) {
-        Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
-                ? Optional.ofNullable(activeFullscreenPatches.get(src))
-                : patchFullscreenSource(src, directives, caps, stage, enablement);
-        return patchedOpt.map(patched -> trimToLimits(src.getName(),
+        java.util.concurrent.Future<Optional<PackSpirvCompiler.CompiledProgram>> precompiled =
+                activePrecompiledFullscreen != null ? activePrecompiledFullscreen.get(src) : null;
+        Optional<PackSpirvCompiler.CompiledProgram> result;
+        if (precompiled != null) {
+            result = awaitProgram(precompiled);
+        } else {
+            Optional<PatchedSources> patchedOpt = activeFullscreenPatches != null
+                    ? Optional.ofNullable(activeFullscreenPatches.get(src))
+                    : patchFullscreenSource(src, directives, caps, stage, enablement);
+            result = patchedOpt.map(patched -> compilePatchedFullscreenProgram(
+                    src.getName(), patched, caps, uniformLayout, stage, finalPass));
+        }
+        result.ifPresent(compiled -> registerStateVariant("pass:" + src.getName(), compiled));
+        return result;
+    }
+
+    private PackSpirvCompiler.CompiledProgram compilePatchedFullscreenProgram(
+            String programName,
+            PatchedSources patched,
+            PackCompilerCapabilities caps,
+            PackUniformLayout uniformLayout,
+            TextureStage stage,
+            boolean finalPass) {
+        PackSpirvCompiler.CompiledProgram compiled = applyExplicitLodZero(trimToLimits(programName,
                 finalPass
-                        ? spirvCompiler.compileGraphicsFinalPass(src.getName(), patched.vertex(),
+                        ? spirvCompiler.compileGraphicsFinalPass(programName, patched.vertex(),
                                 patched.fragment(), patched.geometry(), uniformLayout)
-                        : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), patched.fragment(),
+                        : spirvCompiler.compileGraphics(programName, patched.vertex(), patched.fragment(),
                                 patched.geometry(), uniformLayout),
                 caps));
+        if (stage == TextureStage.DEFERRED || stage == TextureStage.COMPOSITE_AND_FINAL) {
+            SpirvModuleBundle optimized = SpirvRadvFp16Pass.applyToFullscreenPass(
+                    compiled.spirv(), compiled.namedBindings(), caps);
+            if (optimized != compiled.spirv()) {
+                String loweredFrag = compiled.stateVariantLoweredFragment();
+                return new PackSpirvCompiler.CompiledProgram(
+                        optimized, compiled.bindings(), compiled.namedBindings(),
+                        compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
+                        loweredFrag != null ? optimized.fragmentWords() : null, loweredFrag);
+            }
+        }
+        return compiled;
+    }
+
+    /**
+     * Runs {@link HalfResCompositePlanner} over the compiled RenderGraph and attaches
+     * {@link PackExecutionPlan.HalfResPassPlan} to eligible low-frequency fullscreen passes.
+     * Passes whose fragment shader reads {@code gl_FragCoord} are recompiled with the
+     * {@code facet_fragCoordScaleBias} push constant so half-res execution maps cleanly to
+     * full-res texel coordinates while full-res execution remains bit-identical.
+     */
+    private void applyHalfResCompositePlans(
+            List<RenderTargetSpec> renderTargets,
+            List<OrderedPass> passes,
+            Map<String, List<NamedDescriptorBinding>> namedBindings,
+            PackUniformLayout uniformLayout,
+            PackCompilerCapabilities caps) {
+        Set<String> storageTargetNames = new LinkedHashSet<>();
+        for (List<NamedDescriptorBinding> list : namedBindings.values()) {
+            for (NamedDescriptorBinding b : list) {
+                if (b.kind() == org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.STORAGE_IMAGE
+                        && b.name() != null) {
+                    storageTargetNames.add(org.soutalab.facet.core.shader.PackImageNames.canonical(b.name()));
+                }
+            }
+        }
+        Map<String, PackExecutionPlan.HalfResPassPlan> plans = HalfResCompositePlanner.analyze(
+                renderTargets, passes, namedBindings, storageTargetNames);
+        if (plans.isEmpty()) {
+            return;
+        }
+        Map<String, PatchedSources> patchedByName = new LinkedHashMap<>();
+        if (activeFullscreenPatches != null) {
+            for (Map.Entry<ProgramSource, PatchedSources> entry : activeFullscreenPatches.entrySet()) {
+                patchedByName.put(entry.getKey().getName(), entry.getValue());
+            }
+        }
+        StringBuilder logSummary = new StringBuilder();
+        for (int i = 0; i < passes.size(); i++) {
+            OrderedPass pass = passes.get(i);
+            PackExecutionPlan.HalfResPassPlan basePlan = plans.get(pass.name());
+            if (basePlan == null) {
+                continue;
+            }
+            PatchedSources patched = patchedByName.get(pass.name());
+            boolean usesFragCoord = patched != null
+                    && patched.fragment() != null
+                    && patched.fragment().contains("gl_FragCoord");
+            SpirvModuleBundle spirv = pass.program().orElse(null);
+            boolean fragCoordScaled = false;
+            if (usesFragCoord && spirv != null) {
+                PackSpirvCompiler.CompiledProgram recompiled = trimToLimits(pass.name(),
+                        spirvCompiler.compileGraphicsHalfResPass(
+                                pass.name(), patched.vertex(), patched.fragment(),
+                                patched.geometry(), uniformLayout),
+                        caps);
+                spirv = recompiled.spirv();
+                namedBindings.put(pass.name(), recompiled.namedBindings());
+                // The half-res recompile replaces the pass' module, so its
+                // registration replaces the fullscreen seat's (register()
+                // overwrites by key).
+                registerStateVariant("pass:" + pass.name(), recompiled);
+                fragCoordScaled = true;
+            }
+            PackExecutionPlan.HalfResPassPlan finalPlan = new PackExecutionPlan.HalfResPassPlan(
+                    basePlan.scale(), basePlan.outputUpsamples(), fragCoordScaled,
+                    basePlan.tier(), basePlan.reason());
+            if (pass instanceof OrderedPass.DeferredPass d) {
+                passes.set(i, new OrderedPass.DeferredPass(
+                        d.name(), spirv, d.inputTargets(), d.outputTargets(), d.barrier(),
+                        d.flipTargets(), d.viewport(), d.blendSpec(), d.mipmappedInputs(),
+                        finalPlan, d.deadOutputs()));
+            } else if (pass instanceof OrderedPass.CompositePass c) {
+                passes.set(i, new OrderedPass.CompositePass(
+                        c.name(), spirv, c.inputTargets(), c.outputTargets(), c.barrier(),
+                        c.flipTargets(), c.viewport(), c.blendSpec(), c.mipmappedInputs(),
+                        finalPlan, c.deadOutputs()));
+            }
+            if (logSummary.length() > 0) {
+                logSummary.append(", ");
+            }
+            logSummary.append(pass.name()).append("[t").append(finalPlan.tier())
+                    .append('/').append(finalPlan.reason())
+                    .append(",fc=").append(fragCoordScaled)
+                    .append(",out=").append(finalPlan.outputUpsamples()).append(']');
+        }
+        if (logSummary.length() > 0) {
+            ShaderLogger.LOGGER.info("FACET_HALFRES_PLAN {}", logSummary);
+        }
     }
 
     /** The plan name of the synthesized present final: the pack final's own name. */
@@ -2262,10 +3326,57 @@ public final class FacetPackCompiler {
         if (patchedVertex == null || patchedFragment == null) {
             return Optional.empty();
         }
-        return Optional.of(trimToLimits(PRESENT_FINAL_NAME,
+        Optional<PackSpirvCompiler.CompiledProgram> present = Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
                 spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
-                caps));
+                caps)));
+        present.ifPresent(compiled -> registerStateVariant("pass:" + PRESENT_FINAL_NAME, compiled));
+        return present;
+    }
+
+    /**
+     * Rewrites implicit-LOD fragment samples targeting single-mip render targets
+     * ({@code mipmapEnabled == false}) to explicit LOD 0.0 via {@link SpirvExplicitLodZeroPass}.
+     */
+    private PackSpirvCompiler.CompiledProgram applyExplicitLodZero(
+            PackSpirvCompiler.CompiledProgram compiled) {
+        if (activeSingleMipTargets == null || activeSingleMipTargets.isEmpty()
+                || !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.explicitLodZero", true)) {
+            return compiled;
+        }
+        SpirvModuleBundle bundle = compiled.spirv();
+        if (bundle == null || bundle.fragmentWords() == null) {
+            return compiled;
+        }
+        Set<Integer> singleMipBindings = new LinkedHashSet<>();
+        for (NamedDescriptorBinding b : compiled.namedBindings()) {
+            if (b == null) {
+                continue;
+            }
+            if (b.kind() != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER
+                    && b.kind() != org.soutalab.facet.core.shader.DescriptorBindingPlan.Kind.SAMPLED_IMAGE) {
+                continue;
+            }
+            String canon = org.soutalab.facet.core.shader.PackImageNames.canonical(b.name());
+            if (activeSingleMipTargets.contains(canon)) {
+                singleMipBindings.add(b.binding());
+            }
+        }
+        if (singleMipBindings.isEmpty()) {
+            return compiled;
+        }
+        int[] origFrag = bundle.fragmentWords();
+        int[] rewrittenFrag = SpirvExplicitLodZeroPass.rewrite(origFrag, singleMipBindings);
+        if (rewrittenFrag == origFrag) {
+            return compiled;
+        }
+        SpirvModuleBundle rewrittenBundle = new SpirvModuleBundle(
+                bundle.vertexWords(), rewrittenFrag, bundle.geometryWords());
+        String loweredFrag = compiled.stateVariantLoweredFragment();
+        return new PackSpirvCompiler.CompiledProgram(
+                rewrittenBundle, compiled.bindings(), compiled.namedBindings(),
+                compiled.depthPrepassFragmentWords(), compiled.depthPrepassVertexWords(),
+                loweredFrag != null ? rewrittenFrag : null, loweredFrag);
     }
 
     /**
@@ -2279,17 +3390,51 @@ public final class FacetPackCompiler {
      * still-oversize declaration passes through untouched and the gate's
      * refusal stands. Compute modules are not trimmed: the built-ins are
      * vertex-processing outputs and cannot be declared there.
+     *
+     * <p>Ahead of the limits trim, the disabled-feature drop runs on the same
+     * proof: on a device created without {@code shaderClipDistance} /
+     * {@code shaderCullDistance} the declaration itself is uncreatable
+     * whatever its size, so a provably-unused declaration (member and
+     * capability together) is dropped instead of trimmed
+     * (FIX-ANDROID-TERRAIN7-2026-12-03). A declaration the proof cannot clear
+     * passes through and the gate refuses it, as before.
      */
     private PackSpirvCompiler.CompiledProgram trimToLimits(
             String programName,
             PackSpirvCompiler.CompiledProgram compiled,
             PackCompilerCapabilities caps) {
         SpirvModuleBundle bundle = compiled.spirv();
-        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(bundle,
+        SpirvModuleBundle dropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(bundle,
+                caps.clipDistanceSupported(), caps.cullDistanceSupported());
+        if (dropped != bundle) {
+            ShaderLogger.LOGGER.info(
+                    "Dropped clip/cull declarations of '{}' the device does not serve:"
+                            + " shaderClipDistance={} shaderCullDistance={}"
+                            + " (declarations proven unused)",
+                    programName, caps.clipDistanceSupported(), caps.cullDistanceSupported());
+        }
+        SpirvModuleBundle trimmed = SpirvClipCullTrim.trim(dropped,
                 caps.maxClipDistances(), caps.maxCullDistances(),
                 caps.maxCombinedClipAndCullDistances());
-        if (trimmed == bundle) {
-            return compiled;
+        int[] origPrepassVert = compiled.depthPrepassVertexWords();
+        int[] trimmedPrepassVert = origPrepassVert;
+        if (origPrepassVert != null) {
+            SpirvModuleBundle pvBundle = SpirvModuleBundle.of(origPrepassVert, bundle.fragmentWords());
+            SpirvModuleBundle pvDropped = SpirvClipCullTrim.dropDeclarationsForDisabledFeatures(pvBundle,
+                    caps.clipDistanceSupported(), caps.cullDistanceSupported());
+            SpirvModuleBundle pvTrimmed = SpirvClipCullTrim.trim(pvDropped,
+                    caps.maxClipDistances(), caps.maxCullDistances(),
+                    caps.maxCombinedClipAndCullDistances());
+            if (pvTrimmed != pvBundle) {
+                trimmedPrepassVert = pvTrimmed.vertexWords();
+            }
+        }
+        if (trimmed == dropped) {
+            return (dropped == bundle && trimmedPrepassVert == origPrepassVert) ? compiled
+                    : new PackSpirvCompiler.CompiledProgram(
+                            dropped, compiled.bindings(), compiled.namedBindings(),
+                            compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                            stateBaseFor(compiled, dropped), stateLoweredFor(compiled, dropped));
         }
         SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
         SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());
@@ -2302,7 +3447,9 @@ public final class FacetPackCompiler {
                 caps.maxClipDistances(), caps.maxCullDistances(),
                 caps.maxCombinedClipAndCullDistances());
         return new PackSpirvCompiler.CompiledProgram(
-                trimmed, compiled.bindings(), compiled.namedBindings());
+                trimmed, compiled.bindings(), compiled.namedBindings(),
+                compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                stateBaseFor(compiled, trimmed), stateLoweredFor(compiled, trimmed));
     }
 
     /**
@@ -2591,9 +3738,9 @@ public final class FacetPackCompiler {
         }
     }
 
-    private static List<String> unionInputs(List<String> floor, List<NamedDescriptorBinding> bindings,
+    private static List<String> boundInputs(List<NamedDescriptorBinding> bindings,
                                             Set<String> renderTargetNames) {
-        List<String> out = new ArrayList<>(floor);
+        List<String> out = new ArrayList<>();
         addSampledTargets(out, bindings, renderTargetNames);
         return List.copyOf(out);
     }
@@ -2741,9 +3888,12 @@ public final class FacetPackCompiler {
      * The terrain program's alpha test: the pack's {@code alphaTest.<program>}
      * override wins as declared - function and reference together, with the
      * OFF form resolving to a disabled test rather than a clamped threshold.
-     * Without an override the pass kind's default applies; the defaults keep
-     * the historical pass semantics (discard at or below the reference) by
-     * naming GREATER explicitly.
+     * Without an override the pass kind's vanilla Minecraft default applies:
+     * {@code SOLID} terrain renders with {@code GL_ALPHA_TEST} disabled
+     * ({@link AlphaTest#ALWAYS}), which removes the injected fragment
+     * {@code discard} and enables hardware Early-Z / HiZ on solid terrain
+     * (and makes front-to-back sorting effective). {@code CUTOUT} and
+     * {@code TRANSLUCENT} keep {@code GREATER} with their standard thresholds.
      */
     static AlphaTest resolveAlphaTest(Optional<AlphaTestOverride> override, TerrainPassKind kind) {
         if (override.isPresent()) {
@@ -2752,7 +3902,7 @@ public final class FacetPackCompiler {
                     : override.get().getAlphaTest();
         }
         return switch (kind) {
-            case MAIN_SOLID, SHADOW_SOLID -> new AlphaTest(AlphaTestFunction.GREATER, 0.0f);
+            case MAIN_SOLID, SHADOW_SOLID -> AlphaTest.ALWAYS;
             case MAIN_CUTOUT, SHADOW_CUTOUT -> new AlphaTest(AlphaTestFunction.GREATER, 0.1f);
             case MAIN_TRANSLUCENT, SHADOW_TRANSLUCENT -> new AlphaTest(AlphaTestFunction.GREATER, 0.0001f);
         };
