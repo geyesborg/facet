@@ -18,8 +18,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * Contract for {@link HudCacheController}'s consecutive cached-element batching on MISS frames:
  * cached elements stay redirected across element boundaries without toggling back to main on
- * every {@code Post} event, while Live elements, user-excluded elements, {@code Post(ALL)}, and
- * {@code frameEnd} strictly restore main-target recording before any non-cached draw can run.
+ * every {@code Post} event, while Live elements and user-excluded elements strictly restore
+ * main-target recording before any non-cached draw can run. Since the 2026-12-07 ruling,
+ * {@code Post(ALL)} is itself cached: {@code beforePostAll()} keeps (or re-enters) the back
+ * face on MISS frames, {@code shouldSkipPostAll()} lets the mixin skip the bus post entirely
+ * on HIT frames, a POST_ALL/ALL exclusion returns it to Live, and {@code frameEnd} is the seat
+ * that always restores main-target recording.
  */
 class HudCacheControllerBatchingTest {
 
@@ -107,9 +111,59 @@ class HudCacheControllerBatchingTest {
         assertEquals(List.of(true), bridge.transitions,
                 "7 consecutive cached elements must trigger only one redirect-on transition");
 
+        // Post(ALL) is cached by default: beforePostAll keeps the back face, the Post(ALL)
+        // event itself no longer restores main, and frameEnd is the restoring seat.
+        controller.beforePostAll();
+        assertTrue(bridge.redirectActive, "beforePostAll on a MISS frame must keep the back face");
         controller.onOverlayPost(post(ElementType.ALL));
-        assertFalse(bridge.redirectActive, "Post(ALL) must restore main-target recording");
+        assertTrue(bridge.redirectActive, "Post(ALL) must not restore main-target recording");
+        controller.frameEnd(99L);
+        assertFalse(bridge.redirectActive, "frameEnd must restore main-target recording");
         assertEquals(List.of(true, false), bridge.transitions);
+    }
+
+    @Test
+    void postAllSkipAndCaptureFollowTheDefaultAndExclusionContract() {
+        RecordingBridge bridge = new RecordingBridge();
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+
+        // Default (no exclusion): HIT skips Post(ALL) entirely, MISS captures into back face.
+        bridge.canSkip = true;
+        assertTrue(controller.shouldSkipPostAll(), "HIT frame must skip Post(ALL) by default");
+        bridge.canSkip = false;
+        bridge.rebuilding = true;
+        assertFalse(controller.shouldSkipPostAll());
+        controller.beforePostAll();
+        assertTrue(bridge.redirectActive, "MISS frame must capture Post(ALL) into the back face");
+
+        // Excluded via POST_ALL: Live - no skip, and beforePostAll returns to main.
+        HudCacheController.setLiveExclusionsOverride(List.of("POST_ALL"));
+        bridge.canSkip = true;
+        assertFalse(controller.shouldSkipPostAll(), "POST_ALL exclusion must disable the skip");
+        controller.beforePostAll();
+        assertFalse(bridge.redirectActive, "POST_ALL exclusion must draw Post(ALL) live on main");
+
+        // Excluded via ALL: same Live contract.
+        HudCacheController.setLiveExclusionsOverride(List.of("ALL"));
+        assertFalse(controller.shouldSkipPostAll(), "ALL exclusion must disable the skip");
+        bridge.rebuilding = true;
+        controller.beforePostAll();
+        assertFalse(bridge.redirectActive, "ALL exclusion must draw Post(ALL) live on main");
+    }
+
+    @Test
+    void refreshDueHonoursSub20HzIntervalsInsteadOfWorldTick() {
+        long t0 = 1_000_000_000L;
+        long ms = 1_000_000L;
+        assertTrue(HudCacheController.refreshDue(0L, t0, 10), "first frame must refresh");
+        assertFalse(HudCacheController.refreshDue(t0, t0 + 50 * ms, 10),
+                "10 Hz must not refresh at the 20 Hz world-tick boundary (50 ms)");
+        assertTrue(HudCacheController.refreshDue(t0, t0 + 100 * ms, 10),
+                "10 Hz must refresh at its own 100 ms interval");
+        assertTrue(HudCacheController.refreshDue(t0, t0 + 50 * ms, 20),
+                "default 20 Hz still refreshes at 50 ms (one tick)");
+        assertFalse(HudCacheController.refreshDue(t0, t0 + 49 * ms, 20));
     }
 
     @Test
@@ -185,6 +239,6 @@ class HudCacheControllerBatchingTest {
         Method postMethod = HudCacheController.class.getMethod("onOverlayPost", RenderGameOverlayEvent.Post.class);
         SubscribeEvent annotation = postMethod.getAnnotation(SubscribeEvent.class);
         assertEquals(EventPriority.HIGHEST, annotation.priority(),
-                "Post(ALL) must disable back-face redirect before normal-priority mod Post(ALL) listeners draw");
+                "per-element Post handlers keep HIGHEST priority so no Post event can observe a stale redirect state");
     }
 }

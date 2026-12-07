@@ -54,8 +54,13 @@ public final class CompiledTerrainProgramSet implements TerrainPackProgramSet {
 
     @Override
     public Optional<TerrainStageProgram> programFor(TerrainPassKind kind) {
+        return Optional.ofNullable(programOrNull(kind));
+    }
+
+    @Override
+    public TerrainStageProgram programOrNull(TerrainPassKind kind) {
         Objects.requireNonNull(kind, "kind");
-        return Optional.ofNullable(programs.get(kind));
+        return programs.get(kind);
     }
 
     @Override

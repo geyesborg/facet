@@ -57,6 +57,23 @@ class Issue422BarrierAndSlotIsolationTest {
     }
 
     @Test
+    void singleImageSelfTransitionDetection() {
+        // Harvest B2: the remaining settled seats (masked-clear pre-barrier, pair hand-backs,
+        // extras clear hand-back, depth-to-render) substitute one VkMemoryBarrier for an image
+        // barrier only when that image's move is a self-transition.
+        assertTrue(GllessFrameTarget.isSelfTransition(
+                VK10.VK_IMAGE_LAYOUT_GENERAL, VK10.VK_IMAGE_LAYOUT_GENERAL));
+        assertTrue(GllessFrameTarget.isSelfTransition(
+                VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL));
+        assertTrue(!GllessFrameTarget.isSelfTransition(
+                VK10.VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK10.VK_IMAGE_LAYOUT_GENERAL));
+        assertTrue(!GllessFrameTarget.isSelfTransition(
+                VK10.VK_IMAGE_LAYOUT_UNDEFINED,
+                VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL));
+    }
+
+    @Test
     void selfTransitionDetectionRequiresBothImagesSettled() {
         int general = VK10.VK_IMAGE_LAYOUT_GENERAL;
         int depthLayout = VK10.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;

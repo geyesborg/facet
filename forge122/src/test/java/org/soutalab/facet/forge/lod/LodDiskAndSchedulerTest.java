@@ -103,6 +103,110 @@ class LodDiskAndSchedulerTest {
         }
     }
 
+    private static ColumnarSpan.ColumnGrid denseTileGrid(LodPalette palette) {
+        int stone = palette.registerSynthetic(0x888888, LodQuad.MAX_ALPHA_6, 0, LodQuad.MATERIAL_SAND_STONE, false);
+        int w = 32;
+        int h = 16;
+        int[] mats = new int[w * h * w];
+        for (int z = 0; z < w; z++) {
+            for (int x = 0; x < w; x++) {
+                mats[(0 * w + z) * w + x] = stone;
+            }
+        }
+        return LodColumnIngester.ingestDenseGrid(w, h, mats, null, null, null, palette);
+    }
+
+    private static void awaitCompleted(LodBuildScheduler sched, long count) throws Exception {
+        long deadline = System.currentTimeMillis() + 3000L;
+        while (sched.completedTileCount() < count && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertEquals(count, sched.completedTileCount());
+    }
+
+    @Test
+    void refusedUploadIsRetriedUntilAcceptedInsteadOfDropped() throws Exception {
+        LodPalette palette = new LodPalette();
+        ColumnarSpan.ColumnGrid tileGrid = denseTileGrid(palette);
+        LodBudgetLimits budget = LodBudgetLimits.forDevice(false, 64, 8);
+
+        // Zero retry delay so the test drains back-to-back; production uses 500 ms.
+        try (LodBuildScheduler sched = new LodBuildScheduler(1, 0L, 5)) {
+            sched.submitMesh(1, 5, -3, 5 * 64, -3 * 64, 0, true, 0, palette, () -> tileGrid);
+            awaitCompleted(sched, 1L);
+
+            // Refuse the first two attempts (fresh drain + first retry), accept the third.
+            java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+            List<LodTileGeometryRaw> uploaded = new ArrayList<>();
+            for (int drain = 0; drain < 10 && uploaded.isEmpty(); drain++) {
+                sched.drainCompleted(budget, raw -> {
+                    if (attempts.incrementAndGet() < 3) {
+                        return false;
+                    }
+                    uploaded.add(raw);
+                    return true;
+                });
+            }
+            assertEquals(3, attempts.get(), "refused uploads must be re-presented, not discarded");
+            assertEquals(1, uploaded.size());
+            assertEquals(1L, sched.refusedUploadCount());
+            assertEquals(0L, sched.droppedUploadCount());
+            assertEquals(0, sched.pendingRetryCount());
+        }
+    }
+
+    @Test
+    void uploadDroppedOnlyAfterRetryBudgetExhaustedAndOwnerNotified() throws Exception {
+        LodPalette palette = new LodPalette();
+        ColumnarSpan.ColumnGrid tileGrid = denseTileGrid(palette);
+        LodBudgetLimits budget = LodBudgetLimits.forDevice(false, 64, 8);
+
+        try (LodBuildScheduler sched = new LodBuildScheduler(1, 0L, 3)) {
+            sched.submitMesh(1, 5, -3, 5 * 64, -3 * 64, 0, true, 0, palette, () -> tileGrid);
+            awaitCompleted(sched, 1L);
+
+            List<Long> droppedKeys = new ArrayList<>();
+            for (int drain = 0; drain < 10 && droppedKeys.isEmpty(); drain++) {
+                sched.drainCompleted(budget, raw -> false, droppedKeys::add);
+            }
+            assertEquals(List.of(LodTileGeometryRaw.tileKey(1, 5, -3)), droppedKeys,
+                    "the owner must be told which tile was dropped so it can untrack it");
+            assertEquals(1L, sched.droppedUploadCount());
+            assertEquals(0, sched.pendingRetryCount());
+        }
+    }
+
+    @Test
+    void supersededRetryIsDiscardedSilently() throws Exception {
+        LodPalette palette = new LodPalette();
+        ColumnarSpan.ColumnGrid tileGrid = denseTileGrid(palette);
+        LodBudgetLimits budget = LodBudgetLimits.forDevice(false, 64, 8);
+
+        try (LodBuildScheduler sched = new LodBuildScheduler(1, 0L, 5)) {
+            sched.submitMesh(1, 2, 2, 2 * 64, 2 * 64, 0x0001, true, 0, palette, () -> tileGrid);
+            awaitCompleted(sched, 1L);
+            sched.drainCompleted(budget, raw -> false);
+            assertEquals(1, sched.pendingRetryCount());
+
+            // A newer build for the same tile supersedes the pending retry.
+            sched.submitMesh(1, 2, 2, 2 * 64, 2 * 64, 0x0007, true, 0, palette, () -> tileGrid);
+            awaitCompleted(sched, 2L);
+            List<Integer> uploadedMasks = new ArrayList<>();
+            List<Long> droppedKeys = new ArrayList<>();
+            for (int drain = 0; drain < 10 && uploadedMasks.isEmpty(); drain++) {
+                sched.drainCompleted(budget, raw -> {
+                    uploadedMasks.add(raw.nearOverlapMask16());
+                    return true;
+                }, droppedKeys::add);
+            }
+            assertEquals(List.of(0x0007), uploadedMasks,
+                    "only the latest build may upload; the stale retry must not reappear");
+            assertTrue(droppedKeys.isEmpty(), "a superseded retry is not an upload drop");
+            assertEquals(0L, sched.droppedUploadCount());
+            assertEquals(0, sched.pendingRetryCount());
+        }
+    }
+
     @Test
     void schedulerCoalescesStaleRebuildsForSameTile() throws Exception {
         LodPalette palette = new LodPalette();
