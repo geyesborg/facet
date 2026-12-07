@@ -2020,6 +2020,9 @@ final class PresentSwapchain {
      * @return the targets, or null when this frame opens no seat: no live target,
      *         or a minimized 0x0 target (FP-4 - no borrow, no seat)
      */
+    /** L5: per-present-swapchain cache for the immutable seat swapchain targets. */
+    private final SeatTargetsCache seatTargetsCache = new SeatTargetsCache();
+
     org.soutalab.facet.core.frame.ActiveRenderTargets facet$seatSwapchainTargets() {
         if (!(funnel.frameTarget instanceof GllessFrameTarget target)) {
             return null;
@@ -2029,11 +2032,52 @@ final class PresentSwapchain {
         if (width <= 0 || height <= 0) {
             return null;
         }
-        return new org.soutalab.facet.core.frame.ActiveRenderTargets(
-                java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                        target.colorView(), target.colorFormat(),
-                        org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.DONT_CARE,
-                        org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                null, width, height);
+        return this.seatTargetsCache.getOrCreate(target.colorView(), target.colorFormat(), width, height);
+    }
+
+    /**
+     * Small fixed-size associative cache for {@link #facet$seatSwapchainTargets()} keyed by every
+     * non-constant input {@code (colorView, colorFormat, width, height)}. Holds all swapchain borrow
+     * images plus the owned fallback image across frames; any resize, swapchain rebuild, or format
+     * change misses and builds a fresh immutable {@link org.soutalab.facet.core.frame.ActiveRenderTargets}.
+     */
+    static final class SeatTargetsCache {
+        static final int CAPACITY = 8;
+
+        private final long[] colorViews = new long[CAPACITY];
+        private final int[] colorFormats = new int[CAPACITY];
+        private final int[] widths = new int[CAPACITY];
+        private final int[] heights = new int[CAPACITY];
+        private final org.soutalab.facet.core.frame.ActiveRenderTargets[] values =
+                new org.soutalab.facet.core.frame.ActiveRenderTargets[CAPACITY];
+        private int count;
+        private int cursor;
+
+        org.soutalab.facet.core.frame.ActiveRenderTargets getOrCreate(
+                long colorView, int colorFormat, int width, int height) {
+            for (int i = 0; i < this.count; i++) {
+                if (this.colorViews[i] == colorView
+                        && this.widths[i] == width
+                        && this.heights[i] == height
+                        && this.colorFormats[i] == colorFormat) {
+                    return this.values[i];
+                }
+            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets created =
+                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    colorView, colorFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.DONT_CARE,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                            null, width, height);
+            int slot = this.count < CAPACITY ? this.count++ : this.cursor;
+            this.cursor = (slot + 1) % CAPACITY;
+            this.colorViews[slot] = colorView;
+            this.colorFormats[slot] = colorFormat;
+            this.widths[slot] = width;
+            this.heights[slot] = height;
+            this.values[slot] = created;
+            return created;
+        }
     }
 }

@@ -7,6 +7,7 @@ import org.lwjgl.vulkan.VkDevice;
 import org.lwjgl.vulkan.VkMemoryRequirements;
 import org.soutalab.facet.vulkan.hal.SlabAllocator;
 
+import java.lang.foreign.MemorySegment;
 import java.nio.LongBuffer;
 
 import static org.lwjgl.vulkan.VK10.*;
@@ -89,6 +90,8 @@ public final class VulkanHostBuffer {
     private SlabAllocator.SlabAllocation allocation;
     private long mapped = 0L;
     private long size;
+    private MemorySegment mappedSegment;
+    private long mappedSegmentBytes;
     /** Slab-census site: the first caller class outside this class, captured at construction. */
     private final String allocationSite;
 
@@ -174,6 +177,26 @@ public final class VulkanHostBuffer {
         return this.mapped;
     }
 
+    /**
+     * Returns a cached {@link MemorySegment} view of the persistently mapped memory covering
+     * {@code bytes} bytes from offset 0 (L6 / PERF-SCOUT5 D-4). Invalidated automatically whenever
+     * {@link #ensureCapacity(long)} grows the buffer or {@link #delete()} releases it.
+     */
+    public MemorySegment mappedSegment(long bytes) {
+        long addr = this.mapped;
+        if (addr == 0L) {
+            throw new IllegalStateException("VulkanHostBuffer is not mapped");
+        }
+        MemorySegment cached = this.mappedSegment;
+        if (cached != null && this.mappedSegmentBytes == bytes) {
+            return cached;
+        }
+        MemorySegment seg = MemorySegment.ofAddress(addr).reinterpret(bytes);
+        this.mappedSegment = seg;
+        this.mappedSegmentBytes = bytes;
+        return seg;
+    }
+
     /** Size in bytes, always a multiple of 4. */
     public long size() {
         return this.size;
@@ -211,11 +234,15 @@ public final class VulkanHostBuffer {
         this.allocation = replacement.allocation;
         this.mapped = replacement.mapped;
         this.size = replacement.size;
+        this.mappedSegment = null;
+        this.mappedSegmentBytes = 0L;
         // The replacement object is only a vehicle: its ownership has moved into this buffer, so detach it
         // before it goes out of scope (nothing ever calls its delete(), and it must not look live if it did).
         replacement.handle = VK_NULL_HANDLE;
         replacement.allocation = null;
         replacement.mapped = 0L;
+        replacement.mappedSegment = null;
+        replacement.mappedSegmentBytes = 0L;
         if (oldHandle != VK_NULL_HANDLE) {
             if (this.retainSuperseded) {
                 // Retention (see retainSupersededBuffers()): the old buffer stays alive and stays counted
@@ -231,6 +258,8 @@ public final class VulkanHostBuffer {
 
     public void delete() {
         this.mapped = 0L;
+        this.mappedSegment = null;
+        this.mappedSegmentBytes = 0L;
         if (this.handle == VK_NULL_HANDLE && this.allocation == null && this.superseded.isEmpty()) {
             return;
         }

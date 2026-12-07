@@ -1502,42 +1502,16 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     // D-4: per-thread cache of reinterpreted mapped segments, keyed by
     // (address, bytes). The key must be the address, not the buffer object:
-    // VulkanHostBuffer.mappedAddress() is documented "valid until grown or
-    // deleted", so a grown buffer changes address under the same identity,
-    // while a segment is fully determined by its address and length.
-    private static final int MAPPED_CACHE_SLOTS = 16;
-    private static final ThreadLocal<long[]> MAPPED_CACHE_KEYS =
-            ThreadLocal.withInitial(() -> new long[MAPPED_CACHE_SLOTS * 2]);
-    private static final ThreadLocal<MemorySegment[]> MAPPED_CACHE_VALUES =
-            ThreadLocal.withInitial(() -> new MemorySegment[MAPPED_CACHE_SLOTS]);
-    private static final ThreadLocal<int[]> MAPPED_CACHE_CURSOR =
-            ThreadLocal.withInitial(() -> new int[1]);
-
-    private static MemorySegment mappedSegment(long address, long bytes) {
-        long[] keys = MAPPED_CACHE_KEYS.get();
-        MemorySegment[] values = MAPPED_CACHE_VALUES.get();
-        for (int i = 0; i < MAPPED_CACHE_SLOTS; i++) {
-            if (values[i] != null && keys[i * 2] == address && keys[i * 2 + 1] == bytes) {
-                return values[i];
-            }
-        }
-        MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(bytes);
-        int[] cursor = MAPPED_CACHE_CURSOR.get();
-        int slot = cursor[0];
-        cursor[0] = (slot + 1) % MAPPED_CACHE_SLOTS;
-        keys[slot * 2] = address;
-        keys[slot * 2 + 1] = bytes;
-        values[slot] = segment;
-        return segment;
-    }
-
+    // L6 (PERF-SCOUT5 D-4): each VulkanHostBuffer caches its own persistently-mapped MemorySegment
+    // and invalidates it on growth or deletion, avoiding per-call MemorySegment allocation,
+    // ThreadLocal lookups, and fixed-size ring-buffer thrashing across multi-slot frame buffers.
     private static MemorySegment mapped(VulkanHostBuffer buffer, long bytes) {
-        return mappedSegment(buffer.mappedAddress(), bytes);
+        return buffer.mappedSegment(bytes);
     }
 
     /** Callers must have checked {@code isHostMapped()} first (device-local buffers have no mapping). */
     private static MemorySegment mapped(GpuOrHostBuffer buffer, long bytes) {
-        return mappedSegment(buffer.mappedAddress(), bytes);
+        return buffer.mappedSegment(bytes);
     }
 
     /**
@@ -4306,6 +4280,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
         long mappedAddress() {
             return host.mappedAddress();
+        }
+
+        MemorySegment mappedSegment(long bytes) {
+            return host.mappedSegment(bytes);
         }
 
         void write(long offsetBytes, long sourceAddress, long length) {
