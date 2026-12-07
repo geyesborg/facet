@@ -6572,6 +6572,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     long mainClearRefusedNoGroup;
 
+    /**
+     * Carries refused because a depth clear with a different value is still pending unconsumed
+     * (q-facet-v040-0769 fix): carrying this clear would let its recording consume the pending
+     * mask and overwrite the pending depth snapshot, annihilating the earlier clear whose draws
+     * are still queued between the two. Refusing lets {@code flushBeforeClear} fall through to
+     * the ordering flush, whose window applies the pending clear at its own value first.
+     */
+    long mainClearRefusedPendingDepthConflict;
+
+    /**
+     * {@return whether an incoming main clear would annihilate a pending depth clear}.
+     * <p>
+     * The pending record is a single mask plus a last-issue depth snapshot: a depth clear that
+     * was refused by the queue (JourneyMap's 0.0 minimap plane clear, whose groups are still
+     * queued) lives there until the next window acquire. The next frame-start clear names depth
+     * with 1.0; if it is carried, its recording ORs the same mask, refreshes the snapshot to
+     * 1.0, and {@link #facet$takeCarriedMainClear} then consumes the whole pending mask as its
+     * own - the 0.0 clear is gone without ever being applied (leg jm0769: 663 JM-attributable
+     * 0.0 issues, 0 pending applications at 0.0). The conflict exists exactly when a main depth
+     * clear is pending, the incoming clear also names depth, and the two values differ.
+     */
+    static boolean facet$pendingDepthConflicts(int pendingMask, boolean pendingIsMain,
+                                               double pendingDepth, double incomingDepth,
+                                               int incomingMask) {
+        return pendingIsMain
+                && (pendingMask & 0x0100) != 0
+                && (incomingMask & 0x0100) != 0
+                && pendingDepth != incomingDepth;
+    }
+
 
     /*
      * Depth-only main clear route attribution (q-facet-v040-0769, item 20-継).
@@ -6657,7 +6687,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         return "noMask=" + this.mainClearRefusedNoMask + " busy=" + this.mainClearRefusedBusy
                 + " foreign=" + this.mainClearRefusedForeign
                 + " scissor=" + this.mainClearRefusedScissor + " noTarget=" + this.mainClearRefusedNoTarget
-                + " rawWrites=" + this.mainClearRefusedRawWrites + " noGroup=" + this.mainClearRefusedNoGroup;
+                + " rawWrites=" + this.mainClearRefusedRawWrites + " noGroup=" + this.mainClearRefusedNoGroup
+                + " pendingDepthConflict=" + this.mainClearRefusedPendingDepthConflict;
     }
 
 
@@ -6694,6 +6725,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$carryMainClearInQueue(int mask) {
         int effective = FramebufferClearState.effectiveClearMask(mask);
+        if (facet$pendingDepthConflicts(FramebufferClearState.current().pendingMask(),
+                FramebufferClearState.current().pendingIsMain(),
+                FramebufferClearState.current().lastMainDepth(),
+                FramebufferClearState.current().depth(), effective)) {
+            // A depth clear with a different value is still pending, and the draws it orders
+            // are still queued: carrying this clear would annihilate it (see
+            // facet$pendingDepthConflicts). Refuse, so flushBeforeClear falls through to the
+            // ordering flush and the pending clear is applied at its own value, in GL order,
+            // before this clear is recorded.
+            this.mainClearRefusedPendingDepthConflict++;
+            return false;
+        }
         // Depth-only main clear attribution (q-facet-v040-0769): decided here, where the route is
         // chosen; the live depth at this seat is the value this clear was issued with.
         boolean depthOnlyMain = facet$isDepthOnlyClear(effective)
