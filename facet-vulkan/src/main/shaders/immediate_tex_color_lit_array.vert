@@ -77,7 +77,14 @@ void main() {
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(clip, record);
     v_FogColor = record.u_FogColor;
     v_FogParams = record.u_FogParams;
-    v_AlphaColour = record.u_AlphaColour;
+    // Under a combine (x < 0) yzw is the interpolate constant, and vanilla's unit 2 modulates the
+    // INTERPOLATE result with the light map - so the constant is attenuated by this draw's light-map
+    // sample here, where the sample is, instead of reaching the fragment mix at full strength (the hurt
+    // flash glowing in darkness). Outside a combine yzw is the glColor, already folded into v_Color
+    // above, and passes through untouched.
+    v_AlphaColour = record.u_AlphaColour.x < 0.0
+            ? vec4(record.u_AlphaColour.x, record.u_AlphaColour.yzw * lightmap)
+            : record.u_AlphaColour;
     v_CombineAlphaRef = record.u_TexPad.z;
     gl_Position = clip;
 }
