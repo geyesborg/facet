@@ -1448,18 +1448,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * consumer set: the source side keeps the full set because its accesses span it.
      */
     private void recordMaskedColorPreBarrier(VkCommandBuffer command) {
-        int queueFamily = this.context.queueFamilyIndex();
+        // GENERAL-to-GENERAL in the frame target's terms (COLOR_RENDER_LAYOUT on both sides): a pure
+        // self-transition, so the dependency is recorded as one memory barrier (harvest B2).
         try (MemoryStack stack = stackPush()) {
-            VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
-            barriers.get(0).sType$Default().image(colorImage())
-                    .oldLayout(COLOR_RENDER_LAYOUT).newLayout(COLOR_RENDER_LAYOUT)
-                    .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                    .srcAccessMask(colorToTransferSrcAccessMask())
-                    .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-            barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-            BackendCallCounters.noteBarrier();
-            vkCmdPipelineBarrier(command, CONSUMER_STAGES,
-                    maskedColorPreBarrierDstStage(), 0, null, null, barriers);
+            recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,
+                    maskedColorPreBarrierDstStage(), colorToTransferSrcAccessMask(),
+                    VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         }
     }
 
@@ -1474,6 +1468,18 @@ public final class GllessFrameTarget implements FrameImageTarget {
      * destination side keeps the full consumer set because its accesses span it.
      */
     private void recordMaskedFrameClearToAttachment(VkCommandBuffer command, boolean depth) {
+        if (!depth) {
+            // Colour only, and its barrier below is COLOR_RENDER_LAYOUT to itself: a pure
+            // self-transition, recorded as one memory barrier (harvest B2). With depth the depth
+            // half owes a real transition and the pair keeps the image form.
+            try (MemoryStack stack = stackPush()) {
+                recordSelfTransitionMemoryBarrier(command, stack, maskedClearToAttachmentSrcStage(false),
+                        CONSUMER_STAGES, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+            }
+            return;
+        }
         int queueFamily = this.context.queueFamilyIndex();
         try (MemoryStack stack = stackPush()) {
             VkImageMemoryBarrier.Buffer barriers =
@@ -1888,6 +1894,33 @@ public final class GllessFrameTarget implements FrameImageTarget {
         int[] color = layoutBarrierAccessMasks(release, firstAcquire, false);
         int[] depth = layoutBarrierAccessMasks(release, firstAcquire, true);
         return new int[] { color[0] | depth[0], color[1] | depth[1] };
+    }
+
+    /**
+     * Records a dependency whose image barriers would all be self-transitions (every old layout equal to
+     * its new layout) as one {@link VkMemoryBarrier} instead: the memory-barrier form of
+     * {@link #recordLayoutBarriers}' settled case, applied to the remaining seats the frame target and its
+     * pairs still recorded as image barriers (harvest B2: the 0.3 commits 6fdd1ffd9 / 7442ebd38 ported to
+     * the seats that outlived them).
+     * <p>
+     * A memory barrier performs no layout transition, so this may only replace barriers that owe none;
+     * callers pass the union of the replaced barriers' access masks, which makes the dependency at least
+     * as strong as the image form at the same stages (the issue #422 (a) full-mask rule), and the queue
+     * families are this queue on both sides of the image form, which a memory barrier leaves untouched.
+     */
+    static void recordSelfTransitionMemoryBarrier(VkCommandBuffer command, MemoryStack stack,
+            int srcStage, int dstStage, int srcAccessMask, int dstAccessMask) {
+        VkMemoryBarrier.Buffer memoryBarrier = VkMemoryBarrier.calloc(1, stack);
+        memoryBarrier.get(0).sType$Default()
+                .srcAccessMask(srcAccessMask)
+                .dstAccessMask(dstAccessMask);
+        BackendCallCounters.noteBarrier();
+        vkCmdPipelineBarrier(command, srcStage, dstStage, 0, memoryBarrier, null, null);
+    }
+
+    /** {@return whether a single layout move leaves its image in the layout it already occupies}. */
+    static boolean isSelfTransition(int oldLayout, int newLayout) {
+        return oldLayout == newLayout;
     }
 
     @Override
@@ -3793,23 +3826,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
             if (this.extraColorCount == 0) {
                 return;
             }
-            int queueFamily = context.queueFamilyIndex();
+            // Every extra's barrier here is GENERAL to GENERAL - all self-transitions with identical
+            // masks - so the whole set is one memory barrier (harvest B2), however many extras ride.
             try (MemoryStack stack = stackPush()) {
-                VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(this.extraColorCount, stack);
-                for (int i = 0; i < this.extraColorCount; i++) {
-                    VkImageMemoryBarrier barrier = barriers.get(i);
-                    barrier.sType$Default()
-                            .image(this.extraColorImages[i])
-                            .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                            .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                            .srcAccessMask(VK_ACCESS_TRANSFER_WRITE_BIT)
-                            .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
-                                    | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-                    barrier.subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-                }
-                BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                        CONSUMER_STAGES, 0, null, null, barriers);
+                recordSelfTransitionMemoryBarrier(command, stack, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                        CONSUMER_STAGES, VK_ACCESS_TRANSFER_WRITE_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             }
         }
 
@@ -4094,6 +4116,17 @@ public final class GllessFrameTarget implements FrameImageTarget {
         /** Moves the depth image to the attachment layout the pass declares, for a deferred clear. */
         private void recordDepthToRender(VkCommandBuffer command) {
             try (MemoryStack stack = stackPush()) {
+                if (isSelfTransition(depthLayout(), DEPTH_RENDER_LAYOUT)) {
+                    // The depth already rests in the attachment layout: the barrier is the dependency
+                    // alone, recorded as one memory barrier (harvest B2). The layout record below
+                    // still runs - it is this record's own bookkeeping, as in the image form.
+                    recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,
+                            CONSUMER_STAGES, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                                    | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+                    depthLayout(command, DEPTH_RENDER_LAYOUT);
+                    return;
+                }
                 VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
                 barrier.get(0).sType$Default().image(this.depthImage)
                         .oldLayout(depthLayout()).newLayout(DEPTH_RENDER_LAYOUT)
@@ -4314,17 +4347,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
             // are made available before the draw's writes. GENERAL to GENERAL, as in the
             // extras' own hand-back shape.
             {
-                int queueFamily = context.queueFamilyIndex();
-                VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(1, stack);
-                barriers.get(0).sType$Default().image(this.colorImage)
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                        .srcAccessMask(GllessFrameTarget.colorToTransferSrcAccessMask())
-                        .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-                barriers.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-                BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
-                        CONSUMER_STAGES, 0, null, null, barriers);
+                // GENERAL to GENERAL: a pure self-transition, recorded as one memory barrier
+                // (harvest B2).
+                recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,
+                        CONSUMER_STAGES, GllessFrameTarget.colorToTransferSrcAccessMask(),
+                        VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             }
             long[] views = new long[1 + this.extraColorCount];
             views[0] = this.colorView;
@@ -4355,8 +4382,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
             int colorAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             int depthAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                     | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            int queueFamily = context.queueFamilyIndex();
             try (MemoryStack stack = stackPush()) {
+                if (isSelfTransition(depthLayout(), DEPTH_RENDER_LAYOUT)) {
+                    // The colour and every extra are GENERAL to GENERAL by construction here, and
+                    // with the depth already in the attachment layout no half owes a transition:
+                    // one memory barrier with the union of the halves' masks (harvest B2). The
+                    // layout record below is the image form's own bookkeeping and still runs.
+                    recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,
+                            CONSUMER_STAGES,
+                            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                            colorAccess | depthAccess);
+                    depthLayout(command, DEPTH_RENDER_LAYOUT);
+                    return;
+                }
+                int queueFamily = context.queueFamilyIndex();
                 VkImageMemoryBarrier.Buffer barriers =
                         VkImageMemoryBarrier.calloc(2 + this.extraColorCount, stack);
                 VkImageMemoryBarrier colorBarrier = barriers.get(0);
@@ -4457,19 +4496,11 @@ public final class GllessFrameTarget implements FrameImageTarget {
          * The layouts do not change: the pair is {@code GENERAL} before and after.
          */
         private void recordColourHandBack(VkCommandBuffer command) {
-            int queueFamily = context.queueFamilyIndex();
+            // GENERAL to GENERAL: a pure self-transition, recorded as one memory barrier (harvest B2).
             try (MemoryStack stack = stackPush()) {
-                VkImageMemoryBarrier.Buffer barrier = VkImageMemoryBarrier.calloc(1, stack);
-                barrier.get(0).sType$Default()
-                        .image(this.colorImage)
-                        .oldLayout(VK_IMAGE_LAYOUT_GENERAL).newLayout(VK_IMAGE_LAYOUT_GENERAL)
-                        .srcQueueFamilyIndex(queueFamily).dstQueueFamilyIndex(queueFamily)
-                        .srcAccessMask(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT)
-                        .dstAccessMask(VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-                barrier.get(0).subresourceRange().set(VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1);
-                BackendCallCounters.noteBarrier();
-                vkCmdPipelineBarrier(command, CONSUMER_STAGES,
-                        CONSUMER_STAGES, 0, null, null, barrier);
+                recordSelfTransitionMemoryBarrier(command, stack, CONSUMER_STAGES,
+                        CONSUMER_STAGES, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
             }
         }
 
@@ -4765,8 +4796,20 @@ public final class GllessFrameTarget implements FrameImageTarget {
             int colorAccess = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
             int depthAccess = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
                     | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-            int queueFamily = context.queueFamilyIndex();
             try (MemoryStack stack = stackPush()) {
+                if (!this.colorInTransfer && isSelfTransition(depthLayout(), DEPTH_RENDER_LAYOUT)) {
+                    // Neither half owes a transition: the colour never left GENERAL and the depth
+                    // already rests in the attachment layout (the colour-only clear's shape). One
+                    // memory barrier with the union of the two halves' masks (harvest B2); both
+                    // halves name TRANSFER_WRITE as their source, so the union is that mask alone.
+                    // The bookkeeping lines below are the image form's own and still run.
+                    recordSelfTransitionMemoryBarrier(command, stack, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                            CONSUMER_STAGES, VK_ACCESS_TRANSFER_WRITE_BIT, colorAccess | depthAccess);
+                    this.colorInTransfer = false;
+                    depthLayout(command, DEPTH_RENDER_LAYOUT);
+                    return;
+                }
+                int queueFamily = context.queueFamilyIndex();
                 VkImageMemoryBarrier.Buffer barriers = VkImageMemoryBarrier.calloc(2, stack);
                 VkImageMemoryBarrier colorBarrier = barriers.get(0);
                 colorBarrier.sType$Default()
