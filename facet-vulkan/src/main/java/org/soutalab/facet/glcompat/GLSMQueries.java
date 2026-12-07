@@ -210,6 +210,7 @@ public final class GLSMQueries {
             case GL11.GL_DEPTH_FUNC -> ctx().depthState.getFunc();
             case GL11.GL_DEPTH_WRITEMASK -> ctx().depthState.isMaskEnabled() ? 1 : 0;
             case GL11.GL_LIST_BASE -> ctx().listBase;
+            case GL11.GL_LIST_INDEX -> DisplayListManager.getRecordingListId();
             case GL11.GL_LIST_MODE -> DisplayListManager.getListMode();
             case GL11.GL_MATRIX_MODE -> ctx().matrixMode.getMode();
             case GL11.GL_SHADE_MODEL -> ctx().shadeModelState.getValue();
