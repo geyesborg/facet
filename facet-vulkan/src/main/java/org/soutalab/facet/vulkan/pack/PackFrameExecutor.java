@@ -320,6 +320,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     // 128 queries = up to 63 stage spans per frame (BSL/Complementary carry 20-35+ passes).
     static final int MAX_STAGE_QUERIES = 128;
     private static final String COMPOSITE_TIMING_PREFIX = "composite:";
+    private static final String DEFERRED_TIMING_PREFIX = "deferred:";
+    private static final String GBUFFERS_TIMING_PREFIX = "gbuffers:";
     static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
     private long timestampPool;
     private double timestampPeriodNanos = 1.0;
@@ -5320,7 +5322,16 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     static String timingLabel(PackExecutionPlan.OrderedPass pass) {
         String stage = stageNameOf(pass);
-        return stage.equals("composite") ? COMPOSITE_TIMING_PREFIX + pass.name() : stage;
+        if (stage.equals("composite")) {
+            return COMPOSITE_TIMING_PREFIX + pass.name();
+        }
+        if (stage.equals("deferred")) {
+            return DEFERRED_TIMING_PREFIX + pass.name();
+        }
+        if (stage.equals("gbuffers")) {
+            return GBUFFERS_TIMING_PREFIX + pass.name();
+        }
+        return stage;
     }
 
     private void recordStageSpan(String label, int startQuery, int endQuery) {
@@ -5340,6 +5351,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         sums.merge(label, delta, Long::sum);
         if (label.startsWith(COMPOSITE_TIMING_PREFIX)) {
             sums.merge("composite", delta, Long::sum);
+        } else if (label.startsWith(DEFERRED_TIMING_PREFIX)) {
+            sums.merge("deferred", delta, Long::sum);
+        } else if (label.startsWith(GBUFFERS_TIMING_PREFIX)) {
+            sums.merge("gbuffers", delta, Long::sum);
         }
     }
 
@@ -5408,6 +5423,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (sums.containsKey("composite")) {
                 // Keep the total and all visible sub-spans from the same harvest.
                 stageTimingsNanos.keySet().removeIf(label -> label.startsWith(COMPOSITE_TIMING_PREFIX));
+            }
+            if (sums.containsKey("deferred")) {
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(DEFERRED_TIMING_PREFIX));
+            }
+            if (sums.containsKey("gbuffers")) {
+                stageTimingsNanos.keySet().removeIf(label -> label.startsWith(GBUFFERS_TIMING_PREFIX));
             }
             if (pack.terrainPrograms().hasShadowPass() && !sums.containsKey("shadow")) {
                 // S-4 reuse frames omit the shadow pass; report 0 ns rather than carrying over
