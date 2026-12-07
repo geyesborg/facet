@@ -65,6 +65,28 @@ public final class FacetLogLimiter extends PrintStream {
         Integer override = limitOverride;
         return override != null ? override.intValue() : LIMIT;
     }
+
+    /**
+     * Raised per-tag limits, for tags whose own bound sits above the global limit but is
+     * still a bound. The one entry is the menu-phase group census
+     * ({@code FACET_MENU_GROUP}): the recorder caps it at 512 lines
+     * ({@code Lane2ImmediateRecorder.MENU_GROUP_CENSUS_LIMIT}), and the global limit of 16
+     * cut it off inside the loading phase - in the 2026-12-07 FTB session every admitted
+     * line was a frame-0 loading group, so the menu phase the census exists for never
+     * reached the log (the failure item 414 diagnosed for the crumb dump, one tag over).
+     * The tag keeps a finite limit - raised to match the recorder's cap - rather than
+     * joining {@link #UNLIMITED_TAGS}: its volume is per group, not per second or per
+     * distinct state, so the finite pair (recorder cap, tag limit) is the bound, and
+     * raising the recorder cap without raising this re-creates the cut.
+     */
+    private static final Map<String, Integer> RAISED_TAG_LIMITS = Map.of("FACET_MENU_GROUP", 512);
+
+    /** {@return the line limit in force for one tag}: the global limit, or its raised limit where {@link #RAISED_TAG_LIMITS} names one. */
+    static int limitFor(String tag) {
+        Integer raised = tag == null ? null : RAISED_TAG_LIMITS.get(tag);
+        int global = limit();
+        return raised != null ? Math.max(global, raised.intValue()) : global;
+    }
     /**
      * Tags that always print, however many lines they reach: the breadcrumb dump (see the class comment), the
      * pipeline-creation identity line, the present heartbeat and the terrain census. Creations are one per distinct pipeline state, not
@@ -138,7 +160,7 @@ public final class FacetLogLimiter extends PrintStream {
         if (tag == null || isUnlimited(tag)) {
             return true;
         }
-        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limit();
+        return COUNTS.computeIfAbsent(tag, ignored -> new AtomicLong()).incrementAndGet() <= limitFor(tag);
     }
 
     @Override
@@ -167,7 +189,7 @@ public final class FacetLogLimiter extends PrintStream {
         long suppressed = 0;
         StringBuilder byTag = new StringBuilder();
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - limit();
+            long over = entry.getValue().get() - limitFor(entry.getKey());
             if (over > 0) {
                 suppressed += over;
                 if (byTag.length() > 0) {
@@ -188,7 +210,7 @@ public final class FacetLogLimiter extends PrintStream {
         int tags = 0;
         long suppressed = 0;
         for (Map.Entry<String, AtomicLong> entry : COUNTS.entrySet()) {
-            long over = entry.getValue().get() - limit();
+            long over = entry.getValue().get() - limitFor(entry.getKey());
             if (over > 0) {
                 tags++;
                 suppressed += over;
@@ -199,7 +221,7 @@ public final class FacetLogLimiter extends PrintStream {
         }
         if (suppressed > 0) {
             System.err.println("[Facet] FACET_LOG_LIMIT suppressed " + suppressed + " lines in " + tags
-                    + " tags after " + limit() + " each (-Dfacet.debug.periodicLogs=true prints all):" + summary);
+                    + " tags past each tag's limit (-Dfacet.debug.periodicLogs=true prints all):" + summary);
         }
     }
 }

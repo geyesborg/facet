@@ -50,6 +50,14 @@ public final class SectionVisibilityGraph {
     private int[] flagsAtCell = new int[0];
     /** Per-cell 6-bit mask of outgoing directions already expanded in the active BFS. */
     private byte[] visitedOutDirs = new byte[0];
+    /**
+     * Epoch stamp per cell for {@link #visitedOutDirs}: a cell's mask counts only when its
+     * stamp equals {@link #bfsEpoch}. Each BFS run bumps the epoch instead of clearing the
+     * whole gridVolume mask array (RD12 ~11.7k cells, and the main BFS reruns on most flight
+     * frames because the pose key changes every frame).
+     */
+    private int[] visitedEpoch = new int[0];
+    private int bfsEpoch;
     /** Precomputed per-cell coordinates (D-3): replaces the BFS pop-time integer divisions. */
     private byte[] cellCoordX = new byte[0];
     private byte[] cellCoordY = new byte[0];
@@ -221,7 +229,7 @@ public final class SectionVisibilityGraph {
         }
         int[] visibleSlotsOut = mainVisibleSlots;
         Arrays.fill(mainVisibleBits, 0, words, 0);
-        Arrays.fill(visitedOutDirs, 0, gridVolume, (byte) 0);
+        beginBfs();
         int head = 0;
         int tail = 0;
         int visible = 0;
@@ -316,12 +324,12 @@ public final class SectionVisibilityGraph {
                 }
             }
 
-            int already = visitedOutDirs[cell] & 0x3F;
+            int already = visitedMask(cell);
             int newOut = allowedOut & ~already;
             if (newOut == 0) {
                 continue;
             }
-            visitedOutDirs[cell] = (byte) (already | newOut);
+            storeVisitedMask(cell, already | newOut);
 
             int y = cellCoordY[cell];
             int z = cellCoordZ[cell];
@@ -354,7 +362,7 @@ public final class SectionVisibilityGraph {
                         visibleSlotsOut[visible++] = slot;
                     }
                 }
-                if ((visitedOutDirs[nCell] & ALL_DIRS) != ALL_DIRS) {
+                if ((visitedMask(nCell) & ALL_DIRS) != ALL_DIRS) {
                     tail = enqueue(tail, nCell, d ^ 1, dirsVisited | (1 << d));
                 }
             }
@@ -440,7 +448,7 @@ public final class SectionVisibilityGraph {
     private int[] runShadowBfs(int words) {
 
         Arrays.fill(shadowVisibleBits, 0, words, 0);
-        Arrays.fill(visitedOutDirs, 0, gridVolume, (byte) 0);
+        beginBfs();
         int head = 0;
         int tail = 0;
         int visible = 0;
@@ -488,12 +496,12 @@ public final class SectionVisibilityGraph {
                 }
             }
 
-            int already = visitedOutDirs[cell] & 0x3F;
+            int already = visitedMask(cell);
             int newOut = allowedOut & ~already;
             if (newOut == 0) {
                 continue;
             }
-            visitedOutDirs[cell] = (byte) (already | newOut);
+            storeVisitedMask(cell, already | newOut);
 
             int y = cellCoordY[cell];
             int z = cellCoordZ[cell];
@@ -514,7 +522,7 @@ public final class SectionVisibilityGraph {
                 if (slotPlus1 > 0 && setBit(shadowVisibleBits, slotPlus1 - 1)) {
                     visible++;
                 }
-                if ((visitedOutDirs[nCell] & SHADOW_DIRS) != SHADOW_DIRS) {
+                if ((visitedMask(nCell) & SHADOW_DIRS) != SHADOW_DIRS) {
                     tail = enqueue(tail, nCell, d ^ 1, dirsVisited | (1 << d));
                 }
             }
@@ -580,6 +588,8 @@ public final class SectionVisibilityGraph {
             slotAtCell = new int[volume];
             flagsAtCell = new int[volume];
             visitedOutDirs = new byte[volume];
+            visitedEpoch = new int[volume];
+            bfsEpoch = 0;
         } else {
             Arrays.fill(slotAtCell, 0, volume, 0);
             Arrays.fill(flagsAtCell, 0, volume, 0);
@@ -661,6 +671,8 @@ public final class SectionVisibilityGraph {
             slotAtCell = new int[volume];
             flagsAtCell = new int[volume];
             visitedOutDirs = new byte[volume];
+            visitedEpoch = new int[volume];
+            bfsEpoch = 0;
         } else {
             Arrays.fill(slotAtCell, 0, volume, 0);
             Arrays.fill(flagsAtCell, 0, volume, 0);
@@ -721,6 +733,28 @@ public final class SectionVisibilityGraph {
                 }
             }
         }
+    }
+
+    /** Starts a BFS run: advances the epoch so every cell's stored mask reads as 0. */
+    private void beginBfs() {
+        if (visitedEpoch.length < gridVolume) {
+            visitedEpoch = new int[gridVolume];
+            bfsEpoch = 0;
+        }
+        if (bfsEpoch == Integer.MAX_VALUE) {
+            java.util.Arrays.fill(visitedEpoch, 0);
+            bfsEpoch = 0;
+        }
+        bfsEpoch++;
+    }
+
+    private int visitedMask(int cell) {
+        return visitedEpoch[cell] == bfsEpoch ? visitedOutDirs[cell] & 0x3F : 0;
+    }
+
+    private void storeVisitedMask(int cell, int mask) {
+        visitedEpoch[cell] = bfsEpoch;
+        visitedOutDirs[cell] = (byte) mask;
     }
 
     private int enqueue(int tail, int cell, int entryFace, int dirsVisited) {

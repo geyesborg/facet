@@ -10,7 +10,10 @@ package org.soutalab.facet.glcompat;
  *
  * <p>The converter presents a GL 3.3 core profile context. Version flags above 3.3
  * are false; extension flags are true only where the converter's sink implements the
- * feature (sampler objects and texture storage, both part of its texture model).
+ * feature (sampler objects and texture storage, both part of its texture model; the
+ * framebuffer-object pair since the capture entry's routes and semantics came to cover
+ * the family's whole defining set - see the derivation on
+ * {@code DirectGlCaptureEntry}'s advertised-extension whitelist, 2026-12-07).
  * Field names keep the LWJGL2 {@code ContextCapabilities} spellings the converted
  * code was written against, so call sites read unchanged.
  */
@@ -39,7 +42,7 @@ public final class GlCapabilities {
     public final boolean GL_EXT_direct_state_access = false;
     public final boolean GL_EXT_gpu_shader4 = false;
     public final boolean GL_ARB_framebuffer_object = true;
-    public final boolean GL_EXT_framebuffer_object = false;
+    public final boolean GL_EXT_framebuffer_object = true;
     public final boolean GL_ARB_vertex_array_object = true;
     public final boolean GL_EXT_shader_image_load_store = false;
 

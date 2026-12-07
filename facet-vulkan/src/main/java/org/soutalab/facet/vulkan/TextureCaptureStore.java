@@ -659,6 +659,34 @@ public final class TextureCaptureStore {
         if (isProxyTarget(target) || targetName == 0) {
             return;
         }
+        this.fileTexImage(stub, targetName, level, width, height, extentHeight, depth, format, type, pixels);
+    }
+
+    /**
+     * The named (DSA) spelling of {@link #texImagePixels}: the EXT direct-state-access form
+     * {@code glTextureImage2DEXT(texture, target, level, internal, w, h, border, format, type, pixels)} names its
+     * texture instead of binding it, so the extent is filed under the name directly and the pixels land in the
+     * same capture the bound spelling fills. The {@code target} slot is the texture's own target (it selects the
+     * proxy check, nothing else - the name, not a binding, decides whose level this is).
+     */
+    public void texImageForName(TextureUploadContext stub, long[] c) {
+        this.texImageForName(stub, (int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], (int) c[5],
+                (int) c[6], (int) c[7], (int) c[8], c[9]);
+    }
+
+    /** The typed form of {@link #texImageForName(TextureUploadContext, long[])}: the transformer's route lands here. */
+    public void texImageForName(TextureUploadContext stub, int texture, int target, int level, int internal, int width,
+            int height, int border, int format, int type, long pixels) {
+        if (texture == 0 || isProxyTarget(target)) {
+            return;
+        }
+        stub.recordExtentForName(texture, level, internal, width, height);
+        this.fileTexImage(stub, texture, level, width, height, height, 1, format, type, pixels);
+    }
+
+    /** Files one whole image's converted pixels under {@code targetName}'s level: the shared tail of both spellings. */
+    private void fileTexImage(TextureUploadContext stub, int targetName, int level, int width, int height, int extentHeight,
+            int depth, int format, int type, long pixels) {
         if (!carriesPixels(pixels, stub.pixelUnpackBuffer())) {
             if (level == 0) {
                 GlsmNameLedger.current().addNullAllocated(targetName);
@@ -1059,6 +1087,12 @@ public final class TextureCaptureStore {
         if (!isProxyTarget(target) && c[7] != 0L) {
             this.unconvertedUploads.incrementAndGet();
         }
+    }
+
+    /** The typed form of {@link #compressedTexImage(TextureUploadContext, long[])}: the transformer's route lands here. */
+    public void compressedTexImage(TextureUploadContext stub, int target, int level, int internal, int width, int height,
+            int border, int imageSize, long data) {
+        this.compressedTexImage(stub, new long[] { target, level, internal, width, height, border, imageSize, data });
     }
 
     /**

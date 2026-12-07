@@ -61,11 +61,23 @@ bake share at or above 25 % or a duplicate rate at or above 5 % respectively.
   Roughly Enough IDs, LibrarianLib-Continuous 4.22-2.0-3. The pinned MineColonies file is gone from CurseForge, so
   1.12.2-0.11.841 comes from the LDT Team maven. Same leg flags as SkyFactory 4.
 
-- **RLCraft 2.9.3**: Rongmario's gist - removed AttributeFix, Born in a Barn, Block Overlay Fix, Entity Culling
+- **RLCraft 2.9.3**: Rongmario's gist - removed AttributeFix, Born in a Barn, Block Overlay Fix, BreakBedBegone, Entity Culling
   (Meldexun), FoamFix, Frame Void Patch, HelpFixer, JEI, LibrarianLib, MixinBootstrap, MixinCompatibility, Quark,
   Phosphor, PortalDupeBegone, Shadowfacts' Forgelin, Spark, Surge, Toast Control; added Fugue, Scalar Legacy, Had Enough
-  Items, Forgelin-Continuous, LibrarianLib-Continuous, Quark: RotN Edition r1.6-192; updated RenderLib 1.4.5 and
-  Recurrent Complex 1.4.8.7. **Bloodmoon 1.5.3 removed**: its transformer loads a fixed local slot in
+  Items, Forgelin-Continuous, LibrarianLib-Continuous, Quark: RotN Edition r1.6-192; updated RenderLib 1.4.5,
+  Recurrent Complex 1.4.8.7 and RLTweaker.
+  Reasons the versions and two of the swaps are not arbitrary (from the pre-0.3 P0 recipe record, restored
+  2026-12-07): **RenderLib 1.4.5** — 1.2.8's `RenderLibClassTransformer` (an `IClassTransformer`, so it runs
+  before Mixin) rewrites `RenderGlobal#renderEntities` and destroys the injection point Facet targets
+  (`Scanned 0 target(s)`, and `RenderGlobal` is never defined); only 1.4.5's transformer also names the SRG
+  form `func_180446_a`. **Forgelin-Continuous is mandatory, not optional** — Cleanroom blacklists the original
+  `ForgelinPlugin` in `forge_early.cfg`, so without the replacement `bountiful` and `librarianlib` abort the
+  load with `MissingModsException`. **Recurrent Complex 1.4.8.7** — the pack's 1.4.8.4 aborts mod loading with
+  a `ClassFormatError` in `ivorius/reccomplex/RecurrentComplex`. **SereneSeasons stays**: an early
+  `VerifyError` blamed on it did not reproduce once the recipe was applied — the collision partner was
+  RenderLib 1.2.8, not SereneSeasons. And a reporting caveat: **OptiFine is RLCraft's official manual
+  addition** (the pack's CurseForge page directs users to add it), so running without it is a Facet-side
+  substitution, never the pack's stock configuration. **Bloodmoon 1.5.3 removed**: its transformer loads a fixed local slot in
   `EntityRenderer.updateLightmap` that Cleanroom 0.7.14's patched method does not have (`VerifyError` at init, with
   Celeritas as well; Fugue 0.25.5 has no patch). Same leg flags as SkyFactory 4.
 
@@ -84,6 +96,56 @@ bake share at or above 25 % or a duplicate rate at or above 5 % respectively.
 - **Nomifactory CEu 1.7.7** (GitHub release, CurseForge format): Rongmario's gist - removed Clumps; updated
   CensoredASM to Chibi 5.34 (the same project, renamed), Forgelin-Continuous 2.4.0.0, VintageFix 0.7.2, UniversalTweaks
   1.21.0; added Fugue and Scalar Legacy. The gist's "Java 25 causes issues" did not show: the legs ran on Java 25.
+
+## Platform compatibility table (Cleanroom's own, as verified 2026-10-15)
+
+What the platform itself says, from the Cleanroom end-user guide's compatibility table and the Cleanroom
+Modpack Migration Notes — recorded because pack intake re-derives it every time otherwise. This is the
+platform's verdict, not Facet's measurement; where Facet has since measured differently, the per-mod rows in
+[mod-compatibility.md](<mod-compatibility.md>) win (the Phosphor row is the example: the platform's
+replacements were Alfheim/Hesperus, Facet's measured recommendation is now Pulsar).
+
+| Component | Platform's verdict | Platform's replacement |
+|---|---|---|
+| RandomPatches | "Known to cause crashes with certain mods." | Universal Tweaks |
+| FoamFix | "Outdated and prone to cause issues in Cleanroom Environment" | VintageFix |
+| Phosphor | Incompatible | Alfheim Lighting Engine / Hesperus |
+| Clumps | Outdated | Fixeroo |
+| JustEnoughIDs / NotEnoughIDs | Outdated | RoughlyEnoughIDs (REID) |
+| BetterFPS | "Outdated and breaks core functionality" | — (remove) |
+| Farsight | "caches chunk indefinitely, which might impact RAM usage" | — (remove) |
+| AdvancedShader | "Binary patching, incompatible" | — (remove) |
+| Raw Input | already included in Cleanroom | — (remove) |
+
+Three notes that belong with the table:
+
+- The same guide **recommends** Celeritas and Nothirium as optimisation mods. The Nothirium exclusion in E2E
+  is therefore Facet's own substitution, not a platform requirement, and must be reported as such.
+- **RandomPatches, measured (2026-10-15):** its tweak initialisation defined `org.lwjgl.opengl.Display` at
+  8.975 s, before the mixin list appeared at 9.837 s, so the GL-less stub never installed and the window got
+  a real GL 4.6 context. That timing race — not a renderer defect — was the pack's GL-less failure.
+- **Pack contents, measured 2026-10-15** (predicted collisions at the time, not discovered ones): RLCraft
+  2.9.3 carries `ChunkAnimator-1.12.2-1.2.1.jar` and no LittleTiles; E2E 1.93a carries
+  `LittleTiles_v1.5.87_mc1.12.2.jar` and no ChunkAnimator.
+
+## Pack-wide notes
+
+- **StellarCore: keep the mod, disable only its parallel model loader.** Measured on Cleanroom
+  0.6.13-alpha with StellarCore 1.6.0 (not re-verified on Cleanroom 0.7): its `MixinModelManager` injection
+  misses the call site inside Cleanroom's patched `ModelManager.onResourceManagerReload` and throws
+  `InvalidInjectionException`. StellarCore is not a competing terrain renderer, so the disposition is to
+  retain it and switch off the one feature its own config calls experimental: `B:ParallelModelLoader=false`
+  in `stellar_core.cfg` — that one item only; its other optimisations and gameplay stay. Apply it by copying
+  the shipped config into an isolated profile with `scripts/modpack-compat/e2e_stellar_parallel_config.py`
+  (never edit the shipped config in place). The A/B proof on record is only that the mixin config was not
+  registered — it is not a world-arrival or picture proof.
+- **Immediate-group MemoryStack exhaustion (E2E first world arrival, 2026-10-14).** The first 268-mod E2E
+  run that reached a world (306 mod IDs loaded, 40 world frames / 196 ticks) then died with
+  `OutOfMemoryError: Out of stack space` in `MemoryStack.nmalloc`: `drawPendingImmediate` shared one outer
+  LWJGL `MemoryStack` frame across every queued group, and nothing was released until the whole flush ended.
+  The fix is a nested `MemoryStack.stackPush()` per drawn group, with only the reusable 216-byte
+  push-constant block left on the outer stack; `scripts/cpu-contract/immediate_group_stack_scope_check.py`
+  pins that shape as a standing contract check.
 
 ## Adding a pack
 

@@ -109,6 +109,20 @@ public final class VulkanGlTexture {
             org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.mirrorUploadLog", 24).intValue();
 
     /**
+     * Per-call budgets for a budgeted backlog drain (item 20): the level-0 bytes and the patch count one
+     * budgeted {@link #uploadFromGlTexture(int, int, boolean)} call may apply before it answers
+     * "not drained yet". The establishment seat is the only budgeted caller: a stitch at startup files
+     * every sprite upload as a backlog patch (37,713 in the recorded case), and applying them all in the
+     * first terrain frame was the world-join spike - the drain now advances by these slices across the
+     * pre-join and first world frames instead. At least one patch is always applied per call, so a single
+     * patch larger than the byte budget cannot stall the drain.
+     */
+    private static final long BACKLOG_DRAIN_BUDGET_BYTES =
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.vulkan.backlogDrainBytes", 8L << 20).longValue();
+    private static final int BACKLOG_DRAIN_BUDGET_PATCHES =
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.vulkan.backlogDrainPatches", 2048).intValue();
+
+    /**
      * The mirror image format. R8G8B8A8_UNORM is what the GL readback is converted to (see
      * {@link #readGlLevel0}) and what the interop bootstrap already proved importable on both APIs.
      */
@@ -1743,7 +1757,31 @@ public final class VulkanGlTexture {
                 + reason + "; the mirror is left without content rather than filled with uninitialized memory");
     }
 
-    public void uploadFromGlTexture(int glTextureId, int glTextureTarget) {
+    /**
+     * Takes the captured content of a GL texture into this mirror, unbudgeted: the whole supply runs in
+     * this call, as it always has.
+     *
+     * @return whether the mirror holds the texture's current captured content after the call - the same
+     * answer the budgeted form gives; a fault refusal answers false, because nothing was supplied
+     */
+    public boolean uploadFromGlTexture(int glTextureId, int glTextureTarget) {
+        return uploadFromGlTexture(glTextureId, glTextureTarget, false);
+    }
+
+    /**
+     * The captured supply, optionally budgeted (item 20). A budgeted call whose level-0 record lives in
+     * the patch backlog applies at most {@link #BACKLOG_DRAIN_BUDGET_BYTES} /
+     * {@link #BACKLOG_DRAIN_BUDGET_PATCHES} of the backlog and answers false with the rest still pending:
+     * the applied serial is remembered ({@link #lastAppliedPatchSerial} and the capture store's consumed
+     * mark), so the next call resumes where this one stopped instead of starting over. The mip supply
+     * and the upload-serial commit run only on the call that finishes the drain, so a mirror the caller
+     * publishes on a true answer holds the whole supply, exactly as an unbudgeted call leaves it. Every
+     * other path (a whole captured record, an unchanged serial) is indivisible and answers true or
+     * throws as before, budgeted or not.
+     *
+     * @return whether the mirror holds the texture's current captured content after the call
+     */
+    boolean uploadFromGlTexture(int glTextureId, int glTextureTarget, boolean budgeted) {
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
             org.soutalab.facet.vulkan.CrashBreadcrumbs.note(
                     org.soutalab.facet.vulkan.CrashBreadcrumbs.TEXTURE_UPLOAD, glTextureId,
@@ -1757,7 +1795,7 @@ public final class VulkanGlTexture {
             // presenting old pixels as the upload that just failed. The refusal is not remembered either: the
             // next ask retries the upload, which is the per-entry failure shape the stage-gate decision records
             // (see the item 432 record: no Stage is added for texture uploads).
-            return;
+            return false;
         }
         long facet$uploadStart = System.nanoTime();
         final int facet$uploadGlId = glTextureId;
@@ -1774,7 +1812,7 @@ public final class VulkanGlTexture {
         // MIN_VALUE, which matches no lastUploadSerial, so the first ask always proceeds.
         final long uploadSerial = VulkanTextureRegistry.captureStore().textureUploadSerial(glTextureId, 0);
         if (uploadSerial != Long.MIN_VALUE && uploadSerial == this.lastUploadSerial) {
-            return;
+            return true;
         }
         // A level's writes may live in the backlog rather than in one level-sized capture - the over-budget case - so
         // the "is there anything to read" question is the capture OR the backlog, and the capture-miss exception is
@@ -1833,7 +1871,8 @@ public final class VulkanGlTexture {
                     synchronized (VulkanGlTexture.class) {
                         backlogUploadSkips++;
                     }
-                    return;
+                    this.backlogLevelSerial = Long.MIN_VALUE;
+                    return true;
                 }
                 if (MIRROR_UPLOAD_LOGS < MIRROR_UPLOAD_LOG_LIMIT) {
                     MIRROR_UPLOAD_LOGS++;
@@ -1868,14 +1907,26 @@ public final class VulkanGlTexture {
                 }
                 this.patchBatching = true;
                 this.regionDeferring = true;
+                // A budgeted call (the establishment seat, item 20) applies one slice of the backlog and
+                // stops: the batch below is submitted as it stands, the applied serial is committed to the
+                // capture store, and the caller is answered "not drained" so it keeps the mirror
+                // unpublished and asks again next frame. The slice always applies at least one record, so
+                // an oversized single patch cannot stall the drain. An unbudgeted call loops to the end of
+                // the snapshot exactly as before.
+                boolean backlogDrained = true;
                 try {
-                if (level != null) {
+                long spentBytes = 0L;
+                int spentPatches = 0;
+                if (level != null && this.backlogLevelSerial != uploadSerial) {
                     int[] offset = this.patchOffsetScratch;
                     VulkanTextureRegistry.captureStore().textureUploadOffset(glTextureId, 0, offset);
                     uploadPatchedLevels(level.width, level.height, offset[0], offset[1],
                             singleSurface(level.pixels), 1, glTextureId);
                     fold = TextureCaptureStore.mixContentHash(fold, TextureCaptureStore.patchContentHash(
                             level.pixels, offset[0], offset[1], level.width, level.height));
+                    this.backlogLevelSerial = uploadSerial;
+                    spentBytes += (long) level.width * (long) level.height * BYTES_PER_PIXEL;
+                    spentPatches++;
                 }
                 java.util.List<TextureCaptureStore.PendingPatch> pending =
                         pendingPatches.isEmpty()
@@ -1886,6 +1937,12 @@ public final class VulkanGlTexture {
                     if (patch.serial <= applied) {
                         continue;
                     }
+                    if (budgeted && spentPatches > 0
+                            && (spentBytes >= BACKLOG_DRAIN_BUDGET_BYTES
+                                    || spentPatches >= BACKLOG_DRAIN_BUDGET_PATCHES)) {
+                        backlogDrained = false;
+                        break;
+                    }
                     uploadPatchedLevels(patch.width, patch.height, patch.x, patch.y,
                             singleSurface(patch.pixels), 1, glTextureId);
                     applied = Math.max(applied, patch.serial);
@@ -1894,6 +1951,8 @@ public final class VulkanGlTexture {
                     } else {
                         foldKnown = false;
                     }
+                    spentBytes += (long) patch.width * (long) patch.height * BYTES_PER_PIXEL;
+                    spentPatches++;
                 }
                 } finally {
                     this.regionDeferring = false;
@@ -1905,8 +1964,20 @@ public final class VulkanGlTexture {
                     VulkanTextureRegistry.captureStore().texturePatchesConsumed(glTextureId, 0,
                             applied);
                 }
+                // The fold commits even on a partial (budgeted) drain: it names the prefix sequence this
+                // image has actually absorbed, the continuation call resumes folding from it (the level
+                // record is not re-applied - backlogLevelSerial guards it - and already-applied patches
+                // are serial-skipped), and the skip check above compares against the filed sequence's
+                // full fold, so a prefix fold can never produce a false skip.
                 this.lastBacklogHash = fold;
                 this.lastBacklogHashValid = foldKnown;
+                if (!backlogDrained) {
+                    // The mip supply and the upload-serial commit wait for the finishing call: a mirror
+                    // published mid-drain would sample a level 0 its mips do not match, and committing
+                    // the serial here would make the next call read "unchanged" and never resume.
+                    return false;
+                }
+                this.backlogLevelSerial = Long.MIN_VALUE;
                 // The mip chain: the game's own per-level surfaces - the atlas's levels are uploaded level by
                 // level and each fits the capture budget even when level 0 does not - but the level-0 backlog
                 // path above is the only code that ever ran for this texture, so those captures never reached
@@ -1918,7 +1989,7 @@ public final class VulkanGlTexture {
                 if (level != null && !level.owned) {
                     recordCapturedFill(glTextureId, level);
                 }
-                return;
+                return true;
             }
             if (level == null) {
                 // Backlog patches exist for a level whose extent the stub never recorded: without the extent the
@@ -1944,7 +2015,7 @@ public final class VulkanGlTexture {
                 synchronized (VulkanGlTexture.class) {
                     fullUploadSkips++;
                 }
-                return;
+                return true;
             }
             dumpForDebugging(glTextureId, level);
             dumpSourcePixels(glTextureId, level);
@@ -2016,6 +2087,7 @@ public final class VulkanGlTexture {
                         fullUploadBytesByGlId.get(facet$uploadGlId) + facet$bytes);
             }
         }
+        return true;
     }
 
     /** {@return whether the image's storage is defined and it can be sampled} (audit A04). */
@@ -2611,6 +2683,12 @@ public final class VulkanGlTexture {
     private long lastBacklogHash;
     /** Whether {@link #lastBacklogHash} names this image's current level-0 content; see its documentation. */
     private boolean lastBacklogHashValid;
+    /**
+     * The level write serial whose captured record a budgeted backlog drain has already applied, so a
+     * continuation call does not write the same record again ahead of the remaining patches; reset when
+     * a drain completes, so the next drain for a newer serial applies its own record first again.
+     */
+    private long backlogLevelSerial = Long.MIN_VALUE;
     /** Per-level write serials already copied into this image; index = mip level. */
     private long[] appliedMipSerials;
 

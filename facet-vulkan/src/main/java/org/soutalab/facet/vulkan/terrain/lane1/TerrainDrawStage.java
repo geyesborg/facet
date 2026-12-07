@@ -891,7 +891,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 : null;
         if (translucent) {
             ensureTranslucentOrder(sort, pose, store.translucentGeneration());
-            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitPlanCopy");
+            org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsEmitPlanCopy");
             // The packed array is sized for two commands per cached section; plans split
             // a section's ranges into runs, so grow it to this pass's exact command total
             // (plan commands plus at most two range commands per unplanned entry). The
@@ -913,7 +913,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     packed = Arrays.copyOf(packed, needed * 4);
                 }
             }
-            org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitPlanCopy");
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsEmitPlanCopy");
         }
         int generalBase = cacheCount * 3;
         if (groupStreams && packed.length < (generalBase + cacheCount) * 4) {
@@ -934,11 +934,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && pose != null && (kind.isShadow() || faceBucketCulling);
         int shadowFaceKeepMask = kind.isShadow() && pose != null
                 ? ShadowCullGpuParams.faceKeepMask(pose) : 0;
+        // The per-section brackets inside this walk (tdsWalk*, tdsEmitPlanCopy) use the
+        // Unclassified variants: those names never classify as a world section, so the
+        // classification switch in begin/end would be pure per-section overhead.
         org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitWalk");
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
-            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkFetch");
+            org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkFetch");
             int i = translucent ? sort.order[e] : (useOpaqueOrder ? opaqueOrder[e] : e);
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
@@ -948,16 +951,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // array the sink consumes is exactly this (firstQuad, count, slot, stream).
             boolean watched = anyWatched && org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
                     desc.sectionX(), desc.sectionY(), desc.sectionZ());
-            org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkFetch");
+            org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkFetch");
             if (translucent && sort.planCount[e] > 0) {
                 // The section's in-section plan: copy its prebuilt runs into the packed
                 // stream. The census notes the runs actually issued, as it does below.
                 int planStart = sort.planStart[e] * 4;
                 int planCommands = sort.planCount[e];
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitPlanCopy");
+                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsEmitPlanCopy");
                 System.arraycopy(sort.plan, planStart, packed, count * 4,
                         planCommands * 4);
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitPlanCopy");
+                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsEmitPlanCopy");
                 if (watched) {
                     for (int c = 0; c < planCommands; c++) {
                         int base = planStart + c * 4;
@@ -972,11 +975,11 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             if (range.axisQuadCount() > 0) {
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkAxis");
+                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkAxis");
                 int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
                 int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
                 if (fc != null) {
-                    org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkAxisCull");
+                    org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkAxisCull");
                     int fcBase = layer * 6;
                     int visMask = shadowFaceKeepMask;
                     if (!kind.isShadow()) {
@@ -1024,7 +1027,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                         }
                         quads += runQuads;
                     }
-                    org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkAxisCull");
+                    org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkAxisCull");
                 } else {
                     emit(count++, range.axisQuadCount(), baseQuad, slot, 0);
                     if (watched) {
@@ -1034,10 +1037,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     }
                     quads += range.axisQuadCount();
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkAxis");
+                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkAxis");
             }
             if (range.generalQuadCount() > 0) {
-                org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkGeneral");
+                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsWalkGeneral");
                 int index = groupStreams ? generalBase + generalCount++ : count++;
                 int firstQuad = (int) (desc.generalSlabOffset() / GeneralQuad.BYTE_SIZE)
                         + range.generalQuadOffset();
@@ -1048,7 +1051,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                             firstQuad, range.generalQuadCount(), slot, false);
                 }
                 quads += range.generalQuadCount();
-                org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkGeneral");
+                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsWalkGeneral");
             }
         }
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");

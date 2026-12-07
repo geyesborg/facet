@@ -728,8 +728,13 @@ public interface PackSpirvCompiler {
             if (stageFailure != null) {
                 throw stageFailure;
             }
-            int[] vertWords = bytesToWords(vertBytes);
-            int[] fragWords = SpirvRelaxedPrecisionPass.rewrite(SpirvPhiWebSplitPass.rewrite(bytesToWords(fragBytes)));
+            boolean constPowDisabled = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noConstPow");
+            int[] vertWords = constPowDisabled
+                    ? bytesToWords(vertBytes)
+                    : SpirvConstPowPass.rewrite(bytesToWords(vertBytes));
+            int[] fragRaw = bytesToWords(fragBytes);
+            int[] fragWords = SpirvRelaxedPrecisionPass.rewrite(
+                    SpirvPhiWebSplitPass.rewrite(constPowDisabled ? fragRaw : SpirvConstPowPass.rewrite(fragRaw)));
             java.util.List<NamedDescriptorBinding> named = namedBindings(lowered);
             org.soutalab.facet.shader.features.PackCompilerCapabilities fp16Caps =
                     org.soutalab.facet.shader.features.PackCompilerCapabilities.active();
@@ -910,7 +915,9 @@ public interface PackSpirvCompiler {
                                               @Nullable PackUniformLayout uniformLayout) {
             String lowered = lowerComputeSource(computeGlsl, uniformLayout);
             byte[] bytes = ModShaderCompiler.compileCompute(lowered);
-            int[] words = bytesToWords(bytes);
+            int[] rawComp = bytesToWords(bytes);
+            int[] words = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noConstPow")
+                    ? rawComp : SpirvConstPowPass.rewrite(rawComp);
             if (words.length == 0 || words[0] != SpirvModuleBundle.SPIRV_MAGIC) {
                 throw new IllegalStateException("compute compile of '" + programName
                         + "' did not produce SPIR-V");
