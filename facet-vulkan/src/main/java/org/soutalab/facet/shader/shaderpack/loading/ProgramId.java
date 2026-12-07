@@ -30,7 +30,16 @@ public enum ProgramId {
 	TerrainSolid(ProgramGroup.Gbuffers, "terrain_solid", Terrain),
 	TerrainCutoutMip(ProgramGroup.Gbuffers, "terrain_cutout_mip", Terrain),
 	TerrainCutout(ProgramGroup.Gbuffers, "terrain_cutout", Terrain),
-	DamagedBlock(ProgramGroup.Gbuffers, "damagedblock", Terrain),
+	// The crack overlay's canonical state is vanilla RenderGlobal's
+	// preRenderDamagedBlocks bracket: glBlendFunc(DST_COLOR, SRC_COLOR), the
+	// multiply blend under which the destroy-stage sprite's white ground
+	// passes through and only its dark cracks darken the block (written here
+	// in the separate-function form, src/dst per component). Without the
+	// built-in the program fell back to the opaque default and the overlay
+	// painted the block solid white under packs such as BSL that declare no
+	// blend for gbuffers_damagedblock (q-facet-v040-0722).
+	DamagedBlock(ProgramGroup.Gbuffers, "damagedblock", Terrain,
+		new BlendModeOverride(new GlBlendState(GL11.GL_DST_COLOR, GL11.GL_SRC_COLOR, GL11.GL_DST_COLOR, GL11.GL_SRC_COLOR))),
 
 	Block(ProgramGroup.Gbuffers, "block", Terrain),
 	BlockTrans(ProgramGroup.Gbuffers, "block_translucent", Block),
