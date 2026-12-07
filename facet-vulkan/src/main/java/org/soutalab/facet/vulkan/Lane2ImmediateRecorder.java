@@ -6603,10 +6603,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             closeCurrentImmediateGroup();
         }
         float[] rgba = this.mainClearCarriedRgba;
-        double depth = FramebufferClearState.current().mainClearValues(rgba);
-        if (Double.isNaN(depth)) {
-            depth = FramebufferClearState.current().depth();
-        }
+        FramebufferClearState.current().mainClearValues(rgba);
+        // The depth is read live, not from the snapshot mainClearValues answers with:
+        // that snapshot (lastMainDepth) is refreshed only by issue(), and issue() runs
+        // when the clear is recorded - after this hook, because both clear entrances
+        // (the GlStateManager mixin and the raw glClear route) call flushBeforeClear
+        // from inside the glClear call, before the recording. The snapshot here still
+        // holds the PREVIOUS main clear's depth. The live clear depth at this seat is
+        // this clear's own value: the guest's glClearDepth precedes its glClear in the
+        // stream, and this hook runs synchronously inside that glClear. A guest that
+        // re-aims the depth clear immediately before clearing was therefore carried
+        // with the earlier clear's depth - JourneyMap's minimap clears depth to 0.0
+        // so its depth-mask confines the map tiles and grid to the frame, and the
+        // carried 1.0 of the frame-start clear admitted them over the whole screen.
+        double depth = FramebufferClearState.current().depth();
         for (int i = this.immediateGroups.size() - 1; i >= 0; i--) {
             ImmediateGroup group = this.immediateGroups.get(i);
             if (group.target == main || group.target == 0L) {
