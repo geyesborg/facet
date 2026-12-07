@@ -245,6 +245,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
     public void submitDraw(DirectGlDrawState state, VertexBindingSpan vertices, IndexSpan indices,
                            DrawCommand draw) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DRAW);
+        flushPendingCompute();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         int slot = cmd == null ? -1 : this.context.directGlFrameSlot();
         if (slot < 0) {
@@ -817,6 +818,37 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlRefusalCensus.note(reason, detail);
     }
 
+    /**
+     * Pending one-shot command buffer batching buffer-only compute dispatches
+     * (no sampled images) so their SSBO writes can be flushed and read back to
+     * CPU shadow memory within the same frame when {@link BufferOps#readBuffer}
+     * runs (R-287: fp2 GPU frustum/vanilla culling -> CPU indirect decode).
+     */
+    private VkCommandBuffer pendingComputeCmd;
+
+    private void flushPendingCompute() {
+        VkCommandBuffer toSubmit = this.pendingComputeCmd;
+        if (toSubmit == null) {
+            return;
+        }
+        this.pendingComputeCmd = null;
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkMemoryBarrier2.Buffer barriers = VkMemoryBarrier2.calloc(1, stack);
+            barriers.get(0).sType$Default()
+                    .srcStageMask(VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT)
+                    .srcAccessMask(VK13.VK_ACCESS_2_SHADER_WRITE_BIT)
+                    .dstStageMask(VK13.VK_PIPELINE_STAGE_2_HOST_BIT
+                            | VK13.VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)
+                    .dstAccessMask(VK13.VK_ACCESS_2_HOST_READ_BIT
+                            | VK13.VK_ACCESS_2_MEMORY_READ_BIT
+                            | VK13.VK_ACCESS_2_MEMORY_WRITE_BIT);
+            VK13.vkCmdPipelineBarrier2(toSubmit,
+                    VkDependencyInfo.calloc(stack).sType$Default().pMemoryBarriers(barriers));
+            BackendCallCounters.noteBarrier();
+        }
+        this.context.endCommands(toSubmit, "directGlCompute");
+    }
+
     @Override
     public void dispatchCompute(ComputeProgramHandle program, int groupsX, int groupsY, int groupsZ) {
         BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.DISPATCH);
@@ -837,17 +869,28 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             return;
         }
         boolean hasBlocks = rec.blockPlan.hasBlocks();
+        boolean hostReadableCompute = rec.samplerCount == 0 && hasBlocks;
         ResolvedSampler[] samplers = null;
         if (rec.samplerCount > 0) {
             samplers = resolveSamplers(cmd, rec, null);
             if (samplers == null) return;
         }
-        // A dispatch is recorded outside any rendering instance: close the coalesced
-        // main bracket first if a main entrance left it open (bundle K, R-229). The
-        // refusal returns above record nothing, so they leave the bracket untouched -
-        // the same placement the pre-compute dispatch had relative to its own
-        // no-pipeline return.
-        closeOpenMainRendering(cmd);
+        VkCommandBuffer targetCmd;
+        if (hostReadableCompute) {
+            if (this.pendingComputeCmd == null) {
+                this.pendingComputeCmd = this.context.beginCommands();
+            }
+            targetCmd = this.pendingComputeCmd;
+        } else {
+            flushPendingCompute();
+            // A dispatch is recorded outside any rendering instance: close the coalesced
+            // main bracket first if a main entrance left it open (bundle K, R-229). The
+            // refusal returns above record nothing, so they leave the bracket untouched -
+            // the same placement the pre-compute dispatch had relative to its own
+            // no-pipeline return.
+            closeOpenMainRendering(cmd);
+            targetCmd = cmd;
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             ProgramSetDraw programSet = null;
             UniformDraw uniforms = null;
@@ -864,19 +907,19 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
                 DirectGlRefusalCensus.note(descriptorStageReason(failure), failure.toString());
                 return;
             }
-            VK10.vkCmdBindPipeline(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
+            VK10.vkCmdBindPipeline(targetCmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, rec.computePipeline);
             if (programSet != null) {
-                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                VK10.vkCmdBindDescriptorSets(targetCmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
                         UNIFORM_SET, stack.longs(programSet.set()), stack.ints(programSet.dynamicOffset()));
             } else if (uniforms != null) {
-                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                VK10.vkCmdBindDescriptorSets(targetCmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
                         UNIFORM_SET, stack.longs(uniforms.set()), stack.ints(uniforms.offset()));
             }
             if (samplerSet != VK_NULL_HANDLE) {
-                VK10.vkCmdBindDescriptorSets(cmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
+                VK10.vkCmdBindDescriptorSets(targetCmd, VK10.VK_PIPELINE_BIND_POINT_COMPUTE, layout,
                         SAMPLER_SET, stack.longs(samplerSet), null);
             }
-            VK10.vkCmdDispatch(cmd, groupsX, groupsY, groupsZ);
+            VK10.vkCmdDispatch(targetCmd, groupsX, groupsY, groupsZ);
         }
         BackendCallCounters.noteLane3Dispatch();
     }
@@ -928,6 +971,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         if (barrierBits == 0) {
             return;
         }
+        flushPendingCompute();
         VkCommandBuffer cmd = DirectGlFrameBridge.commandBuffer();
         if (cmd == null) {
             DirectGlRefusalCensus.note(NO_FRAME, "memory barrier outside a frame recording");
@@ -1031,6 +1075,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
      * and the next main entrance reopens through the resume construction.
      */
     public void closeHeldMainRendering(VkCommandBuffer cmd) {
+        flushPendingCompute();
         if (cmd != null) {
             closeOpenMainRendering(cmd);
         }
@@ -2548,6 +2593,7 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         @Override
         public void writeBuffer(long bufferId, long offsetBytes, MemorySegment data) {
             BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
+            flushPendingCompute();
             BufferRec rec = VulkanDirectGlSink.this.buffers.get(bufferId);
             if (rec == null || data == null || rec.buffer.mappedAddress() == 0L) {
                 return;
@@ -2562,8 +2608,27 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         }
 
         @Override
+        public boolean readBuffer(long bufferId, long offsetBytes, MemorySegment destination) {
+            BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
+            flushPendingCompute();
+            BufferRec rec = VulkanDirectGlSink.this.buffers.get(bufferId);
+            if (rec == null || destination == null || rec.buffer.mappedAddress() == 0L) {
+                return false;
+            }
+            long readable = Math.min(destination.byteSize(), Math.max(0L, rec.size - offsetBytes));
+            if (readable <= 0L) {
+                return false;
+            }
+            MemorySegment.copy(
+                    MemorySegment.ofAddress(rec.buffer.mappedAddress()).reinterpret(rec.size),
+                    offsetBytes, destination, 0L, readable);
+            return true;
+        }
+
+        @Override
         public void destroyBuffer(long bufferId) {
             BackendCallCounters.noteLane3SinkCall(BackendCallCounters.Lane3Op.BUFFER);
+            flushPendingCompute();
             BufferRec rec = VulkanDirectGlSink.this.buffers.remove(bufferId);
             if (rec != null) {
                 if (rec.referencedByProgramSets) {

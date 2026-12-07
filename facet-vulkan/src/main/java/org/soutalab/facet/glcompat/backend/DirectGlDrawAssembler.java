@@ -1011,6 +1011,7 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
+        this.shell.resourceStore.syncComputeShadow(buffer);
         int step = stride == 0 ? 16 : stride;
         this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
@@ -1066,6 +1067,7 @@ final class DirectGlDrawAssembler {
             noteDrop(DirectGlDropCensus.Reason.INDIRECT_BUFFER_UNREADY);
             return;
         }
+        this.shell.resourceStore.syncComputeShadow(buffer);
         int step = stride == 0 ? 20 : stride;
         this.pendingIndirectBase = indirect;
         for (int i = 0; i < drawcount; i++) {
@@ -1116,6 +1118,26 @@ final class DirectGlDrawAssembler {
         }
         this.shell.sink().dispatchCompute(new ComputeProgramHandle(program.sinkHandle),
                 numGroupsX, numGroupsY, numGroupsZ);
+        if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
+            // Mark every bound storage buffer as potentially modified on the GPU so
+            // subsequent CPU readers (indirect command decode, glGetBufferSubData,
+            // glMapBuffer, glCopyBufferSubData) sync the GPU writes back into shadow
+            // before reading (R-287: fp2's GPU frustum/vanilla culling writes
+            // DrawElementsIndirectCommand.instanceCount in a compute shader).
+            for (var block : program.compiled.blocks()) {
+                if (!"buffer".equals(block.storage())) {
+                    continue;
+                }
+                int point = DirectGlBlockBuffers.guestBindingPoint(block, null);
+                int guestBuffer = this.shell.resourceStore.getIndexedBufferBinding(0x90D2, point);
+                if (guestBuffer != 0) {
+                    DirectGlRecords.Buffer rec = this.shell.resourceStore.buffers.get(guestBuffer);
+                    if (rec != null && rec.sinkCreated) {
+                        rec.computeWritten = true;
+                    }
+                }
+            }
+        }
     }
 
     public void dispatchComputeIndirect(long offset) {
@@ -1124,7 +1146,11 @@ final class DirectGlDrawAssembler {
         // the same mirror-only command buffer shape, silently returning here.
         DirectGlRecords.Buffer buffer = bufferId == null || bufferId == 0 ? null
                 : this.shell.resourceStore.recordWithShadow(bufferId);
-        if (buffer == null || buffer.shadow == null || offset + 12 > buffer.shadow.capacity()) {
+        if (buffer == null || buffer.shadow == null) {
+            return;
+        }
+        this.shell.resourceStore.syncComputeShadow(buffer);
+        if (offset + 12 > buffer.shadow.capacity()) {
             return;
         }
         dispatchCompute(buffer.shadow.getInt((int) offset), buffer.shadow.getInt((int) offset + 4),
