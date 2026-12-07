@@ -80,6 +80,45 @@ class FpsPerfResidualsContractTest {
     }
 
     @Test
+    void alternatingMatricesStayResidentInTheInverseCache() {
+        PackLane2Windows windows = new PackLane2Windows(new Lane2CaptureSession(0L));
+        float[] projA = {
+                1.0f, 0, 0, 0,
+                0, 1.5f, 0, 0,
+                0, 0, -1.02f, -1.0f,
+                0, 0, -0.2f, 0
+        };
+        float[] projB = {
+                2.0f, 0, 0, 0,
+                0, 2.0f, 0, 0,
+                0, 0, -1.02f, -1.0f,
+                0, 0, -0.2f, 0
+        };
+        float[] mvA = {
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 1, 0,
+                3, 4, 5, 1
+        };
+        float[] mvB = {
+                1, 0, 0, 0,
+                0, 1, 0, 0,
+                0, 0, 1, 0,
+                -7, 1, 2, 1
+        };
+        for (int i = 0; i < 4; i++) {
+            assertTrue(windows.resolveMainProjectionInverse(projA.clone()));
+            assertTrue(windows.resolveMainProjectionInverse(projB.clone()));
+            assertTrue(windows.resolveModelViewInverse(mvA.clone()));
+            assertTrue(windows.resolveModelViewInverse(mvB.clone()));
+        }
+        assertEquals(2, windows.mainProjectionInversions(),
+                "alternating A/B projections must invert each matrix only once per frame");
+        assertEquals(2, windows.modelViewInversions(),
+                "alternating A/B modelViews must invert each matrix only once per frame");
+    }
+
+    @Test
     void pVertexFrustumCullMatchesEightCornerReference() {
         Random rng = new Random(0xFAC37L);
         CameraPose pose = new CameraPose(12.3, 64.7, -45.2, 35.0f, -20.0f);

@@ -6603,10 +6603,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             closeCurrentImmediateGroup();
         }
         float[] rgba = this.mainClearCarriedRgba;
-        double depth = FramebufferClearState.current().mainClearValues(rgba);
-        if (Double.isNaN(depth)) {
-            depth = FramebufferClearState.current().depth();
-        }
+        FramebufferClearState.current().mainClearValues(rgba);
+        // The depth is read live, not from the snapshot mainClearValues answers with:
+        // that snapshot (lastMainDepth) is refreshed only by issue(), and issue() runs
+        // when the clear is recorded - after this hook, because both clear entrances
+        // (the GlStateManager mixin and the raw glClear route) call flushBeforeClear
+        // from inside the glClear call, before the recording. The snapshot here still
+        // holds the PREVIOUS main clear's depth. The live clear depth at this seat is
+        // this clear's own value: the guest's glClearDepth precedes its glClear in the
+        // stream, and this hook runs synchronously inside that glClear. A guest that
+        // re-aims the depth clear immediately before clearing was therefore carried
+        // with the earlier clear's depth - JourneyMap's minimap clears depth to 0.0
+        // so its depth-mask confines the map tiles and grid to the frame, and the
+        // carried 1.0 of the frame-start clear admitted them over the whole screen.
+        double depth = FramebufferClearState.current().depth();
         for (int i = this.immediateGroups.size() - 1; i >= 0; i--) {
             ImmediateGroup group = this.immediateGroups.get(i);
             if (group.target == main || group.target == 0L) {
@@ -7582,6 +7592,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    /** True while the HUD-cache override is suspended because a mod's own (non-main) FBO is bound. */
+    boolean hudCacheOverrideSuspendedOffMain;
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
             new org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass();
     private HudCacheCompositePass hudCacheCompositePass;
@@ -7596,7 +7608,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             flushPendingBeforeGlDraw();
         }
         this.hudCacheRedirectActive = active;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+    }
+
+    /**
+     * Non-main FBO protection for the HUD-cache override (ruling 2026-12-07, finding 1): while
+     * the back-face redirect is active, a bind to a mod's own framebuffer suspends
+     * {@code GLSMConfig.hudCacheOverride} (setHudCacheOverride reissues the blend func), and a
+     * bind back to the main framebuffer resumes it. With the redirect inactive this is a single
+     * field read per bind - zero cost when {@code useHudCache} is off.
+     */
+    void facet$syncHudCacheOverrideForBind(boolean isMain) {
+        if (!this.hudCacheRedirectActive) {
+            return;
+        }
+        boolean effective = org.soutalab.facet.glcompat.GLSMBlend.hudCacheOverrideEffective(true, isMain);
+        if (effective && this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = false;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(true);
+        } else if (!effective && !this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = true;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        }
     }
 
     @Override
@@ -7681,6 +7715,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$destroyHudCacheComposite() {
         this.hudCacheRedirectActive = false;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
         if (this.hudCacheCompositePass != null) {
             this.hudCacheCompositePass.destroyIdle();
@@ -8642,6 +8677,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     public void bindFramebuffer(long targetIdentity, boolean isMain) {
+        facet$syncHudCacheOverrideForBind(isMain);
         this.framebufferIdentityIsMain.put(targetIdentity, isMain);
         // The stub classifies a clear by this decision, not by the raw GL name: the game's main render target is not
         // necessarily the default framebuffer, so name-based classification dropped the frame's own clears.
@@ -19237,6 +19273,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean boxPreProbeDone;
 
 
+    /**
+     * Cap for {@code FACET_MENU_GROUP}, the menu-phase group texture census. Sized to
+     * outlast the loading phase: in the 2026-12-07 FTB session the previous cap of 24 was
+     * consumed entirely by frame-0 loading groups, so no menu-phase line - the phase the
+     * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
+     * per-tag limit to this same value; the pair is the bound, and raising one without
+     * the other re-creates the cut.
+     */
+    static final int MENU_GROUP_CENSUS_LIMIT = 512;
+
+
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
 
@@ -22209,7 +22256,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < 24 && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId
