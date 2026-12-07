@@ -119,12 +119,28 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private static final int SHADOW_REBASE_AVAILABLE = 1;
     private static final int SHADOW_REBASE_UNAVAILABLE = 2;
 
-    /** Per-frame last-value caches avoiding redundant 4x4 matrix inversions on consecutive identical draws. */
+    /**
+     * Per-frame caches avoiding redundant 4x4 matrix inversions on repeated
+     * draws. The original form kept only the most recent matrix, so a draw
+     * sequence alternating between two transforms (A B A B - interleaved
+     * passes over the same objects) re-inverted on every draw. Four exact-match
+     * entries per matrix kind keep the alternating cases resident; a hit is
+     * bit-exact (mat4Equals), the inversion itself is deterministic, and the
+     * caches reset at bind like the single-entry form did, so a cached result
+     * is always the value the single-entry form would have computed for the
+     * same matrix in the same frame.
+     */
+    private static final int INVERSE_CACHE_ENTRIES = 4;
     private final float[] lastMainProjection = new float[16];
     private final float[] lastMainProjectionInverse = new float[16];
     private boolean lastMainProjectionValid;
     private boolean lastMainProjectionHasInverse;
     private int mainProjectionInversions;
+    private final float[][] mainProjectionKeys = new float[INVERSE_CACHE_ENTRIES][16];
+    private final float[][] mainProjectionInverses = new float[INVERSE_CACHE_ENTRIES][16];
+    private final boolean[] mainProjectionValid = new boolean[INVERSE_CACHE_ENTRIES];
+    private final boolean[] mainProjectionHasInverse = new boolean[INVERSE_CACHE_ENTRIES];
+    private int mainProjectionNextSlot;
 
     private final float[] lastModelView = new float[16];
     private final float[] lastModelViewInverse = new float[16];
@@ -132,6 +148,21 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private boolean lastModelViewValid;
     private boolean lastModelViewHasInverse;
     private int modelViewInversions;
+    private final float[][] modelViewKeys = new float[INVERSE_CACHE_ENTRIES][16];
+    private final float[][] modelViewInverses = new float[INVERSE_CACHE_ENTRIES][16];
+    private final float[][] modelViewNormals = new float[INVERSE_CACHE_ENTRIES][9];
+    private final boolean[] modelViewValid = new boolean[INVERSE_CACHE_ENTRIES];
+    private final boolean[] modelViewHasInverse = new boolean[INVERSE_CACHE_ENTRIES];
+    private int modelViewNextSlot;
+
+    private void invalidateInverseCaches() {
+        this.lastMainProjectionValid = false;
+        this.lastModelViewValid = false;
+        java.util.Arrays.fill(mainProjectionValid, false);
+        java.util.Arrays.fill(modelViewValid, false);
+        this.mainProjectionNextSlot = 0;
+        this.modelViewNextSlot = 0;
+    }
 
     // Reusable per-frame window buckets populated lazily in a single pass over inputs().
     private final ArrayList<Lane2CaptureLedger.Input> shadowOpaqueBucket = new ArrayList<>();
@@ -187,8 +218,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
-        this.lastMainProjectionValid = false;
-        this.lastModelViewValid = false;
+        invalidateInverseCaches();
         clearBuckets();
         clearStagedVertexCache();
     }
@@ -218,8 +248,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         this.shadowRebaseState = SHADOW_REBASE_PENDING;
         this.shadowProjectionState = SHADOW_REBASE_PENDING;
         this.shadowProjectionHasInverse = false;
-        this.lastMainProjectionValid = false;
-        this.lastModelViewValid = false;
+        invalidateInverseCaches();
         clearBuckets();
         clearStagedVertexCache();
     }
@@ -1197,10 +1226,25 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (lastMainProjectionValid && mat4Equals(projection, lastMainProjection)) {
             return lastMainProjectionHasInverse;
         }
-        System.arraycopy(projection, 0, lastMainProjection, 0, 16);
+        for (int slot = 0; slot < INVERSE_CACHE_ENTRIES; slot++) {
+            if (mainProjectionValid[slot] && mat4Equals(projection, mainProjectionKeys[slot])) {
+                System.arraycopy(projection, 0, lastMainProjection, 0, 16);
+                System.arraycopy(mainProjectionInverses[slot], 0, lastMainProjectionInverse, 0, 16);
+                lastMainProjectionHasInverse = mainProjectionHasInverse[slot];
+                lastMainProjectionValid = true;
+                return lastMainProjectionHasInverse;
+            }
+        }
+        int slot = mainProjectionNextSlot;
+        mainProjectionNextSlot = (slot + 1) % INVERSE_CACHE_ENTRIES;
+        System.arraycopy(projection, 0, mainProjectionKeys[slot], 0, 16);
         mainProjectionInversions++;
-        lastMainProjectionHasInverse = PackMatrixMath.invert(
-                projection, lastMainProjectionInverse, scratchInvertWorkspace);
+        mainProjectionHasInverse[slot] = PackMatrixMath.invert(
+                projection, mainProjectionInverses[slot], scratchInvertWorkspace);
+        mainProjectionValid[slot] = true;
+        System.arraycopy(projection, 0, lastMainProjection, 0, 16);
+        System.arraycopy(mainProjectionInverses[slot], 0, lastMainProjectionInverse, 0, 16);
+        lastMainProjectionHasInverse = mainProjectionHasInverse[slot];
         lastMainProjectionValid = true;
         return lastMainProjectionHasInverse;
     }
@@ -1213,13 +1257,34 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (lastModelViewValid && mat4Equals(modelView, lastModelView)) {
             return lastModelViewHasInverse;
         }
-        System.arraycopy(modelView, 0, lastModelView, 0, 16);
-        modelViewInversions++;
-        lastModelViewHasInverse = PackMatrixMath.invert(
-                modelView, lastModelViewInverse, scratchInvertWorkspace);
-        if (lastModelViewHasInverse) {
-            PackMatrixMath.normalMatrix(lastModelViewInverse, lastNormalMatrix);
+        for (int slot = 0; slot < INVERSE_CACHE_ENTRIES; slot++) {
+            if (modelViewValid[slot] && mat4Equals(modelView, modelViewKeys[slot])) {
+                System.arraycopy(modelView, 0, lastModelView, 0, 16);
+                System.arraycopy(modelViewInverses[slot], 0, lastModelViewInverse, 0, 16);
+                if (modelViewHasInverse[slot]) {
+                    System.arraycopy(modelViewNormals[slot], 0, lastNormalMatrix, 0, 9);
+                }
+                lastModelViewHasInverse = modelViewHasInverse[slot];
+                lastModelViewValid = true;
+                return lastModelViewHasInverse;
+            }
         }
+        int slot = modelViewNextSlot;
+        modelViewNextSlot = (slot + 1) % INVERSE_CACHE_ENTRIES;
+        System.arraycopy(modelView, 0, modelViewKeys[slot], 0, 16);
+        modelViewInversions++;
+        modelViewHasInverse[slot] = PackMatrixMath.invert(
+                modelView, modelViewInverses[slot], scratchInvertWorkspace);
+        if (modelViewHasInverse[slot]) {
+            PackMatrixMath.normalMatrix(modelViewInverses[slot], modelViewNormals[slot]);
+        }
+        modelViewValid[slot] = true;
+        System.arraycopy(modelView, 0, lastModelView, 0, 16);
+        System.arraycopy(modelViewInverses[slot], 0, lastModelViewInverse, 0, 16);
+        if (modelViewHasInverse[slot]) {
+            System.arraycopy(modelViewNormals[slot], 0, lastNormalMatrix, 0, 9);
+        }
+        lastModelViewHasInverse = modelViewHasInverse[slot];
         lastModelViewValid = true;
         return lastModelViewHasInverse;
     }
