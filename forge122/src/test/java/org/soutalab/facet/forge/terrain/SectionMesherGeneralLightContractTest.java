@@ -249,6 +249,65 @@ class SectionMesherGeneralLightContractTest {
         }
     }
 
+    /** The doorway scene: an EAST-facing quad whose face cell is bright (15/3),
+     * with opaque stone (AO weight 0.2, no light) in every tangent and diagonal
+     * cell around the face cell - the wall and floor a door in a doorway is
+     * flanked by. */
+    private static WorldSectionSnapshot doorwaySnapshot() {
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 9, 8, 8, 15, 3);
+        int stone = 1;
+        set(snap, 9, 9, 8, stone);
+        set(snap, 9, 8, 7, stone);
+        set(snap, 9, 8, 9, stone);
+        set(snap, 9, 9, 7, stone);
+        set(snap, 9, 9, 9, stone);
+        return snap;
+    }
+
+    private static SectionMesherTest.Stub doorwayStub(boolean modelAo) {
+        SectionMesherTest.Stub stub = stub(TerrainDirs.EAST, GeneralQuad.packNormal(0, 1, 0));
+        stub.rows[PLANT].modelAo = modelAo;
+        int stone = 1;
+        stub.rows[stone].fullCube = true;
+        stub.rows[stone].occludes = true;
+        stub.rows[stone].ao = 0.2f;
+        return stub;
+    }
+
+    @Test
+    void aoOffModelFacingQuadCornerFieldsAreFlatFaceCell() {
+        // The door rule (play report 2026-12-07): the door templates declare
+        // "ambientocclusion": false, so vanilla renders a door through the
+        // flat lighter - the face cell's light at every corner, AO step 15 -
+        // however occluding the flanking wall is. The pre-fix mesher never
+        // recorded the model's flag and laid the smooth corner AO over the
+        // door, averaging the wall blocks' 0.2 into every corner.
+        MeshBuffers out = meshOut(doorwaySnapshot(), doorwayStub(false));
+        for (int c = 0; c < 4; c++) {
+            int field = cornerField(out, c);
+            assertEquals(60, skySum(field), "corner " + c + " sky sum is four times the face cell");
+            assertEquals(12, blockSum(field), "corner " + c + " block sum is four times the face cell");
+            assertEquals(15, aoStep(field), "corner " + c + " AO step is unoccluded");
+        }
+    }
+
+    @Test
+    void aoOnModelFacingQuadInTheSameDoorwayKeepsSmoothAo() {
+        // The contrast pin: the identical scene with an AO-on model keeps the
+        // smooth form - the corner AO averages the face cell's 1.0 with the
+        // three flanking samples' 0.2 (the diagonal falls back to the A-side
+        // edge, both opaque), landing on step 6. Only the model's flag
+        // separates the two outcomes.
+        MeshBuffers out = meshOut(doorwaySnapshot(), doorwayStub(true));
+        for (int c = 0; c < 4; c++) {
+            int field = cornerField(out, c);
+            assertEquals(60, skySum(field), "corner " + c + " sky sum (dark samples fall back)");
+            assertEquals(6, aoStep(field), "corner " + c + " AO step is the smooth average");
+        }
+    }
+
     @Test
     void facingQuadTakesCullFaceCellLightNotNormalCellLight() {
         // An EAST-baked quad whose normal points up: the light comes from the

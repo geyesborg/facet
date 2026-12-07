@@ -2686,11 +2686,24 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             address = MemoryUtil.memAddress(storage) + address;
         }
         Lane2ImmediateRecorder vulkan = vulkanBackend();
-        if (vulkan != null) {
-            vulkan.facet$getTexImage(NativeTextureBindings.current().texture2d(), level, format, type,
-                    address, capacity);
+        boolean served = vulkan != null && vulkan.facet$getTexImage(NativeTextureBindings.current().texture2d(), level, format, type,
+                address, capacity);
+        if (!served && getTexImageUnservedLogs < 8) {
+            int texture = NativeTextureBindings.current().texture2d();
+            // An unserved screenshot read is otherwise invisible: the service names its own gate on
+            // its FACET_GET_TEX_IMAGE_REFUSED line, and this line carries the bound name the read was
+            // asked for, so the two together say what was bound and why nothing came back. A null
+            // backend is the one refusal the service never sees, so it is named here too.
+            getTexImageUnservedLogs++;
+            System.out.println("[Facet] FACET_GET_TEX_IMAGE_UNSERVED texture=" + texture
+                    + " level=" + level + " format=0x" + Integer.toHexString(format)
+                    + " type=0x" + Integer.toHexString(type)
+                    + (vulkan == null ? " gate=no-vulkan-backend" : ""));
         }
     }
+
+    /** How many unserved {@code glGetTexImage} reads have been logged at this entry. */
+    private static int getTexImageUnservedLogs;
 
 
     // ---- framebuffer attachment record, ported from the monolith (E4-b2) ---------------------

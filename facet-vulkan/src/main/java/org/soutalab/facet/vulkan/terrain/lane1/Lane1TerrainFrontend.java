@@ -715,7 +715,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // TerrainWorld.store() by the draw stage, so its monitor is the one lock
     // ownership can converge on; semantics (cap rule, cannot-fit refusal, retry
     // contract) are unchanged.
-    public void uploadSection(int x, int y, int z, SectionGeometry geometry, long timeline) {
+    /**
+     * @return true when the store accepted the upload; false on a cap or
+     *         cannot-fit refusal (the previous residency, if any, is left
+     *         untouched, so the caller can re-queue the section for a retry
+     *         once space frees - presence in the store alone cannot tell a
+     *         refused re-upload of a resident section from an accepted one).
+     */
+    public boolean uploadSection(int x, int y, int z, SectionGeometry geometry, long timeline) {
         int outcome = store.uploadCapped(x, y, z, geometry, timeline, MAX_SECTIONS);
         if (outcome == TerrainSectionStore.UPLOAD_REFUSED_CAP) {
             refusedUploads.incrementAndGet();
@@ -725,10 +732,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             // frontend's contract is a refusal the driver can retry once space frees.
             refusedUploads.incrementAndGet();
         }
+        return outcome == TerrainSectionStore.UPLOAD_OK;
     }
 
     /** The raw-array counterpart of {@link #uploadSection} (S2-b-perf CPU-4). */
-    public void uploadSectionRaw(int x, int y, int z, SectionGeometryRaw raw, long timeline) {
+    public boolean uploadSectionRaw(int x, int y, int z, SectionGeometryRaw raw, long timeline) {
         int outcome = store.uploadRawCapped(x, y, z, raw, timeline, MAX_SECTIONS);
         if (outcome == TerrainSectionStore.UPLOAD_REFUSED_CAP) {
             refusedUploads.incrementAndGet();
@@ -736,6 +744,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         } else if (outcome == TerrainSectionStore.UPLOAD_REFUSED_FIT) {
             refusedUploads.incrementAndGet();
         }
+        return outcome == TerrainSectionStore.UPLOAD_OK;
     }
 
     public synchronized void removeSection(int x, int y, int z, long timeline) {

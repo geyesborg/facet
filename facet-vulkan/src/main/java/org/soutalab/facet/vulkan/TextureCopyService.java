@@ -1334,10 +1334,12 @@ public final class TextureCopyService {
         boolean packedForward = type == 0x8035; // GL_UNSIGNED_INT_8_8_8_8: the first component in the high byte
         if (level != 0 || address == 0L || textureName <= 0 || (!bgra && format != 0x1908)
                 || (type != 0x8367 && type != 0x8035 && type != 0x1401)) {
+            noteGetTexImageRefusal("request-shape", textureName, level, format, type);
             return false;
         }
         long identity = this.host.identityForColorTexture(textureName);
         if (identity == Long.MIN_VALUE) {
+            noteGetTexImageRefusal("no-identity", textureName, level, format, type);
             return false;
         }
         long image;
@@ -1348,12 +1350,14 @@ public final class TextureCopyService {
             image = glless == null ? 0L : glless.chainPairColorImage(identity);
         }
         if (image == 0L) {
+            noteGetTexImageRefusal("no-image", textureName, level, format, type);
             return false;
         }
         if (this.host.hasPendingImmediateWork()) {
             this.host.flushPendingBeforeGlDraw();
         }
         if (!this.host.waitForIdle()) {
+            noteGetTexImageRefusal("wait-for-idle", textureName, level, format, type);
             return false;
         }
         int width = this.host.targetWidth();
@@ -1369,16 +1373,21 @@ public final class TextureCopyService {
             }
         }
         if ((long) width * height * 4L > capacity) {
+            noteGetTexImageRefusal("capacity", textureName, level, format, type);
             return false;
         }
         int[] extent = ownedImageExtent(image);
-        if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) return false;
+        if (extent == null || !rectangleFits(0, 0, width, height, extent[0], extent[1])) {
+            noteGetTexImageRefusal("extent", textureName, level, format, type);
+            return false;
+        }
         boolean borrowedRead = facet$borrowedFrameImage(image);
         int[] pixels = borrowedRead
                 ? readImageRectangle(image, 0, PresentFlip.flipY(extent[1], 0, height), width, height,
                         facet$readRestingLayout(image))
                 : readImageRectangle(image, 0, 0, width, height, facet$readRestingLayout(image));
         if (pixels == null) {
+            noteGetTexImageRefusal("copy-read", textureName, level, format, type);
             return false;
         }
         if (borrowedRead) {
@@ -1407,6 +1416,27 @@ public final class TextureCopyService {
         }
         return true;
     }
+
+    /**
+     * Names a {@code facet$getTexImage} refusal's gate, bounded. Every gate above used to answer a
+     * refusal with silence: the caller's buffer simply stayed zeroed, which is the black PNG a player
+     * gets from F2 - the same silent shape {@code facet$readPixels}' refusal lines already exist to
+     * prevent. The gate name is the whole diagnosis: {@code no-identity} is a bound name the
+     * framebuffer record never filed as a colour attachment, {@code no-image} an identity whose
+     * target holds no image yet, {@code copy-read} an image the copy itself could not read.
+     */
+    private void noteGetTexImageRefusal(String gate, int textureName, int level, int format, int type) {
+        if (this.getTexImageRefusals >= 8) {
+            return;
+        }
+        this.getTexImageRefusals++;
+        System.out.println("[Facet] FACET_GET_TEX_IMAGE_REFUSED texture=" + textureName + " level=" + level
+                + " format=0x" + Integer.toHexString(format) + " type=0x" + Integer.toHexString(type)
+                + " gate=" + gate);
+    }
+
+    /** How many {@code glGetTexImage} refusals have been logged. */
+    private int getTexImageRefusals;
 
     /** How many {@code glGetTexImage} serves have been logged. */
     private int getTexImageServes;

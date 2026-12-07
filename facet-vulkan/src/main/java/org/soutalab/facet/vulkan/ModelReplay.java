@@ -460,9 +460,24 @@ final class ModelReplay {
                 textureSampler = image.sampler();
             }
         }
-        float[] color = combineColor != null && combineColor.length >= 4
-                ? new float[]{combineColor[0], combineColor[1], combineColor[2], combineColor[3]}
-                : new float[]{1.0f, 1.0f, 1.0f, 1.0f};
+        // The colour constant is the current glColor, the same feed the native
+        // group path makes at this seat (facet$enqueueModelMesh's group colour):
+        // the window seat patches it into the record's colour modulator. The
+        // combine constant is NOT the colour: it is the entity overlay (the hurt
+        // flash / team colour), which the window seat patches into the record's
+        // entityColor field. This seat used to hand the combine over as the
+        // colour, so under a pack a hurt entity's modulator went (1,0,0,0.3) -
+        // a multiply that zeroes the green/blue channels and scales the alpha,
+        // not the mix toward red the fixed pipeline (and Iris's entityColor)
+        // performs - and a program that never reads the modulator showed no
+        // flash at all.
+        float[] color = b.colorMirrorHasValue
+                ? new float[]{b.immediateState.colorRed(), b.immediateState.colorGreen(),
+                        b.immediateState.colorBlue(), b.immediateState.colorAlpha()}
+                : null;
+        float[] overlay = combineColor != null && combineColor.length >= 4
+                ? combineColor
+                : null;
         float[] lightmap = lightCoord != null && lightCoord.length >= 2
                 ? new float[]{lightCoord[0], lightCoord[1]}
                 // Raw light space (0..240), as lightCoord itself travels in:
@@ -470,7 +485,7 @@ final class ModelReplay {
                 // FULL_BRIGHT_LIGHTMAP value.
                 : new float[]{240.0f, 240.0f};
         var constants = new org.soutalab.facet.core.shader.PackVertexRepack.DrawConstants(
-                color, new float[]{0.0f, 0.0f}, lightmap);
+                color, new float[]{0.0f, 0.0f}, lightmap, overlay);
         // The batch seat's rule (diagnosis T1-1 (1e)) applies at this seat too:
         // a model submitted inside the block-entity section is a block entity
         // draw whatever phase surrounds it. Most vanilla TESRs (chests, signs,

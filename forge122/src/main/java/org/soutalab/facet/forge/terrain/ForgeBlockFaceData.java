@@ -126,6 +126,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     private final boolean[] noGreedy;
     private final short[] mcEntity;
     private final float[] aoValue;
+    private final boolean[] modelAo;
     private final boolean[] translucent;
     private final byte[] lightEmission;
     private final int[] faceTexture;       // [state * 6 + dir]
@@ -239,6 +240,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         this.noGreedy = tables.noGreedy;
         this.mcEntity = tables.mcEntity;
         this.aoValue = tables.aoValue;
+        this.modelAo = tables.modelAo;
         this.translucent = tables.translucent;
         this.lightEmission = tables.lightEmission;
         this.faceTexture = tables.faceTexture;
@@ -1317,6 +1319,19 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         boolean opaqueCube = opaque && fullBox;
         IBakedModel model = modelFor(state);
         t.dynamicModel[id] = isDynamicModelState(state, model);
+        // The model's AO opt-out ("ambientocclusion": false - the door and trapdoor
+        // templates and kin): vanilla renders such a model through the flat lighter,
+        // so the mesher's corner fields must take the flat form for this state (see
+        // BlockFaceData.modelAmbientOcclusion). A dynamic model's flag is a function
+        // of its per-cell inputs and is never queried here (the R-143 discipline);
+        // those states keep the AO-on default the array was filled with.
+        if (model != null && !t.dynamicModel[id]) {
+            try {
+                t.modelAo[id] = model.isAmbientOcclusion(state);
+            } catch (Throwable ignored) {
+                t.modelAo[id] = true;
+            }
+        }
         // Axis-path eligibility (NEON-G1-DEPTH-RULING section 3.2 Step 3, honouring the
         // NEON-UV-RULING section 5.3 routing invariant): leaves and glass-like blocks
         // are never opaque cubes, so the opaque test alone routed them to the general
@@ -2439,6 +2454,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
     }
 
     @Override
+    public boolean modelAmbientOcclusion(int state) {
+        return state >= 0 && state < stateCount ? modelAo[state] : true;
+    }
+
+    @Override
     public boolean isTranslucent(int state) {
         return state >= 0 && state < stateCount && translucent[state];
     }
@@ -2929,6 +2949,7 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         int blockColorMapSize;
         long blockColorRegistration;
         boolean[] dynamicModel;
+        boolean[] modelAo;
         int[] generalOffset;
         int[] generalCount;
         float[] quadPositions;
@@ -2971,6 +2992,8 @@ public final class ForgeBlockFaceData implements BlockFaceData {
             tintIndices = new int[size][];
             neighborBrightness = new boolean[size];
             dynamicModel = new boolean[size];
+            modelAo = new boolean[size];
+            java.util.Arrays.fill(modelAo, true);
             generalOffset = new int[size];
             generalCount = new int[size];
         }

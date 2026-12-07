@@ -1779,6 +1779,80 @@ public final class VulkanSwapchain {
         return presentResult;
     }
 
+    /**
+     * The loading screen's present (its only caller is {@link LoadingScreenSurface}): the same scaled blit
+     * as {@link #presentImage} - the pre-recorded blit stretches the source image over the whole swapchain
+     * extent ({@link #presentBlitDestinationOffsets}), never a 1:1 lower-left-anchored copy - plus the one
+     * check the game path deliberately throttles, run unthrottled here.
+     * <p>
+     * Inside {@code facet$presentImage} the surface-extent check runs once every eight presents and at
+     * most once per 100 ms: right for a path that presents hundreds of times a second, wrong for the
+     * splash, which presents about ten times a second while the window is still settling into its real
+     * size (the settings-file fullscreen is applied only at the end of {@code Minecraft.init()}, and a
+     * tiling compositor can hand the window a different size than the one the first swapchain was built
+     * from). A stale extent there lasted up to eight splash presents, and the frame shown in the meantime
+     * was the older, differently-sized picture, its overflow clipped at the window's edge - the reported
+     * launch whose Mojang logo, progress text and memory bar ran off the right edge of a tiled (sway)
+     * window. So after the present this entry asks the surface for its live extent on every loading
+     * present (one capabilities query, the price the game path declined to pay per frame) and a
+     * difference raises the sticky rebuild verdict, so the caller's next ensure rebuilds the swapchain
+     * and the very next splash frame is laid out at - and blitted over - the window's real extent. This
+     * runs on every loading present, not just the first: the second reported photo shows the resize
+     * arriving mid-load (at the CCL ModelLoading step) with the picture still clipped afterwards, so a
+     * one-shot extent fix at the first present would not have closed the report. The game frame's
+     * present keeps the throttled check; its semantics are unchanged.
+     */
+    public String presentLoadingImage(long sourceImage, int sourceLayout, int width, int height) {
+        String presentResult = presentImage(sourceImage, sourceLayout, width, height);
+        facet$noteLoadingExtentDrift();
+        return presentResult;
+    }
+
+    /**
+     * Raises the sticky rebuild verdict when the surface's live extent has moved away from this
+     * swapchain's, for the loading present's unthrottled check. The fresh extent is decided by the same
+     * pure decision creation uses ({@link SwapchainCreateArguments#extentOf}, fed the cached window
+     * framebuffer size), so "what a fresh swapchain would get" cannot disagree here with what creation
+     * would build. A failed query or an unusable answer records nothing: the throttled in-present check
+     * and the caller's ensure remain the fallback, exactly as when this entry did not exist.
+     */
+    private void facet$noteLoadingExtentDrift() {
+        if (this.swapchain == VK_NULL_HANDLE) {
+            return;
+        }
+        int[] fresh = liveSurfaceExtent();
+        if (loadingExtentDiffers(fresh[0], fresh[1], this.width, this.height)) {
+            this.outOfDate = true;
+            this.acquireOutOfDate++;
+            facet$noteRebuildNeeded("the loading present found the surface extent changed to "
+                    + fresh[0] + "x" + fresh[1]);
+        }
+    }
+
+    /**
+     * {@return whether a live surface extent disagrees with the swapchain's}: only a usable (positive)
+     * fresh extent can disagree - a zero or negative answer is a query failure or a minimised window,
+     * neither of which is a resize.
+     */
+    static boolean loadingExtentDiffers(int freshWidth, int freshHeight, int swapchainWidth,
+            int swapchainHeight) {
+        return freshWidth > 0 && freshHeight > 0
+                && (freshWidth != swapchainWidth || freshHeight != swapchainHeight);
+    }
+
+    /** {@return the extent a fresh swapchain would be given right now, or {0, 0} when it cannot be asked}. */
+    private int[] liveSurfaceExtent() {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            SwapchainCreateArguments.Surface offer = surfaceOffer(stack);
+            if (offer == null) {
+                return new int[] {0, 0};
+            }
+            int[] drawable = CopyReadSide.cachedWindowFramebufferSize();
+            int[] extent = SwapchainCreateArguments.extentOf(offer, drawable[0], drawable[1]);
+            return new int[] {extent[0], extent[1]};
+        }
+    }
+
     private long presentCalls;
     private long presentNanos;
     private long presentWorstNanos;
@@ -3096,6 +3170,20 @@ public final class VulkanSwapchain {
     }
 
     /**
+     * {@return the present blit's destination offsets as {x0, y0, x1, y1}}: always the whole swapchain
+     * extent, so the blit scales the source image onto the entire presented image - a source smaller
+     * than the extent is enlarged to fill it, a larger one is shrunk, and equal sizes make the scaling
+     * the identity. The blit is never a 1:1 lower-left-anchored copy: that was the GL composite's shape,
+     * and under it a frame whose size disagreed with the swapchain (every transitional frame while the
+     * window settles, the loading screen's stale-extent frames among them) showed only the part that
+     * overlapped, the rest clipped at the window's edge. Pinned by
+     * {@code LoadingPresentExtentContractTest}.
+     */
+    static int[] presentBlitDestinationOffsets(int swapchainWidth, int swapchainHeight) {
+        return new int[] {0, 0, swapchainWidth, swapchainHeight};
+    }
+
+    /**
      * Records one pre-recorded present blit buffer for swapchain image {@code imageIndex}.
      * <p>
      * With {@code initVariant} set, an opaque-black clear of the destination is inserted right after the
@@ -3130,8 +3218,9 @@ public final class VulkanSwapchain {
         region.get(0).srcOffsets().get(1).set(srcOffsets[2], srcOffsets[3], 1);
         region.get(0).dstSubresource().aspectMask(VK_IMAGE_ASPECT_COLOR_BIT).mipLevel(0).baseArrayLayer(0)
                 .layerCount(1);
-        region.get(0).dstOffsets().get(0).set(0, 0, 0);
-        region.get(0).dstOffsets().get(1).set(this.width, this.height, 1);
+        int[] dstOffsets = presentBlitDestinationOffsets(this.width, this.height);
+        region.get(0).dstOffsets().get(0).set(dstOffsets[0], dstOffsets[1], 0);
+        region.get(0).dstOffsets().get(1).set(dstOffsets[2], dstOffsets[3], 1);
         if (PRESENT_MARKER) {
             transitionToTransferDst(stack, commands, this.images[imageIndex]);
             org.lwjgl.vulkan.VkClearColorValue marker = org.lwjgl.vulkan.VkClearColorValue.calloc(stack);
@@ -3568,23 +3657,36 @@ public final class VulkanSwapchain {
 
     private boolean queryMatchesSurfaceExtent(int framebufferWidth, int framebufferHeight) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            VkSurfaceCapabilitiesKHR capabilities = VkSurfaceCapabilitiesKHR.calloc(stack);
-            if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.context.physicalDevice(), this.surface,
-                    capabilities) != VK_SUCCESS) {
+            SwapchainCreateArguments.Surface offer = surfaceOffer(stack);
+            if (offer == null) {
                 return true;
             }
             // The same pure decision the creation path uses, so "would a fresh swapchain get this extent" cannot
             // disagree with "what extent does a fresh swapchain get".
-            SwapchainCreateArguments.Surface offer = new SwapchainCreateArguments.Surface();
-            offer.currentExtentWidth = Integer.toUnsignedLong(capabilities.currentExtent().width());
-            offer.currentExtentHeight = Integer.toUnsignedLong(capabilities.currentExtent().height());
-            offer.minExtentWidth = capabilities.minImageExtent().width();
-            offer.minExtentHeight = capabilities.minImageExtent().height();
-            offer.maxExtentWidth = capabilities.maxImageExtent().width();
-            offer.maxExtentHeight = capabilities.maxImageExtent().height();
             int[] extent = SwapchainCreateArguments.extentOf(offer, framebufferWidth, framebufferHeight);
             return extent[0] == this.width && extent[1] == this.height;
         }
+    }
+
+    /**
+     * {@return the surface's current offer (its pinned extent when it has one, and its extent limits), or
+     * null when the capabilities query failed}. The one reader of the raw capabilities for the extent
+     * decisions, so the cached per-frame check and the loading present's live check cannot drift apart.
+     */
+    private SwapchainCreateArguments.Surface surfaceOffer(MemoryStack stack) {
+        VkSurfaceCapabilitiesKHR capabilities = VkSurfaceCapabilitiesKHR.calloc(stack);
+        if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(this.context.physicalDevice(), this.surface,
+                capabilities) != VK_SUCCESS) {
+            return null;
+        }
+        SwapchainCreateArguments.Surface offer = new SwapchainCreateArguments.Surface();
+        offer.currentExtentWidth = Integer.toUnsignedLong(capabilities.currentExtent().width());
+        offer.currentExtentHeight = Integer.toUnsignedLong(capabilities.currentExtent().height());
+        offer.minExtentWidth = capabilities.minImageExtent().width();
+        offer.minExtentHeight = capabilities.minImageExtent().height();
+        offer.maxExtentWidth = capabilities.maxImageExtent().width();
+        offer.maxExtentHeight = capabilities.maxImageExtent().height();
+        return offer;
     }
 
     private boolean createSwapchain(int requestedWidth, int requestedHeight, List<String> reasons) {

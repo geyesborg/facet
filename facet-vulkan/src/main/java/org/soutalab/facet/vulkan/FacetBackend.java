@@ -44,14 +44,25 @@ public interface FacetBackend {
 
     // ---------------------------------------------------------------- Lane 1 terrain (S2-b)
 
-    /** Uploads one meshed section's geometry to the Lane 1 resident store. */
-    default void facet$lane1UploadSection(int x, int y, int z,
+    /**
+     * Uploads one meshed section's geometry to the Lane 1 resident store.
+     *
+     * @return true when the store accepted the upload; false when it refused
+     *         (cap or cannot-fit) and left the previous residency, if any,
+     *         untouched. Callers must not infer acceptance from
+     *         {@link #facet$lane1HasSection}: a refused re-upload of an
+     *         already-resident section leaves it resident with its old
+     *         geometry, so presence alone cannot tell the two apart.
+     */
+    default boolean facet$lane1UploadSection(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometry geometry) {
+        return true;
     }
 
     /** The raw-array counterpart (S2-b-perf CPU-4): no per-quad objects are materialised. */
-    default void facet$lane1UploadSectionRaw(int x, int y, int z,
+    default boolean facet$lane1UploadSectionRaw(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw raw) {
+        return true;
     }
 
     /** Removes one section from the Lane 1 resident store. */

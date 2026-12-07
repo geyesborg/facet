@@ -68,6 +68,7 @@ class SectionMesherTest {
             /** Per-quad AO layer facing (TerrainDirs index), parallel to quads; null = all -1. */
             int[] quadLayerFaces = null;
             float ao = 1.0f;
+            boolean modelAo = true;
             boolean translucent = false;
             int emission = 0;
             /** Per-quad packed normal, parallel to quads; null = all up (0, 1, 0). */
@@ -238,6 +239,11 @@ class SectionMesherTest {
         @Override
         public float aoLightValue(int state) {
             return rows[state].ao;
+        }
+
+        @Override
+        public boolean modelAmbientOcclusion(int state) {
+            return rows[state].modelAo;
         }
 
         @Override

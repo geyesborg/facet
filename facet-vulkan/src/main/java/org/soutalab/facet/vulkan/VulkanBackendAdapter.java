@@ -514,16 +514,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
     }
 
     @Override
-    public void facet$lane1UploadSection(int x, int y, int z,
+    public boolean facet$lane1UploadSection(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometry geometry) {
-        facet$lane1().uploadSection(x, y, z, geometry,
+        return facet$lane1().uploadSection(x, y, z, geometry,
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
     }
 
     @Override
-    public void facet$lane1UploadSectionRaw(int x, int y, int z,
+    public boolean facet$lane1UploadSectionRaw(int x, int y, int z,
             org.soutalab.facet.vulkan.terrain.lane1.SectionGeometryRaw raw) {
-        facet$lane1().uploadSectionRaw(x, y, z, raw,
+        return facet$lane1().uploadSectionRaw(x, y, z, raw,
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
     }
 
