@@ -236,6 +236,62 @@ public final class FacetPackCompiler {
     };
 
     private final PackSpirvCompiler spirvCompiler;
+
+    /**
+     * Program-level compile pool (q-facet-v040-0501, COMP-SHADERC-SEAT-2026-12-07
+     * residual 3): the terrain and catalog program loops used to run strictly
+     * serially on the calling thread, so between one program's stage compiles
+     * the shared stage pool (PackSpirvCompiler.STAGE_COMPILE_POOL, 4 threads)
+     * drained to the 2 stages a typical program offers. Running independent
+     * programs concurrently on this separate pool keeps the stage pool fed.
+     * Safety audit (the reason this waited for a dedicated pass): every helper
+     * the two loops call is a pure function of its arguments (slotRemap,
+     * remapFragOutputs, trimToLimits, buildBlendSpec, resolveAlphaTest,
+     * resolveDepthWrite, withFetchNames, withFetchBindings - stateless apart
+     * from the thread-safe ShaderLogger), PackSpirvCompiler's SHADERC
+     * implementation is stateless with static helpers, and the state-variant
+     * registry is ConcurrentHashMap-backed. The only shared mutable outputs
+     * (namedBindings, terrainPrograms, nonTerrainSpecs) are merged on the
+     * calling thread in the original program order, and registerStateVariant
+     * is likewise deferred to that merge, so the observable result - map
+     * iteration order, first-failure choice, log-visible registration order -
+     * matches the serial form apart from the wall clock. Shaderc in-flight
+     * concurrency stays bounded by the stage pool's 4 threads exactly as in
+     * the serial form; the one caller-thread compile inside compileLowered
+     * (the optional depth-prepass vertex) already swallows refusals into its
+     * documented fallback. Probe {@code facet.pack.programParallel=false}
+     * restores the serial form. The fullscreen/compute phases are NOT
+     * parallelized: buildOrderedPasses composes passes sequentially over the
+     * active* patch caches and shared compute maps.
+     */
+    private static final java.util.concurrent.ExecutorService PROGRAM_COMPILE_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(4, runnable -> {
+                Thread thread = new Thread(runnable, "facet-pack-program-compile");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    /** One terrain program's compiled output, merged in patch order. */
+    private record TerrainCompiled(TerrainStageProgram axisProgram,
+                                   TerrainStageProgram generalProgram,
+                                   PackSpirvCompiler.CompiledProgram compiled,
+                                   PackSpirvCompiler.CompiledProgram compiledGeneral) {
+    }
+
+    /** One catalog program's compiled output, merged in patch order. */
+    private record CatalogCompiled(NonTerrainProgramCatalog.ProgramSpec spec,
+                                   PackSpirvCompiler.CompiledProgram compiled) {
+    }
+
+    /**
+     * State-variant registry of the compile in flight (q-facet-v040-0487):
+     * non-null only while a {@code compile} call runs with probe
+     * {@code facet.pack.stateSpec} on; program seats register their base
+     * fragment words + lowered source here and the finished table rides the
+     * {@link CompiledShaderPack}. With the probe off the field stays null,
+     * nothing registers and the compiled pack is exactly the legacy shape.
+     */
+    private PackStateVariants activeStateVariants;
     /** S1 / P2-1: single-pass patch caches populated once per compile and cleared in finally. */
     private Map<ProgramSource, PatchedSources> activeFullscreenPatches;
     private Map<ComputeSource, String> activeComputePatches;
@@ -293,6 +349,8 @@ public final class FacetPackCompiler {
                 ? PackCompilerCapabilities.DEFAULT_VULKAN_13
                 : capabilities;
         PackCompilerCapabilities.setActive(caps);
+        this.activeStateVariants = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.stateSpec")
+                ? new PackStateVariants() : null;
 
         ProgramSet programSet = pack.getProgramSet(dimensionName == null ? "overworld" : dimensionName);
         PackDirectives directives = programSet.getPackDirectives();
@@ -473,7 +531,12 @@ public final class FacetPackCompiler {
         // Compile phase: every stage program is lowered with its fragment outputs
         // remapped to the union slots of its declared draw buffers, and carries
         // the stage's format key plus its blend spec scattered over the union
-        // (no-write on the slots it does not declare).
+        // (no-write on the slots it does not declare). Terrain programs are
+        // independent of each other, so they compile concurrently on
+        // PROGRAM_COMPILE_POOL and merge here in patch order (q-0501).
+        boolean programParallel = org.soutalab.facet.core.FacetDebugFlags
+                .probeBool("facet.pack.programParallel", true);
+        List<java.util.concurrent.Future<TerrainCompiled>> terrainFutures = new ArrayList<>();
         for (TerrainPatch patch : terrainPatches) {
             TerrainPassKind kind = patch.kind();
             ProgramSource src = patch.source();
@@ -481,71 +544,84 @@ public final class FacetPackCompiler {
             boolean isShadowKind = isShadowPass(kind);
             List<String> union = isShadowKind ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = isShadowKind ? shadowFormats : gbufferFormats;
-            int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
-            String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
+            java.util.concurrent.Callable<TerrainCompiled> task = () -> {
+                int[] remap = slotRemap(terrainDrawTargets.get(kind), union, src.getName());
+                String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
 
-            boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
-                    || kind == TerrainPassKind.MAIN_CUTOUT;
-            PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
-                    isOpaqueMainTerrain
-                            ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
-                                    fragment, patched.geometry(), uniformPacker.layout())
-                            : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
-                                    patched.geometry(), uniformPacker.layout()),
-                    caps);
-            PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
-                    isOpaqueMainTerrain
-                            ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
-                                    patch.general().vertex(), fragment, patched.geometry(),
-                                    uniformPacker.layout())
-                            : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
-                                    fragment, patched.geometry(), uniformPacker.layout()),
-                    caps);
+                boolean isOpaqueMainTerrain = kind == TerrainPassKind.MAIN_SOLID
+                        || kind == TerrainPassKind.MAIN_CUTOUT;
+                PackSpirvCompiler.CompiledProgram compiled = trimToLimits(src.getName(),
+                        isOpaqueMainTerrain
+                                ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(), patched.vertex(),
+                                        fragment, patched.geometry(), uniformPacker.layout())
+                                : spirvCompiler.compileGraphics(src.getName(), patched.vertex(), fragment,
+                                        patched.geometry(), uniformPacker.layout()),
+                        caps);
+                PackSpirvCompiler.CompiledProgram compiledGeneral = trimToLimits(src.getName(),
+                        isOpaqueMainTerrain
+                                ? spirvCompiler.compileGraphicsOpaqueTerrain(src.getName(),
+                                        patch.general().vertex(), fragment, patched.geometry(),
+                                        uniformPacker.layout())
+                                : spirvCompiler.compileGraphics(src.getName(), patch.general().vertex(),
+                                        fragment, patched.geometry(), uniformPacker.layout()),
+                        caps);
+
+                BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
+                        effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
+                float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
+                        .getReference();
+                boolean depthWrite = resolveDepthWrite(kind);
+                boolean faceCull = !isShadowKind;
+
+                // Terrain programs carry LESS_OR_EQUAL explicitly, not the DEFAULT:
+                // vanilla terrain runs under GL_LEQUAL (515), set by Minecraft at
+                // startup, so an exactly coplanar overlay quad (grass_side_overlay)
+                // must pass over its base. DepthCompareOp.DEFAULT stays LESS for the
+                // non-terrain programs that share it (NEON-R363-DUAL-SPRITE ruling).
+                TerrainStageProgram generalProgram = new TerrainStageProgram(
+                        kind,
+                        compiledGeneral.spirv(),
+                        formats,
+                        blendSpec,
+                        alphaThreshold,
+                        depthWrite,
+                        faceCull,
+                        withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
+                        true,
+                        null,
+                        DepthCompareOp.LESS_OR_EQUAL,
+                        compiledGeneral.depthPrepassFragmentWords(),
+                        compiledGeneral.depthPrepassVertexWords());
+                TerrainStageProgram axisProgram = new TerrainStageProgram(
+                        kind,
+                        compiled.spirv(),
+                        formats,
+                        blendSpec,
+                        alphaThreshold,
+                        depthWrite,
+                        faceCull,
+                        withFetchBindings(src.getName(), compiled.bindings(), false),
+                        false,
+                        generalProgram,
+                        DepthCompareOp.LESS_OR_EQUAL,
+                        compiled.depthPrepassFragmentWords(),
+                        compiled.depthPrepassVertexWords());
+                return new TerrainCompiled(axisProgram, generalProgram, compiled, compiledGeneral);
+            };
+            terrainFutures.add(programParallel
+                    ? PROGRAM_COMPILE_POOL.submit(task)
+                    : java.util.concurrent.CompletableFuture.completedFuture(callUnchecked(task)));
+        }
+        for (int i = 0; i < terrainPatches.size(); i++) {
+            TerrainPassKind kind = terrainPatches.get(i).kind();
+            TerrainCompiled result = awaitProgram(terrainFutures.get(i));
             namedBindings.put("terrain:" + kind.name(),
-                    withFetchNames(compiled.namedBindings(), false));
+                    withFetchNames(result.compiled().namedBindings(), false));
             namedBindings.put("terrain:" + kind.name() + ":general",
-                    withFetchNames(compiledGeneral.namedBindings(), true));
-
-            BlendStateSpec blendSpec = buildBlendSpec(src.getDirectives(),
-                    effectiveDrawBuffers(src.getDirectives()), kind, null).scattered(remap, union.size());
-            float alphaThreshold = resolveAlphaTest(src.getDirectives().getAlphaTestOverride(), kind)
-                    .getReference();
-            boolean depthWrite = resolveDepthWrite(kind);
-            boolean faceCull = !isShadowKind;
-
-            // Terrain programs carry LESS_OR_EQUAL explicitly, not the DEFAULT:
-            // vanilla terrain runs under GL_LEQUAL (515), set by Minecraft at
-            // startup, so an exactly coplanar overlay quad (grass_side_overlay)
-            // must pass over its base. DepthCompareOp.DEFAULT stays LESS for the
-            // non-terrain programs that share it (NEON-R363-DUAL-SPRITE ruling).
-            TerrainStageProgram generalProgram = new TerrainStageProgram(
-                    kind,
-                    compiledGeneral.spirv(),
-                    formats,
-                    blendSpec,
-                    alphaThreshold,
-                    depthWrite,
-                    faceCull,
-                    withFetchBindings(src.getName(), compiledGeneral.bindings(), true),
-                    true,
-                    null,
-                    DepthCompareOp.LESS_OR_EQUAL,
-                    compiledGeneral.depthPrepassFragmentWords(),
-                    compiledGeneral.depthPrepassVertexWords());
-            terrainPrograms.put(kind, new TerrainStageProgram(
-                    kind,
-                    compiled.spirv(),
-                    formats,
-                    blendSpec,
-                    alphaThreshold,
-                    depthWrite,
-                    faceCull,
-                    withFetchBindings(src.getName(), compiled.bindings(), false),
-                    false,
-                    generalProgram,
-                    DepthCompareOp.LESS_OR_EQUAL,
-                    compiled.depthPrepassFragmentWords(),
-                    compiled.depthPrepassVertexWords()));
+                    withFetchNames(result.compiledGeneral().namedBindings(), true));
+            registerStateVariant("terrain:" + kind.name(), result.compiled());
+            registerStateVariant("terrain:" + kind.name() + ":general", result.compiledGeneral());
+            terrainPrograms.put(kind, result.axisProgram());
         }
 
         TerrainVertexRequirements combinedReqs = new TerrainVertexRequirements(
@@ -558,19 +634,20 @@ public final class FacetPackCompiler {
                 terrainPrograms, combinedReqs, uniformPacker, frameState);
 
         Map<String, NonTerrainProgramCatalog.ProgramSpec> nonTerrainSpecs = new LinkedHashMap<>();
+        List<java.util.concurrent.Future<CatalogCompiled>> catalogFutures = new ArrayList<>();
         for (CatalogPatch patch : catalogPatches) {
             ProgramId id = patch.id();
             ProgramSource src = patch.source();
             PatchedSources patched = patch.patched();
             List<String> union = patch.shadow() ? shadowUnion : gbufferUnion;
             AttachmentFormatKey formats = patch.shadow() ? shadowFormats : gbufferFormats;
+            java.util.concurrent.Callable<CatalogCompiled> task = () -> {
             int[] remap = slotRemap(nonTerrainDrawTargets.get(id.getSourceName()), union, src.getName());
             String fragment = remapFragOutputs(patched.fragment(), remap, union.size(), src.getName());
             PackSpirvCompiler.CompiledProgram compiled = trimToLimits(id.getSourceName(),
                     spirvCompiler.compileGraphicsWindowSupply(id.getSourceName(), patched.vertex(),
                             fragment, patched.geometry(), uniformPacker.layout()),
                     caps);
-            namedBindings.put(id.getSourceName(), compiled.namedBindings());
 
             // The program id's built-in defaults are the last word before the
             // kind default: a pack that declares no blend (and no alpha test)
@@ -602,9 +679,20 @@ public final class FacetPackCompiler {
             boolean depthWrite = resolveDepthWrite(id);
             boolean faceCull = !patch.shadow() && !isCullFreeStage(id);
             DepthCompareOp depthCompareOp = resolveDepthCompareOp(id);
-            nonTerrainSpecs.put(id.getSourceName(), new NonTerrainProgramCatalog.ProgramSpec(
+            return new CatalogCompiled(new NonTerrainProgramCatalog.ProgramSpec(
                     id.getSourceName(), compiled.spirv(), formats, blendSpec, alphaThreshold,
-                    compiled.bindings(), depthWrite, faceCull, depthCompareOp));
+                    compiled.bindings(), depthWrite, faceCull, depthCompareOp), compiled);
+            };
+            catalogFutures.add(programParallel
+                    ? PROGRAM_COMPILE_POOL.submit(task)
+                    : java.util.concurrent.CompletableFuture.completedFuture(callUnchecked(task)));
+        }
+        for (int i = 0; i < catalogPatches.size(); i++) {
+            String name = catalogPatches.get(i).id().getSourceName();
+            CatalogCompiled result = awaitProgram(catalogFutures.get(i));
+            namedBindings.put(name, result.compiled().namedBindings());
+            registerStateVariant(name, result.compiled());
+            nonTerrainSpecs.put(name, result.spec());
         }
         NonTerrainProgramCatalog nonTerrainCatalog = new NonTerrainProgramCatalog(nonTerrainSpecs);
 
@@ -708,6 +796,8 @@ public final class FacetPackCompiler {
                 terrainPatches, catalogPatches, orderedFullscreenPatches,
                 orderedComputePatches, namedBindings);
 
+        PackStateVariants stateVariants = this.activeStateVariants;
+        this.activeStateVariants = null;
         return new CompiledShaderPack(
                 executionPlan,
                 terrainProgramSet,
@@ -721,7 +811,76 @@ public final class FacetPackCompiler {
                 directives.getNoiseTextureResolution(),
                 dimensionName,
                 uniformPacker.unsuppliedUniformCount(),
-                usesCenterDepthSmooth);
+                usesCenterDepthSmooth,
+                stateVariants);
+    }
+
+    /**
+     * Registers one program's state-variant base with the compile's registry
+     * (q-facet-v040-0487): only when the registry is live (probe
+     * {@code facet.pack.stateSpec} on), the compiled program carries a base
+     * (see {@link PackSpirvCompiler.CompiledProgram#stateVariantBaseFragmentWords()}),
+     * and the program's final fragment words still equal that base in content
+     * - a post-compile rewrite (clip/cull trim, explicit-LOD, RADV FP16) that
+     * changed the fragment words invalidates the base, and the program simply
+     * keeps the legacy single pipeline in the executor.
+     * Keys are the executor's own program keys ({@code terrain:<kind>},
+     * catalog program names, {@code pass:<pass name>}).
+     */
+    /** Runs one program-compile task inline (the serial fallback path). */
+    private static <T> T callUnchecked(java.util.concurrent.Callable<T> task) {
+        try {
+            return task.call();
+        } catch (RuntimeException failure) {
+            throw failure;
+        } catch (Exception failure) {
+            throw new IllegalStateException("pack program compile failed", failure);
+        }
+    }
+
+    /**
+     * Awaits one program-compile future, keeping the serial form's exception
+     * shape: a program's own RuntimeException is rethrown as-is.
+     */
+    private static <T> T awaitProgram(java.util.concurrent.Future<T> future) {
+        try {
+            return future.get();
+        } catch (java.util.concurrent.ExecutionException failure) {
+            Throwable cause = failure.getCause();
+            throw cause instanceof RuntimeException runtime ? runtime
+                    : new IllegalStateException("pack program compile failed", cause);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("interrupted while compiling a pack program", interrupted);
+        }
+    }
+
+    private void registerStateVariant(String executorKey, PackSpirvCompiler.CompiledProgram compiled) {
+        PackStateVariants registry = this.activeStateVariants;
+        if (registry == null || compiled == null) {
+            return;
+        }
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        String lowered = compiled.stateVariantLoweredFragment();
+        if (base == null || lowered == null || compiled.spirv() == null
+                || !java.util.Arrays.equals(base, compiled.spirv().fragmentWords())) {
+            return;
+        }
+        registry.register(executorKey, base, lowered);
+    }
+
+    /** The variant base a rewritten program keeps: its own, only when the rewrite left the fragment words unchanged in content. */
+    private static int[] stateBaseFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        int[] base = compiled.stateVariantBaseFragmentWords();
+        if (base == null || bundle == null || bundle.fragmentWords() == null
+                || !java.util.Arrays.equals(base, bundle.fragmentWords())) {
+            return null;
+        }
+        return base;
+    }
+
+    private static String stateLoweredFor(PackSpirvCompiler.CompiledProgram compiled, SpirvModuleBundle bundle) {
+        return stateBaseFor(compiled, bundle) == null ? null : compiled.stateVariantLoweredFragment();
     }
 
     private static boolean detectCenterDepthSmoothUsage(
@@ -2823,6 +2982,7 @@ public final class FacetPackCompiler {
                             compiled.depthPrepassFragmentWords());
                 }
             }
+            registerStateVariant("pass:" + src.getName(), compiled);
             return compiled;
         });
     }
@@ -2881,6 +3041,10 @@ public final class FacetPackCompiler {
                         caps);
                 spirv = recompiled.spirv();
                 namedBindings.put(pass.name(), recompiled.namedBindings());
+                // The half-res recompile replaces the pass' module, so its
+                // registration replaces the fullscreen seat's (register()
+                // overwrites by key).
+                registerStateVariant("pass:" + pass.name(), recompiled);
                 fragCoordScaled = true;
             }
             PackExecutionPlan.HalfResPassPlan finalPlan = new PackExecutionPlan.HalfResPassPlan(
@@ -2965,10 +3129,12 @@ public final class FacetPackCompiler {
         if (patchedVertex == null || patchedFragment == null) {
             return Optional.empty();
         }
-        return Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
+        Optional<PackSpirvCompiler.CompiledProgram> present = Optional.of(applyExplicitLodZero(trimToLimits(PRESENT_FINAL_NAME,
                 spirvCompiler.compileGraphicsFinalPass(PRESENT_FINAL_NAME, patchedVertex, patchedFragment,
                         transformed.get(PatchShaderType.GEOMETRY), uniformLayout),
                 caps)));
+        present.ifPresent(compiled -> registerStateVariant("pass:" + PRESENT_FINAL_NAME, compiled));
+        return present;
     }
 
     /**
@@ -3068,7 +3234,8 @@ public final class FacetPackCompiler {
             return (dropped == bundle && trimmedPrepassVert == origPrepassVert) ? compiled
                     : new PackSpirvCompiler.CompiledProgram(
                             dropped, compiled.bindings(), compiled.namedBindings(),
-                            compiled.depthPrepassFragmentWords(), trimmedPrepassVert);
+                            compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                            stateBaseFor(compiled, dropped), stateLoweredFor(compiled, dropped));
         }
         SpirvClipCullTrim.ModuleShape vertexBefore = SpirvClipCullTrim.analyze(bundle.vertexWords());
         SpirvClipCullTrim.ModuleShape vertexAfter = SpirvClipCullTrim.analyze(trimmed.vertexWords());
@@ -3082,7 +3249,8 @@ public final class FacetPackCompiler {
                 caps.maxCombinedClipAndCullDistances());
         return new PackSpirvCompiler.CompiledProgram(
                 trimmed, compiled.bindings(), compiled.namedBindings(),
-                compiled.depthPrepassFragmentWords(), trimmedPrepassVert);
+                compiled.depthPrepassFragmentWords(), trimmedPrepassVert,
+                stateBaseFor(compiled, trimmed), stateLoweredFor(compiled, trimmed));
     }
 
     /**

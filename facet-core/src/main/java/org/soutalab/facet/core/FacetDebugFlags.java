@@ -57,6 +57,7 @@ public final class FacetDebugFlags {
             "facet.pack.noFp16",
             "facet.terrain.greedy",
             "facet.pack.fp16TypeLevel",
+            "facet.shaderc.slotWaitMs",
             "facet.shaderc.timeoutMs",
             "facet.spirvCache.dir",
             "facet.spirvCache.enabled",
