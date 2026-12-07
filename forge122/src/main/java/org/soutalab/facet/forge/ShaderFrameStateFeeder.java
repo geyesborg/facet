@@ -92,6 +92,25 @@ public final class ShaderFrameStateFeeder {
     private static final Vector3f CACHED_SHADOW_LIGHT_DIR = new Vector3f();
     private static final Vector3d CACHED_SHADOW_SNAP_DELTA = new Vector3d();
 
+    // D-1 (PERF-SCOUT5): the built ShadowCamera of shadowCameraOf, cached under the
+    // function's full input key. shadowCameraOf is a pure function of (celestialAngle,
+    // sunPathRotation, cameraPosition, shadowIntervalSize, shadowProjection elements):
+    // every helper it calls takes only those values plus constants, and its result
+    // pieces are immutable or privately owned (FrustumPlanes clones its array in and
+    // out, CameraPose is a record, the light direction is a fresh Vector3f owned by
+    // the record and mutated by no caller). The projection is keyed by its
+    // 16 elements directly, not by the directive scalars it was derived from, so a
+    // stale projection in the refresh window keys exactly what the build would read.
+    private static ShadowCamera cachedSupplyShadowCamera;
+    private static ShaderFrameState cachedSupplyState;
+    private static float cachedSupplyCelestialAngle = Float.NaN;
+    private static float cachedSupplySunPathRotation = Float.NaN;
+    private static double cachedSupplyCamX = Double.NaN;
+    private static double cachedSupplyCamY = Double.NaN;
+    private static double cachedSupplyCamZ = Double.NaN;
+    private static float cachedSupplyIntervalSize = Float.NaN;
+    private static final float[] cachedSupplyProjection = new float[16];
+
     /** Reusable per-frame environment container returned by {@link #buildEnvironment}. */
     private static final MutablePackFrameEnvironment REUSABLE_ENV = new MutablePackFrameEnvironment();
 
@@ -617,6 +636,21 @@ public final class ShaderFrameStateFeeder {
      * boundary with it (BH22-1).
      */
     static ShadowCamera shadowCameraOf(ShaderFrameState state) {
+        // D-1 cache: the supply sweeps ask for this camera twice per frame (block-entity
+        // and entity sweeps) over a state the frame feed has already frozen. The key is
+        // the function's complete input set (see the field comment); a hit returns the
+        // previous build with zero trig and zero allocation.
+        float[] projection = state.shadowProjection.get(SCRATCH_MAT4_FLAT);
+        if (cachedSupplyShadowCamera != null && cachedSupplyState == state
+                && Float.compare(cachedSupplyCelestialAngle, state.celestialAngle) == 0
+                && Float.compare(cachedSupplySunPathRotation, state.sunPathRotation) == 0
+                && Double.compare(cachedSupplyCamX, state.cameraPosition.x) == 0
+                && Double.compare(cachedSupplyCamY, state.cameraPosition.y) == 0
+                && Double.compare(cachedSupplyCamZ, state.cameraPosition.z) == 0
+                && Float.compare(cachedSupplyIntervalSize, state.shadowIntervalSize) == 0
+                && java.util.Arrays.equals(cachedSupplyProjection, projection)) {
+            return cachedSupplyShadowCamera;
+        }
         Vector3f lightDir = shadowLightDirectionWorld(state.celestialAngle, state.sunPathRotation);
         // The view rotation is built from the same angle the light direction
         // above was derived from, so the frustum's frame is the view's frame.
@@ -639,7 +673,19 @@ public final class ShaderFrameStateFeeder {
         // (diagnosis T0-4c).
         Matrix4f shadowCombined = SCRATCH_MAT4_A.set(state.shadowProjection)
                 .mul(shadowRotation);
-        return new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+        ShadowCamera built = new ShadowCamera(lightDir, pose, frustumFromMatrix(shadowCombined));
+        cachedSupplyShadowCamera = built;
+        cachedSupplyState = state;
+        cachedSupplyCelestialAngle = state.celestialAngle;
+        cachedSupplySunPathRotation = state.sunPathRotation;
+        cachedSupplyCamX = state.cameraPosition.x;
+        cachedSupplyCamY = state.cameraPosition.y;
+        cachedSupplyCamZ = state.cameraPosition.z;
+        cachedSupplyIntervalSize = state.shadowIntervalSize;
+        // Re-read: the build above reused SCRATCH_MAT4_FLAT for the combined matrix.
+        System.arraycopy(state.shadowProjection.get(SCRATCH_MAT4_FLAT), 0,
+                cachedSupplyProjection, 0, 16);
+        return built;
     }
 
     /** The shadow camera's pieces: the casting body's direction, the pose and the frustum. */

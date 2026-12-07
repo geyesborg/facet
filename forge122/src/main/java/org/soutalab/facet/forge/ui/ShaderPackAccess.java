@@ -498,15 +498,67 @@ public final class ShaderPackAccess {
         if (rt.willReuseShadowThisFrame()) {
             return null;
         }
+        // D-1 (PERF-SCOUT5): the plan scan below is resolved through a per-mode cache
+        // (see supplyDistanceOrNull). Every gate above still runs on every call, in the
+        // original order; only the scan and the camera build are keyed. The camera
+        // itself is a fresh wrapper per call (its setPosition state is the caller's
+        // own), built over the feeder's cached frustum/pose.
+        Float supplyDistance = supplyDistanceOrNull(pack, entitiesOnly);
+        if (supplyDistance == null) {
+            return null;
+        }
+        var state = pack.frameState();
+        return ShadowFrustumCamera.of(state, supplyDistance);
+    }
+
+    // D-1 selection cache. Equivalence with the original per-call scan: a compiled
+    // pack's execution plan is immutable for the pack instance's lifetime (every
+    // OrderedPass is a record with copied lists and final flags, and
+    // ShadowPass.entityCullDistance is a pure function of the pass' multiplier and
+    // the frame state's shadowDistance), so the first matching ShadowPass - and
+    // therefore the supply distance, or its absence - is a function of exactly
+    // (pack instance, entitiesOnly, state.shadowDistance). That is the whole key;
+    // a recompiled pack is a new instance and misses. Multiple ShadowPasses are
+    // handled exactly as the scan handled them: the cached value is the FIRST
+    // match's, stored per mode, never a merged or last-wins value.
+    private static org.soutalab.facet.shader.compiler.CompiledShaderPack cachedSupplyPack;
+    private static float cachedSupplyShadowDistance = Float.NaN;
+    private static boolean cachedSupplyBeResolved;
+    private static Float cachedSupplyBeDistance;
+    private static boolean cachedSupplyEntityResolved;
+    private static Float cachedSupplyEntityDistance;
+
+    private static Float supplyDistanceOrNull(
+            org.soutalab.facet.shader.compiler.CompiledShaderPack pack, boolean entitiesOnly) {
+        float shadowDistance = pack.frameState().shadowDistance;
+        if (pack != cachedSupplyPack
+                || Float.compare(shadowDistance, cachedSupplyShadowDistance) != 0) {
+            cachedSupplyPack = pack;
+            cachedSupplyShadowDistance = shadowDistance;
+            cachedSupplyBeResolved = false;
+            cachedSupplyEntityResolved = false;
+        }
+        if (entitiesOnly ? cachedSupplyEntityResolved : cachedSupplyBeResolved) {
+            return entitiesOnly ? cachedSupplyEntityDistance : cachedSupplyBeDistance;
+        }
+        Float resolved = null;
         for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
                 : pack.executionPlan().passes()) {
             if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
                     && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
                 var state = pack.frameState();
-                return ShadowFrustumCamera.of(state, shadow.entityCullDistance(state.shadowDistance));
+                resolved = shadow.entityCullDistance(state.shadowDistance);
+                break;
             }
         }
-        return null;
+        if (entitiesOnly) {
+            cachedSupplyEntityResolved = true;
+            cachedSupplyEntityDistance = resolved;
+        } else {
+            cachedSupplyBeResolved = true;
+            cachedSupplyBeDistance = resolved;
+        }
+        return resolved;
     }
 
     /**

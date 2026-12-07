@@ -118,6 +118,34 @@ class ShaderFrameStateFeederShadowAngleTest {
     }
 
     @Test
+    void shadowCameraOfCachesUnderItsFullInputKey() {
+        // D-1: identical inputs return the cached build (the supply sweeps' second
+        // ask in a frame pays no trig and no allocation), and any key change -
+        // here the camera position, then the celestial angle - rebuilds a camera
+        // equal to a from-scratch build over the same inputs.
+        ShaderFrameState state = fedState(0.15f, 0.0f);
+        state.cameraPosition.set(100.0, 64.0, -50.0);
+        ShaderFrameStateFeeder.ShadowCamera first = ShaderFrameStateFeeder.shadowCameraOf(state);
+        assertTrue(first == ShaderFrameStateFeeder.shadowCameraOf(state),
+                "same inputs must hit the D-1 cache");
+
+        state.cameraPosition.set(200.0, 64.0, -50.0);
+        ShaderFrameStateFeeder.ShadowCamera moved = ShaderFrameStateFeeder.shadowCameraOf(state);
+        assertTrue(moved != first, "a camera move must miss the D-1 cache");
+        ShaderFrameState fresh = fedState(0.15f, 0.0f);
+        fresh.cameraPosition.set(200.0, 64.0, -50.0);
+        // A different state instance always misses, so this is a from-scratch build.
+        ShaderFrameStateFeeder.ShadowCamera rebuilt = ShaderFrameStateFeeder.shadowCameraOf(fresh);
+        assertEquals(rebuilt.pose(), moved.pose());
+        assertEquals(rebuilt.frustum(), moved.frustum());
+        assertVec(moved.lightDirection(), rebuilt.lightDirection(), 0.0f, "moved light direction");
+
+        state.celestialAngle = 0.6f;
+        assertTrue(ShaderFrameStateFeeder.shadowCameraOf(state) != moved,
+                "a celestial angle change must miss the D-1 cache");
+    }
+
+    @Test
     void shadowPoseLooksAlongTheIncomingRays() {
         Vector3d origin = new Vector3d(1000.25, 64.5, -2000.75);
         float distance = 128.0f;
