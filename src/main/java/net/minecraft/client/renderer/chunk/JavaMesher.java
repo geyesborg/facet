@@ -813,6 +813,8 @@ public final class JavaMesher {
                     aboolean[j] = true;
                 }
                 gpuMeshWriteNs += System.nanoTime() - dispatchEndNs;
+                // Sync mode never consumes direct-output staging.
+                result.releaseStaging();
             }
 
             for (BlockRenderLayer layer : BlockRenderLayer.values()) {
@@ -1001,6 +1003,7 @@ public final class JavaMesher {
         try {
             long dispatchStartNs = System.nanoTime();
             GpuMeshCompute.Result result = compute.dispatch(input, GPU_MESH_TABLE, cameraX, cameraY, cameraZ);
+            result.releaseStaging();
             long dispatchEndNs = System.nanoTime();
             gpuMeshDispatchNs += dispatchEndNs - dispatchStartNs;
             gpuMeshInnerNs += result.uploadNs + result.encodeSubmitNs + result.mapWaitNs + result.resultCopyNs;
@@ -1027,6 +1030,7 @@ public final class JavaMesher {
                 input.resident = false;
                 GpuMeshCompute.Result halo = compute.dispatch(input, GPU_MESH_TABLE,
                         cameraX, cameraY, cameraZ);
+                halo.releaseStaging();
                 input.resident = true;
                 String xdiff = null;
                 for (int layer = 0; layer < 4 && xdiff == null; layer++) {
