@@ -223,6 +223,18 @@ public final class FramePassTimings {
             // Both are disjoint vanilla sub-spans like the wp* seams above, so they join
             // FrameBudgetTimings' WORLD_PASS_MEMBERS and what they measure leaves worldRest.
             "wpDestroyProgress", "wpWorldBorder",
+            // q-facet-v040-0541 (worldPass unnamed residual, agera vanilla split 2026-12-07:
+            // worldPass P50 5.7-6.1 ms with ~1.1-1.7 ms in no named bracket): the last two
+            // unnamed spans inside renderWorldPass. wpFog is EntityRenderer.setupFog whole
+            // (called from renderWorldPass after the camera transform, and again around the
+            // entity/particle sections - every call inside the pass was previously charged
+            // to worldRest alone). wpAdapter is Facet's own layer dispatch at the pass'
+            // boundaries: VulkanBackendAdapter.beginWorldPass at the pass head and
+            // endWorldPass at its return, the mixin seam the split record named as the
+            // residual's likely home. Both are inclusive INSIDE names and join
+            // FrameBudgetTimings' WORLD_PASS_MEMBERS, so what they measure leaves
+            // worldRest instead of sitting inside it unnamed.
+            "wpFog", "wpAdapter",
             // Item 678 (shadow-diff Layer B, first stage): the inside of packRecordUniform, split at its
             // three priced seams so the census can name which of them owns the per-region uniform span
             // before anyone optimises it. packUniformOffset is the backend's region-offset write;

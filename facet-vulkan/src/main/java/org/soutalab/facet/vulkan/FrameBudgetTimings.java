@@ -412,7 +412,12 @@ public final class FrameBudgetTimings {
     private static final String[] WORLD_PASS_MEMBERS = {
             "terrain", "setupTerrain", "entities", "particles", "particlesLit", "sky", "flush",
             "clouds", "hand", "weather", "wpCamera", "wpChunks", "wpRenderLast",
-            "wpDestroyProgress", "wpWorldBorder"};
+            "wpDestroyProgress", "wpWorldBorder",
+            // q-facet-v040-0541: wpFog (setupFog whole) and wpAdapter (the backend's
+            // begin/endWorldPass dispatch at the pass boundaries) join the members, so
+            // the agera vanilla split's ~1.1-1.7 ms unnamed worldPass residual is priced
+            // at those two seams in the next leg instead of sitting in worldRest.
+            "wpFog", "wpAdapter"};
 
     private static final boolean PRESENT_INTERVAL = ENABLED
             || HarnessConfig.bool("presentInterval", false)
