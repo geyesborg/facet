@@ -898,6 +898,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean useOpaqueOrder = !translucent && opaqueOrderValid;
         boolean anyWatched = org.soutalab.facet.vulkan.SectionQuadCensus.hasWatchedSections();
         for (int e = 0; e < emissionCount; e++) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkFetch");
             int i = translucent ? sort.order[e] : (useOpaqueOrder ? opaqueOrder[e] : e);
             SectionDesc desc = cacheDescs[i];
             int slot = cacheSlots[i];
@@ -907,6 +908,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // array the sink consumes is exactly this (firstQuad, count, slot, stream).
             boolean watched = anyWatched && org.soutalab.facet.vulkan.SectionQuadCensus.isWatched(
                     desc.sectionX(), desc.sectionY(), desc.sectionZ());
+            org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkFetch");
             if (translucent && sort.planCount[e] > 0) {
                 // The section's in-section plan: copy its prebuilt runs into the packed
                 // stream. The census notes the runs actually issued, as it does below.
@@ -934,6 +936,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 int baseQuad = (int) (desc.axisSlabOffset() / 16L) + range.axisQuadOffset();
                 int[] fc = faceCullActive ? cacheFaceCounts[i] : null;
                 if (fc != null) {
+                    org.soutalab.facet.vulkan.FramePassTimings.begin("tdsWalkAxisCull");
                     int fcBase = layer * 6;
                     int visMask = shadowFaceKeepMask;
                     if (!kind.isShadow()) {
@@ -981,6 +984,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                         }
                         quads += runQuads;
                     }
+                    org.soutalab.facet.vulkan.FramePassTimings.end("tdsWalkAxisCull");
                 } else {
                     emit(count++, range.axisQuadCount(), baseQuad, slot, 0);
                     if (watched) {
