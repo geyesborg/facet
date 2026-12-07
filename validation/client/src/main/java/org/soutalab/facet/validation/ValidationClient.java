@@ -3576,19 +3576,10 @@ public final class ValidationClient {
         // "a missing counter is not a missing draw" trap.
         instance = this;
         enabled = HarnessConfig.enabled();
-        // The compact vertex format packs the same data into 24 bytes per vertex instead of 32; the fixture can
-        // switch it on before the terrain renderer is created so both encodings can be compared from one scene.
-        if (enabled && HarnessConfig.bool("compactVertexFormat", false)) {
-            try {
-                Class<?> mod = Class.forName("org.soutalab.facet.FacetMod");
-                Object options = mod.getMethod("options").invoke(null);
-                Object performance = options.getClass().getField("performance").get(options);
-                performance.getClass().getField("useCompactVertexFormat").setBoolean(performance, true);
-                report.addProperty("compactVertexFormat", true);
-            } catch (ReflectiveOperationException error) {
-                report.addProperty("compactVertexFormat", "unavailable: " + error);
-            }
-        }
+        // The compactVertexFormat fixture switch was removed (D-13 disposition, 2026-12-07): its target field
+        // FacetConfig.PerformanceSettings.useCompactVertexFormat no longer exists, and the current lane1
+        // vertex-pulling terrain path has no 24B/32B vertex-format selection to switch, so the reader only
+        // ever recorded "unavailable" and changed nothing. See docs/verification-traps.md (compact vertex).
         if (enabled) MinecraftForge.EVENT_BUS.register(this);
         if (enabled && HarnessConfig.bool("cameraEventProbe", false)) {
             MinecraftForge.EVENT_BUS.register(new CameraEventProbe());
