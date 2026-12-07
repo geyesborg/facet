@@ -347,6 +347,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
     }
     private final List<PendingJob> pendingPool = new ArrayList<>(64);
     private final List<PendingDup> pendingDupPool = new ArrayList<>(32);
+    private final Map<List<PackVertexRepack.Attribute>, Integer> attrHashCache =
+            new java.util.IdentityHashMap<>();
     private int pendingCount;
     private int pendingDupCount;
     private long pendingNeedRaw;
@@ -789,7 +791,14 @@ final class PackGpuVertexRepack implements AutoCloseable {
         float[] cc = c != null ? c.color() : null;
         float[] ct = c != null ? c.texCoord() : null;
         float[] cl = c != null ? c.lightmap() : null;
-        int attrHash = attrs.hashCode();
+        Integer cachedAttrHash = attrHashCache.get(attrs);
+        int attrHash;
+        if (cachedAttrHash != null) {
+            attrHash = cachedAttrHash;
+        } else {
+            attrHash = attrs.hashCode();
+            attrHashCache.put(attrs, attrHash);
+        }
         int fastHash = computeFastHash(bytes, payload.formatId(), payload.drawMode(),
                 payload.entityId(), cc, ct, cl, attrHash);
         DedupKey key = new DedupKey(fastHash, bytes.length, payload.formatId(),

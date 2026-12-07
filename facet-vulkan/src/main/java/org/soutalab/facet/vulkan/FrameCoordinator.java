@@ -3002,6 +3002,16 @@ public void setLastFrameReachedQueue(boolean reached) {
             this.owner.facet$finishFrameBuffer();
         }
         this.context.facet$flushBatchedSubmits();
+        // Generation fence (item 23): vkDeviceWaitIdle below confirms only work already
+        // submitted. A present job still sitting in the async submitter's queue is not
+        // submitted yet, so the wait says nothing about it - and once this settle lets the
+        // caller destroy the old frame target / swapchain generation, the worker would
+        // submit that queued job against destroyed images (the resize-crossing submit
+        // behind the 2026-12-07 device loss). Drain the queue first, while the generation
+        // its jobs were recorded against is still alive; the drain is bounded and fails
+        // fast on a recorded device loss, and jobs that still arrive stale at execution
+        // are dropped unsent by the submitter's own generation check.
+        this.context.facet$awaitAsyncPresentIdle();
         long start = System.nanoTime();
         int result = org.lwjgl.vulkan.VK10.vkDeviceWaitIdle(this.context.device());
         synchronized (this.deviceWaitLock) {
