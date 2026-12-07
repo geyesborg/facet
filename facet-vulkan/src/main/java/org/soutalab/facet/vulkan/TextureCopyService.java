@@ -1020,6 +1020,12 @@ public final class TextureCopyService {
             int width = this.host.targetWidth(), height = this.host.targetHeight();
             return width > 0 && height > 0 ? new int[] {width, height} : null;
         }
+        if (frame != null && frame.facet$lastPresentedColorImage() == image) {
+            // The last presented frame's image (a released borrow, between frames) has the
+            // frame target's extent even though the accessor no longer names it.
+            int width = this.host.targetWidth(), height = this.host.targetHeight();
+            return width > 0 && height > 0 ? new int[] {width, height} : null;
+        }
         GllessFrameTarget target = this.host.offTargetTarget();
         if (target == null) return null;
         if (target.offTargetColorImage() == image) return target.offTargetExtent();
@@ -1035,9 +1041,17 @@ public final class TextureCopyService {
      * owned image keeps, so reads and copies out of it convert their Y and row order.
      */
     private boolean facet$borrowedFrameImage(long image) {
-        return this.host.frameTarget() instanceof GllessFrameTarget target
-                && target.hasLivePresentBorrow()
-                && image == target.colorImage();
+        if (!(this.host.frameTarget() instanceof GllessFrameTarget target)) {
+            return false;
+        }
+        if (target.hasLivePresentBorrow() && image == target.colorImage()) {
+            return true;
+        }
+        // The last presented frame's borrowed image keeps its display row order after the
+        // borrow is released: it was presented directly, with no flip at present, so a
+        // between-frames read of it (play-report item 1) converts rows exactly like a live
+        // borrow read does.
+        return target.facet$lastPresentedWasBorrowed() && image == target.facet$lastPresentedColorImage();
     }
 
     private long ownedReadImage(int readFbo) {
@@ -1370,8 +1384,27 @@ public final class TextureCopyService {
             return false;
         }
         long image;
+        boolean serveViaLastPresented = false;
         if (identity == 0L || identity == this.host.mainTargetIdentity()) {
             image = this.host.frameTarget() == null ? 0L : this.host.frameTarget().colorImage();
+            // Play-report item 1: a main-frame serve that arrives while the accessor and the
+            // pass-attached image disagree is a between-frames read - the game's F2 screenshot is
+            // processed in the tick, after the present released the borrow. The accessor has
+            // moved on to the owned image by then, whose content is not the frame the player
+            // saw; on the direct-present path that frame lives in the released borrowed
+            // swapchain image, and serving the owned image returned its empty content as a
+            // successful read (the player's all-black PNGs, while the same serve issued
+            // mid-frame - accessor == pass-attached - returned the real picture). Serve the
+            // last presented frame's image instead: it is the frame on screen, which is what a
+            // screenshot of the window means. A mid-frame serve (accessor == pass-attached, the
+            // panorama copy's shape) keeps the accessor: the current frame is its subject.
+            if (this.host.frameTarget() != null) {
+                long lastPresented = this.host.frameTarget().facet$lastPresentedColorImage();
+                if (lastPresented != 0L && image != this.host.passAttachedColorImage()) {
+                    image = lastPresented;
+                    serveViaLastPresented = true;
+                }
+            }
         } else {
             GllessFrameTarget glless = this.host.offTargetTarget();
             image = glless == null ? 0L : glless.chainPairColorImage(identity);
@@ -1461,6 +1494,7 @@ public final class TextureCopyService {
                     + (capacity == Long.MAX_VALUE ? "" : " into a pack buffer")
                     + (serveMainFrame
                             ? " mainFrame=1 borrowLive=" + serveBorrowLive
+                                    + " serveVia=" + (serveViaLastPresented ? "lastPresented" : "accessor")
                                     + " selected=0x" + Long.toHexString(image)
                                     + " owned=0x" + Long.toHexString(serveOwnedImage)
                                     + " borrowed=0x" + Long.toHexString(serveBorrowedImage)
@@ -1817,9 +1851,17 @@ public final class TextureCopyService {
      * glReadPixels / glGetTexImage reads resolve to the frame image through this service).
      */
     private int facet$readRestingLayout(long image) {
-        return this.host.frameTarget() != null && image == this.host.frameTarget().colorImage()
-                ? this.host.frameTarget().colorImageLayout()
-                : org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
+        if (this.host.frameTarget() != null && image == this.host.frameTarget().colorImage()) {
+            return this.host.frameTarget().colorImageLayout();
+        }
+        if (this.host.frameTarget() != null
+                && image == this.host.frameTarget().facet$lastPresentedColorImage()) {
+            // The last presented frame's image rests in the layout its present left it in
+            // (present-src for a borrowed swapchain image), not in the accessor's layout,
+            // which describes the owned image once the borrow is released.
+            return this.host.frameTarget().facet$lastPresentedColorLayout();
+        }
+        return org.lwjgl.vulkan.VK10.VK_IMAGE_LAYOUT_GENERAL;
     }
 
     /** Reads a colour image that rests in {@code VK_IMAGE_LAYOUT_GENERAL} (textures, chain pairs). */

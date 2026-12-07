@@ -25,8 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       both UMA/iGPU (host-mapped) and dGPU (DEVICE_LOCAL via 32B transfer readback) into
  *       {@link ShadowVertexCensus#noteGpuShadowCullSample}.</li>
  *   <li>{@link ShadowVertexCensus#reportIfDue} emits {@code FACET_SHADOW_PASS}
- *       unconditionally (before the {@code PeriodicLog} gate) so G4 legs always record
- *       shadow section count and indexed x4 vertex invocations.</li>
+ *       and {@code FACET_PASS_VERTICES} unconditionally (no {@code PeriodicLog}
+ *       gate anywhere in the census) so G4 legs always record shadow section
+ *       count, indexed x4 vertex invocations, and the terrain main pass's
+ *       {@code mainVertices} / {@code mainQuads}.</li>
  * </ul>
  */
 class ShadowPassMetricsContractTest {
@@ -114,11 +116,17 @@ class ShadowPassMetricsContractTest {
         int reportMethod = census.indexOf("public static void reportIfDue(long frameId)");
         assertTrue(reportMethod > 0, "reportIfDue must exist");
         int shadowPassCall = census.indexOf("reportShadowPassIfDue(frameId);", reportMethod);
-        int periodicGate = census.indexOf("if (!PeriodicLog.enabled()", reportMethod);
-        assertTrue(shadowPassCall > reportMethod && shadowPassCall < periodicGate,
-                "FACET_SHADOW_PASS must run before the PeriodicLog gate so G4 legs always record it");
+        int passVerticesCall = census.indexOf("reportPassVerticesIfDue(frameId);", reportMethod);
+        assertTrue(shadowPassCall > reportMethod,
+                "FACET_SHADOW_PASS must be emitted from reportIfDue so G4 legs always record it");
+        assertTrue(passVerticesCall > reportMethod,
+                "FACET_PASS_VERTICES must be emitted from reportIfDue so G4 legs always record the main pass");
+        assertFalse(census.contains("PeriodicLog"),
+                "no PeriodicLog gate may remain in the census: both permanent lines are unconditional");
         assertTrue(census.contains("\"[Facet] FACET_SHADOW_PASS frame=\""),
                 "FACET_SHADOW_PASS tag must be emitted");
+        assertTrue(census.contains("\"[Facet] FACET_PASS_VERTICES frame=\""),
+                "FACET_PASS_VERTICES tag must be emitted");
     }
 
     @Test

@@ -54,11 +54,15 @@ class ShadowVertexCensusTest {
     void reportLineCarriesTheVerdictKeys() {
         ShadowVertexCensus.noteSinkDraw(true, 2, 400L);
         ShadowVertexCensus.noteStagePass(true, 2, 100L);
+        ShadowVertexCensus.noteSinkDraw(false, 3, 660L);
+        ShadowVertexCensus.noteStagePass(false, 3, 165L);
         ShadowVertexCensus.noteGpuCullDraw(true);
 
         String line = ShadowVertexCensus.formatLine(200L, 200L, 400L);
 
         assertTrue(line.startsWith("[Facet] FACET_PASS_VERTICES frame=200"), line);
+        assertTrue(line.contains("mainVertices=660"), line);
+        assertTrue(line.contains("mainQuads=165"), line);
         assertTrue(line.contains("shadowVertices=400"), line);
         assertTrue(line.contains("shadowQuads=100"), line);
         assertTrue(line.contains("gpuCullShadowDraws=1"), line);
@@ -107,6 +111,46 @@ class ShadowVertexCensusTest {
         assertTrue(line.contains("cpuShadowVertices4x=1000"), line);
         assertTrue(line.contains("cpuShadowIndices6x=1500"), line);
         assertTrue(line.contains("gpuCullShadowDraws=1"), line);
+    }
+
+    @Test
+    void measuredPipelineStatsStaySeparateFromDerived4x() {
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 412L, 580L, 100_000L);
+        // GPU-counted sample: 100,000 quads = 200,000 IA primitives; VS ran 600,000 times
+        // (measured 6.0/quad - deliberately NOT the derived 4, so the two cannot be conflated).
+        ShadowVertexCensus.noteMeasuredShadowPipelineStats(400_000L, 200_000L, 600_000L);
+
+        assertEquals(1L, ShadowVertexCensus.measuredShadowSamples());
+        assertEquals(400_000L, ShadowVertexCensus.lastMeasuredShadowIaVertices());
+        assertEquals(600_000L, ShadowVertexCensus.lastMeasuredShadowVsInvocations());
+        assertEquals(6.0, ShadowVertexCensus.measuredShadowVsPerQuad(), 1e-9);
+        assertEquals(400_000L, ShadowVertexCensus.lastGpuShadowVertices4x());
+
+        String line = ShadowVertexCensus.formatShadowPassLine(302L);
+        assertTrue(line.contains("shadowVertices4x=400000"), line);
+        assertTrue(line.contains("verticesPerQuad=4"), line);
+        assertTrue(line.contains("measuredSamples=1"), line);
+        assertTrue(line.contains("gpuShadowIaVerticesMeasured=400000"), line);
+        assertTrue(line.contains("gpuShadowVsInvocationsMeasured=600000"), line);
+        assertTrue(line.contains("gpuShadowVsPerQuadMeasured=6.000"), line);
+    }
+
+    @Test
+    void passVerticesCadenceFiresUnconditionallyEvery200Frames() {
+        ShadowVertexCensus.noteSinkDraw(false, 5, 900L);
+        ShadowVertexCensus.noteStagePass(false, 5, 225L);
+
+        assertEquals(900L, ShadowVertexCensus.mainVertices());
+        assertEquals(225L, ShadowVertexCensus.mainQuads());
+
+        // No -D flag arms this line: it is purely frame-cadence driven.
+        assertEquals(false, ShadowVertexCensus.reportPassVerticesIfDue(0L));
+        assertEquals(false, ShadowVertexCensus.reportPassVerticesIfDue(199L));
+        assertTrue(ShadowVertexCensus.reportPassVerticesIfDue(200L));
+        // The same frame never reports twice, and the next cadence frame fires again.
+        assertEquals(false, ShadowVertexCensus.reportPassVerticesIfDue(200L));
+        assertEquals(false, ShadowVertexCensus.reportPassVerticesIfDue(399L));
+        assertTrue(ShadowVertexCensus.reportPassVerticesIfDue(400L));
     }
 
     @Test

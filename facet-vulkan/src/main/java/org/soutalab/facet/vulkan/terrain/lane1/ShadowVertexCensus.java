@@ -1,7 +1,5 @@
 package org.soutalab.facet.vulkan.terrain.lane1;
 
-import org.soutalab.facet.vulkan.PeriodicLog;
-
 /**
  * Permanent per-pass terrain vertex-invocation census (S-2 instrument gap,
  * SHADOW-CENSUS-1205 section 1): the index4 landing (terrain quads at 4 vertices
@@ -34,14 +32,19 @@ import org.soutalab.facet.vulkan.PeriodicLog;
  *
  * The notes are unconditional like {@code BackendCallCounters}' Lane 3 sink
  * counters: a handful of long adds per draw group on the render thread, no
- * branch a leg has to arm. Only the printing is gated, by {@link PeriodicLog},
- * in the {@code FACET_DRAWS} cadence and shape (every 200th frame, cumulative
- * totals plus the per-frame delta of the headline number).
+ * branch a leg has to arm. The printing is unconditional too: the
+ * {@code FACET_SHADOW_PASS} line follows the completed-sample cadence and the
+ * {@code FACET_PASS_VERTICES} line prints every
+ * {@link #MAIN_PASS_LOG_CADENCE} frames (cumulative totals plus the per-frame
+ * delta of the headline number), so formal G4 legs record both the shadow
+ * pass and the terrain main pass without arming any {@code -D} flag.
  */
 public final class ShadowVertexCensus {
 
     /** Cadence (in completed GPU shadow-cull samples) for permanent FACET_SHADOW_PASS lines. */
     public static final long SHADOW_PASS_LOG_CADENCE = 300L;
+    /** Cadence (in frames) for permanent FACET_PASS_VERTICES lines. */
+    public static final long MAIN_PASS_LOG_CADENCE = 200L;
     /** Unique vertex invocations per terrain quad under Lane 1 shared-index (index4) drawing. */
     public static final int INDEXED_VERTICES_PER_QUAD = 4;
     /** Triangle indices submitted per terrain quad (2 triangles * 3 indices). */
@@ -71,6 +74,16 @@ public final class ShadowVertexCensus {
 
     private static long lastReportedShadowVertices;
     private static long lastReportedFrame = -1L;
+
+    // Measured shadow-pass pipeline statistics (q-facet-shadow-0080): the GPU's own counters
+    // (VK_QUERY_TYPE_PIPELINE_STATISTICS) for the pack shadow pass, fed from
+    // PackFrameExecutor's statistics readback. Kept strictly separate from the derived
+    // shadowVertices4x / verticesPerQuad fields above, which are arithmetic on the cull
+    // contract (quads * INDEXED_VERTICES_PER_QUAD), not measurements.
+    private static long measuredShadowSamples;
+    private static long lastMeasuredShadowIaVertices;
+    private static long lastMeasuredShadowIaPrimitives;
+    private static long lastMeasuredShadowVsInvocations;
 
     private ShadowVertexCensus() {
     }
@@ -132,6 +145,10 @@ public final class ShadowVertexCensus {
         return sinkMainVertices;
     }
 
+    public static long mainQuads() {
+        return stageMainQuads;
+    }
+
     public static long gpuCullShadowDraws() {
         return gpuCullShadowDraws;
     }
@@ -158,6 +175,40 @@ public final class ShadowVertexCensus {
         gpuShadowCommandsTotal += cmd;
         lastGpuShadowQuads = quads;
         gpuShadowQuadsTotal += quads;
+    }
+
+    /**
+     * Measured-statistics seat (q-facet-shadow-0080): one landed pipeline-statistics sample of a
+     * shadow pass - the GPU-counted input-assembly vertices / primitives and vertex-shader
+     * invocations. Negative inputs are clamped like the cull sample's.
+     */
+    public static void noteMeasuredShadowPipelineStats(long iaVertices, long iaPrimitives, long vsInvocations) {
+        measuredShadowSamples++;
+        lastMeasuredShadowIaVertices = Math.max(0L, iaVertices);
+        lastMeasuredShadowIaPrimitives = Math.max(0L, iaPrimitives);
+        lastMeasuredShadowVsInvocations = Math.max(0L, vsInvocations);
+    }
+
+    public static long measuredShadowSamples() {
+        return measuredShadowSamples;
+    }
+
+    public static long lastMeasuredShadowIaVertices() {
+        return lastMeasuredShadowIaVertices;
+    }
+
+    public static long lastMeasuredShadowVsInvocations() {
+        return lastMeasuredShadowVsInvocations;
+    }
+
+    /**
+     * {@return the measured vertex-shader invocations per shadow quad} (a quad is two
+     * input-assembly primitives), or 0 when no measured sample has landed yet - the measured
+     * counterpart of the derived {@link #INDEXED_VERTICES_PER_QUAD} print.
+     */
+    public static double measuredShadowVsPerQuad() {
+        long quads = lastMeasuredShadowIaPrimitives / 2L;
+        return quads <= 0L ? 0.0 : (double) lastMeasuredShadowVsInvocations / (double) quads;
     }
 
     public static long gpuShadowSamples() {
@@ -211,20 +262,27 @@ public final class ShadowVertexCensus {
     /**
      * Prints the census when due.
      *
-     * <p>The permanent {@code FACET_SHADOW_PASS} line prints unconditionally (without
-     * {@link PeriodicLog}) on the first completed GPU shadow-cull sample and then every
+     * <p>The permanent {@code FACET_SHADOW_PASS} line prints unconditionally
+     * on the first completed GPU shadow-cull sample and then every
      * {@link #SHADOW_PASS_LOG_CADENCE} samples, matching {@code FACET_SHADOW_CACHE} cadence,
      * so G4 legs always record S-1 surviving shadow sections and S-2 indexed vertex
      * invocations (x4). When no shadow pass has run, nothing is printed.
      *
-     * <p>The legacy {@code FACET_PASS_VERTICES} line keeps its {@link PeriodicLog} gate.
+     * <p>The {@code FACET_PASS_VERTICES} line prints unconditionally too, every
+     * {@link #MAIN_PASS_LOG_CADENCE} frames, so G4 legs always record the terrain
+     * main pass's S-2 numbers ({@code mainVertices} / {@code mainQuads}) alongside
+     * the shadow pass's. No {@code -D} flag arms either line.
      *
      * @param frameId the frame the count belongs to
      */
     public static void reportIfDue(long frameId) {
         reportShadowPassIfDue(frameId);
-        if (!PeriodicLog.enabled() || frameId <= 0L || frameId % 200L != 0L || frameId == lastReportedFrame) {
-            return;
+        reportPassVerticesIfDue(frameId);
+    }
+
+    static boolean reportPassVerticesIfDue(long frameId) {
+        if (frameId <= 0L || frameId % MAIN_PASS_LOG_CADENCE != 0L || frameId == lastReportedFrame) {
+            return false;
         }
         long frames = lastReportedFrame <= 0L ? frameId : frameId - lastReportedFrame;
         long delta = sinkShadowVertices - lastReportedShadowVertices;
@@ -232,6 +290,7 @@ public final class ShadowVertexCensus {
         lastReportedShadowVertices = sinkShadowVertices;
         lastReportedFrame = frameId;
         System.out.println(line);
+        return true;
     }
 
     static boolean reportShadowPassIfDue(long frameId) {
@@ -247,7 +306,12 @@ public final class ShadowVertexCensus {
         return true;
     }
 
-    /** Permanent S-1/S-2 shadow-pass telemetry line. Pure in its argument and current counters. */
+    /**
+     * Permanent S-1/S-2 shadow-pass telemetry line. Pure in its argument and current counters.
+     * {@code shadowVertices4x} / {@code verticesPerQuad} / {@code indexed} are DERIVED from the
+     * cull contract (quads * 4); the {@code *Measured} fields are the GPU's own pipeline-statistics
+     * counters (q-facet-shadow-0080) and are 0 until the first measured sample lands.
+     */
     static String formatShadowPassLine(long frameId) {
         long meanSections = gpuShadowSamples > 0L ? (gpuShadowSectionsTotal / gpuShadowSamples) : 0L;
         long v4x = lastGpuShadowVertices4x();
@@ -267,7 +331,12 @@ public final class ShadowVertexCensus {
                 + " cpuShadowQuads=" + stageShadowQuads
                 + " cpuShadowVertices4x=" + cpuV4x
                 + " cpuShadowIndices6x=" + sinkShadowVertices
-                + " gpuCullShadowDraws=" + gpuCullShadowDraws;
+                + " gpuCullShadowDraws=" + gpuCullShadowDraws
+                + " measuredSamples=" + measuredShadowSamples
+                + " gpuShadowIaVerticesMeasured=" + lastMeasuredShadowIaVertices
+                + " gpuShadowIaPrimitivesMeasured=" + lastMeasuredShadowIaPrimitives
+                + " gpuShadowVsInvocationsMeasured=" + lastMeasuredShadowVsInvocations
+                + " gpuShadowVsPerQuadMeasured=" + String.format(java.util.Locale.ROOT, "%.3f", measuredShadowVsPerQuad());
     }
 
     /** The report line. Pure in its arguments and the current counters. */
@@ -308,5 +377,9 @@ public final class ShadowVertexCensus {
         lastReportedShadowPassSamples = 0L;
         lastReportedShadowVertices = 0L;
         lastReportedFrame = -1L;
+        measuredShadowSamples = 0L;
+        lastMeasuredShadowIaVertices = 0L;
+        lastMeasuredShadowIaPrimitives = 0L;
+        lastMeasuredShadowVsInvocations = 0L;
     }
 }

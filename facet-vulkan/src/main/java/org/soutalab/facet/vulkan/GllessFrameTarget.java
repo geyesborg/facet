@@ -625,6 +625,33 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return hasLivePresentBorrow() ? this.presentBorrow.image() : 0L;
     }
 
+    /** The image the last successful present put on screen, with the layout it rests in. */
+    private long lastPresentedColorImage;
+    private int lastPresentedColorLayout = VK_IMAGE_LAYOUT_GENERAL;
+    private boolean lastPresentedWasBorrowed;
+
+    @Override
+    public void facet$notePresentedFrame(long image, int layout, boolean borrowed) {
+        this.lastPresentedColorImage = image;
+        this.lastPresentedColorLayout = layout;
+        this.lastPresentedWasBorrowed = borrowed;
+    }
+
+    @Override
+    public long facet$lastPresentedColorImage() {
+        return this.lastPresentedColorImage;
+    }
+
+    @Override
+    public int facet$lastPresentedColorLayout() {
+        return this.lastPresentedColorLayout;
+    }
+
+    @Override
+    public boolean facet$lastPresentedWasBorrowed() {
+        return this.lastPresentedWasBorrowed;
+    }
+
     /** {@return the VkFormat this target's frame colour image is allocated in}. */
     public int colorFormat() {
         return this.colorFormat;
@@ -647,6 +674,12 @@ public final class GllessFrameTarget implements FrameImageTarget {
             return null;
         }
         if (hasLivePresentBorrow() && image == this.presentBorrow.image()) {
+            return this.frameFormatClass;
+        }
+        if (this.lastPresentedWasBorrowed && image == this.lastPresentedColorImage) {
+            // The last presented frame's borrowed swapchain image, read back between frames
+            // (play-report item 1): a swapchain image in this target's own format class, exactly
+            // as while the borrow was live.
             return this.frameFormatClass;
         }
         if (image == this.colorImage) {
@@ -1161,6 +1194,39 @@ public final class GllessFrameTarget implements FrameImageTarget {
         return this.recordingRollbacks;
     }
 
+    /*
+     * Depth-only pending clear attribution (q-facet-v040-0769, item 20-継): the pending route's half
+     * of the census Lane2ImmediateRecorder keeps for depth-only main clears. A depth-only clear the
+     * queue refused stays pending and is applied here, at the next window acquire; these counters say
+     * how many of those applications happened, with which resolved depth value, and how many the
+     * pack clear gate suppressed instead. The first few print individually as
+     * FACET_DEPTH_CLEAR_APPLY.
+     */
+    private long depthOnlyPendingAppliedZero;
+    private long depthOnlyPendingAppliedNonZero;
+    private long depthOnlyPendingSuppressed;
+    private long depthClearApplyPrints;
+
+    /** {@return depth-only pending clears applied at an acquire, split by resolved depth value}. */
+    public String depthOnlyPendingClearSummary() {
+        return "applied0=" + this.depthOnlyPendingAppliedZero
+                + " appliedNon0=" + this.depthOnlyPendingAppliedNonZero
+                + " suppressed=" + this.depthOnlyPendingSuppressed;
+    }
+
+    private void noteDepthOnlyPendingApplied(double depthValue, boolean latched) {
+        if (depthValue == 0.0D) {
+            this.depthOnlyPendingAppliedZero++;
+        } else {
+            this.depthOnlyPendingAppliedNonZero++;
+        }
+        if (this.depthClearApplyPrints < 24) {
+            this.depthClearApplyPrints++;
+            System.out.println("[Facet] FACET_DEPTH_CLEAR_APPLY route=pending-acquire latched=" + latched
+                    + " depth=" + depthValue);
+        }
+    }
+
     /** Clears dropped because they named one of the game's own framebuffers rather than the delivered frame. */
     private int gameClearsDroppedForeignTarget;
     /** The last such clear's framebuffer name, so the drop is attributable. */
@@ -1321,6 +1387,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
         // undefined image, it does not erase a final.
         if (!first && (color || depthTouched)
                 && FrameCoordinator.packClearGateAny(color) == FrameCoordinator.PackClearGate.SUPPRESS) {
+            if (clears == 0x0100) {
+                this.depthOnlyPendingSuppressed++;
+            }
             return;
         }
         // The Lane 2 capture hold (Sol ruling): a game clear landing inside the
@@ -1437,6 +1506,9 @@ public final class GllessFrameTarget implements FrameImageTarget {
             }
             if (depthTouched) {
                 double depthValue = facet$mainDepthForClear(latched, initializeOnly, latchedDepth);
+                if (!first && clears == 0x0100) {
+                    noteDepthOnlyPendingApplied(depthValue, latched);
+                }
                 org.lwjgl.vulkan.VkClearDepthStencilValue value =
                         org.lwjgl.vulkan.VkClearDepthStencilValue.calloc(stack);
                 value.depth((float) depthValue).stencil(0);

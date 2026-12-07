@@ -95,6 +95,13 @@ class R176Slice2SeatContractTest {
         int directives = access.indexOf("entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities()", seat);
         int camera = access.indexOf("ShadowFrustumCamera.of(", seat);
         assertTrue(access.contains("shadow.entityCullDistance(state.shadowDistance)"));
+        // q-facet-shadow-0086: the two sweeps resolve through their own
+        // multipliers - the block-entity sweep through the terrain gate,
+        // never through the entity gate (the Complementary all-zero defect).
+        assertTrue(access.contains("shadow.terrainCullDistance(state.shadowDistance)"),
+                "the block-entity sweep resolves its supply distance through terrainCullDistance");
+        assertTrue(access.contains("entitiesOnly\n                            ? shadow.entityCullDistance(state.shadowDistance)\n                            : shadow.terrainCullDistance(state.shadowDistance)"),
+                "the gate dispatches the supply distance on the sweep mode");
         assertTrue(pending > seat && directives > pending && camera > directives,
                 "the gate refuses an unfed state, then requires a shadow pass asking for"
                         + " casters, then builds the camera over the fed state");

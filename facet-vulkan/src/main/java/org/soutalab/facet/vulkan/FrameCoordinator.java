@@ -2600,6 +2600,12 @@ public void setLastFrameReachedQueue(boolean reached) {
         }
         window[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
         totals[TerrainStatisticsReport.BUDGET_CHARGE] += this.statisticsSlotCharges[slot][query];
+        if (pass.contains("shadow")) {
+            org.soutalab.facet.vulkan.terrain.lane1.ShadowVertexCensus.noteMeasuredShadowPipelineStats(
+                    values[TerrainStatisticsReport.IA_VERTICES],
+                    values[TerrainStatisticsReport.IA_PRIMITIVES],
+                    values[TerrainStatisticsReport.VS_INVOCATIONS]);
+        }
         this.statisticsSamples++;
         if (this.statisticsWindowStartFrame < 0L) {
             this.statisticsWindowStartFrame = this.frameId;

@@ -34,6 +34,17 @@ class TerrainStatisticsReportTest {
     }
 
     @Test
+    void collectionIsPermanentByDefault() {
+        // q-facet-shadow-0080: the instrument collects without arming any switch, so formal
+        // G4 legs read the GPU's own IA/VS counts; the opt-out is the existing probe token
+        // (facet.vulkan.terrainStatistics=false) or the forceNoTerrainStatistics probe.
+        assertTrue(TerrainStatisticsReport.enabled(),
+                "terrain statistics must collect by default (no -D arming)");
+        assertTrue(TerrainStatisticsReport.windowDue(200L),
+                "the window line must be due in the default configuration");
+    }
+
+    @Test
     void theMaskIsExactlyTheSixFeatureFreeStatistics() {
         // 1 | 2 | 4 | 32 | 64 | 128: IA vertices, IA primitives, VS invocations, clipping in, clipping out, FS.
         assertEquals(231, TerrainStatisticsReport.STATISTICS_MASK);
