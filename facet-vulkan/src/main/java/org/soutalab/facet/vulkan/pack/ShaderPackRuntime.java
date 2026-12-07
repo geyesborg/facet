@@ -710,6 +710,29 @@ public final class ShaderPackRuntime {
         return DEFAULT_SEAT.nativeFrameOpen();
     }
 
+    /**
+     * One atomic read of the seat's frame identity tuple (E-3): frame id, frame
+     * slot, swapchain targets and the open flag, taken under a single seat lock.
+     * The individual accessors each lock separately, so a caller reading the
+     * values one by one can observe a torn tuple across a restamp or a frame
+     * boundary; the snapshot returns exactly the same field values (including
+     * the stale frame id a closed seat still reports and the -1 slot) as one
+     * consistent group. The frame-id consistency contract is unchanged: the
+     * restamp still renames the seat only for its own sink and ended id.
+     */
+    public record SeatSnapshot(long frameId, int frameSlot,
+                               ActiveRenderTargets swapchainTargets, boolean open) {
+    }
+
+    /** The open seat's identity tuple under one lock (see {@link SeatSnapshot}). */
+    public static SeatSnapshot seatSnapshot() {
+        PackSeatState s = DEFAULT_SEAT;
+        synchronized (s) {
+            return new SeatSnapshot(s.seatFrameId, s.seatFrameSlot, s.seatSwapchain,
+                    s.nativeFrameOpen());
+        }
+    }
+
     /** The swapchain targets of the open seat (null when no seat is open). */
     public static ActiveRenderTargets seatSwapchainTargets() {
         synchronized (DEFAULT_SEAT) {

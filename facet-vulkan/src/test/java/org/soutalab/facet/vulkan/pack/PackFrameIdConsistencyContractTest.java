@@ -94,6 +94,31 @@ class PackFrameIdConsistencyContractTest {
     }
 
     @Test
+    void seatSnapshotReadsTheWholeTupleAsOneConsistentGroup() {
+        StubSink sink = new StubSink();
+        long head = 700_201L;
+        try {
+            ShaderPackRuntime.beginNativeFrame(null, null, null, null, head, 2, sink);
+            ShaderPackRuntime.SeatSnapshot atOpen = ShaderPackRuntime.seatSnapshot();
+            assertEquals(head, atOpen.frameId());
+            assertEquals(2, atOpen.frameSlot());
+            assertEquals(ShaderPackRuntime.seatSwapchainTargets(), atOpen.swapchainTargets());
+
+            // The restamp renames the snapshot's id in the same step as the
+            // individual accessor's: the snapshot is the same seat, read once.
+            ShaderPackRuntime.restampSeatFrameId(sink, head, head + 1L);
+            ShaderPackRuntime.SeatSnapshot after = ShaderPackRuntime.seatSnapshot();
+            assertEquals(head + 1L, after.frameId());
+            assertEquals(ShaderPackRuntime.seatFrameId(), after.frameId());
+            assertEquals(2, after.frameSlot());
+        } finally {
+            ShaderPackRuntime.endNativeFrame(ShaderPackRuntime.SeatCloseReason.BOUNDARY);
+        }
+        ShaderPackRuntime.SeatSnapshot closed = ShaderPackRuntime.seatSnapshot();
+        assertEquals(-1, closed.frameSlot(), "a closed seat snapshots the -1 slot");
+    }
+
+    @Test
     void captureSessionRestampsToThePostSnapshotId() {
         Lane2CaptureSession session = new Lane2CaptureSession(700_101L);
         assertEquals(700_101L, session.frameId());
