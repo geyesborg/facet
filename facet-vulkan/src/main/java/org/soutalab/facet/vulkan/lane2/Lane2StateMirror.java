@@ -88,6 +88,8 @@ public final class Lane2StateMirror {
     // the accessors below delegate to it, so the mode the funnel's stack machinery selects by and
     // the mode this mirror's own stack ops select by are one field.
     private final float[][] projectionStack = new float[PROJECTION_STACK_DEPTH][16];
+    private final float[] scratchTop = new float[16];
+    private final float[] scratchOut = new float[16];
     private int projectionDepth;
     private long textureModeMatrixOps;
 
@@ -120,6 +122,9 @@ public final class Lane2StateMirror {
     // -- blend ---------------------------------------------------------------
 
     public void setBlendEnabled(boolean enabled) {
+        if (this.blendEnabled == enabled) {
+            return;
+        }
         this.blendEnabled = enabled;
         publishKey();
     }
@@ -159,11 +164,17 @@ public final class Lane2StateMirror {
     // -- depth / alpha ---------------------------------------------------------
 
     public void setDepthTestEnabled(boolean enabled) {
+        if (this.depthTestEnabled == enabled) {
+            return;
+        }
         this.depthTestEnabled = enabled;
         publishKey();
     }
 
     public void setDepthWriteEnabled(boolean enabled) {
+        if (this.depthWriteEnabled == enabled) {
+            return;
+        }
         this.depthWriteEnabled = enabled;
         publishKey();
     }
@@ -180,29 +191,20 @@ public final class Lane2StateMirror {
      * excursion seeded stencil off whatever the guest had set (state census B-7).
      */
     public void setStencilTestEnabled(boolean enabled) {
-        RenderStateKey current = this.register.key();
-        this.register.setKey(keyWith(current).stencilTestEnabled(enabled).build());
+        int cur = this.register.key().value();
+        int next = enabled ? (cur | (1 << 3)) : (cur & ~(1 << 3));
+        if (next != cur) {
+            this.register.setKey(new RenderStateKey(next));
+        }
     }
 
     /** The {@code GL_COLOR_LOGIC_OP} twin of {@link #setStencilTestEnabled}. */
     public void setLogicOpEnabled(boolean enabled) {
-        RenderStateKey current = this.register.key();
-        this.register.setKey(keyWith(current).logicOpEnabled(enabled).build());
-    }
-
-    /** A builder carrying every field of the given key, for single-bit write-throughs. */
-    private static RenderStateKey.Builder keyWith(RenderStateKey key) {
-        return new RenderStateKey.Builder()
-                .blendEnabled(key.blendEnabled())
-                .depthTestEnabled(key.depthTestEnabled())
-                .depthWriteEnabled(key.depthWriteEnabled())
-                .stencilTestEnabled(key.stencilTestEnabled())
-                .scissorTestEnabled(key.scissorTestEnabled())
-                .logicOpEnabled(key.logicOpEnabled())
-                .cullMode(key.cullMode())
-                .polygonMode(key.polygonMode())
-                .colorWriteMask(key.colorWriteMask())
-                .activeTextureUnit(key.activeTextureUnit());
+        int cur = this.register.key().value();
+        int next = enabled ? (cur | (1 << 5)) : (cur & ~(1 << 5));
+        if (next != cur) {
+            this.register.setKey(new RenderStateKey(next));
+        }
     }
 
     public void setDepthFunc(int glFunc) {
@@ -269,7 +271,11 @@ public final class Lane2StateMirror {
     }
 
     public void setColorMask(boolean red, boolean green, boolean blue, boolean alpha) {
-        this.colorWriteMask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
+        int mask = (red ? 1 : 0) | (green ? 2 : 0) | (blue ? 4 : 0) | (alpha ? 8 : 0);
+        if (this.colorWriteMask == mask) {
+            return;
+        }
+        this.colorWriteMask = mask;
         publishKey();
     }
 
@@ -280,6 +286,9 @@ public final class Lane2StateMirror {
     public void setActiveTextureUnit(int unit) {
         if (unit < 0 || unit > 15) {
             throw new IllegalArgumentException("activeTextureUnit must be 0..15");
+        }
+        if (this.activeTextureUnit == unit) {
+            return;
         }
         this.activeTextureUnit = unit;
         publishKey();
@@ -399,14 +408,15 @@ public final class Lane2StateMirror {
         }
         switch (matrixMode()) {
             case GL_MODELVIEW: {
-                float[] top = new float[16];
-                this.register.currentMatrix(top);
-                this.register.setCurrentMatrix(multiply(top, matrix));
+                this.register.currentMatrix(this.scratchTop);
+                multiplyInto(this.scratchTop, matrix, this.scratchOut);
+                this.register.setCurrentMatrix(this.scratchOut);
                 break;
             }
             case GL_PROJECTION: {
                 float[] top = this.projectionStack[this.projectionDepth - 1];
-                System.arraycopy(multiply(top, matrix), 0, top, 0, 16);
+                multiplyInto(top, matrix, this.scratchOut);
+                System.arraycopy(this.scratchOut, 0, top, 0, 16);
                 break;
             }
             default:
@@ -415,54 +425,109 @@ public final class Lane2StateMirror {
     }
 
     public void translate(float x, float y, float z) {
-        float[] m = new float[16];
-        writeIdentity(m);
-        m[12] = x;
-        m[13] = y;
-        m[14] = z;
-        multMatrix(m);
+        switch (matrixMode()) {
+            case GL_MODELVIEW:
+                this.register.translateCurrentMatrix(x, y, z);
+                break;
+            case GL_PROJECTION: {
+                float[] m = this.projectionStack[this.projectionDepth - 1];
+                for (int row = 0; row < 4; row++) {
+                    m[12 + row] = (m[row] * x) + (m[4 + row] * y) + (m[8 + row] * z) + m[12 + row];
+                }
+                break;
+            }
+            default:
+                this.textureModeMatrixOps++;
+        }
     }
 
     public void scale(float x, float y, float z) {
-        float[] m = new float[16];
-        m[0] = x;
-        m[5] = y;
-        m[10] = z;
-        m[15] = 1.0f;
-        multMatrix(m);
+        switch (matrixMode()) {
+            case GL_MODELVIEW:
+                this.register.scaleCurrentMatrix(x, y, z);
+                break;
+            case GL_PROJECTION: {
+                float[] m = this.projectionStack[this.projectionDepth - 1];
+                for (int row = 0; row < 4; row++) {
+                    m[row] *= x;
+                    m[4 + row] *= y;
+                    m[8 + row] *= z;
+                }
+                break;
+            }
+            default:
+                this.textureModeMatrixOps++;
+        }
     }
 
     /** {@code GlStateManager.rotate}: angle in degrees around the (unnormalised) axis. */
     public void rotate(float angleDegrees, float x, float y, float z) {
-        double length = Math.sqrt(x * x + y * y + z * z);
+        switch (matrixMode()) {
+            case GL_MODELVIEW:
+                this.register.rotateCurrentMatrix(angleDegrees, x, y, z);
+                break;
+            case GL_PROJECTION:
+                rotateArrayInPlace(this.projectionStack[this.projectionDepth - 1], angleDegrees, x, y, z);
+                break;
+            default:
+                this.textureModeMatrixOps++;
+        }
+    }
+
+    private static void rotateArrayInPlace(float[] m, float angleDegrees, float x, float y, float z) {
+        int axis = x == 1.0f && y == 0.0f && z == 0.0f ? 0
+                : x == 0.0f && y == 1.0f && z == 0.0f ? 1
+                : x == 0.0f && y == 0.0f && z == 1.0f ? 2 : -1;
+        if (axis >= 0) {
+            double radians = Math.toRadians(angleDegrees);
+            float c = (float) Math.cos(radians);
+            float s = (float) Math.sin(radians);
+            int a = axis == 0 ? 4 : axis == 1 ? 8 : 0;
+            int b = axis == 0 ? 8 : axis == 1 ? 0 : 4;
+            for (int row = 0; row < 4; row++) {
+                float ma = m[a + row];
+                float mb = m[b + row];
+                m[a + row] = (ma * c) + (mb * s);
+                m[b + row] = (mb * c) - (ma * s);
+            }
+            return;
+        }
+        double length = Math.sqrt((double) x * x + (double) y * y + (double) z * z);
         if (length == 0.0) {
             return;
         }
-        double nx = x / length;
-        double ny = y / length;
-        double nz = z / length;
+        double invLen = 1.0 / length;
+        double nx = x * invLen;
+        double ny = y * invLen;
+        double nz = z * invLen;
         double radians = Math.toRadians(angleDegrees);
         double c = Math.cos(radians);
         double s = Math.sin(radians);
         double t = 1.0 - c;
-        float[] m = new float[16];
-        m[0] = (float) (t * nx * nx + c);
-        m[1] = (float) (t * nx * ny + s * nz);
-        m[2] = (float) (t * nx * nz - s * ny);
-        m[4] = (float) (t * nx * ny - s * nz);
-        m[5] = (float) (t * ny * ny + c);
-        m[6] = (float) (t * ny * nz + s * nx);
-        m[8] = (float) (t * nx * nz + s * ny);
-        m[9] = (float) (t * ny * nz - s * nx);
-        m[10] = (float) (t * nz * nz + c);
-        m[15] = 1.0f;
-        multMatrix(m);
+        float r00 = (float) (t * nx * nx + c);
+        float r01 = (float) (t * nx * ny + s * nz);
+        float r02 = (float) (t * nx * nz - s * ny);
+        float r10 = (float) (t * nx * ny - s * nz);
+        float r11 = (float) (t * ny * ny + c);
+        float r12 = (float) (t * ny * nz + s * nx);
+        float r20 = (float) (t * nx * nz + s * ny);
+        float r21 = (float) (t * ny * nz - s * nx);
+        float r22 = (float) (t * nz * nz + c);
+        for (int row = 0; row < 4; row++) {
+            float x0 = m[row];
+            float x1 = m[4 + row];
+            float x2 = m[8 + row];
+            m[row] = (x0 * r00) + (x1 * r01) + (x2 * r02);
+            m[4 + row] = (x0 * r10) + (x1 * r11) + (x2 * r12);
+            m[8 + row] = (x0 * r20) + (x1 * r21) + (x2 * r22);
+        }
     }
 
     /** {@code GlStateManager.ortho}: replaces the current matrix with the projection. */
     public void ortho(double left, double right, double bottom, double top,
                       double near, double far) {
-        float[] m = new float[16];
+        float[] m = this.scratchOut;
+        java.util.Arrays.fill(m, 0.0f);
         m[0] = (float) (2.0 / (right - left));
         m[5] = (float) (2.0 / (top - bottom));
         m[10] = (float) (-2.0 / (far - near));
@@ -565,33 +630,38 @@ public final class Lane2StateMirror {
         // They pass through from the current key instead - the register stays their
         // single holder between excursions, and this mirror gains no second copy.
         RenderStateKey current = this.register.key();
-        this.register.setKey(new RenderStateKey.Builder()
-                .blendEnabled(this.blendEnabled)
-                .depthTestEnabled(this.depthTestEnabled)
-                .depthWriteEnabled(this.depthWriteEnabled)
-                .stencilTestEnabled(current.stencilTestEnabled())
-                .scissorTestEnabled(current.scissorTestEnabled())
-                .logicOpEnabled(current.logicOpEnabled())
-                .cullMode(cullMode())
-                .polygonMode(current.polygonMode())
-                .colorWriteMask(this.colorWriteMask)
-                .activeTextureUnit(this.activeTextureUnit)
-                .build());
+        int currentValue = current.value();
+        // Preserve converter-owned bits: stencil (bit 3), scissor (bit 4), logicOp (bit 5), polygonMode (bits 8..9).
+        int nextValue = (currentValue & 0x338)
+                | (this.blendEnabled ? 1 : 0)
+                | (this.depthTestEnabled ? 2 : 0)
+                | (this.depthWriteEnabled ? 4 : 0)
+                | (cullMode() << 6)
+                | (this.colorWriteMask << 10)
+                | (this.activeTextureUnit << 14);
+        if (nextValue != currentValue) {
+            this.register.setKey(new RenderStateKey(nextValue));
+        }
     }
 
     /** Column-major {@code a * b}: the composite that applies {@code b} first, then {@code a}. */
     static float[] multiply(float[] a, float[] b) {
         float[] out = new float[16];
+        multiplyInto(a, b, out);
+        return out;
+    }
+
+    private static void multiplyInto(float[] a, float[] b, float[] out) {
         for (int col = 0; col < 4; col++) {
+            int colBase = col * 4;
+            float b0 = b[colBase];
+            float b1 = b[colBase + 1];
+            float b2 = b[colBase + 2];
+            float b3 = b[colBase + 3];
             for (int row = 0; row < 4; row++) {
-                float sum = 0.0f;
-                for (int k = 0; k < 4; k++) {
-                    sum += a[k * 4 + row] * b[col * 4 + k];
-                }
-                out[col * 4 + row] = sum;
+                out[colBase + row] = a[row] * b0 + a[4 + row] * b1 + a[8 + row] * b2 + a[12 + row] * b3;
             }
         }
-        return out;
     }
 
     private static void writeIdentity(float[] m) {
