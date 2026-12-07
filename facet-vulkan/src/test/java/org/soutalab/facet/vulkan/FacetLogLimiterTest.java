@@ -68,6 +68,24 @@ class FacetLogLimiterTest {
     }
 
     @Test
+    void menuGroupCensusPassesUpToItsRaisedLimit() {
+        // The recorder caps the menu census at 512 lines; the global per-tag limit of 16
+        // cut it off inside the loading phase of the 2026-12-07 FTB session (every admitted
+        // line was frame 0), so the tag carries a raised limit matched to the recorder's
+        // cap - finite, not the unlimited set - and neighbouring tags keep the global one.
+        int raised = FacetLogLimiter.limitFor("FACET_MENU_GROUP");
+        assertTrue(raised > FacetLogLimiter.LIMIT);
+        assertEquals(FacetLogLimiter.limit(), FacetLogLimiter.limitFor("FACET_MENU_GROUP_NEIGHBOUR"));
+        int admitted = 0;
+        for (int i = 0; i < raised + 50; i++) {
+            if (FacetLogLimiter.admit("[Facet] FACET_MENU_GROUP frame=0 texture=" + i)) {
+                admitted++;
+            }
+        }
+        assertEquals(raised, admitted);
+    }
+
+    @Test
     void eachTagPassesItsLimitAndNoMore() {
         String line = "[Facet] FACET_LIMITER_TEST_TAG n";
         int admitted = 0;
