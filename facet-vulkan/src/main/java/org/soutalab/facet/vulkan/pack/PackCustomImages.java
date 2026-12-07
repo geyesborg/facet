@@ -158,6 +158,9 @@ final class PackCustomImages implements AutoCloseable {
     /** Every live image, registered or not, under however many names: the destruction list. */
     private final List<Owned> liveImages = new ArrayList<>();
 
+    /** Per-frame scratch for {@link #clearFrameImages}: filled and fully consumed inside that call. */
+    private final List<Owned> clearingScratch = new ArrayList<>();
+
     /**
      * Monotonic version of the live image set descriptor resolution reads
      * (U-2): bumped whenever a resize (re)creates or destroys the set.
@@ -347,7 +350,8 @@ final class PackCustomImages implements AutoCloseable {
      * of an all-zero buffer).
      */
     void clearFrameImages(VkCommandBuffer cmd, java.util.Set<String> skipImageNames) {
-        List<Owned> clearing = new ArrayList<>();
+        List<Owned> clearing = clearingScratch;
+        clearing.clear();
         for (Owned owned : liveImages) {
             if (owned.spec != null && shouldClearFrameImage(owned.spec, skipImageNames)) {
                 clearing.add(owned);
