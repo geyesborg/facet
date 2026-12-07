@@ -67,7 +67,7 @@ void main() {
     } else {
         v_TexCoord = a_TexCoord;
     }
-    v_Color = a_Color;
+    v_Color = record.u_RecordPad3.x > 0.5 ? a_Color * record.u_RecordPad2 : a_Color;
     v_AlphaColour = record.u_AlphaColour;
     // u_TexPad holds the alpha-test selector in y (raw GL enum, 0 disabled) and the combine's displaced reference in z.
     v_Matte = vec4(record.u_TexPad.y, record.u_TexPad.z, 0.0, 0.0);

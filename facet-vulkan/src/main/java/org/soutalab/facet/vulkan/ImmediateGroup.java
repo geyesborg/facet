@@ -95,6 +95,12 @@ public final class ImmediateGroup {
      */
     public float[] combineColor;
     /**
+     * Constant RGBA multiplier from a 1x1 texture bound and enabled on texture unit 1 ({@code GL_TEXTURE1}) for
+     * unlit {@code POSITION_TEX_COLOR} draws (Forge {@code CloudRenderer.COLOR_TEX} modulates cloud vertex shading
+     * by the time-of-day cloud colour this way). {@code null} when unit 1 is disabled or not a 1x1 tint texture.
+     */
+    public float[] unit1Tint;
+    /**
      * The GL texture matrix's 2D affine at accept time - {@code [a,b,c,d,tx,ty]} for {@code u'=a*u+c*v+tx,
      * v'=b*u+d*v+ty} - or {@code null} when the texture matrix was identity. The item glint and the renderer's
      * own texture-matrix effects ride this; it is captured per group because the matrix changes per draw while the

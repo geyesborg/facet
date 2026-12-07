@@ -3394,6 +3394,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     float[] currentGroupFog;
 
+    /**
+     * Latest ARGB pixel announced for 1x1 dynamic textures (such as Forge {@code CloudRenderer.COLOR_TEX}),
+     * keyed by GL texture id. Used to supply constant unit-1 tint to unlit {@code POSITION_TEX_COLOR} draws
+     * when {@code GL_TEXTURE1} is enabled and bound to a 1x1 texture.
+     */
+    final it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap unit1SinglePixelTextures =
+            new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();
+
+    /** Unit-1 1x1 tint captured when the open group was created, or null when unit 1 is inactive / not 1x1. */
+    float[] currentGroupUnit1Tint;
+
     /** The clip rectangle captured with the open group, or null when glScissor had not been called. */
     int[] currentGroupScissor;
 
@@ -5149,6 +5160,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (pixels == null || glTextureId == 0 || width <= 0 || height <= 0 || pixels.length < width * height) {
             return;
         }
+        if (width == 1 && height == 1) {
+            this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
+        } else {
+            this.unit1SinglePixelTextures.remove(glTextureId);
+        }
         // The panorama's owner fix. The vanilla splash screen's white 256x256 canvas was uploaded for GL id 8 by
         // `Minecraft.drawSplashScreen <- SplashProgress.drawVanillaScreen`, and when that texture is deleted the
         // always-forget path removes the mirror - but an int[] upload that follows the delete recreated it, so the
@@ -5643,6 +5659,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         // Remembered so a later upload for a deleted id can be told from a re-creation (see announceDynamicTexture).
         this.forgottenByDelete.add(glTextureId);
+        this.unit1SinglePixelTextures.remove(glTextureId);
         if (this.owner.atlasTexture != null && glTextureId == this.atlasSourceGlId) {
             this.owner.atlasTexture = null;
             this.atlasSourceGlId = 0;
@@ -10699,8 +10716,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // NO_MERGE is tested here too: without it the diagnostic only reached the slow path's predicate, which sees
             // batches whose key already differs, and a noMerge leg kept the shipped group count (r65nomerge: 115-117 a
             // frame against the control's 117-120), so it measured nothing.
+            float[] offerUnit1Tint = facet$resolveUnit1Tint(formatId);
             boolean fastMerged = !NO_MERGE && retained == null && this.currentImmediateMesh != null
                     && this.currentGroupFormatId == formatId
+                    && java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     // The slow predicate's draw-mode term, which this expression previously lacked: the state key
                     // separates lines from non-lines with its one line bit and nothing finer, so GL_LINES,
                     // GL_LINE_STRIP and GL_LINE_LOOP batches of one format and state carry the same key - and a
@@ -10965,6 +10984,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     || (affineRelevant && this.groupChange.facet$textureAffineMoved())
                     || (formatId == VulkanImmediateFormats.POSITION_COLOR_TEXGEN && this.groupChange.facet$texGenMoved())
                     || this.groupChange.facet$fogMoved()
+                    || !java.util.Arrays.equals(this.currentGroupUnit1Tint, offerUnit1Tint)
                     || lightParamsMoved
                     // R-118, the fast predicate's stream-boundary term on this side: a primitive-stream
                     // batch offered to a group that already holds a batch starts a new group, so a group's
@@ -11025,6 +11045,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.currentGroupViewport = this.currentViewportKey;
                 this.currentGroupUsed = false;
                 this.currentGroupFog = null;
+                this.currentGroupUnit1Tint = null;
                 this.currentGroupScissor = null;
                 this.currentGroupScissorEnabled = false;
                 this.currentGroupPolygonOffsetEnabled = false;
@@ -11155,6 +11176,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // moment the live fog state is the batch's own, and by the time the group closes the game may have
                 // bracketed the batch with enable/disable (the sky dome is exactly that case).
                 this.currentGroupFog = this.fog.snapshot();
+                this.currentGroupUnit1Tint = offerUnit1Tint;
                 // BH-09/OPT-10: the clip rectangle the batch was offered under, captured here rather than read at
                 // flush time. Reading it live applied the last rectangle of a scissor change to every batch in the
                 // group, which is the same "state must reach the group" rule the fog and the state follow.
@@ -17488,6 +17510,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             group.lightmapCoords = this.currentGroupLightmapCoords;
             // The state captured when the group was opened, not the live state: see currentGroupFog.
             group.fog = this.currentGroupFog;
+            group.unit1Tint = this.currentGroupUnit1Tint;
             // BH-09's late capture, removed (2026-11-29 ruling, slice v040/bh09-rule-removal). The clip a group
             // carries is the one captured where it opened, and nothing else: the late record that used to be
             // taken here - re-reading the live scissor at close when the open-time capture had none - handed a
@@ -20007,6 +20030,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
         hash = facet$mixPushFloats(hash, group.color);
         hash = facet$mixPushFloats(hash, group.combineColor);
+        hash = facet$mixPushFloats(hash, group.unit1Tint);
         hash = facet$mixPushFloats(hash, group.texMatrix);
         hash = facet$mixPushFloats(hash, group.lightParams);
         hash = facet$mixPushFloats(hash, group.lightmapCoords);
@@ -20017,6 +20041,36 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // The point size is block content too (the record pad's x at 208, for an unlit group): two groups
         // that differ only in the size their point batches asked for must not share a cached block.
         return facet$mixPushKey(hash, Float.floatToRawIntBits(group.pointSize));
+    }
+
+    /**
+     * Resolves a constant RGBA multiplier when an unlit {@code POSITION_TEX_COLOR} batch is drawn with
+     * {@code GL_TEXTURE1} enabled and bound to a 1x1 dynamic texture (Forge {@code CloudRenderer.COLOR_TEX}).
+     */
+    float[] facet$resolveUnit1Tint(int formatId) {
+        if (formatId != VulkanImmediateFormats.POSITION_TEX_COLOR) {
+            return null;
+        }
+        if (!this.immediateState.texture2dEnabled(1)) {
+            return null;
+        }
+        int unit1Tex = this.immediateState.boundTextureName(1);
+        if (unit1Tex == 0 || !this.unit1SinglePixelTextures.containsKey(unit1Tex)) {
+            return null;
+        }
+        return facet$decodeUnit1Argb(this.unit1SinglePixelTextures.get(unit1Tex));
+    }
+
+    /** Decodes a Java ARGB pixel (0xAARRGGBB) to normalized RGBA floats, or null for opaque white (no-op). */
+    static float[] facet$decodeUnit1Argb(int argb) {
+        if (argb == 0xFFFFFFFF) {
+            return null;
+        }
+        float r = ((argb >>> 16) & 0xFF) / 255.0f;
+        float g = ((argb >>> 8) & 0xFF) / 255.0f;
+        float b = (argb & 0xFF) / 255.0f;
+        float a = ((argb >>> 24) & 0xFF) / 255.0f;
+        return new float[] { r, g, b, a };
     }
 
     static long facet$mixPushKey(long hash, int value) {
@@ -22549,6 +22603,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // group's raw size is clamped here, at the supply seat, to the device's effective
                     // range - the same clamp the direct route applies to its push constant.
                     push.putFloat(208, facet$recordPointSize(group));
+                    // Unit-1 1x1 texture tint (offset 224..239 = u_RecordPad2, flag at 240 = u_RecordPad3.x):
+                    // zero-safe (0.0 leaves a_Color unchanged), populated for unlit POSITION_TEX_COLOR draws when
+                    // GL_TEXTURE1 is enabled and bound to a 1x1 tint texture (e.g., Forge CloudRenderer.COLOR_TEX).
+                    float[] unit1Tint = group.unit1Tint;
+                    if (unit1Tint != null) {
+                        push.putFloat(224, unit1Tint[0]);
+                        push.putFloat(228, unit1Tint[1]);
+                        push.putFloat(232, unit1Tint[2]);
+                        push.putFloat(236, unit1Tint[3]);
+                        push.putFloat(240, 1.0f);
+                    } else {
+                        push.putFloat(240, 0.0f);
+                    }
                 } else {
                     facet$writeLitFogPush(group, push);
                 }
