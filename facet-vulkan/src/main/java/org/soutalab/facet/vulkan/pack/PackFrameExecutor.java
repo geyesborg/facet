@@ -351,6 +351,13 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final java.util.Set<String> diagnosticSkipStages;
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
     private final Map<String, Long> timingSumsScratch = new LinkedHashMap<>();
+    // SHADOW83 §4 window aggregate for the pack shadow stage, accumulated per harvested frame in
+    // readBackTimings and reset when GpuPassTimingReport actually prints: rendered frames are those
+    // whose harvest held a real shadow span (before the synthetic reuse 0 is inserted); reuse frames
+    // are counted separately so the G4 median never sees their zeroes.
+    private long shadowWindowRenderedNanos;
+    private long shadowWindowRenderedCount;
+    private long shadowWindowReuseCount;
     private int stageQueryCursor;
     private int activeTimingSlot = -1;
     private final String[][] pendingSpanNames;
@@ -5570,6 +5577,18 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (sums.containsKey("gbuffers")) {
                 stageTimingsNanos.keySet().removeIf(label -> label.startsWith(GBUFFERS_TIMING_PREFIX));
             }
+            if (pack.terrainPrograms().hasShadowPass()) {
+                // Judge the real span BEFORE the synthetic 0 below is inserted: a present "shadow"
+                // sum means this frame actually rendered (full or partial) shadow work, an absent
+                // one means the S-4 cache reused the previous map and no span was recorded.
+                Long renderedShadow = sums.get("shadow");
+                if (renderedShadow != null) {
+                    shadowWindowRenderedNanos += renderedShadow.longValue();
+                    shadowWindowRenderedCount++;
+                } else {
+                    shadowWindowReuseCount++;
+                }
+            }
             if (pack.terrainPrograms().hasShadowPass() && !sums.containsKey("shadow")) {
                 // S-4 reuse frames omit the shadow pass; report 0 ns rather than carrying over
                 // the previous rendered shadow frame's duration.
@@ -5590,8 +5609,15 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     /** Feeds the executor's stage timings into the FACET_PASS_GPU report seat. */
     public void reportTimings(long frameId) {
-        GpuPassTimingReport.printIfDue(frameId, Map.of(), stageTimingsNanos,
-                0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "");
+        boolean printed = GpuPassTimingReport.printIfDue(frameId, Map.of(), stageTimingsNanos,
+                0L, 0L, 0L, 0L, 0, 0L, 0L, 0L, "",
+                shadowWindowRenderedNanos, shadowWindowRenderedCount, shadowWindowReuseCount);
+        if (printed) {
+            // The window is the span since the previous printed line; only a printed line closes it.
+            shadowWindowRenderedNanos = 0L;
+            shadowWindowRenderedCount = 0L;
+            shadowWindowReuseCount = 0L;
+        }
         if (pipelineStatsPool != 0L
                 && org.soutalab.facet.vulkan.TerrainStatisticsReport.windowDue(frameId)) {
             int resident = -1;

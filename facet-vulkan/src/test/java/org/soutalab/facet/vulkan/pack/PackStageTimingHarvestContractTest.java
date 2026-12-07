@@ -86,6 +86,56 @@ class PackStageTimingHarvestContractTest {
                 "the end endpoint's availability word gates the span");
     }
     @Test
+    void shadowWindowJudgesTheRealSpanBeforeTheSyntheticReuseZeroIsInserted() throws IOException {
+        String body = readBackTimingsBody();
+        int judge = body.indexOf("sums.get(\"shadow\")");
+        int insert = body.indexOf("sums.put(\"shadow\", 0L)");
+        assertTrue(judge >= 0 && insert > judge,
+                "the rendered/reuse split is decided from the real span before the synthetic 0 exists");
+        assertTrue(body.contains("shadowWindowRenderedNanos += renderedShadow"),
+                "rendered frames accumulate their real shadow span into the window");
+        assertTrue(body.contains("shadowWindowRenderedCount++"),
+                "rendered frames are counted in the window");
+        assertTrue(body.contains("shadowWindowReuseCount++"),
+                "frames without a shadow span are counted as reuse, never as rendered");
+    }
+
+    @Test
+    void shadowWindowIsPrintedByTheReportAndResetOnlyAfterPrinting() throws IOException {
+        String executor = source("org/soutalab/facet/vulkan/pack/PackFrameExecutor.java");
+        int start = executor.indexOf("public void reportTimings");
+        int end = executor.indexOf("TerrainStatisticsReport.windowDue", start);
+        assertTrue(start >= 0 && end > start, "reportTimings body located");
+        String body = executor.substring(start, end);
+        assertTrue(body.contains("shadowWindowRenderedNanos, shadowWindowRenderedCount, shadowWindowReuseCount"),
+                "reportTimings hands the window aggregate to the report");
+        assertTrue(body.contains("if (printed)"),
+                "the window resets only when the line actually printed");
+        assertTrue(body.contains("shadowWindowReuseCount = 0L"),
+                "a printed line closes the window");
+    }
+
+    @Test
+    void reportReplacesTheShadowPointSampleWithTheWindowAggregate() throws IOException {
+        String report = source("org/soutalab/facet/vulkan/GpuPassTimingReport.java");
+        assertTrue(report.contains("shadowRenderedAvg="),
+                "the rendered-frame mean is a permanent field of the FACET_PASS_GPU line");
+        assertTrue(report.contains("\" shadowRendered=\""),
+                "the rendered-frame count is printed");
+        assertTrue(report.contains("\" shadowReuse=\""),
+                "the reuse-frame count is printed separately from the rendered distribution");
+        assertTrue(report.contains("entry.getKey().equals(\"shadow\")"),
+                "the single-frame shadow= point sample is suppressed when the window aggregate is present");
+    }
+
+    @Test
+    void shadowRenderedAvgIsTheRenderedOnlyMean() {
+        assertEquals(1_500L, org.soutalab.facet.vulkan.GpuPassTimingReport.shadowRenderedAvgUs(3_000_000L, 2L));
+        assertEquals(0L, org.soutalab.facet.vulkan.GpuPassTimingReport.shadowRenderedAvgUs(0L, 0L),
+                "a window with no rendered frame reports 0, not a reuse-mixed mean");
+    }
+
+    @Test
     void compositeDrawAndComputeSpansContributeToTheirOwnKeysAndStageTotal() {
         CompositePass composite = new CompositePass("composite", null,
                 List.of(), List.of(), BarrierSpec.NONE, List.of());
