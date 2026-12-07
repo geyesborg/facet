@@ -52,7 +52,10 @@ import static org.lwjgl.vulkan.VK13.*;
  * count &gt;= {@value #DEFAULT_MIN_EXPANDED_VERTICES} and attribute count &lt;= {@value #MAX_ATTRIBUTES})
  * have their raw captured bytes copied once into a per-slot host-visible SSBO (with intra-frame
  * byte-exact deduplication so duplicate submissions such as vanilla fancy clouds' two passes
- * share one upload and one compute dispatch), then a single compute pipeline expands and converts
+ * share one upload and one compute dispatch). Spans whose captured bytes repeat unchanged on the
+ * next use of the same slot are reused cross-frame from the retained output region (byte-exact
+ * key verification, append-after-retained layout, half-capacity refresh bound; see
+ * {@link CrossFrameCache}), skipping both the re-upload and the re-dispatch, then a single compute pipeline expands and converts
  * every vertex in parallel into a {@code DEVICE_LOCAL} output vertex buffer followed by a single
  * {@code COMPUTE_SHADER -> VERTEX_ATTRIBUTE_INPUT} barrier.
  *
@@ -98,7 +101,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
                        long oldBytes, long newBytes, long needBytes, long allocNanos) {
     }
 
-    private record DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
+    record DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
                             int entityId, int attrHash,
                             List<PackVertexRepack.Attribute> attributes,
                             float[] constColor, float[] constTex, float[] constLightmap,
@@ -124,6 +127,95 @@ final class PackGpuVertexRepack implements AutoCloseable {
                     && attributes.equals(other.attributes)
                     && Arrays.equals(bytes, other.bytes);
         }
+
+        /**
+         * Deep copy for cross-frame retention: the capture arrays belong to the sealed
+         * session and may be recycled after the frame, so a retained key must own its
+         * bytes, constant arrays and attribute list (same rule as
+         * {@code PackRepackCache.CacheKey.copyForPersistence}).
+         */
+        DedupKey copyForRetention() {
+            return new DedupKey(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+                    List.copyOf(attributes),
+                    constColor != null ? constColor.clone() : null,
+                    constTex != null ? constTex.clone() : null,
+                    constLightmap != null ? constLightmap.clone() : null,
+                    bytes.clone());
+        }
+    }
+
+    /**
+     * Cross-frame reuse state for one slot's output buffer (q-facet-v040-0447).
+     *
+     * <p>Retains the previous generation's {@link PreparedDraw} spans in the same slot
+     * buffer. A slot is only reused after {@code framesInFlight} other frames, so the
+     * retained spans have already passed the frame fence (retirement delay) when they
+     * are read again. New jobs of the next generation are appended strictly after
+     * {@link #retainedHighWater()} so retained spans are never overwritten while they
+     * can still be handed out. Retention is dropped (one full re-dispatch refresh
+     * frame) when the output buffer is reallocated, when the retained region would
+     * exceed half the buffer capacity, or when a generation ends beyond half the
+     * capacity; this bounds the retained region and prevents append-only growth.
+     * Equality stays byte-exact through {@link DedupKey#equals}, so a hash collision
+     * can never alias stale geometry.
+     */
+    static final class CrossFrameCache {
+        private Map<DedupKey, PreparedDraw> retained = Map.of();
+        private long retainedBuffer;
+        private long retainedHighWater;
+
+        /** Start offset for new writes this generation; 0 when retention is unusable. */
+        long beginOffset(long bufferHandle, long capacityBytes) {
+            if (retained.isEmpty() || bufferHandle != retainedBuffer
+                    || retainedHighWater > capacityBytes / 2L) {
+                invalidate();
+                return 0L;
+            }
+            return retainedHighWater;
+        }
+
+        PreparedDraw lookup(DedupKey key, long bufferHandle) {
+            if (bufferHandle != retainedBuffer) {
+                return null;
+            }
+            return retained.get(key);
+        }
+
+        /** Replaces the retained generation with this frame's deduplicated spans. */
+        void commitGeneration(Map<DedupKey, PreparedDraw> frameEntries,
+                              long endOffset, long bufferHandle, long capacityBytes) {
+            if (frameEntries.isEmpty() || endOffset > capacityBytes / 2L) {
+                invalidate();
+                return;
+            }
+            Map<DedupKey, PreparedDraw> next = new HashMap<>(frameEntries.size() * 2);
+            for (Map.Entry<DedupKey, PreparedDraw> e : frameEntries.entrySet()) {
+                if (e.getValue().buffer() == bufferHandle) {
+                    next.put(e.getKey().copyForRetention(), e.getValue());
+                }
+            }
+            if (next.isEmpty()) {
+                invalidate();
+                return;
+            }
+            retained = next;
+            retainedBuffer = bufferHandle;
+            retainedHighWater = endOffset;
+        }
+
+        void invalidate() {
+            retained = Map.of();
+            retainedBuffer = 0L;
+            retainedHighWater = 0L;
+        }
+
+        long retainedHighWater() {
+            return retainedHighWater;
+        }
+
+        int retainedEntries() {
+            return retained.size();
+        }
     }
 
     private record RetiredBuffer(PackGpuBuffer buffer, long retiredAtFrame) {
@@ -135,6 +227,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         PackGpuBuffer outBuffer;
         long descriptorSet;
         boolean descriptorDirty = true;
+        final CrossFrameCache crossFrame = new CrossFrameCache();
     }
 
     private final VulkanContext context;
@@ -160,8 +253,13 @@ final class PackGpuVertexRepack implements AutoCloseable {
     private final int[] jobExpandedCounts = new int[4096];
 
     // Telemetry
+    private CrossFrameCache activeCrossFrame;
+    private long crossFrameHitsThisFrame;
+
     private long dispatchedJobs;
     private long deduplicatedDraws;
+    private long crossFrameReusedDraws;
+    private long crossFrameReusedVertices;
     private long dispatchedVertices;
     private long growthEvents;
     private long rawGrowths;
@@ -428,10 +526,22 @@ final class PackGpuVertexRepack implements AutoCloseable {
             }
         }
         if (jobCount == 0) {
+            sr.crossFrame.invalidate();
             return;
         }
 
-        ensureSlotCapacity(sr, slotIndex, frameId, totalRawBytes, jobCount, totalOutBytes);
+        // Cross-frame reuse (q-0447): retained spans of this slot's previous generation
+        // stay live in the output buffer; new jobs append after the retained region.
+        // Capacity must cover retained + this frame's worst case; a growth reallocation
+        // invalidates retention inside ensureSlotCapacity, so re-read the base after it.
+        long reuseBase = sr.crossFrame.beginOffset(
+                sr.outBuffer.bufferHandle(), sr.outBuffer.sizeBytes());
+        ensureSlotCapacity(sr, slotIndex, frameId, totalRawBytes, jobCount,
+                reuseBase + totalOutBytes);
+        reuseBase = sr.crossFrame.beginOffset(
+                sr.outBuffer.bufferHandle(), sr.outBuffer.sizeBytes());
+        activeCrossFrame = sr.crossFrame;
+        crossFrameHitsThisFrame = 0L;
         if (sr.descriptorDirty) {
             long t0 = growthLogEnabled ? System.nanoTime() : 0L;
             updateSlotDescriptors(sr);
@@ -450,7 +560,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         long outBufHandle = sr.outBuffer.bufferHandle();
 
         long rawCursor = 0L;
-        long outCursor = 0L;
+        long outCursor = reuseBase;
         int actualJobs = 0;
 
         for (int i = 0; i < inputs.size(); i++) {
@@ -482,7 +592,16 @@ final class PackGpuVertexRepack implements AutoCloseable {
             }
         }
 
+        // Retain this generation (reused + newly dispatched spans) for the next use of
+        // this slot. preparedMain/preparedShadow may also hold reused spans, so the
+        // frame is only empty when neither tier produced anything.
+        sr.crossFrame.commitGeneration(frameDedup, outCursor, outBufHandle,
+                sr.outBuffer.sizeBytes());
+        activeCrossFrame = null;
         if (actualJobs == 0) {
+            // Every prepared draw was a cross-frame hit: the retained output is already
+            // written and fenced by the framesInFlight slot rotation, so no dispatch
+            // and no barrier are needed this frame.
             return;
         }
 
@@ -541,6 +660,16 @@ final class PackGpuVertexRepack implements AutoCloseable {
         DedupKey key = new DedupKey(fastHash, bytes.length, payload.formatId(),
                 payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
         PreparedDraw existing = frameDedup.get(key);
+        if (existing == null && activeCrossFrame != null) {
+            PreparedDraw retained = activeCrossFrame.lookup(key, outBufHandle);
+            if (retained != null) {
+                existing = retained;
+                frameDedup.put(key, retained);
+                crossFrameReusedDraws++;
+                crossFrameReusedVertices += retained.expandedVertexCount();
+                crossFrameHitsThisFrame++;
+            }
+        }
         if (existing != null) {
             if (shadow) {
                 preparedShadow.put(inputId, existing);
@@ -604,6 +733,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
         int slotIndex = Math.floorMod(slot, framesInFlight);
         SlotResources sr = slots[slotIndex];
+        sr.crossFrame.invalidate();
         ensureSlotCapacity(sr, slotIndex, frameSerial, align4(source.length), 1, align16(outByteSize));
         if (sr.descriptorDirty) {
             updateSlotDescriptors(sr);
@@ -807,6 +937,7 @@ final class PackGpuVertexRepack implements AutoCloseable {
             retired.add(new RetiredBuffer(sr.outBuffer, frameSerial));
             long nextSize = nextPow2(Math.max(needOut, oldSize * 2L));
             sr.outBuffer = allocateOutBuffer(nextSize);
+            sr.crossFrame.invalidate();
             sr.descriptorDirty = true;
             long allocNanos = growthLogEnabled ? (System.nanoTime() - t0) : 0L;
             recordGrowthEvent(frameId, slotIndex, "out", oldSize, nextSize, needOut, allocNanos);
@@ -890,6 +1021,14 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
     long deduplicatedDraws() {
         return deduplicatedDraws;
+    }
+
+    long crossFrameReusedDraws() {
+        return crossFrameReusedDraws;
+    }
+
+    long crossFrameReusedVertices() {
+        return crossFrameReusedVertices;
     }
 
     long dispatchedVertices() {
