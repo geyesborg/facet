@@ -1,6 +1,8 @@
 package org.soutalab.facet.core.shader;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,7 +24,8 @@ public record PackExecutionPlan(
         PackUniformLayout uniformLayout,
         List<OrderedPass> passes,
         List<CustomImageSpec> customImages,
-        PackSkyWeatherDirectives skyWeatherDirectives) {
+        PackSkyWeatherDirectives skyWeatherDirectives,
+        Map<String, RenderTargetSpec> targetsByName) {
 
     public PackExecutionPlan {
         renderTargets = List.copyOf(Objects.requireNonNull(renderTargets, "renderTargets"));
@@ -30,6 +33,14 @@ public record PackExecutionPlan(
         passes = List.copyOf(Objects.requireNonNull(passes, "passes"));
         customImages = List.copyOf(Objects.requireNonNull(customImages, "customImages"));
         Objects.requireNonNull(skyWeatherDirectives, "skyWeatherDirectives");
+        // targetsByName is a derived index, rebuilt here exactly once per plan so
+        // callers pass null/Map.of(): first target wins, matching the semantics of
+        // the linear findFirst scan this replaces (CPU lever C-2).
+        Map<String, RenderTargetSpec> index = new LinkedHashMap<>();
+        for (RenderTargetSpec target : renderTargets) {
+            index.putIfAbsent(target.name(), target);
+        }
+        targetsByName = Collections.unmodifiableMap(index);
     }
 
     public PackExecutionPlan(
@@ -38,7 +49,7 @@ public record PackExecutionPlan(
             List<OrderedPass> passes,
             List<CustomImageSpec> customImages) {
         this(renderTargets, uniformLayout, passes, customImages,
-                PackSkyWeatherDirectives.DEFAULTS);
+                PackSkyWeatherDirectives.DEFAULTS, null);
     }
 
     public PackExecutionPlan(
@@ -49,7 +60,7 @@ public record PackExecutionPlan(
     }
 
     public Optional<RenderTargetSpec> targetNamed(String name) {
-        return renderTargets.stream().filter(target -> target.name().equals(name)).findFirst();
+        return Optional.ofNullable(targetsByName.get(name));
     }
 
     /**

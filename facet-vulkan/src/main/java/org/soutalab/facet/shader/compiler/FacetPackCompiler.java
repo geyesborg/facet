@@ -761,7 +761,8 @@ public final class FacetPackCompiler {
                         directives.shouldRenderStars(),
                         directives.shouldRenderSkyDisc(),
                         directives.shouldRenderWeather(),
-                        directives.shouldRenderWeatherParticles()));
+                        directives.shouldRenderWeatherParticles()),
+                null);
 
         ShaderLogger.LOGGER.info(
                 "Compiled shader pack: targets={}, uniforms={} ({} B), terrainPasses={}, nonTerrain={}, orderedPasses={}",
