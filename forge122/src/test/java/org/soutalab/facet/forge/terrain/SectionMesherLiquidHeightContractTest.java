@@ -274,6 +274,93 @@ class SectionMesherLiquidHeightContractTest {
     }
 
     @Test
+    void waterUpFaceUnderOpenAirSamplesOwnCellLightLikeVanilla() {
+        // Vanilla BlockFluidRenderer.renderFluid:122 samples blockPosIn (the liquid cell itself)
+        // for the UP face even when the cell above is air, while DOWN samples blockPosIn.down()
+        // and horizontal sides sample their facing neighbour.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, WATER_0);
+        int waterIdx = WorldSectionSnapshot.index(9, 9, 9);
+        int aboveIdx = WorldSectionSnapshot.index(9, 10, 9);
+        int belowIdx = WorldSectionSnapshot.index(9, 8, 9);
+        int northIdx = WorldSectionSnapshot.index(9, 9, 8);
+        snap.skyLight()[waterIdx] = 12;
+        snap.blockLight()[waterIdx] = 3;
+        snap.skyLight()[aboveIdx] = 15;
+        snap.blockLight()[aboveIdx] = 0;
+        snap.skyLight()[belowIdx] = 6;
+        snap.blockLight()[belowIdx] = 2;
+        snap.skyLight()[northIdx] = 9;
+        snap.blockLight()[northIdx] = 4;
+
+        MeshBuffers out = mesh(snap, new FluidStub());
+        int upNormal = GeneralQuad.packNormal(0, 1, 0);
+        int upIndex = -1;
+        for (int q = 0; q < out.generalCount(TRANSLUCENT); q++) {
+            if (out.generalQuad(TRANSLUCENT, q).normalPacked() == upNormal) {
+                upIndex = q;
+                break;
+            }
+        }
+        assertTrue(upIndex >= 0, "water UP face emits under open air");
+        GeneralQuad top = out.generalQuad(TRANSLUCENT, upIndex);
+        assertEquals(12 * 17, top.lightWord() & 0xFF,
+                "UP face under air must sample the water cell's sky light (12), not air above (15)");
+        assertEquals(3 * 17, (top.lightWord() >> 8) & 0xFF,
+                "UP face under air must sample the water cell's block light");
+        for (int c = 0; c < 4; c++) {
+            int word = out.generalCornerLight(TRANSLUCENT, upIndex, c >> 1);
+            int field = (word >> ((c & 1) * 16)) & 0xFFFF;
+            assertEquals(12 * 4, field & 63, "corner " + c + " sky sum is 4x own cell");
+            assertEquals(3 * 4, (field >> 6) & 63, "corner " + c + " block sum is 4x own cell");
+            assertEquals(15, (field >> 12) & 15, "corner " + c + " AO step is flat unoccluded (15)");
+        }
+
+        GeneralQuad down = findQuadByNormal(out, TRANSLUCENT, 0, -1, 0);
+        assertTrue(down != null, "water DOWN face emits over air");
+        assertEquals(6 * 17, down.lightWord() & 0xFF, "DOWN face samples blockPosIn.down() sky light");
+        assertEquals(2 * 17, (down.lightWord() >> 8) & 0xFF, "DOWN face samples blockPosIn.down() block light");
+
+        GeneralQuad north = findQuadByNormal(out, TRANSLUCENT, 0, 0, -1);
+        assertTrue(north != null, "water NORTH face emits into air");
+        assertEquals(9 * 17, north.lightWord() & 0xFF, "side face samples neighbour sky light");
+        assertEquals(4 * 17, (north.lightWord() >> 8) & 0xFF, "side face samples neighbour block light");
+    }
+
+    @Test
+    void waterUpFaceInStoneBasinKeepsUnoccludedFlatOwnCellLight() {
+        // Switching UP light sampling from ni (air above) to i (water cell) must keep flat
+        // unoccluded corners so opaque walls at the water's own y-level do not cast smooth AO
+        // shadows onto the water surface (vanilla BlockFluidRenderer applies no corner AO).
+        WorldSectionSnapshot snap = snapshot();
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                set(snap, 8 + dx, 8, 8 + dz, STONE);
+                int idx = WorldSectionSnapshot.index(9 + dx, 9, 9 + dz);
+                snap.skyLight()[idx] = 0;
+                snap.blockLight()[idx] = 0;
+            }
+        }
+        set(snap, 8, 8, 8, WATER_0);
+        set(snap, 8, 7, 8, STONE);
+        int waterIdx = WorldSectionSnapshot.index(9, 9, 9);
+        snap.skyLight()[waterIdx] = 12;
+        snap.blockLight()[waterIdx] = 0;
+
+        MeshBuffers out = mesh(snap, new FluidStub());
+        assertEquals(1, out.generalCount(TRANSLUCENT));
+        GeneralQuad top = out.generalQuad(TRANSLUCENT, 0);
+        assertEquals(12 * 17, top.lightWord() & 0xFF);
+        for (int c = 0; c < 4; c++) {
+            int word = out.generalCornerLight(TRANSLUCENT, 0, c >> 1);
+            int field = (word >> ((c & 1) * 16)) & 0xFFFF;
+            assertEquals(12 * 4, field & 63, "corner " + c + " sky sum stays 4x water cell");
+            assertEquals(15, (field >> 12) & 15,
+                    "stone walls flanking the water cell must not darken the UP face with smooth AO");
+        }
+    }
+
+    @Test
     void moddedFluidPreservesBakedAlphaAndLiquidTint() {
         WorldSectionSnapshot snap = snapshot();
         set(snap, 8, 8, 8, MOD_FLUID);
