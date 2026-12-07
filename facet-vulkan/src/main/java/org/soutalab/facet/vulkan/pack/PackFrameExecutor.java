@@ -232,7 +232,42 @@ public final class PackFrameExecutor implements AutoCloseable {
      * VUID-vkCmdDraw-dynamicRenderingUnusedAttachments-08912 (the
      * dynamicRenderingUnusedAttachments feature is not enabled).
      */
-    private List<Integer> terrainScopeColorFormats;
+    private it.unimi.dsi.fastutil.ints.IntArrayList terrainScopeColorFormats;
+    /** Reused scratch behind {@link #scopeColorFormatsOf} (C-6): refilled at each stage entry. */
+    private final it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormatsScratch =
+            new it.unimi.dsi.fastutil.ints.IntArrayList();
+    /**
+     * Reused clear-colour scratch for lane-1 streams (C-6): the outer array grows
+     * to the widest stage's output count once, each slot owns a {@code float[4]},
+     * and entries past a stage's colour count are nulled before the stream is
+     * handed out, mirroring the fresh-array shape this replaces. The stream's
+     * only reader ({@code beginRendering}) consumes the values synchronously
+     * during the stage's own recording, and stages record sequentially, so one
+     * executor-owned scratch is safe.
+     */
+    private float[][] lane1ClearColorsScratch = new float[0][];
+    /**
+     * Stored (non-fog) clear colours per target spec (C-6): a spec's stored
+     * colour never changes, and {@code clearColor()} clones on every call, so
+     * the first clone is kept and copied into the scratch slots instead.
+     */
+    private final java.util.IdentityHashMap<PackExecutionPlan.RenderTargetSpec, float[]>
+            staticClearColors = new java.util.IdentityHashMap<>();
+    /**
+     * Bind context for {@link #lane1Binder} (C-6): set by {@link #newLane1Stream}
+     * immediately before the stream is handed out; the binder only runs during
+     * that stage's synchronous recording, before any later stage overwrites it.
+     */
+    private VkCommandBuffer lane1BindCmd;
+    private int lane1BindSlot;
+    private PackFrameEnvironment lane1BindEnv;
+    private PackStageSlice lane1BindSlice;
+    private int lane1BindTargetWidth;
+    private int lane1BindTargetHeight;
+    /** The single capture-free binder every lane-1 stream shares (C-6). */
+    private final Consumer<TerrainStageProgram> lane1Binder = program ->
+            bindTerrainProgram(lane1BindCmd, program, lane1BindSlot, lane1BindEnv,
+                    lane1BindSlice, lane1BindTargetWidth, lane1BindTargetHeight);
     /** The program whose descriptors are being resolved right now (the sampler LOD seat). */
     private String resolvingProgramKey;
     /**
@@ -2471,7 +2506,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                                               long seatFrameId, int seatFrameSlot,
                                               PackStageSlice slice,
                                               int targetWidth, int targetHeight) {
-        float[][] clearColors = new float[outputs.size()][];
+        float[][] clearColors = lane1ClearColors(outputs.size());
         float clearDepth = 1.0f;
         int colorIndex = 0;
         for (String output : outputs) {
@@ -2480,25 +2515,72 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             var spec = attachments.spec(output);
             if (PackAttachments.isDepth(spec)) {
-                clearDepth = spec.clearColor()[0];
+                clearDepth = staticClearColorOf(spec)[0];
             } else {
-                clearColors[colorIndex++] = resolvedClearColor(spec);
+                resolvedClearColor(spec, clearColors[colorIndex]);
+                colorIndex++;
             }
         }
-        Consumer<TerrainStageProgram> binder =
-                program -> bindTerrainProgram(cmd, program, slot, env, slice,
-                        targetWidth, targetHeight);
-        return new Lane1CommandStream(cmd, binder, clearColors, clearDepth, 0,
+        for (int i = colorIndex; i < outputs.size(); i++) {
+            clearColors[i] = null;
+        }
+        lane1BindCmd = cmd;
+        lane1BindSlot = slot;
+        lane1BindEnv = env;
+        lane1BindSlice = slice;
+        lane1BindTargetWidth = targetWidth;
+        lane1BindTargetHeight = targetHeight;
+        return new Lane1CommandStream(cmd, lane1Binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
     }
 
-    /** The scope's colour formats as its views carry them (UNDEFINED at null-view slots). */
-    private static List<Integer> scopeColorFormatsOf(ActiveRenderTargets targets) {
-        List<Integer> formats = new ArrayList<>(targets.colorAttachments().size());
-        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
-            formats.add(view.format());
+    /** The executor's clear-colour scratch, grown to {@code size} slots of {@code float[4]}. */
+    private float[][] lane1ClearColors(int size) {
+        if (lane1ClearColorsScratch.length < size) {
+            float[][] grown = new float[size][];
+            System.arraycopy(lane1ClearColorsScratch, 0, grown, 0,
+                    lane1ClearColorsScratch.length);
+            lane1ClearColorsScratch = grown;
         }
-        return formats;
+        for (int i = 0; i < size; i++) {
+            if (lane1ClearColorsScratch[i] == null) {
+                lane1ClearColorsScratch[i] = new float[4];
+            }
+        }
+        return lane1ClearColorsScratch;
+    }
+
+    /** A spec's stored clear colour, cloned once and then served from the cache (C-6). */
+    private float[] staticClearColorOf(PackExecutionPlan.RenderTargetSpec spec) {
+        return staticClearColors.computeIfAbsent(spec,
+                PackExecutionPlan.RenderTargetSpec::clearColor);
+    }
+
+    /**
+     * {@link #resolvedClearColor(RenderTargetSpec)} written into a reused slot
+     * instead of a fresh array (C-6): fog targets resolve against the frame's
+     * fog colour, every other target copies its (immutable) stored colour.
+     */
+    private void resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec, float[] out) {
+        if (spec.clearColorFromFog()) {
+            var fog = pack.frameState().fogColor();
+            out[0] = fog.x();
+            out[1] = fog.y();
+            out[2] = fog.z();
+            out[3] = 1.0f;
+        } else {
+            System.arraycopy(staticClearColorOf(spec), 0, out, 0, 4);
+        }
+    }
+
+    /** The scope's colour formats as its views carry them (UNDEFINED at null-view slots). */
+    private it.unimi.dsi.fastutil.ints.IntArrayList scopeColorFormatsOf(
+            ActiveRenderTargets targets) {
+        scopeColorFormatsScratch.clear();
+        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            scopeColorFormatsScratch.add(view.format());
+        }
+        return scopeColorFormatsScratch;
     }
 
     /** Packs colour formats + depth format + raster state flags into a 64-bit cache key. */
@@ -2577,7 +2659,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         for (int i = 0; i < program.targetFormats().colorFormats().size(); i++) {
             int format = program.targetFormats().colorFormats().get(i);
             if (terrainScopeColorFormats != null && i < terrainScopeColorFormats.size()
-                    && terrainScopeColorFormats.get(i) == 0) {
+                    && terrainScopeColorFormats.getInt(i) == 0) {
                 format = 0;
             }
             colorFormats.add(format);
