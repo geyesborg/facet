@@ -376,6 +376,18 @@ public final class PackFrameExecutor implements AutoCloseable {
     private final PackBilateralUpsampler bilateralUpsampler;
     private final boolean halfResCompositeEnabled;
     private final boolean halfResTier2Enabled;
+    // C-4 (CPU-LEVER-SCAN-PACKRECORD-2026-12-07): probe flags that used to be
+    // re-read on per-pass / per-bind hot paths - every probeBool call re-scans
+    // System.getProperty("facet.debug.probes") (synchronized Hashtable lookup
+    // plus a substring-allocating token scan). They are resolved once here, at
+    // construction, in the same shape as the half-res flags above; the executor
+    // is rebuilt on pack reload, so a changed -D value still takes effect then.
+    private final boolean readOnlyDepthEarlyZEnabled;
+    private final boolean noAnvOpt;
+    private final boolean shadowZeroTranslucentSkipEnabled;
+    private final boolean shadowDeadMrtElisionEnabled;
+    private final boolean shadowReusePreserveCustomImagesEnabled;
+    private final boolean shadowCacheEnabled;
     private final ArrayList<PackAttachments.HalfResScratch> halfResScratchList = new ArrayList<>();
     private final boolean cloudsOff;
     private final org.soutalab.facet.shader.shaderpack.ParticleRenderingSettings particleOrdering;
@@ -404,6 +416,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                 "facet.debug.packHalfResComposite", true);
         this.halfResTier2Enabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
                 "facet.debug.packHalfResTier2", true);
+        this.readOnlyDepthEarlyZEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                READ_ONLY_DEPTH_EARLY_Z_PROBE, true);
+        this.noAnvOpt = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.pack.noAnvOpt", false);
+        this.shadowZeroTranslucentSkipEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowZeroTranslucentSkip", true);
+        this.shadowDeadMrtElisionEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowDeadMrtElision", true);
+        this.shadowReusePreserveCustomImagesEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
+                "facet.vulkan.shadowReusePreserveCustomImages", true);
+        this.shadowCacheEnabled = ShadowMapReuseController.isCacheEnabled();
         org.soutalab.facet.shader.shaderpack.PackDirectives directives =
                 pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
         this.cloudsOff = directives.getCloudSetting()
@@ -1170,7 +1193,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // accumulate across frames (shadow hunt H2-03). On shadow reuse frames,
         // skip ShadowPass-only clear=true images so cached voxel data survives.
         java.util.Set<String> skipCustomImageClears =
-                reuseShadowThisFrame && isShadowReusePreserveCustomImagesEnabled()
+                reuseShadowThisFrame && shadowReusePreserveCustomImagesEnabled
                         ? shadowOnlyClearCustomImages : java.util.Set.of();
         customImages.clearFrameImages(cmd, skipCustomImageClears);
         attachments.beginFrame();
@@ -1425,7 +1448,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     shadowReuse.recordDynamicOverlayRendered(shadowCasterFingerprint);
                 } else {
                     boolean captureTerrainSnapshot = shadowReuse.isPackCompatible()
-                            && ShadowMapReuseController.isCacheEnabled();
+                            && shadowCacheEnabled;
                     runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot,
                             captureTerrainSnapshot, activeShadowCasters);
                     shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
@@ -1727,7 +1750,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
         ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
-        if (isShadowDeadMrtElisionEnabled() && !unreadShadowColorTargets.isEmpty()) {
+        if (shadowDeadMrtElisionEnabled && !unreadShadowColorTargets.isEmpty()) {
             clear = PackAttachments.discardUnusedColorAttachments(
                     clear, pass.outputTargets(), unreadShadowColorTargets);
             load = PackAttachments.discardUnusedColorAttachments(
@@ -1749,7 +1772,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean hasTranslucentTerrainKind =
                 pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
                         && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
-        boolean hasTranslucentShadowWork = !isShadowZeroTranslucentSkipEnabled()
+        boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
                 || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
                 || env.lane2().hasTranslucentShadowDraws();
         boolean hasShadowTex1 = attachments.has("shadowtex1");
@@ -1837,7 +1860,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         boolean hasTranslucentTerrainKind =
                 pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
                         && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
-        boolean hasTranslucentShadowWork = !isShadowZeroTranslucentSkipEnabled()
+        boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
                 || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
                 || env.lane2().hasTranslucentShadowDraws();
         boolean hasShadowTex1 = attachments.has("shadowtex1");
@@ -1879,23 +1902,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
     }
 
-    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowZeroTranslucentSkip=0}). */
-    static boolean isShadowZeroTranslucentSkipEnabled() {
-        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
-                "facet.vulkan.shadowZeroTranslucentSkip", true);
-    }
-
-    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowDeadMrtElision=0}). */
-    static boolean isShadowDeadMrtElisionEnabled() {
-        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
-                "facet.vulkan.shadowDeadMrtElision", true);
-    }
-
-    /** PR-A kill switch ({@code -Dfacet.debug.probes=facet.vulkan.shadowReusePreserveCustomImages=0}). */
-    static boolean isShadowReusePreserveCustomImagesEnabled() {
-        return org.soutalab.facet.core.FacetDebugFlags.probeBool(
-                "facet.vulkan.shadowReusePreserveCustomImages", true);
-    }
+    // The PR-A shadow kill switches (facet.vulkan.shadowZeroTranslucentSkip /
+    // shadowDeadMrtElision / shadowReusePreserveCustomImages) are read from the
+    // constructor-resolved fields above since C-4; see the field block comment.
 
     /** Whether {@code programKey} belongs to {@code ShadowPass} (terrain or Lane 2 shadow catalog). */
     static boolean isShadowPassProgramKey(String programKey) {
@@ -2549,7 +2558,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // and stays bucket-independent.
             effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
             if (equalColor && effectiveFragmentWords != null
-                    && !org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.noAnvOpt", false)) {
+                    && !noAnvOpt) {
                 effectiveFragmentWords = org.soutalab.facet.shader.compiler.SpirvAnvOptimizer
                         .injectEarlyFragmentTests(effectiveFragmentWords);
             }
@@ -3164,7 +3173,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     && attachments.readView("depthtex0") != VK_NULL_HANDLE
                     && attachments.formatOf("depthtex0") != 0;
             useReadOnlyDepthEarlyZ = isFullscreenReadOnlyDepthEarlyZEligible(
-                    org.soutalab.facet.core.FacetDebugFlags.probeBool(READ_ONLY_DEPTH_EARLY_Z_PROBE, true),
+                    readOnlyDepthEarlyZEnabled,
                     context.depthBoundsEnabled(),
                     false,
                     depthAvailable,
