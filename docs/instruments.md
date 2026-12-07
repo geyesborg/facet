@@ -2,7 +2,7 @@
 
 生成: `python3 scripts/instrument-index.py`。手で編集しない。
 
-システムプロパティの読み取りキー **76 個**／文字列内マーカー **620 個**。
+システムプロパティの読み取りキー **77 個**／文字列内マーカー **620 個**。
 機能設定・故障注入も含む。すべてが計測用スイッチという意味ではない。
 
 名前を検索してリンク先の実装を読む。既定値・有効条件・出力上限は推測で掲載しない。
@@ -26,7 +26,7 @@
 | [facet.pack](#group-facet-pack) | 2 |
 | [facet.patch](#group-facet-patch) | 2 |
 | [facet.quickbench](#group-facet-quickbench) | 2 |
-| [facet.shaderc](#group-facet-shaderc) | 1 |
+| [facet.shaderc](#group-facet-shaderc) | 2 |
 | [facet.spirvCache](#group-facet-spirvCache) | 2 |
 | [facet.terrain](#group-facet-terrain) | 1 |
 | [facet.validation](#group-facet-validation) | 1 |
@@ -147,6 +147,7 @@
 
 | キー | 読み取りAPI | 位置 |
 |---|---|---|
+| `facet.shaderc.slotWaitMs` | `Long.getLong` | [ModShaderCompiler.java:89](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L89>) |
 | `facet.shaderc.timeoutMs` | `Long.getLong` | [ModShaderCompiler.java:48](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L48>) |
 
 <a id="group-facet-spirvCache"></a>
@@ -570,8 +571,8 @@
 | `FACET_MODEL_RECORDS_GROW` | [VulkanModelInstances.java:364](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanModelInstances.java#L364>) |
 | `FACET_MODEL_RECORDS_GROW_FAILED` | [VulkanModelInstances.java:376](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanModelInstances.java#L376>) |
 | `FACET_MODEL_STATE` | [ModelReplay.java:310](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/ModelReplay.java#L310>) |
-| `FACET_MOD_SHADERC_LATE_STORE` | [ModShaderCompiler.java:221](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L221>) |
-| `FACET_MOD_SHADERC_TIMEOUT` | [ModShaderCompiler.java:261](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L261>) |
+| `FACET_MOD_SHADERC_LATE_STORE` | [ModShaderCompiler.java:336](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L336>) |
+| `FACET_MOD_SHADERC_TIMEOUT` | [ModShaderCompiler.java:387](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/shader/ModShaderCompiler.java#L387>) |
 | `FACET_MOUSEOVER` | [ValidationClient.java:15113](<../validation/client/src/main/java/org/soutalab/facet/validation/ValidationClient.java#L15113>) |
 | `FACET_MULT_MATRIX` | [DirectGlCaptureEntry.java:2663](<../facet-vulkan/src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java#L2663>) |
 | `FACET_NATIVE_DEVICE` | [VulkanContext.java:4758](<../facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanContext.java#L4758>) |
