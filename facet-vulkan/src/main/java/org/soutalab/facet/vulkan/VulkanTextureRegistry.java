@@ -65,6 +65,16 @@ public final class VulkanTextureRegistry {
         int width;
         int height;
         final VulkanGlTexture texture;
+        /**
+         * The {@link VulkanGlTexture#key()} the bindless slot for this entry was last written with,
+         * and whether any write has landed. A mirror rebuilds its sampler (and, on a resize, its
+         * view) in place - the record-driven filter confirmation, a reach change - without any
+         * registry call, so the slot's standing (view, sampler) pair can fall behind the mirror's
+         * current handles while every lifecycle hook stays silent. The stamp is what
+         * {@code facet$bindlessRefresh} compares against; see its note.
+         */
+        long bindlessKey;
+        boolean bindlessKeyValid;
 
         Entry(int glId, int width, int height, VulkanGlTexture texture) {
             this.glId = glId;
@@ -459,6 +469,17 @@ public final class VulkanTextureRegistry {
         if (this.bindlessBinding != null) {
             this.bindlessBinding.onTextureRegistered(glTextureId, texture.view(), texture.sampler(),
                     texture.image());
+            // Stamp the entry with the key this write carries, so facet$bindlessRefresh can tell a
+            // slot that still names the mirror's current (view, sampler) from one an in-place
+            // rebuild left behind. Only a write with live handles stamps: the binding refuses a
+            // zero pair and leaves the standing slot untouched, so stamping one would call a slot
+            // current that was never written.
+            Entry entry = this.entries.get((int) glTextureId);
+            if (entry != null && entry.texture == texture
+                    && texture.view() != 0L && texture.sampler() != 0L) {
+                entry.bindlessKey = texture.key();
+                entry.bindlessKeyValid = true;
+            }
         }
     }
 
@@ -466,7 +487,41 @@ public final class VulkanTextureRegistry {
     private void facet$bindlessRelease(int glTextureId) {
         if (this.bindlessBinding != null) {
             this.bindlessBinding.onTextureReleased(glTextureId);
+            Entry entry = this.entries.get((int) glTextureId);
+            if (entry != null) {
+                entry.bindlessKeyValid = false;
+            }
         }
+    }
+
+    /**
+     * Rewrites one entry's bindless slot when the mirror's current (view, sampler) pair is no
+     * longer the pair the slot was written with.
+     * <p>
+     * A mirror rebuilds its sampler in place - the record-driven filter confirmation in
+     * {@code confirmSamplerStateFromRecord}, a reach change in {@code setSamplerReach} - and
+     * neither path calls back into this registry, so no lifecycle hook fires and the slot kept
+     * the creation-time sampler. The block atlas is the texture that ordering bites: its mirror
+     * is created from a whole-image upload (whose filter inference answers LINEAR) before the
+     * game records its NEAREST parameters, the confirmation then rebuilds the mirror's own
+     * sampler to NEAREST - and a draw sampling through the array form (the model/item fast
+     * path) went on sampling through the retired LINEAR sampler while the per-texture
+     * descriptor path, keyed on the generation the rebuild bumps, picked the new one up. The
+     * terrain path never saw it (it builds its own atlas sampler); the GUI path never saw it
+     * (per-texture descriptors). Held and dropped items are the draws on the array form.
+     * <p>
+     * Every consumer of a slot resolves its texture through {@link #get(int)} immediately
+     * before looking the slot up, so refreshing here - one key comparison on a path that
+     * already consults the record - closes the window at the seat that can see both sides.
+     */
+    private void facet$bindlessRefresh(int glTextureId, Entry entry) {
+        if (this.bindlessBinding == null || entry == null) {
+            return;
+        }
+        if (entry.bindlessKeyValid && entry.bindlessKey == entry.texture.key()) {
+            return;
+        }
+        facet$bindlessRegister(glTextureId, entry.texture);
     }
 
     // ------------------------------------------------------------------
@@ -1039,6 +1094,9 @@ public final class VulkanTextureRegistry {
             // The one step of the full lookup that can change with no table mutation: the sampler parameters the game
             // set after the upload. Asked of the remembered texture directly - a version compare otherwise.
             remembered.confirmSamplerStateFromRecord(glTextureId);
+            // The confirmation above may have rebuilt the sampler in place; the bindless slot does
+            // not hear about that, so it is refreshed against the mirror's current key here.
+            facet$bindlessRefresh(glTextureId, this.entries.get((int) glTextureId));
             this.memoHits++;
             return remembered;
         }
@@ -2882,6 +2940,9 @@ public final class VulkanTextureRegistry {
         samplerEntry = this.entries.get(glTextureId);
         if (samplerEntry != null) {
             samplerEntry.texture.confirmSamplerStateFromRecord(glTextureId);
+            // As in the memoised lookup: a confirmation that rebuilt the sampler in place leaves
+            // the bindless slot naming the retired one unless it is rewritten here.
+            facet$bindlessRefresh(glTextureId, samplerEntry);
         }
         // The ownership path: when the upload hook has handed over the image this texture is being filled with, and the
         // mirrors are not copying GL's mip levels (which would need the readback), the mirror is built from those pixels.
