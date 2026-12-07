@@ -50,6 +50,10 @@ public final class SectionVisibilityGraph {
     private int[] flagsAtCell = new int[0];
     /** Per-cell 6-bit mask of outgoing directions already expanded in the active BFS. */
     private byte[] visitedOutDirs = new byte[0];
+    /** Precomputed per-cell coordinates (D-3): replaces the BFS pop-time integer divisions. */
+    private byte[] cellCoordX = new byte[0];
+    private byte[] cellCoordY = new byte[0];
+    private byte[] cellCoordZ = new byte[0];
     /** Packed BFS queue: bits 0..22 = cellIdx, bits 23..25 = entryFace, bits 26..31 = dirsVisited. */
     private int[] queue = new int[4096];
 
@@ -291,10 +295,9 @@ public final class SectionVisibilityGraph {
             }
             visitedOutDirs[cell] = (byte) (already | newOut);
 
-            int y = cell / strideY;
-            int rem = cell - y * strideY;
-            int z = rem / gridSizeX;
-            int x = rem - z * gridSizeX;
+            int y = cellCoordY[cell];
+            int z = cellCoordZ[cell];
+            int x = cellCoordX[cell];
 
             for (int d = 0; d < 6; d++) {
                 if ((newOut & (1 << d)) == 0) {
@@ -460,10 +463,9 @@ public final class SectionVisibilityGraph {
             }
             visitedOutDirs[cell] = (byte) (already | newOut);
 
-            int y = cell / strideY;
-            int rem = cell - y * strideY;
-            int z = rem / gridSizeX;
-            int x = rem - z * gridSizeX;
+            int y = cellCoordY[cell];
+            int z = cellCoordZ[cell];
+            int x = cellCoordX[cell];
 
             for (int d = 0; d < 6; d++) {
                 if ((newOut & (1 << d)) == 0) {
@@ -558,6 +560,7 @@ public final class SectionVisibilityGraph {
         gridSizeZ = sizeZ;
         gridVolume = volume;
         gridValid = true;
+        buildCellCoordTables();
 
         for (int idx = 0; idx < activeCount; idx++) {
             int slot = activeSlots[idx];
@@ -638,6 +641,7 @@ public final class SectionVisibilityGraph {
         gridSizeZ = sizeZ;
         gridVolume = volume;
         gridValid = true;
+        buildCellCoordTables();
 
         for (int i = 0; i < count; i++) {
             int cBase = i * 3;
@@ -647,6 +651,26 @@ public final class SectionVisibilityGraph {
             int cell = rx + sizeX * (rz + sizeZ * ry);
             slotAtCell[cell] = i + 1;
             flagsAtCell[cell] = descs[i].flags();
+        }
+    }
+
+    /** Rebuilds the per-cell coordinate tables for the current grid shape (D-3). */
+    private void buildCellCoordTables() {
+        if (cellCoordX.length < gridVolume) {
+            cellCoordX = new byte[gridVolume];
+            cellCoordY = new byte[gridVolume];
+            cellCoordZ = new byte[gridVolume];
+        }
+        int cell = 0;
+        for (int y = 0; y < gridSizeY; y++) {
+            for (int z = 0; z < gridSizeZ; z++) {
+                for (int x = 0; x < gridSizeX; x++) {
+                    cellCoordX[cell] = (byte) x;
+                    cellCoordY[cell] = (byte) y;
+                    cellCoordZ[cell] = (byte) z;
+                    cell++;
+                }
+            }
         }
     }
 
