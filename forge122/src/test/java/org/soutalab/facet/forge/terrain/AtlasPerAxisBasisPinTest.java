@@ -105,13 +105,13 @@ class AtlasPerAxisBasisPinTest {
         // explicit-gradient fetch (NEON-SEAT-BUNDLE S6): 1.0 / vec2 is
         // component-wise in GLSL, so each component is still divided by its
         // OWN axis of fog.atlasCells - the invariant this pin exists for.
-        assertTrue(shaders.contains(
-                        "vec2 invCells = 1.0 / max(fog.atlasCells, vec2(1.0));"),
-                "the built-in fragment no longer derives its per-axis reciprocal "
-                        + "from fog.atlasCells");
-        assertTrue(shaders.contains("(fragCell + fract(fragLocalUv)) * invCells"),
-                "the built-in fragment no longer divides the cell by the per-axis "
-                        + "fog.atlasCells");
+        assertTrue(frontend.contains("1.0f / Math.max(atlasCellsU, 1.0f)")
+                        && frontend.contains("1.0f / Math.max(atlasCellsV, 1.0f)"),
+                "the frontend no longer derives per-axis reciprocals for atlasCellsU and atlasCellsV");
+        assertTrue(shaders.contains("vec2 invCells = fog.invAtlasCells;"),
+                "the built-in vertex stage no longer reads the per-axis fog.invAtlasCells");
+        assertTrue(shaders.contains("fragCellUv + fract(fragLocalUv) * fragInvCells"),
+                "the built-in fragment no longer composes the UV with per-axis fragInvCells");
         assertFalse(shaders.contains("atlasCellsAcross"),
                 "the built-in shaders reference a single across-cells value again "
                         + "(the BH14-2 width basis, ruled superseded)");

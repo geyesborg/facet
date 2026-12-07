@@ -7,6 +7,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.lwjgl.vulkan.VK10.VK_PHYSICAL_DEVICE_TYPE_CPU;
@@ -156,8 +157,8 @@ class K3RetreatContractTest {
                         "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.gpuCull\"),"),
                 "gpuCull resolves through the K3 device rule, not an unconditional default");
         assertTrue(frontend.contains(
-                        "facet$gpuFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
-                "hiZ resolves through the K3 device rule now that Everything Culling consumes it");
+                        "facet$hiZFeatureDefault(System.getProperty(\"facet.lane1.hiZ\"),"),
+                "hiZ resolves through the K3 + CPU device rule");
         assertTrue(frontend.contains("context.deviceType()"),
                 "the resolution reads the selected device's type from the context");
         assertTrue(frontend.contains("ShaderPackRuntime.builtInPackActive()"),
@@ -215,13 +216,14 @@ class K3RetreatContractTest {
             }
             boolean[] constructed = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
             assertTrue(constructed[0], "vanilla construction defaults gpuCull on on deviceType=" + deviceType);
-            assertTrue(constructed[1], "vanilla construction defaults hiZ on on deviceType=" + deviceType);
+            boolean expectHiZ = deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU;
+            assertEquals(expectHiZ, constructed[1], "vanilla construction hiZ default on deviceType=" + deviceType);
             boolean[] packOn = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, true);
             assertTrue(packOn[0], "gpuCull default stays on at the pack activation on deviceType=" + deviceType);
-            assertTrue(packOn[1], "hiZ default stays on at the pack activation on deviceType=" + deviceType);
+            assertEquals(expectHiZ, packOn[1], "hiZ default at pack activation on deviceType=" + deviceType);
             boolean[] packOff = Lane1TerrainFrontend.facet$resolvePackDefaults(null, null, deviceType, false);
             assertTrue(packOff[0], "gpuCull default stays on at the pack deactivation on deviceType=" + deviceType);
-            assertTrue(packOff[1], "hiZ default stays on at the pack deactivation on deviceType=" + deviceType);
+            assertEquals(expectHiZ, packOff[1], "hiZ default at pack deactivation on deviceType=" + deviceType);
         }
     }
 

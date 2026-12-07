@@ -23,15 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AxisFragmentGradientContractTest {
 
     private static final String GRADIENT_FETCH =
-            "textureGrad(atlas, uv, dFdx(fragLocalUv) * invCells, dFdy(fragLocalUv) * invCells)";
+            "textureGrad(atlas, uv, dFdx(fragLocalUv) * fragInvCells, dFdy(fragLocalUv) * fragInvCells)";
 
     @Test
     void axisFragmentFetchesWithExplicitGradientsOfTheUnwrappedLocalUv() {
         for (String source : new String[]{
                 Lane1Shaders.TERRAIN_FRAGMENT, Lane1Shaders.TERRAIN_FRAGMENT_CAPTURE}) {
-            assertTrue(source.contains("vec2 invCells = 1.0 / max(fog.atlasCells, vec2(1.0));"),
-                    "the cell reciprocal is factored out once");
-            assertTrue(source.contains("vec2 uv = (fragCell + fract(fragLocalUv)) * invCells;"),
+            assertTrue(source.contains("layout(location = 0) flat in vec2 fragCellUv;"),
+                    "the cell origin UV is pre-multiplied flat from the vertex stage");
+            assertTrue(source.contains("layout(location = 3) flat in vec2 fragInvCells;"),
+                    "the cell reciprocal arrives flat from the vertex stage");
+            assertTrue(source.contains("vec2 uv = fragCellUv + fract(fragLocalUv) * fragInvCells;"),
                     "the composed atlas UV is unchanged: cell select plus fract tiling");
             assertTrue(source.contains(GRADIENT_FETCH),
                     "the fetch's gradients come from the unwrapped local coordinate");

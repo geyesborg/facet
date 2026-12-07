@@ -202,11 +202,26 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * {@link #facet$applyPackActive(boolean)} re-resolves it for every later
      * snapshot, so both seats share exactly one resolution shape.
      */
+    /**
+     * Hi-Z pyramid default: follows {@link #facet$gpuFeatureDefault} except on software CPU devices
+     * ({@code VK_PHYSICAL_DEVICE_TYPE_CPU}, e.g. Lavapipe), where full-resolution Hi-Z SPD
+     * downsampling runs on the CPU every frame and costs more than the occluded sections it saves.
+     */
+    static boolean facet$hiZFeatureDefault(String explicitValue, int deviceType, boolean packActive) {
+        if (explicitValue != null) {
+            return DebugProps.parse(explicitValue, false);
+        }
+        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_CPU) {
+            return false;
+        }
+        return facet$gpuFeatureDefault(null, deviceType, packActive);
+    }
+
     static boolean[] facet$resolvePackDefaults(String gpuCullExplicit, String hiZExplicit,
                                                int deviceType, boolean packActive) {
         return new boolean[]{
                 facet$gpuFeatureDefault(gpuCullExplicit, deviceType, packActive),
-                facet$gpuFeatureDefault(hiZExplicit, deviceType, packActive)};
+                facet$hiZFeatureDefault(hiZExplicit, deviceType, packActive)};
     }
 
     // Not final (B-2, bug-scout2-2026-12-06): the pack axis of the resolution
@@ -249,8 +264,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // strides: 0 (SOLID axis), 3 (SOLID general), 4 (CUTOUT axis), 7 (CUTOUT
     // general); the block is 2 * RUNS + 2 strides in both culls, laid out
     // identically by the shaders' emitCommand, drawPass and the census capture.
+    // Main cull adds two front-to-back distance rings for SOLID axis (region 4 at stride 8, region 5 at stride 11).
     private static final long CULL_COMMAND_BYTES =
-            (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
+            (4L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long SHADOW_CULL_COMMAND_BYTES =
             (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long COUNTER_BYTES = 8L * Integer.BYTES;
@@ -522,7 +538,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.packActiveAtResolution = packActive;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType(), packActive);
-        this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
+        this.hiZ = facet$hiZFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType(), packActive);
         this.hiZExplicitlyForced = DebugProps.parse(System.getProperty("facet.lane1.hiZ"), false);
         this.computeQueue = this.gpuCull && supportsCompute(context);
@@ -1069,7 +1085,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             fog.set(ValueLayout.JAVA_FLOAT, 8L, fogColorRgba[2]);
             fog.set(ValueLayout.JAVA_FLOAT, 12L, fogColorRgba[3]);
             fog.set(ValueLayout.JAVA_INT, 16L, fogShape);
-            fog.set(ValueLayout.JAVA_INT, 20L, 0);
+            fog.set(ValueLayout.JAVA_FLOAT, 20L, 1.0f / Math.max(fogEnd - fogStart, 0.001f));
             fog.set(ValueLayout.JAVA_INT, 24L, 0);
             fog.set(ValueLayout.JAVA_FLOAT, 28L, fogStart);
             fog.set(ValueLayout.JAVA_FLOAT, 32L, fogEnd);
@@ -1078,6 +1094,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             fog.set(ValueLayout.JAVA_FLOAT, 44L, alphaCutoff(kind));
             fog.set(ValueLayout.JAVA_FLOAT, 48L, atlasCellsU);
             fog.set(ValueLayout.JAVA_FLOAT, 52L, atlasCellsV);
+            fog.set(ValueLayout.JAVA_FLOAT, 56L, 1.0f / Math.max(atlasCellsU, 1.0f));
+            fog.set(ValueLayout.JAVA_FLOAT, 60L, 1.0f / Math.max(atlasCellsV, 1.0f));
         }
     }
 
@@ -2542,9 +2560,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         : 2 * MAX_AXIS_RUNS_PER_SECTION + 1;
             }
             (streamIndex == 0 ? axisIndices : generalIndices).bind(cmd);
-            VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
-                    (long) regionBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
-                    (long) region * Integer.BYTES, maxDraws, COMMAND_STRIDE);
+            int ringCount = (!kind.isShadow() && region == 0) ? 3 : 1;
+            for (int ring = 0; ring < ringCount; ring++) {
+                int drawRegion = ring == 0 ? region : (ring == 1 ? 4 : 5);
+                int drawBase = ring == 0 ? regionBase
+                        : (ring == 1 ? (2 * MAX_AXIS_RUNS_PER_SECTION + 2) : (3 * MAX_AXIS_RUNS_PER_SECTION + 2));
+                VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
+                        (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
+                        (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
+            }
             Lane1SinkTrace.noteCountDraw(this.frameId, layer);
             ShadowVertexCensus.noteGpuCullDraw(kind.isShadow());
         }
@@ -3505,8 +3529,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         bindings.add(new DescriptorBindingPlan.Binding(4, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
         bindings.add(new DescriptorBindingPlan.Binding(5, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
         bindings.add(new DescriptorBindingPlan.Binding(6, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, fragment, 1));
-        bindings.add(new DescriptorBindingPlan.Binding(7, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, fragment, 1));
-        bindings.add(new DescriptorBindingPlan.Binding(8, DescriptorBindingPlan.Kind.UNIFORM_BUFFER, fragment, 1));
+        EnumSet<ShaderStage> vertexAndFragment = EnumSet.of(ShaderStage.VERTEX, ShaderStage.FRAGMENT);
+        bindings.add(new DescriptorBindingPlan.Binding(7, DescriptorBindingPlan.Kind.COMBINED_IMAGE_SAMPLER, vertexAndFragment, 1));
+        bindings.add(new DescriptorBindingPlan.Binding(8, DescriptorBindingPlan.Kind.UNIFORM_BUFFER, vertexAndFragment, 1));
         bindings.add(new DescriptorBindingPlan.Binding(9, DescriptorBindingPlan.Kind.STORAGE_BUFFER, vertex, 1));
         return new DescriptorBindingPlan(bindings);
     }

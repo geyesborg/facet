@@ -61,7 +61,7 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains("binding = 7) readonly buffer FaceCounts"));
         assertTrue(shader.contains("uint quads = faceCounts[slot * 12u + faceBase + face];"));
         assertTrue(shader.contains(
-                "emitAxisRuns(layer * 2u, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
+                "emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
         assertFalse(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
         assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
         assertTrue(shader.contains("(uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);"));
@@ -82,7 +82,7 @@ class TerrainCullStageContractTest {
         for (String cullShader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
             assertTrue(cullShader.contains("region == 1u ? 3u * pc.regionStride"));
             assertTrue(cullShader.contains("region == 2u ? 4u * pc.regionStride"));
-            assertTrue(cullShader.contains(": 7u * pc.regionStride;"));
+            assertTrue(cullShader.contains("7u * pc.regionStride"));
             assertTrue(cullShader.contains("(regionBase + index) * 5u"));
         }
         for (String shader : List.of(Lane1Shaders.CULL_COMPUTE, Lane1Shaders.SHADOW_CULL_COMPUTE)) {
