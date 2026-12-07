@@ -166,8 +166,8 @@ class PackDescriptorZeroAllocContractTest {
         String body = methodBody(read(EXECUTOR), "private long resolutionStamp(");
         assertTrue(body.contains("attachments.resizeGeneration()"),
                 "resolutionStamp keeps resizeGeneration");
-        assertTrue(body.contains("attachments.pingPongStateHash()"),
-                "resolutionStamp folds pingPongStateHash");
+        assertTrue(body.contains("attachments.pingPongStateHashMasked("),
+                "resolutionStamp folds pingPongStateHash (C-11 masked variant)");
         assertFalse(body.contains("attachments.attachmentVersion()"),
                 "monotonic attachmentVersion must not bust U-2 cache on every flip");
     }
