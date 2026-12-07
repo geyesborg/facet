@@ -310,6 +310,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private long stagedKeysSeq = -1L;
     /** Scratch buffer for draining dirty slot indices from TerrainSectionStore. */
     private final int[] dirtySlotScratch = new int[4096];
+
+    // C-10 supply monitor split (q-facet-v040-0606): while a supplyFrameDescriptors call is
+    // being timed, the two synchronized (store) blocks on its path file their entry wait and
+    // in-monitor work into these accumulators; the supply wrapper files the split into
+    // BackendCallCounters once per call. All zero-cost while the measurement family is off
+    // (supplyTiming is false then, and every hook below is one boolean check).
+    private boolean supplyTiming;
+    private long supplyStoreWaitNanos;
+    private long supplyStoreWorkNanos;
     private final int[] dirtySlotVisit = new int[MAX_SECTIONS];
     private int dirtySlotVisitToken;
     private int descCount;
@@ -1536,12 +1545,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             invalidateSlotSync();
             descStore = store;
         }
+        long stageStoreWaitBegin = supplyTiming ? System.nanoTime() : 0L;
         synchronized (store) {
+            long stageStoreAcquired = supplyStoreAcquired(stageStoreWaitBegin);
             descCount = store.slotHighWater();
             if (rangesStaging != null) {
                 axisIndices.ensureCapacity(store.maxAxisLayerQuads());
                 generalIndices.ensureCapacity(store.maxGeneralLayerQuads());
             }
+            supplyStoreWorkEnd(stageStoreAcquired);
         }
     }
 
@@ -1551,11 +1563,52 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * last synced. Calling this every frame is O(1) when residency is unchanged and O(k) for
      * k changed sections.
      */
-    public synchronized void supplyFrameDescriptors(int seatSlot) {
-        facet$refreshPackDefaults();
-        int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
-        stageDescriptors();
-        uploadFrameDescriptors(slot);
+    public void supplyFrameDescriptors(int seatSlot) {
+        // C-10 (q-facet-v040-0606): the entry wait for this frontend's monitor is part of
+        // what the split measures, so the timing starts here, outside the synchronized body.
+        // While the measurement family is off the call is the plain body with one branch.
+        if (!org.soutalab.facet.vulkan.BackendCallCounters.enabled()) {
+            supplyFrameDescriptorsBody(seatSlot, 0L);
+            return;
+        }
+        supplyFrameDescriptorsBody(seatSlot, System.nanoTime());
+    }
+
+    private synchronized void supplyFrameDescriptorsBody(int seatSlot, long timingBegin) {
+        long acquired = timingBegin == 0L ? 0L : System.nanoTime();
+        supplyTiming = timingBegin != 0L;
+        supplyStoreWaitNanos = 0L;
+        supplyStoreWorkNanos = 0L;
+        try {
+            facet$refreshPackDefaults();
+            int slot = Math.floorMod(seatSlot, FRAME_SLOTS);
+            stageDescriptors();
+            uploadFrameDescriptors(slot);
+        } finally {
+            if (timingBegin != 0L) {
+                org.soutalab.facet.vulkan.BackendCallCounters.noteSupplyFrame(
+                        System.nanoTime() - timingBegin, acquired - timingBegin,
+                        supplyStoreWaitNanos, supplyStoreWorkNanos);
+            }
+            supplyTiming = false;
+        }
+    }
+
+    /** Files one timed store-monitor entry: returns the acquisition stamp, or 0 untimed. */
+    private long supplyStoreAcquired(long waitBegin) {
+        if (!supplyTiming) {
+            return 0L;
+        }
+        long now = System.nanoTime();
+        supplyStoreWaitNanos += now - waitBegin;
+        return now;
+    }
+
+    /** Closes a store-monitor segment opened by {@link #supplyStoreAcquired(long)}. */
+    private void supplyStoreWorkEnd(long acquired) {
+        if (supplyTiming && acquired != 0L) {
+            supplyStoreWorkNanos += System.nanoTime() - acquired;
+        }
     }
 
     private void uploadFrameDescriptors(int slot) {
@@ -1566,11 +1619,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         long currentSeq;
         int highWater;
         int delta;
+        long uploadStoreWaitBegin = supplyTiming ? System.nanoTime() : 0L;
         synchronized (store) {
+            long uploadStoreAcquired = supplyStoreAcquired(uploadStoreWaitBegin);
             currentSeq = store.slotMutationSeq();
             highWater = store.slotHighWater();
             descCount = highWater;
             if (syncedDescSeq[slot] == currentSeq) {
+                supplyStoreWorkEnd(uploadStoreAcquired);
                 return;
             }
             delta = store.collectDirtySlots(syncedDescSeq[slot], dirtySlotScratch);
@@ -1608,6 +1664,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 }
                 stagedKeysSeq = currentSeq;
             }
+            supplyStoreWorkEnd(uploadStoreAcquired);
         }
         if (axisSpace instanceof DeviceLocalSlabSpace || !frameDescs[slot].isHostMapped()) {
             // Ensure batched vkCmdCopyBuffer uploads into DEVICE_LOCAL terrain slabs and

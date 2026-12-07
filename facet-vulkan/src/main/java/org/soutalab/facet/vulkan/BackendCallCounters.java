@@ -74,6 +74,38 @@ public final class BackendCallCounters {
     private static long lane3DroppedDraws;
 
     /**
+     * C-10 (q-facet-v040-0606): the Lane 1 descriptor supply's monitor split, filed once per
+     * {@code Lane1TerrainFrontend.supplyFrameDescriptors} call by the frontend itself. The
+     * render thread waits on two monitors in that call - the frontend's own monitor (held by
+     * the cull-dispatch recorders) and the {@code TerrainSectionStore} monitor (held by the
+     * mesher threads) - and JFR {@code jdk.JavaMonitorEnter} never materialised in the speed
+     * harness (no flight-recorder wiring exists anywhere in the launch path), so the split is
+     * measured in-process instead: {@code supplyWaitThisNanos} is the entry wait for the
+     * frontend monitor, {@code supplyStoreWaitNanos} the entry waits for the store monitor,
+     * {@code supplyStoreWorkNanos} the time spent inside the store monitor doing the upload
+     * work, and the remainder of {@code supplyTotalNanos} is the call's own uncontended work.
+     * Timings are filed only while the measurement family is collecting (the caller checks
+     * {@link #enabled()} first), so an instrument-OFF run pays one folded branch per frame.
+     */
+    private static long supplyCalls;
+    private static long supplyTotalNanos;
+    private static long supplyWaitThisNanos;
+    private static long supplyStoreWaitNanos;
+    private static long supplyStoreWorkNanos;
+
+    /**
+     * C-12 (q-facet-v040-0606): the Lane 2 window draw census, counted UNCONDITIONALLY like
+     * the Lane 3 / U-2 families - one increment per input consumed as drawn in
+     * {@code PackLane2Windows.emit} (split main / shadow) and one per input consumed as
+     * skipped. The per-draw fixed cost of the window path is charged per drawn input, so a
+     * leg needs the drawn count beside packRecord to attribute it; no existing census carried
+     * the window draw count (the GLSM census counts the stub's surface, not Lane 2 windows).
+     */
+    private static long lane2WindowDrawsMain;
+    private static long lane2WindowDrawsShadow;
+    private static long lane2WindowSkips;
+
+    /**
      * Lane 3 excursions: one per {@code DirectGlDispatcher.enterLane3} depth 0&rarr;1 transition,
      * counted unconditionally like the sink counters above (PERF-SCOUT4 V-2). The transition is
      * in exact 1:1 correspondence with the register sync pair the converter pays per outermost
@@ -111,6 +143,14 @@ public final class BackendCallCounters {
     private static long lastReportedLane3Excursions;
     private static long lastReportedU2StampHits;
     private static long lastReportedU2StampMisses;
+    private static long lastReportedSupplyCalls;
+    private static long lastReportedSupplyTotalNanos;
+    private static long lastReportedSupplyWaitThisNanos;
+    private static long lastReportedSupplyStoreWaitNanos;
+    private static long lastReportedSupplyStoreWorkNanos;
+    private static long lastReportedLane2WindowDrawsMain;
+    private static long lastReportedLane2WindowDrawsShadow;
+    private static long lastReportedLane2WindowSkips;
     private static final long[] lastReportedLane3Ops = new long[Lane3Op.values().length];
     private static long lastReportedFrame = -1L;
 
@@ -248,6 +288,70 @@ public final class BackendCallCounters {
         return u2StampMisses;
     }
 
+    /**
+     * Files one descriptor-supply call's monitor split (C-10). The frontend measures and
+     * calls this once per supply, and only while {@link #enabled()} - the values are the
+     * caller's entry-to-return total, the wait for the frontend monitor, the waits for the
+     * store monitor, and the work done inside the store monitor, all in nanoseconds.
+     */
+    public static void noteSupplyFrame(long totalNanos, long waitThisNanos,
+                                       long storeWaitNanos, long storeWorkNanos) {
+        supplyCalls++;
+        supplyTotalNanos += totalNanos;
+        supplyWaitThisNanos += waitThisNanos;
+        supplyStoreWaitNanos += storeWaitNanos;
+        supplyStoreWorkNanos += storeWorkNanos;
+    }
+
+    /** The descriptor-supply calls filed since boot (C-10). */
+    public static long supplyCalls() {
+        return supplyCalls;
+    }
+
+    /** The entry wait for the frontend monitor across filed supply calls, nanoseconds. */
+    public static long supplyWaitThisNanos() {
+        return supplyWaitThisNanos;
+    }
+
+    /** The entry waits for the store monitor across filed supply calls, nanoseconds. */
+    public static long supplyStoreWaitNanos() {
+        return supplyStoreWaitNanos;
+    }
+
+    /** The work inside the store monitor across filed supply calls, nanoseconds. */
+    public static long supplyStoreWorkNanos() {
+        return supplyStoreWorkNanos;
+    }
+
+    /** One Lane 2 window input was consumed as drawn (C-12). */
+    public static void noteLane2WindowDraw(boolean shadow) {
+        if (shadow) {
+            lane2WindowDrawsShadow++;
+        } else {
+            lane2WindowDrawsMain++;
+        }
+    }
+
+    /** One Lane 2 window input was consumed as skipped (C-12). */
+    public static void noteLane2WindowSkip() {
+        lane2WindowSkips++;
+    }
+
+    /** The Lane 2 main-window draws since boot (C-12). */
+    public static long lane2WindowDrawsMain() {
+        return lane2WindowDrawsMain;
+    }
+
+    /** The Lane 2 shadow-window draws since boot (C-12). */
+    public static long lane2WindowDrawsShadow() {
+        return lane2WindowDrawsShadow;
+    }
+
+    /** The Lane 2 window inputs skipped since boot (C-12). */
+    public static long lane2WindowSkips() {
+        return lane2WindowSkips;
+    }
+
     /** The keys as one space-separated fragment, for a reader that prints its own line. */
     public static String format() {
         return "stubDispatchCalls=" + calls + " stubDispatchNanos=" + callNanos
@@ -255,6 +359,13 @@ public final class BackendCallCounters {
                 + " lane3SinkCalls=" + lane3SinkCalls + " lane3Draws=" + lane3Draws
                 + " lane3Dispatches=" + lane3Dispatches + " lane3DroppedDraws=" + lane3DroppedDraws
                 + " u2StampHits=" + u2StampHits + " u2StampMisses=" + u2StampMisses
+                + " supplyCalls=" + supplyCalls + " supplyTotalNanos=" + supplyTotalNanos
+                + " supplyWaitThisNanos=" + supplyWaitThisNanos
+                + " supplyStoreWaitNanos=" + supplyStoreWaitNanos
+                + " supplyStoreWorkNanos=" + supplyStoreWorkNanos
+                + " lane2WindowDraws=" + lane2WindowDrawsMain
+                + " lane2WindowShadowDraws=" + lane2WindowDrawsShadow
+                + " lane2WindowSkips=" + lane2WindowSkips
                 + " lane3Excursions=" + lane3Excursions + " lane3BootExcursions=" + lane3BootExcursions
                 + " lane3Ops=[" + opBreakdown(lane3Ops) + "]"
                 + " lane3BootOps=[" + opBreakdown(lane3BootOps) + "]";
@@ -298,6 +409,14 @@ public final class BackendCallCounters {
                 + " lane3DroppedDraws=" + (lane3DroppedDraws - lastReportedLane3DroppedDraws)
                 + " u2StampHits=" + (u2StampHits - lastReportedU2StampHits)
                 + " u2StampMisses=" + (u2StampMisses - lastReportedU2StampMisses)
+                + " supplyCalls=" + (supplyCalls - lastReportedSupplyCalls)
+                + " supplyTotalNanos=" + (supplyTotalNanos - lastReportedSupplyTotalNanos)
+                + " supplyWaitThisNanos=" + (supplyWaitThisNanos - lastReportedSupplyWaitThisNanos)
+                + " supplyStoreWaitNanos=" + (supplyStoreWaitNanos - lastReportedSupplyStoreWaitNanos)
+                + " supplyStoreWorkNanos=" + (supplyStoreWorkNanos - lastReportedSupplyStoreWorkNanos)
+                + " lane2WindowDraws=" + (lane2WindowDrawsMain - lastReportedLane2WindowDrawsMain)
+                + " lane2WindowShadowDraws=" + (lane2WindowDrawsShadow - lastReportedLane2WindowDrawsShadow)
+                + " lane2WindowSkips=" + (lane2WindowSkips - lastReportedLane2WindowSkips)
                 + " lane3Excursions=" + (lane3Excursions - lastReportedLane3Excursions));
         Lane3Op[] ops = Lane3Op.values();
         for (int i = 0; i < ops.length; i++) {
@@ -317,6 +436,14 @@ public final class BackendCallCounters {
         lastReportedLane3Excursions = lane3Excursions;
         lastReportedU2StampHits = u2StampHits;
         lastReportedU2StampMisses = u2StampMisses;
+        lastReportedSupplyCalls = supplyCalls;
+        lastReportedSupplyTotalNanos = supplyTotalNanos;
+        lastReportedSupplyWaitThisNanos = supplyWaitThisNanos;
+        lastReportedSupplyStoreWaitNanos = supplyStoreWaitNanos;
+        lastReportedSupplyStoreWorkNanos = supplyStoreWorkNanos;
+        lastReportedLane2WindowDrawsMain = lane2WindowDrawsMain;
+        lastReportedLane2WindowDrawsShadow = lane2WindowDrawsShadow;
+        lastReportedLane2WindowSkips = lane2WindowSkips;
         System.arraycopy(lane3Ops, 0, lastReportedLane3Ops, 0, lane3Ops.length);
         lastReportedFrame = frameId;
     }
