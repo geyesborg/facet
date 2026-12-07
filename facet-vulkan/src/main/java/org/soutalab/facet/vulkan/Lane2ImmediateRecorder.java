@@ -19273,6 +19273,17 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     boolean boxPreProbeDone;
 
 
+    /**
+     * Cap for {@code FACET_MENU_GROUP}, the menu-phase group texture census. Sized to
+     * outlast the loading phase: in the 2026-12-07 FTB session the previous cap of 24 was
+     * consumed entirely by frame-0 loading groups, so no menu-phase line - the phase the
+     * census exists for - was ever printed. {@code FacetLogLimiter} raises the tag's
+     * per-tag limit to this same value; the pair is the bound, and raising one without
+     * the other re-creates the cut.
+     */
+    static final int MENU_GROUP_CENSUS_LIMIT = 512;
+
+
     /** Bounded count for {@code FACET_MENU_GROUP}, the menu-phase group texture census. */
     int menuGroupCensus;
 
@@ -22245,7 +22256,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                             + " verts=" + mesh.vertexCount() + " target=" + group.target
                             + " worldPass=" + this.worldPassActive);
                 }
-                if (this.menuGroupCensus < 24 && !this.worldPassActive) {
+                if (this.menuGroupCensus < MENU_GROUP_CENSUS_LIMIT && !this.worldPassActive) {
                     this.menuGroupCensus++;
                     System.out.println("[Facet] FACET_MENU_GROUP frame=" + this.frame.frameId
                             + " texture=" + group.texture + " format=" + group.formatId
