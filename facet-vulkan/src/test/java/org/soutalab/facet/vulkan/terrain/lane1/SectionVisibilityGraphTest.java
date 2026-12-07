@@ -114,6 +114,94 @@ class SectionVisibilityGraphTest {
     }
 
     @Test
+    void removedSectionCellIsClearedOnNextGeneration() {
+        TerrainSectionStore store = newStore();
+        int opaqueFloor = SectionDesc.FLAG_VISIBILITY_BAKED;
+        int opaqueRoofSky = SectionDesc.FLAG_VISIBILITY_BAKED | SectionDesc.FLAG_SKY_EXPOSED;
+        int openCave = SectionDesc.VIS_PAIR_MASK | SectionDesc.FLAG_VISIBILITY_BAKED;
+
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                store.uploadRaw(x, 1, z, emptyWithFlags(opaqueRoofSky), 1L);
+                if (x != 0 || z != 0) {
+                    store.uploadRaw(x, 0, z, emptyWithFlags(opaqueFloor), 1L);
+                }
+            }
+        }
+        store.uploadRaw(0, 0, 0, emptyWithFlags(openCave), 1L);
+
+        SectionVisibilityGraph graph = new SectionVisibilityGraph();
+        CameraPose camAbove = new CameraPose(8.0, 40.0, 8.0, 0f, 20f);
+        TerrainSectionStore.ResidentSnapshot gen1 = store.snapshot();
+        int caveSlotGen1 = slotOf(gen1, 0, 0, 0);
+        graph.computeMainVisibility(gen1, camAbove, ALL_OPEN_FRUSTUM);
+        assertFalse(graph.isMainVisible(caveSlotGen1), "sealed cave must be culled at gen 1");
+
+        // Removing the roof centre must clear its cell on the next grid rebuild: if the stale
+        // opaque flags survived, the cave below would stay culled forever.
+        assertTrue(store.remove(0, 1, 0, 1L));
+        TerrainSectionStore.ResidentSnapshot gen2 = store.snapshot();
+        int caveSlotGen2 = slotOf(gen2, 0, 0, 0);
+        graph.computeMainVisibility(gen2, camAbove, ALL_OPEN_FRUSTUM);
+        assertTrue(graph.isMainVisible(caveSlotGen2),
+                "cave must become visible once the removed roof cell no longer blocks propagation");
+        graph.computeShadowVisibility(gen2);
+        assertTrue(graph.isShadowVisible(caveSlotGen2),
+                "cave must become shadow-visible once the removed roof cell is cleared");
+    }
+
+    @Test
+    void snapshotThenSlotViewSwitchRebuildsConsistentGrid() {
+        TerrainSectionStore store = newStore();
+        int opaqueRoofSky = SectionDesc.FLAG_VISIBILITY_BAKED | SectionDesc.FLAG_SKY_EXPOSED;
+        int openCave = SectionDesc.VIS_PAIR_MASK | SectionDesc.FLAG_VISIBILITY_BAKED;
+        for (int x = -1; x <= 1; x++) {
+            for (int z = -1; z <= 1; z++) {
+                store.uploadRaw(x, 1, z, emptyWithFlags(opaqueRoofSky), 1L);
+                if (x != 0 || z != 0) {
+                    store.uploadRaw(x, 0, z, emptyWithFlags(SectionDesc.FLAG_VISIBILITY_BAKED), 1L);
+                }
+            }
+        }
+        store.uploadRaw(0, 0, 0, emptyWithFlags(openCave), 1L);
+
+        SectionVisibilityGraph graph = new SectionVisibilityGraph();
+        CameraPose camAbove = new CameraPose(8.0, 40.0, 8.0, 0f, 20f);
+        TerrainSectionStore.ResidentSnapshot snap = store.snapshot();
+        graph.computeMainVisibility(snap, camAbove, ALL_OPEN_FRUSTUM);
+        assertFalse(graph.isMainVisible(slotOf(snap, 0, 0, 0)), "sealed cave culled via snapshot");
+
+        // Same generation number, other variant: the grid must rebuild (variant flag differs)
+        // and produce the same verdicts against the stable slot indices.
+        TerrainSectionStore.SlotView view = store.slotView();
+        graph.computeMainVisibility(view, camAbove, ALL_OPEN_FRUSTUM);
+        assertTrue(graph.isMainVisible(slotOf(view, 0, 1, 0)), "roof visible via SlotView");
+        assertFalse(graph.isMainVisible(slotOf(view, 0, 0, 0)), "sealed cave culled via SlotView");
+    }
+
+    private static int slotOf(TerrainSectionStore.ResidentSnapshot snap, int sx, int sy, int sz) {
+        SectionDesc[] descs = snap.descs();
+        for (int i = 0; i < descs.length; i++) {
+            if (descs[i].sectionX() == sx && descs[i].sectionY() == sy && descs[i].sectionZ() == sz) {
+                return i;
+            }
+        }
+        throw new AssertionError("section not in snapshot: " + sx + "," + sy + "," + sz);
+    }
+
+    private static int slotOf(TerrainSectionStore.SlotView view, int sx, int sy, int sz) {
+        for (int idx = 0; idx < view.activeCount; idx++) {
+            int slot = view.activeSlots[idx];
+            int cBase = slot * 3;
+            if (view.sectionCoords[cBase] == sx && view.sectionCoords[cBase + 1] == sy
+                    && view.sectionCoords[cBase + 2] == sz) {
+                return slot;
+            }
+        }
+        throw new AssertionError("section not in SlotView: " + sx + "," + sy + "," + sz);
+    }
+
+    @Test
     void unbakedDescriptorsStayConservativelyVisible() {
         TerrainSectionStore store = newStore();
         store.uploadRaw(0, 0, 0, emptyWithFlags(0), 1L);
