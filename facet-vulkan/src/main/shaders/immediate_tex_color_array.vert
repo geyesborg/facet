@@ -65,7 +65,7 @@ void main() {
     } else {
         v_TexCoord = a_TexCoord;
     }
-    v_Color = a_Color;
+    v_Color = record.u_RecordPad3.x > 0.5 ? a_Color * record.u_RecordPad2 : a_Color;
     v_FogDistance = (int(record.u_FogParams.w + 0.5) & 7) == 0 ? 0.0 : facetFogDistance(record, a_Position);
     gl_Position = record.u_ProjectionMatrix * vec4(a_Position, 1.0);
 }
