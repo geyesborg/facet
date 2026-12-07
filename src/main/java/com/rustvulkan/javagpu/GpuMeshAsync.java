@@ -111,6 +111,18 @@ public final class GpuMeshAsync {
 
     private static final Map<Integer, DirectCopy> DIRECT = new java.util.HashMap<>();
 
+    /** Sections forced onto the CPU mesher after a dispatch-time failure.
+     * Keyed by BlockPos.toLong; positions are stable per section. Bounded in
+     * practice because failures are rare, and entries never hurt correctness —
+     * the CPU mesher is always a valid compile. */
+    private static final java.util.Set<Long> CPU_FALLBACK = new java.util.HashSet<>();
+
+    /** JavaMesher compile-time gate: true when a previous async dispatch of
+     * this section failed at batch time and it must stay on the CPU mesher. */
+    public static synchronized boolean cpuForced(BlockPos pos) {
+        return CPU_FALLBACK.contains(pos.toLong());
+    }
+
     /** JavaTerrain.uploaded: the pending GPU-direct copy for this buffer, or
      * null. Consumed exactly once; the caller owns the staging reference and
      * must release it after encoding the copy. */
@@ -129,8 +141,18 @@ public final class GpuMeshAsync {
         }
         GpuMeshCompute.Result result = pending.handle.await();
         if (result.notDispatchable() || result.overflowed()) {
-            throw new IllegalStateException("async GPU mesh failed: notDispatchable=" + result.notDispatchable()
-                    + " overflowed=" + result.overflowed());
+            // The worker is gone — no fallback is possible inside this compile.
+            // Force the section onto the CPU mesher permanently and schedule a
+            // recompile; throwing here would only corrupt the upload pipeline.
+            // Dispatch-time ineligibility is either permanent (a state fact the
+            // shader cannot reproduce) or a rare resident-store race, for which
+            // the CPU path is the correct conservative answer anyway.
+            result.releaseStaging();
+            synchronized (GpuMeshAsync.class) {
+                CPU_FALLBACK.add(pending.pos.toLong());
+            }
+            renderChunk.setNeedsUpdate(false);
+            return;
         }
         int j = layer.ordinal();
         if (result.layerVertices(j) == 0) {

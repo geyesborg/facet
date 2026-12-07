@@ -622,7 +622,7 @@ public final class JavaMesher {
                 gpuPackVolumeNs += gpuInput.volumePackNs;
                 gpuPackCopyNs += gpuInput.arrayCopyNs;
                 gpuPackGateNs += gpuInput.gateNs;
-                gpuUse = gpuInput.dispatchable();
+                gpuUse = gpuInput.dispatchable() && !com.rustvulkan.javagpu.GpuMeshAsync.cpuForced(blockpos);
             }
             byte[][] gpuCpuLayers = gpuResolved != null && !gpuUse && GpuMeshCompute.validationEnabled()
                     ? new byte[4][] : null;
