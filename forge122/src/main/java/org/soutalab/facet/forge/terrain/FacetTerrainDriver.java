@@ -219,6 +219,12 @@ public final class FacetTerrainDriver {
 
     /** Light-array fingerprint per resident section, taken when its mesh was built. */
     private final Long2IntOpenHashMap lightFingerprints = new Long2IntOpenHashMap();
+    /** Worker-computed raw light fingerprints keyed by pending section, drained on completion. */
+    private final Long2ObjectOpenHashMap<int[]> pendingRawFingerprints = new Long2ObjectOpenHashMap<>();
+    /** Reusable per-layer scratch buffers for {@link #drawChunkLayer}. */
+    private final float[] drawProjectionScratch = new float[16];
+    private final float[] drawModelViewScratch = new float[16];
+    private final double[] drawViewpointScratch = new double[3];
     private int lightSweepCursor;
 
     /**
@@ -792,6 +798,7 @@ public final class FacetTerrainDriver {
         // while faceData (and its rebuild seat above) survives: re-arm the table
         // push here too (DS-AUDIT F-3).
         pushedTextureCellCount = -1;
+        pendingRawFingerprints.clear();
         org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         org.soutalab.facet.impl.render.entity.EntityBearingChunks.clear(this.world);
         this.world = world;
@@ -1387,6 +1394,7 @@ public final class FacetTerrainDriver {
                     pendingIt.remove();
                     pendingSinceMillis.remove(k);
                     pendingBuildGenerations.remove(k);
+                    pendingRawFingerprints.remove(k);
                     discardPendingBuild(stale);
                     purged++;
                 }
@@ -1473,6 +1481,7 @@ public final class FacetTerrainDriver {
                     if (stale != null) {
                         pendingSinceMillis.remove(k);
                         pendingBuildGenerations.remove(k);
+                        pendingRawFingerprints.remove(k);
                         discardPendingBuild(stale);
                     }
                     // The scanner reads a 3x3x3 neighbourhood, so the vanished section
@@ -2087,18 +2096,26 @@ public final class FacetTerrainDriver {
             if (LittleTilesTerrainAdapter.present()) {
                 littleTiles.triggerSection(world, sx, sy, sz);
             }
-            org.soutalab.facet.vulkan.FramePassTimings.begin("stLightFingerprint");
-            try {
-                // The fingerprint of the data the build was actually issued from:
-                // the scanner computed it over the arrays its fill just gathered,
-                // instead of this seat re-walking the same six light arrays (plus
-                // the neighbour strips) out of the world a second time (earlyS7).
-                // The value is the same chain over the same bytes; the sweep below
-                // keeps re-reading the world through lightFingerprint, which has no
-                // fill to take the value from.
-                lightFingerprints.put(k, ForgeSectionScanner.lastFillFingerprint());
-            } finally {
-                org.soutalab.facet.vulkan.FramePassTimings.end("stLightFingerprint");
+            final RawSectionNeighborhood capturedRaw = raw;
+            final int[] rawFpBox;
+            if (capturedRaw == null) {
+                rawFpBox = null;
+                org.soutalab.facet.vulkan.FramePassTimings.begin("stLightFingerprint");
+                try {
+                    // The fingerprint of the data the build was actually issued from:
+                    // the scanner computed it over the arrays its fill just gathered,
+                    // instead of this seat re-walking the same six light arrays (plus
+                    // the neighbour strips) out of the world a second time (earlyS7).
+                    // The value is the same chain over the same bytes; the sweep below
+                    // keeps re-reading the world through lightFingerprint, which has no
+                    // fill to take the value from.
+                    lightFingerprints.put(k, ForgeSectionScanner.lastFillFingerprint());
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("stLightFingerprint");
+                }
+            } else {
+                rawFpBox = new int[1];
+                pendingRawFingerprints.put(k, rawFpBox);
             }
             if (!populatedChunks.contains(net.minecraft.util.math.ChunkPos.asLong(sx, sz))) {
                 // The chunk's light is not populated yet: this mesh will carry zero light.
@@ -2108,14 +2125,16 @@ public final class FacetTerrainDriver {
             } else {
                 awaitingLight.remove(k);
             }
-            final RawSectionNeighborhood capturedRaw = raw;
             final ForgeBlockFaceData capturedFaceData = faceData;
             CompletableFuture<MeshBuffers> future;
             org.soutalab.facet.vulkan.FramePassTimings.begin("stBuildIssue");
             try {
                 if (capturedRaw != null) {
                     future = scheduler.build(snapshot, capturedFaceData, buildOptions(),
-                            () -> ForgeSectionScanner.unpackRaw(capturedRaw, snapshot, capturedFaceData));
+                            () -> {
+                                rawFpBox[0] = ForgeSectionScanner.computeRawFingerprint(capturedRaw);
+                                ForgeSectionScanner.unpackRaw(capturedRaw, snapshot, capturedFaceData);
+                            });
                 } else {
                     future = scheduler.build(snapshot, capturedFaceData, buildOptions());
                 }
@@ -2336,6 +2355,10 @@ public final class FacetTerrainDriver {
             it.remove();
             pendingSinceMillis.remove(k);
             int buildGeneration = pendingBuildGenerations.remove(k);
+            int[] rawFpBox = pendingRawFingerprints.remove(k);
+            if (!future.isCancelled() && !future.isCompletedExceptionally() && rawFpBox != null) {
+                lightFingerprints.put(k, rawFpBox[0]);
+            }
             if (future.isCancelled()) {
                 // The silent drop, counted (R-124 path 3): a cancelled or
                 // exception-completed build used to vanish here with no counter,
@@ -2564,6 +2587,11 @@ public final class FacetTerrainDriver {
      *         which case the caller keeps its fallback pose
      */
     public static double[] viewpointFromModelView(float[] modelView) {
+        double[] out = new double[3];
+        return viewpointFromModelView(modelView, out) ? out : null;
+    }
+
+    static boolean viewpointFromModelView(float[] modelView, double[] out) {
         double t0 = modelView[12];
         double t1 = modelView[13];
         double t2 = modelView[14];
@@ -2575,15 +2603,18 @@ public final class FacetTerrainDriver {
         double c2 = modelView[2];
         double length = Math.sqrt(c0 * c0 + c1 * c1 + c2 * c2);
         if (!(length > 0.5 && length < 1.5)) {
-            return null;
+            return false;
         }
         double px = -(modelView[0] * t0 + modelView[1] * t1 + modelView[2] * t2);
         double py = -(modelView[4] * t0 + modelView[5] * t1 + modelView[6] * t2);
         double pz = -(modelView[8] * t0 + modelView[9] * t1 + modelView[10] * t2);
         if (!Double.isFinite(px) || !Double.isFinite(py) || !Double.isFinite(pz)) {
-            return null;
+            return false;
         }
-        return new double[] {px, py, pz};
+        out[0] = px;
+        out[1] = py;
+        out[2] = pz;
+        return true;
     }
 
     /**
@@ -2613,8 +2644,8 @@ public final class FacetTerrainDriver {
         if (backend == null) {
             return;
         }
-        float[] projection = new float[16];
-        float[] modelView = new float[16];
+        float[] projection = this.drawProjectionScratch;
+        float[] modelView = this.drawModelViewScratch;
         java.nio.FloatBuffer projBuf = ActiveRenderInfoAccessor.getProjectionMatrix();
         java.nio.FloatBuffer mvBuf = ActiveRenderInfoAccessor.getModelViewMatrix();
         for (int i = 0; i < 16; i++) {
@@ -2627,10 +2658,11 @@ public final class FacetTerrainDriver {
         // therefore yields the camera's world-axis offset from the entity's feet, not an
         // absolute world coordinate; compose feet + offset so terrain stays anchored to
         // the player's world position (matching ShaderFrameStateFeeder's cameraPosition).
-        double[] viewpoint = viewpointFromModelView(modelView);
-        double originX = viewpoint != null ? cameraX + viewpoint[0] : cameraX;
-        double originY = viewpoint != null ? cameraY + viewpoint[1] : cameraY;
-        double originZ = viewpoint != null ? cameraZ + viewpoint[2] : cameraZ;
+        double[] viewpoint = this.drawViewpointScratch;
+        boolean hasViewpoint = viewpointFromModelView(modelView, viewpoint);
+        double originX = hasViewpoint ? cameraX + viewpoint[0] : cameraX;
+        double originY = hasViewpoint ? cameraY + viewpoint[1] : cameraY;
+        double originZ = hasViewpoint ? cameraZ + viewpoint[2] : cameraZ;
         if (ordinal == 0) {
             // The frame's first layer call: republish the coloured lights a mod
             // (Colored Lux) gathered for this frame into the backend's native

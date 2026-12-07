@@ -2849,6 +2849,11 @@ public final class ForgeBlockFaceData implements BlockFaceData {
         return state >= 0 && state < stateCount && columnTintCacheable[state];
     }
 
+    /** Epoch token that changes whenever {@link #columnTintCacheable} is refreshed. */
+    long columnTintCacheEpoch() {
+        return blockColorRegistration ^ ((long) blockColorMapSize << 32);
+    }
+
     /**
      * The safety valve of ruling Q11-3, called once at the head of every scanner
      * fill: a mod that registers a colour handler after this table was built would

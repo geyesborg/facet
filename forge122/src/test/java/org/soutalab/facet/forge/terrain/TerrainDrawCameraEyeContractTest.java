@@ -135,7 +135,7 @@ class TerrainDrawCameraEyeContractTest {
     @Test
     void theDriverComposesFeetPlusModelViewOffset() throws Exception {
         String driver = Files.readString(findRepoFile(DRIVER, "../" + DRIVER));
-        assertTrue(driver.contains("viewpointFromModelView(modelView)"),
+        assertTrue(driver.contains("viewpointFromModelView(modelView"),
                 "drawChunkLayer derives the feet-relative offset from the model-view it already reads");
         assertTrue(driver.contains("cameraX + viewpoint[0]")
                         && driver.contains("cameraY + viewpoint[1]")
