@@ -164,6 +164,23 @@ final class PackAttachments implements AutoCloseable {
             }
             return h;
         }
+
+        /**
+         * {@link #stateHash()} restricted to the ping-pong targets selected by
+         * {@code wantedLow} / {@code wantedExtra}: flips of unselected targets do not
+         * move the result. With an all-ones selection this equals {@link #stateHash()}.
+         */
+        long maskedStateHash(long wantedLow, long[] wantedExtra) {
+            if (extraMasks == null) {
+                return lowMask & wantedLow;
+            }
+            long h = (lowMask & wantedLow) * 0x9E3779B97F4A7C15L;
+            for (int i = 0; i < extraMasks.length; i++) {
+                long wanted = wantedExtra != null && i < wantedExtra.length ? wantedExtra[i] : 0L;
+                h = Long.rotateLeft(h ^ (extraMasks[i] & wanted), 13) * 0xBF58476D1CE4E5B9L;
+            }
+            return h;
+        }
     }
 
     /** A plan target: one image, or two for ping-pong. */
@@ -719,6 +736,21 @@ final class PackAttachments implements AutoCloseable {
      */
     long pingPongStateHash() {
         return pingPongState.stateHash();
+    }
+
+    /** The ping-pong bit assigned to {@code name}, or -1 when it is not a ping-pong target. */
+    int pingPongBitOf(String name) {
+        Target target = targets.get(name);
+        return target != null ? target.pingPongBit : -1;
+    }
+
+    /**
+     * Ping-pong parity hash restricted to the targets selected by the given bit
+     * selection (C-11): a flip of an unselected target leaves the result unchanged,
+     * so a program's U-2 stamp only moves when a target it can actually read flips.
+     */
+    long pingPongStateHashMasked(long wantedLow, long[] wantedExtra) {
+        return pingPongState.maskedStateHash(wantedLow, wantedExtra);
     }
 
     void setShadowTex1AliasedToShadowTex0(boolean aliased) {

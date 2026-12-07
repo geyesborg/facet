@@ -102,6 +102,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         java.util.List<PackTextures.FallbackReason>[] fallbackNotesBySlotSlice;
         /** Whether any storage binding of this program is a terrain fetch binding. */
         boolean hasFetchBindings;
+        /**
+         * C-11: the selection of ping-pong targets this program's bindings can name,
+         * as bits in {@link PackAttachments.PingPongState} space (low word plus spill
+         * words). Built lazily on the first stamp computation, after registration has
+         * fixed {@link #nameByBinding}; resolution can only read a target through a
+         * named binding, so flips outside this selection cannot change its writes.
+         */
+        long pingPongReadMaskLow;
+        long[] pingPongReadMaskExtra;
+        boolean pingPongReadMaskComputed;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
         /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
@@ -4293,7 +4303,40 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     private long resolutionStamp(ProgramInfo info, int slot, PackFrameEnvironment env) {
         long stamp = attachments.resizeGeneration();
-        stamp = stamp * 31 + attachments.pingPongStateHash();
+        if (!info.pingPongReadMaskComputed) {
+            // C-11: restrict the ping-pong component to the targets this program
+            // can read. The global hash invalidated every program's snapshot when
+            // any single target flipped (fullscreen passes flip at their tail, so
+            // later programs re-resolved in full even when the flipped target was
+            // not among their inputs).
+            long low = 0L;
+            long[] extra = null;
+            for (String name : new java.util.HashSet<>(info.nameByBinding.values())) {
+                if (name == null) {
+                    continue;
+                }
+                int bit = attachments.pingPongBitOf(name);
+                if (bit < 0) {
+                    continue;
+                }
+                if (bit < 64) {
+                    low |= 1L << bit;
+                } else {
+                    int word = (bit - 64) >>> 6;
+                    if (extra == null) {
+                        extra = new long[word + 1];
+                    } else if (word >= extra.length) {
+                        extra = java.util.Arrays.copyOf(extra, word + 1);
+                    }
+                    extra[word] |= 1L << (bit & 63);
+                }
+            }
+            info.pingPongReadMaskLow = low;
+            info.pingPongReadMaskExtra = extra;
+            info.pingPongReadMaskComputed = true;
+        }
+        stamp = stamp * 31 + attachments.pingPongStateHashMasked(
+                info.pingPongReadMaskLow, info.pingPongReadMaskExtra);
         stamp = stamp * 31 + textures.textureVersion();
         stamp = stamp * 31 + customImages.imageVersion();
         stamp = stamp * 31 + uniforms.bufferHandle();
