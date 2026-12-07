@@ -202,26 +202,11 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * {@link #facet$applyPackActive(boolean)} re-resolves it for every later
      * snapshot, so both seats share exactly one resolution shape.
      */
-    /**
-     * Hi-Z pyramid default: follows {@link #facet$gpuFeatureDefault} except on software CPU devices
-     * ({@code VK_PHYSICAL_DEVICE_TYPE_CPU}, e.g. Lavapipe), where full-resolution Hi-Z SPD
-     * downsampling runs on the CPU every frame and costs more than the occluded sections it saves.
-     */
-    static boolean facet$hiZFeatureDefault(String explicitValue, int deviceType, boolean packActive) {
-        if (explicitValue != null) {
-            return DebugProps.parse(explicitValue, false);
-        }
-        if (deviceType == VK10.VK_PHYSICAL_DEVICE_TYPE_CPU) {
-            return false;
-        }
-        return facet$gpuFeatureDefault(null, deviceType, packActive);
-    }
-
     static boolean[] facet$resolvePackDefaults(String gpuCullExplicit, String hiZExplicit,
                                                int deviceType, boolean packActive) {
         return new boolean[]{
                 facet$gpuFeatureDefault(gpuCullExplicit, deviceType, packActive),
-                facet$hiZFeatureDefault(hiZExplicit, deviceType, packActive)};
+                facet$gpuFeatureDefault(hiZExplicit, deviceType, packActive)};
     }
 
     // Not final (B-2, bug-scout2-2026-12-06): the pack axis of the resolution
@@ -264,9 +249,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     // strides: 0 (SOLID axis), 3 (SOLID general), 4 (CUTOUT axis), 7 (CUTOUT
     // general); the block is 2 * RUNS + 2 strides in both culls, laid out
     // identically by the shaders' emitCommand, drawPass and the census capture.
-    // Main cull adds two front-to-back distance rings for SOLID axis (region 4 at stride 8, region 5 at stride 11).
+    // Main cull adds front-to-back distance rings for SOLID axis (region 4 at 8, region 5 at 11)
+    // and SOLID general far ring (region 7 at stride 14).
     private static final long CULL_COMMAND_BYTES =
-            (4L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
+            (4L * MAX_AXIS_RUNS_PER_SECTION + 3L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long SHADOW_CULL_COMMAND_BYTES =
             (2L * MAX_AXIS_RUNS_PER_SECTION + 2L) * MAX_SECTIONS * COMMAND_STRIDE;
     private static final long COUNTER_BYTES = 8L * Integer.BYTES;
@@ -538,7 +524,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.packActiveAtResolution = packActive;
         this.gpuCull = facet$gpuFeatureDefault(System.getProperty("facet.lane1.gpuCull"),
                 context.deviceType(), packActive);
-        this.hiZ = facet$hiZFeatureDefault(System.getProperty("facet.lane1.hiZ"),
+        this.hiZ = facet$gpuFeatureDefault(System.getProperty("facet.lane1.hiZ"),
                 context.deviceType(), packActive);
         this.hiZExplicitlyForced = DebugProps.parse(System.getProperty("facet.lane1.hiZ"), false);
         this.computeQueue = this.gpuCull && supportsCompute(context);
@@ -2560,11 +2546,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         : 2 * MAX_AXIS_RUNS_PER_SECTION + 1;
             }
             (streamIndex == 0 ? axisIndices : generalIndices).bind(cmd);
-            int ringCount = (!kind.isShadow() && region == 0) ? 3 : 1;
+            int ringCount = (!kind.isShadow() && region == 0) ? 3
+                    : (!kind.isShadow() && region == 1) ? 2 : 1;
             for (int ring = 0; ring < ringCount; ring++) {
-                int drawRegion = ring == 0 ? region : (ring == 1 ? 4 : 5);
-                int drawBase = ring == 0 ? regionBase
-                        : (ring == 1 ? (2 * MAX_AXIS_RUNS_PER_SECTION + 2) : (3 * MAX_AXIS_RUNS_PER_SECTION + 2));
+                int drawRegion;
+                int drawBase;
+                if (ring == 0) {
+                    drawRegion = region;
+                    drawBase = regionBase;
+                } else if (region == 0) {
+                    drawRegion = ring == 1 ? 4 : 5;
+                    drawBase = ring == 1
+                            ? (2 * MAX_AXIS_RUNS_PER_SECTION + 2)
+                            : (3 * MAX_AXIS_RUNS_PER_SECTION + 2);
+                } else {
+                    drawRegion = 7;
+                    drawBase = 4 * MAX_AXIS_RUNS_PER_SECTION + 2;
+                }
                 VK12.vkCmdDrawIndexedIndirectCount(cmd, cmds.buffer(),
                         (long) drawBase * MAX_SECTIONS * COMMAND_STRIDE, ctrs.buffer(),
                         (long) drawRegion * Integer.BYTES, maxDraws, COMMAND_STRIDE);
@@ -2683,16 +2681,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 recordHiZLevels(commandBuffer, stack, image, slot, 0, 1);
             } else {
                 int startLevel = 0;
-                if (hiZSpdProgram != null && pyramid.levels >= 4 && (width & 7) == 0 && (height & 7) == 0) {
+                if (hiZSpdProgram != null && pyramid.levels >= 4) {
+                    int spdLevels = hiZContinueExactStepLevels(pyramid.width, pyramid.height,
+                            Math.min(4, pyramid.levels));
                     hiZSpdProgram.bind(commandBuffer, setBank * FRAME_SLOTS + slot, stack);
-                    ByteBuffer spdPush = stack.malloc(2 * Integer.BYTES);
-                    spdPush.putInt(0, width).putInt(4, height);
+                    ByteBuffer spdPush = stack.malloc(3 * Integer.BYTES);
+                    spdPush.putInt(0, width).putInt(4, height).putInt(8, spdLevels);
                     VK10.vkCmdPushConstants(commandBuffer, hiZSpdProgram.layout,
                             VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, spdPush);
-                    VK10.vkCmdDispatch(commandBuffer, (width + 15) / 16, (height + 15) / 16, 1);
-                    imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, 0, 4,
+                    VK10.vkCmdDispatch(commandBuffer, (pyramid.width + 15) / 16, (pyramid.height + 15) / 16, 1);
+                    imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, 0, spdLevels,
                             general, general, compute, compute, shaderWrite, shaderRead);
-                    startLevel = 4;
+                    startLevel = spdLevels;
                 }
                 // C-2b: the levels past the first SPD pass ride continuation SPD dispatches,
                 // four levels per dispatch and one barrier per dispatch, instead of one
@@ -2702,8 +2702,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 while (hiZSpdContinueProgram != null && level >= 4 && level < pyramid.levels
                         && continueStep < HIZ_SPD_CONTINUE_STEPS) {
                     int sourceLevel = level - 1;
-                    int srcW = Math.max(1, width >> sourceLevel);
-                    int srcH = Math.max(1, height >> sourceLevel);
+                    int srcW = Math.max(1, pyramid.width >> sourceLevel);
+                    int srcH = Math.max(1, pyramid.height >> sourceLevel);
                     int dst0W = Math.max(1, srcW >> 1);
                     int dst0H = Math.max(1, srcH >> 1);
                     int stepLevels = hiZContinueExactStepLevels(dst0W, dst0H,
@@ -2731,8 +2731,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                             (setBank * FRAME_SLOTS + slot) * MAX_HIZ_LEVELS + level, stack);
                     push.putInt(0, level);
                     VK10.vkCmdPushConstants(commandBuffer, hiZProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
-                    int w = Math.max(1, width >> level);
-                    int h = Math.max(1, height >> level);
+                    int w = Math.max(1, pyramid.width >> level);
+                    int h = Math.max(1, pyramid.height >> level);
                     VK10.vkCmdDispatch(commandBuffer, (w + 7) / 8, (h + 7) / 8, 1);
                     imageBarrier(commandBuffer, stack, pyramid.image, VK10.VK_IMAGE_ASPECT_COLOR_BIT, level, 1,
                             general, general, compute, compute, shaderWrite, shaderRead);
@@ -2992,7 +2992,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
         if (hiZSpdProgram == null) {
             int storageImg = VK10.VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 2 * Integer.BYTES,
+            hiZSpdProgram = new ComputeProgram(Lane1Shaders.HIZ_SPD_COMPUTE, 3 * Integer.BYTES,
                     2 * FRAME_SLOTS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
         }
@@ -3002,10 +3002,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     2 * FRAME_SLOTS * HIZ_SPD_CONTINUE_STEPS,
                     VK10.VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, storageImg, storageImg, storageImg, storageImg);
         }
-        if (pyramid == null || width != pyramid.width || height != pyramid.height) {
-            // The helper counts the levels from the half-resolution reduction. Include the full-resolution seed.
-            int levels = width == 1 && height == 1 ? 1 : 1 + TerrainCullStage.hiZPyramidLevels(width, height);
-            HiZImage next = new HiZImage(width, height, levels, VK10.VK_FORMAT_R32_SFLOAT,
+        int pyrWidth = Math.max(1, width >> 1);
+        int pyrHeight = Math.max(1, height >> 1);
+        if (pyramid == null || pyrWidth != pyramid.width || pyrHeight != pyramid.height) {
+            // Start the Hi-Z pyramid at half resolution (75% less VRAM/write bandwidth and 4x fewer
+            // SPD workgroups on every GPU) via conservative 2x2 MAX reduction directly from depth.
+            int levels = Math.max(1, TerrainCullStage.hiZPyramidLevels(width, height));
+            HiZImage next = new HiZImage(pyrWidth, pyrHeight, levels, VK10.VK_FORMAT_R32_SFLOAT,
                     VK10.VK_IMAGE_ASPECT_COLOR_BIT, VK10.VK_IMAGE_ASPECT_COLOR_BIT,
                     VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_STORAGE_BIT, levels > 1);
             if (pyramid != null) {

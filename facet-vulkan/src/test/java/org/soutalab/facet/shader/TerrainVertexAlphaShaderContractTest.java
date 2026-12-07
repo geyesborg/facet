@@ -21,7 +21,7 @@ class TerrainVertexAlphaShaderContractTest {
     @Test
     void lane1AxisVertexDecodesBakedAlpha() {
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
-                        "float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;"),
+                        "float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) * (1.0 / 255.0);"),
                 "axis vertex must decode the split alpha byte (word3 low bits + word0 bit 29)");
         assertTrue(Lane1Shaders.AXIS_VERTEX.contains(
                         "fragColor = vec4(tint * shade * aoFactor, alpha);"),
@@ -34,7 +34,7 @@ class TerrainVertexAlphaShaderContractTest {
     @Test
     void lane1GeneralVertexDecodesBakedAlpha() {
         assertTrue(Lane1Shaders.GENERAL_VERTEX.contains(
-                        "float alpha = float((shadeWord >> 8) & 255) / 255.0;"),
+                        "float alpha = shadeAlpha.y;"),
                 "general vertex must decode the alpha byte from the shade word");
         assertTrue(Lane1Shaders.GENERAL_VERTEX.contains(
                         "fragColor = vec4(tint * aoFactor * shade, alpha);"),

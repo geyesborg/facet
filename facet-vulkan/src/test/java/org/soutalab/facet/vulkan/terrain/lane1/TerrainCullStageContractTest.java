@@ -63,7 +63,7 @@ class TerrainCullStageContractTest {
         assertTrue(shader.contains(
                 "emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);"));
         assertFalse(shader.contains("emitCommand(layer * 2u, axisCount, axisBase, slot);"));
-        assertTrue(shader.contains("emitCommand(layer * 2u + 1u, ranges[range + 3u],"));
+        assertTrue(shader.contains("emitCommand(genRegion, ranges[range + 3u],"));
         assertTrue(shader.contains("(uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);"));
     }
 
@@ -103,7 +103,7 @@ class TerrainCullStageContractTest {
             String cornerDecode = general ? "int corner = gl_VertexIndex & 3;"
                     : "uint cornerIndex = uint(gl_VertexIndex) & 3u;";
             for (String vertex : List.of(builtIn, pack)) {
-                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u"));
+                assertTrue(vertex.contains("uint(gl_VertexIndex) / 4u") || vertex.contains("uint(gl_VertexIndex) >> 2u"));
                 assertFalse(vertex.contains("uint(gl_VertexIndex) / 6u"));
                 assertTrue(vertex.contains(cornerDecode));
             }

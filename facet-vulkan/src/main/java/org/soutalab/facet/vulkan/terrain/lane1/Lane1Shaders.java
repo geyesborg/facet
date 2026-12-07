@@ -165,7 +165,8 @@ public final class Lane1Shaders {
                         : region == 2u ? 4u * pc.regionStride
                         : region == 3u ? 7u * pc.regionStride
                         : region == 4u ? 8u * pc.regionStride
-                        : 11u * pc.regionStride;
+                        : region == 5u ? 11u * pc.regionStride
+                        : 14u * pc.regionStride;
                 uint base = (regionBase + index) * 5u;
                 commands[base + 0u] = quadCount * 6u;
                 commands[base + 1u] = 1u;
@@ -239,7 +240,8 @@ public final class Lane1Shaders {
                         uint axisRegion = layer == 0u ? solidAxisRegion : 2u;
                         emitAxisRuns(axisRegion, slot, axisBase, faceKeepMask(mn), layer * 6u);
                     }
-                    emitCommand(layer * 2u + 1u, ranges[range + 3u],
+                    uint genRegion = (layer == 0u && dist2 >= 2304.0) ? 7u : (layer * 2u + 1u);
+                    emitCommand(genRegion, ranges[range + 3u],
                             (uint(d.generalOffset) / 84u) + ranges[range + 2u], slot);
                 }
             }
@@ -429,45 +431,73 @@ public final class Lane1Shaders {
             layout(r32f, set = 0, binding = 3) writeonly uniform image2D outMip2;
             layout(r32f, set = 0, binding = 4) writeonly uniform image2D outMip3;
             layout(push_constant) uniform HiZSpdPush {
-                int baseWidth;
-                int baseHeight;
+                int srcWidth;
+                int srcHeight;
+                int mipCount;
             } pc;
             shared float s_d[16][16];
             void main() {
                 uvec2 lid = gl_LocalInvocationID.xy;
                 ivec2 p0 = ivec2(gl_GlobalInvocationID.xy);
+                int w0 = max(1, pc.srcWidth >> 1);
+                int h0 = max(1, pc.srcHeight >> 1);
                 float d0 = 0.0;
-                if (p0.x < pc.baseWidth && p0.y < pc.baseHeight) {
-                    d0 = texelFetch(sourceDepth, p0, 0).r;
+                if (p0.x < w0 && p0.y < h0) {
+                    ivec2 lo = p0 * 2;
+                    ivec2 lo1 = min(lo + ivec2(1), ivec2(pc.srcWidth - 1, pc.srcHeight - 1));
+                    float a = texelFetch(sourceDepth, lo, 0).r;
+                    float b = texelFetch(sourceDepth, ivec2(lo1.x, lo.y), 0).r;
+                    float c = texelFetch(sourceDepth, ivec2(lo.x, lo1.y), 0).r;
+                    float d = texelFetch(sourceDepth, lo1, 0).r;
+                    d0 = max(max(a, b), max(c, d));
+                    bool oddX = (pc.srcWidth & 1) != 0 && pc.srcWidth > 1 && p0.x + 1 == w0;
+                    bool oddY = (pc.srcHeight & 1) != 0 && pc.srcHeight > 1 && p0.y + 1 == h0;
+                    if (oddX) {
+                        d0 = max(d0, max(texelFetch(sourceDepth, ivec2(lo.x + 2, lo.y), 0).r,
+                                         texelFetch(sourceDepth, ivec2(lo.x + 2, lo1.y), 0).r));
+                    }
+                    if (oddY) {
+                        d0 = max(d0, max(texelFetch(sourceDepth, ivec2(lo.x, lo.y + 2), 0).r,
+                                         texelFetch(sourceDepth, ivec2(lo1.x, lo.y + 2), 0).r));
+                        if (oddX) {
+                            d0 = max(d0, texelFetch(sourceDepth, lo + ivec2(2, 2), 0).r);
+                        }
+                    }
                     imageStore(outMip0, p0, vec4(d0));
                 }
                 s_d[lid.y][lid.x] = d0;
                 barrier();
-                if ((lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
+                int w1 = max(1, w0 >> 1);
+                int h1 = max(1, h0 >> 1);
+                if (pc.mipCount > 1 && (lid.x & 1u) == 0u && (lid.y & 1u) == 0u) {
                     float d1 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 1u]),
                                    max(s_d[lid.y + 1u][lid.x], s_d[lid.y + 1u][lid.x + 1u]));
                     ivec2 p1 = p0 >> 1;
-                    if (p1.x < (pc.baseWidth >> 1) && p1.y < (pc.baseHeight >> 1)) {
+                    if (p1.x < w1 && p1.y < h1) {
                         imageStore(outMip1, p1, vec4(d1));
                     }
                     s_d[lid.y][lid.x] = d1;
                 }
                 barrier();
-                if ((lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
+                int w2 = max(1, w1 >> 1);
+                int h2 = max(1, h1 >> 1);
+                if (pc.mipCount > 2 && (lid.x & 3u) == 0u && (lid.y & 3u) == 0u) {
                     float d2 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 2u]),
                                    max(s_d[lid.y + 2u][lid.x], s_d[lid.y + 2u][lid.x + 2u]));
                     ivec2 p2 = p0 >> 2;
-                    if (p2.x < (pc.baseWidth >> 2) && p2.y < (pc.baseHeight >> 2)) {
+                    if (p2.x < w2 && p2.y < h2) {
                         imageStore(outMip2, p2, vec4(d2));
                     }
                     s_d[lid.y][lid.x] = d2;
                 }
                 barrier();
-                if ((lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
+                int w3 = max(1, w2 >> 1);
+                int h3 = max(1, h2 >> 1);
+                if (pc.mipCount > 3 && (lid.x & 7u) == 0u && (lid.y & 7u) == 0u) {
                     float d3 = max(max(s_d[lid.y][lid.x], s_d[lid.y][lid.x + 4u]),
                                    max(s_d[lid.y + 4u][lid.x], s_d[lid.y + 4u][lid.x + 4u]));
                     ivec2 p3 = p0 >> 3;
-                    if (p3.x < (pc.baseWidth >> 3) && p3.y < (pc.baseHeight >> 3)) {
+                    if (p3.x < w3 && p3.y < h3) {
                         imageStore(outMip3, p3, vec4(d3));
                     }
                 }
@@ -503,13 +533,23 @@ public final class Lane1Shaders {
                 float d0 = 0.0;
                 if (p0.x < w0 && p0.y < h0) {
                     ivec2 lo = p0 * 2;
-                    ivec2 hi = ivec2(
-                        (p0.x + 1 == w0) ? pc.srcWidth : (lo.x + 2),
-                        (p0.y + 1 == h0) ? pc.srcHeight : (lo.y + 2)
-                    );
-                    for (int y = lo.y; y < hi.y; y++) {
-                        for (int x = lo.x; x < hi.x; x++) {
-                            d0 = max(d0, texelFetch(sourceLevel, ivec2(x, y), 0).r);
+                    ivec2 lo1 = min(lo + ivec2(1), ivec2(pc.srcWidth - 1, pc.srcHeight - 1));
+                    float a = texelFetch(sourceLevel, lo, 0).r;
+                    float b = texelFetch(sourceLevel, ivec2(lo1.x, lo.y), 0).r;
+                    float c = texelFetch(sourceLevel, ivec2(lo.x, lo1.y), 0).r;
+                    float d = texelFetch(sourceLevel, lo1, 0).r;
+                    d0 = max(max(a, b), max(c, d));
+                    bool oddX = (pc.srcWidth & 1) != 0 && pc.srcWidth > 1 && p0.x + 1 == w0;
+                    bool oddY = (pc.srcHeight & 1) != 0 && pc.srcHeight > 1 && p0.y + 1 == h0;
+                    if (oddX) {
+                        d0 = max(d0, max(texelFetch(sourceLevel, ivec2(lo.x + 2, lo.y), 0).r,
+                                         texelFetch(sourceLevel, ivec2(lo.x + 2, lo1.y), 0).r));
+                    }
+                    if (oddY) {
+                        d0 = max(d0, max(texelFetch(sourceLevel, ivec2(lo.x, lo.y + 2), 0).r,
+                                         texelFetch(sourceLevel, ivec2(lo1.x, lo.y + 2), 0).r));
+                        if (oddX) {
+                            d0 = max(d0, texelFetch(sourceLevel, lo + ivec2(2, 2), 0).r);
                         }
                     }
                     imageStore(outMip0, p0, vec4(d0));
@@ -630,16 +670,15 @@ public final class Lane1Shaders {
             layout(location = 0) flat out vec2 fragCellUv;
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out float fragFogFactor;
-            layout(location = 3) flat out vec2 fragInvCells;
             layout(location = 5) out vec2 fragLocalUv;
             // Indexed 4-vertex form: the shared 6-index pattern fixes the (slot1,slot2)
             // diagonal, so the AO diagonal choice below is an equal-winding corner rotation
             // instead of a second corner list.
             uint aoScore(uint f) {
-                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+                return ((f >> 12u) << 7u) + ((f >> 6u) & 63u) + (f & 63u);
             }
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 4u;
+                uint quadIndex = uint(gl_VertexIndex) >> 2u;
                 uvec4 q = quads[quadIndex];
                 uint cornerIndex = uint(gl_VertexIndex) & 3u;
                 vec2 corner = vec2(cornerIndex & 1u, cornerIndex >> 1u);
@@ -684,9 +723,7 @@ public final class Lane1Shaders {
                 gl_Position = pc.viewProj * vec4(relative, 1.0);
                 float cellU = float((q.z & 255u) | (((q.x >> 21u) & 15u) << 8u));
                 float cellV = float(((q.z >> 8u) & 255u) | (((q.x >> 25u) & 15u) << 8u));
-                vec2 invCells = fog.invAtlasCells;
-                fragCellUv = vec2(cellU, cellV) * invCells;
-                fragInvCells = invCells;
+                fragCellUv = vec2(cellU, cellV) * fog.invAtlasCells;
                 // Canonical UV orientation contract (Neon A-1 orientation ruling, 2026-11-29):
                 // PackedAxisQuad's canonical UV is vanilla FaceBakery's per-face standard
                 // assignment, and the (flipU, flipV) conversion is a consumer-side pure
@@ -703,17 +740,15 @@ public final class Lane1Shaders {
                 vec2 uvCorner = vec2(flipU ? (1.0 - corner.x) : corner.x,
                                      flipV ? (1.0 - corner.y) : corner.y);
                 fragLocalUv = uvCorner * vec2(float(extentU), float(extentV));
-                float shade = float((q.z >> 24) & 255u) / 255.0;
+                float shade = unpackUnorm4x8(q.z).w;
                 // The baked vertex-colour alpha byte is split across the record
                 // (PackedAxisQuad.alpha): its low seven bits ride in word3's flags
                 // byte and its top bit in word0 bit 29 - word0's old top byte now
                 // carries the 12-bit texture cells' high bits. 255 for canonical
                 // FaceBakery faces, a real translucency for a mod baker's quad
                 // (WATER-02).
-                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) / 255.0;
-                vec3 tint = ((q.w & (1u << 24)) != 0u)
-                        ? vec3(float(q.w & 255u), float((q.w >> 8) & 255u), float((q.w >> 16) & 255u)) / 255.0
-                        : vec3(1.0);
+                float alpha = float(((q.w >> 25) & 127u) | (((q.x >> 29) & 1u) << 7u)) * (1.0 / 255.0);
+                vec3 tint = ((q.w & (1u << 24)) != 0u) ? unpackUnorm4x8(q.w).rgb : vec3(1.0);
                 // Per-corner smooth light (R-107): the corner-light column in the auxiliary
                 // slab (uint index d.lightBase, two words per quad in section-local axis
                 // order) carries per corner the sums of vanilla's four light samples and the
@@ -724,12 +759,12 @@ public final class Lane1Shaders {
                 uint slot = uint(corner.x) + 2u * uint(corner.y);
                 uint lightWord = (slot < 2u) ? lw0 : lw1;
                 uint field = (lightWord >> ((slot & 1u) * 16u)) & 0xFFFFu;
-                float aoFactor = float((field >> 12) & 15u) / 15.0;
+                float aoFactor = float(field >> 12u) * (1.0 / 15.0);
                 fragColor = vec4(tint * shade * aoFactor, alpha);
-                vec2 lightUv = (vec2(float((field >> 6) & 63u), float(field & 63u)) * 0.25 + 0.5) / 16.0;
+                vec2 lightUv = vec2(float((field >> 6u) & 63u), float(field & 63u)) * 0.015625 + 0.03125;
                 // V2-5: evaluate lightmap + cluster dynamic lights per vertex (folded into fragColor.rgb)
                 // and compute fog distance per vertex to cut per-fragment varying/texture/sqrt cost.
-                fragColor.rgb *= (texture(lightMap, lightUv).rgb + evaluateLights(d.section, local, relative));
+                fragColor.rgb *= (textureLod(lightMap, lightUv, 0.0).rgb + evaluateLights(d.section, local, relative));
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
@@ -754,10 +789,10 @@ public final class Lane1Shaders {
             layout(location = 1) out vec4 fragColor;
             layout(location = 2) out float fragFogFactor;
             uint aoScore(uint f) {
-                return (((f >> 12) & 15u) << 7) + ((f >> 6) & 63u) + (f & 63u);
+                return ((f >> 12u) << 7u) + ((f >> 6u) & 63u) + (f & 63u);
             }
             void main() {
-                uint quadIndex = uint(gl_VertexIndex) / 4u;
+                uint quadIndex = uint(gl_VertexIndex) >> 2u;
                 int corner = gl_VertexIndex & 3;
                 SectionDesc d = descs[gl_InstanceIndex];
                 uint localQuad = quadIndex - (uint(d.generalOffset) / 84u);
@@ -787,17 +822,13 @@ public final class Lane1Shaders {
                 // Out-of-range indices fall back to entry 0, the first cell's rectangle,
                 // mirroring the cell table's fallback.
                 int textureIndex = floatBitsToInt(generalWords[wordBase + 12u]);
-                vec4 rect = textureRects[0];
-                if (textureIndex > 0 && textureIndex < pc.textureCellCount) {
-                    rect = textureRects[textureIndex];
-                }
+                uint rectIndex = (textureIndex > 0 && textureIndex < pc.textureCellCount) ? uint(textureIndex) : 0u;
+                vec4 rect = textureRects[rectIndex];
                 int uvBits = floatBitsToInt(generalWords[wordBase + 16u + uint(corner)]);
                 vec2 localUv = vec2(float(uvBits & 0xFFFF), float((uvBits >> 16) & 0xFFFF)) / 32768.0;
                 fragAtlasUv = rect.xy + localUv * rect.zw;
-                int flags = floatBitsToInt(generalWords[wordBase + 15u]);
-                vec3 tint = ((flags & 1) != 0)
-                        ? vec3(float((flags >> 8) & 255), float((flags >> 16) & 255), float((flags >> 24) & 255)) / 255.0
-                        : vec3(1.0);
+                uint flags = floatBitsToUint(generalWords[wordBase + 15u]);
+                vec3 tint = ((flags & 1u) != 0u) ? unpackUnorm4x8(flags).gba : vec3(1.0);
                 // Per-corner smooth light (R-107): in the section's corner-light column the
                 // general quads' words follow all axis quads; the slot is the model corner
                 // index itself. Sums and AO step as in the axis shader (sum/60, step/15).
@@ -805,7 +836,7 @@ public final class Lane1Shaders {
                 uint gslot = uint(corner);
                 uint glightWord = (gslot < 2u) ? glw0 : glw1;
                 uint gfield = (glightWord >> ((gslot & 1u) * 16u)) & 0xFFFFu;
-                float aoFactor = float((gfield >> 12) & 15u) / 15.0;
+                float aoFactor = float(gfield >> 12u) * (1.0 / 15.0);
                 // The directional shade is the record's shade word (word 20): the
                 // diffuse factor of the game's own terrain lighter, computed at table
                 // build from the quad's shade flag and corner normal - 255 for
@@ -814,15 +845,15 @@ public final class Lane1Shaders {
                 // runtime's bake writes it white for every quad (measured by the R-363
                 // shade census), so the old capture from it read a factor of 1.0
                 // everywhere and the directional shade was lost whole.
-                int shadeWord = floatBitsToInt(generalWords[wordBase + 20u]);
-                float shade = float(shadeWord & 255) / 255.0;
+                vec2 shadeAlpha = unpackUnorm4x8(floatBitsToUint(generalWords[wordBase + 20u])).xy;
+                float shade = shadeAlpha.x;
                 // The shade word's second byte is the baked vertex-colour alpha
                 // (GeneralQuad.alpha): a mod fluid's or baker's real translucency
                 // survives into the vertex colour (WATER-02).
-                float alpha = float((shadeWord >> 8) & 255) / 255.0;
+                float alpha = shadeAlpha.y;
                 fragColor = vec4(tint * aoFactor * shade, alpha);
-                vec2 lightUv = (vec2(float((gfield >> 6) & 63u), float(gfield & 63u)) * 0.25 + 0.5) / 16.0;
-                fragColor.rgb *= (texture(lightMap, lightUv).rgb + evaluateLights(d.section, local, relative));
+                vec2 lightUv = vec2(float((gfield >> 6u) & 63u), float(gfield & 63u)) * 0.015625 + 0.03125;
+                fragColor.rgb *= (textureLod(lightMap, lightUv, 0.0).rgb + evaluateLights(d.section, local, relative));
                 fragFogFactor = evaluateFogFactor(relative);
             }
             """;
@@ -845,7 +876,6 @@ public final class Lane1Shaders {
                 vec2 invAtlasCells;
             } fog;
             layout(location = 0) flat in vec2 fragCellUv;
-            layout(location = 3) flat in vec2 fragInvCells;
             layout(location = 5) in vec2 fragLocalUv;
             layout(location = 1) in vec4 fragColor;
             layout(location = 2) in float fragFogFactor;
@@ -857,8 +887,8 @@ public final class Lane1Shaders {
                 // derivatives of fract() spike by a whole cell wherever a 2x2 quad straddles
                 // the wrap boundary, throwing just those quads to the deepest mip while their
                 // neighbours stay at mip 0-1 (the grass moire seat, NEON-SEAT-BUNDLE S6).
-                vec2 uv = fragCellUv + fract(fragLocalUv) * fragInvCells;
-                vec4 texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fragInvCells, dFdy(fragLocalUv) * fragInvCells);
+                vec2 uv = fragCellUv + fract(fragLocalUv) * fog.invAtlasCells;
+                vec4 texel = textureGrad(atlas, uv, dFdx(fragLocalUv) * fog.invAtlasCells, dFdy(fragLocalUv) * fog.invAtlasCells);
                 if (texel.a < fog.alphaCutoff) discard;
                 vec3 rgb = texel.rgb * fragColor.rgb;
                 rgb = mix(rgb, fog.fogColor.rgb, clamp(fragFogFactor, 0.0, 1.0));
