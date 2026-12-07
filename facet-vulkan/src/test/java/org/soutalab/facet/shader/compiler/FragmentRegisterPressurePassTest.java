@@ -135,4 +135,31 @@ class FragmentRegisterPressurePassTest {
         assertTrue(out.contains("[[dont_unroll]] for (int i = 0; i < 8; i++)"), out);
         assertNotNull(ModShaderCompiler.compile(out, false));
     }
+
+    @Test
+    void capsTransitiveExpansionWeightToPreventExponentialShadercBlowup() {
+        StringBuilder glsl = new StringBuilder();
+        glsl.append("#version 450\n");
+        glsl.append("layout(set = 0, binding = 0) uniform Ubo { float u; };\n");
+        glsl.append("layout(location = 0) out vec4 fragColor;\n");
+        glsl.append("float g0 = u * 1.01;\n");
+        for (int i = 1; i <= 24; i++) {
+            glsl.append("float g").append(i).append(" = g").append(i - 1)
+                    .append(" + g").append(i - 1).append(" * 0.5;\n");
+        }
+        glsl.append("void main() {\n");
+        glsl.append("    fragColor = vec4(g24, g23, g22, 1.0);\n");
+        glsl.append("}\n");
+
+        String out = FragmentRegisterPressurePass.apply(glsl.toString(), 1);
+        assertTrue(out.contains("float facet_rg_g0()"), "leaf global should still sink");
+        assertFalse(out.contains("float facet_rg_g3()"),
+                "deep exponential DAG node must stay a plain global to break 2^N inlining blowup");
+        long t0 = System.nanoTime();
+        byte[] spv = ModShaderCompiler.compile(out, false);
+        long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+        assertNotNull(spv);
+        assertTrue(spv.length >= 20);
+        assertTrue(elapsedMs < 5_000L, "bounded DAG must compile fast, took " + elapsedMs + " ms");
+    }
 }
