@@ -608,6 +608,7 @@ public final class JavaMesher {
             int[] gpuResolved = GPU_MESH_AUDIT && PIPELINE ? new int[4096] : null;
             GpuMeshInput gpuInput = null;
             boolean gpuUse = false;
+            int gpuPossibleLayers = 0;
             if (gpuResolved != null && GpuMeshCompute.useEnabled() && GpuMeshCompute.get() != null) {
                 long phaseNs = System.nanoTime();
                 resolveGpuModels(sectionWorld, blockpos, blockpos1, debugWorld, dispatcher, gpuResolved);
@@ -654,6 +655,7 @@ public final class JavaMesher {
                 if (info.layerMask == 0 || info.defaultInvisible) {
                     continue;
                 }
+                gpuPossibleLayers |= info.layerMask;
                 if (gpuUse) {
                     continue;
                 }
@@ -765,6 +767,12 @@ public final class JavaMesher {
                 com.rustvulkan.javagpu.GpuMeshAsync.register(layerBuilders, handle, x, y, z, blockpos);
                 gpuMeshDispatchNs += System.nanoTime() - phaseNs;
                 for (BlockRenderLayer layer : BlockRenderLayer.values()) {
+                    // Only layers some cell can emit: the shader reads the same
+                    // state layer-mask facts, so the union is a proven superset
+                    // of what the GPU can produce, and the rest never upload.
+                    if ((gpuPossibleLayers & (1 << layer.ordinal())) == 0) {
+                        continue;
+                    }
                     BufferBuilder bufferbuilder = cacheBuilder.getWorldRendererByLayerId(layer.ordinal());
                     if (!compiledchunk.isLayerStarted(layer)) {
                         compiledchunk.setLayerStarted(layer);
