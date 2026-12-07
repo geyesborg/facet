@@ -64,6 +64,9 @@ public final class BufferBuilderIntegrityProbe {
      * the accessor's field and is not a shadow. Cached per class.
      */
     public static boolean hasShadowStorage(Class<?> runtimeClass, Class<?> vanillaClass) {
+        if (runtimeClass == vanillaClass) {
+            return false;
+        }
         return SHADOW_BY_CLASS.computeIfAbsent(runtimeClass,
                 type -> scanForShadow(type, vanillaClass));
     }
@@ -125,6 +128,11 @@ public final class BufferBuilderIntegrityProbe {
                                   boolean formatPresent, int drawMode) {
         int reasons = inspectReasons(shadowStorage, buffer, vertexCount, stride,
                 formatPresent, drawMode);
+        return decide(reasons);
+    }
+
+    /** The copy path one finished batch must take, from a precomputed {@link #inspectReasons} mask. */
+    public static CopyPath decide(int reasons) {
         if (reasons == 0) {
             zeroCopyDecisions++;
             return CopyPath.ZERO_COPY;

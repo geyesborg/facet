@@ -161,15 +161,19 @@ class PackPerFrameAllocationContractTest {
     }
 
     @Test
-    @DisplayName("descriptor manager: writeSet keeps its info structs in arrays, not lists")
+    @DisplayName("descriptor manager: writeSet allocates contiguous MemoryStack info buffers with no heap lists or arrays")
     void writeSetUsesArrays() throws IOException {
         String body = methodBody(read(DESCRIPTORS), "void writeSet(long set, List<Write> writes)");
         assertFalse(body.contains("new ArrayList"),
                 "no per-call info lists remain in writeSet");
-        assertTrue(body.contains("bufferInfos[bufferInfoCount++]"),
-                "buffer infos are kept in a plain array");
-        assertTrue(body.contains("imageInfos[imageInfoCount++]"),
-                "image infos are kept in a plain array");
+        assertFalse(body.contains("new VkDescriptorBufferInfo.Buffer["),
+                "no per-call buffer info array allocation remains in writeSet");
+        assertFalse(body.contains("new VkDescriptorImageInfo.Buffer["),
+                "no per-call image info array allocation remains in writeSet");
+        assertTrue(body.contains("VkDescriptorBufferInfo.calloc(bufferCount, stack)"),
+                "buffer infos are allocated contiguously on the MemoryStack");
+        assertTrue(body.contains("VkDescriptorImageInfo.calloc(imageCount, stack)"),
+                "image infos are allocated contiguously on the MemoryStack");
     }
 
     // ------------------------------------------------------------ helpers

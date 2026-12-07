@@ -439,16 +439,15 @@ public abstract class WorldVertexBufferUploaderMixin {
             // probed once per class and per offer, and a broken shape diverts this batch
             // through the same one-copy scratch the repack uses. A batch the repack already
             // copied is a copy by construction and skips the probe.
+            int mode = facet$drawMode(buffer);
             if (facet$repack == null) {
                 boolean facet$shadow = org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe
                         .hasShadowStorage(buffer.getClass(), BufferBuilder.class);
                 int facet$probeReasons = org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe
                         .inspectReasons(facet$shadow, data, vertices, stride,
-                                format != null, facet$drawMode(buffer));
+                                format != null, mode);
                 org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe.CopyPath facet$copyPath =
-                        org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe.decide(
-                                facet$shadow, data, vertices, stride,
-                                format != null, facet$drawMode(buffer));
+                        org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe.decide(facet$probeReasons);
                 if (facet$copyPath
                         == org.soutalab.facet.vulkan.lane2.BufferBuilderIntegrityProbe.CopyPath.ONE_COPY_SIMD) {
                     int copyBytes = Math.multiplyExact(vertices, stride);
@@ -470,7 +469,6 @@ public abstract class WorldVertexBufferUploaderMixin {
                     }
                 }
             }
-            int mode = facet$drawMode(buffer);
             // The call that decides everything. It was lost when a dead branch was cleaned out of this method, and
             // with it went the only path by which the backend could ever accept a batch: accepted stayed false, the
             // backend was never called, GL drew every batch, and the counters reported zeros while the images matched.

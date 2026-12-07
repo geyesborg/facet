@@ -2717,28 +2717,6 @@ public final class PackFrameExecutor implements AutoCloseable {
         org.soutalab.facet.core.shader.DepthCompareOp effectiveDepthOp = depthPrepass
                 ? org.soutalab.facet.core.shader.DepthCompareOp.LESS_OR_EQUAL
                 : (equalColor ? org.soutalab.facet.core.shader.DepthCompareOp.EQUAL : program.depthCompareOp());
-        int[] effectiveFragmentWords;
-        BlendStateSpec effectiveBlendSpec;
-        if (depthPrepass) {
-            effectiveFragmentWords = fragmentHasDiscard(program.spirv().fragmentWords())
-                    ? program.depthPrepassFragmentWords()
-                    : null;
-            effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
-        } else {
-            // The (program, bucket) variant is the colour pass' fragment
-            // module (q-0487); the EQUAL colour pass' early-fragment-tests
-            // injection composes on top of whichever variant was selected.
-            // The depth prepass keeps its own DCE module in the branch above
-            // and stays bucket-independent.
-            effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
-            if (equalColor && effectiveFragmentWords != null
-                    && !noAnvOpt) {
-                effectiveFragmentWords = org.soutalab.facet.shader.compiler.SpirvAnvOptimizer
-                        .injectEarlyFragmentTests(effectiveFragmentWords);
-            }
-            effectiveBlendSpec = program.blendSpec();
-        }
-
         int depthFormat = program.targetFormats().hasDepth()
                 ? program.targetFormats().depthFormat() : 0;
         // The pipeline's rendering formats must mirror the scope it draws into:
@@ -2775,6 +2753,31 @@ public final class PackFrameExecutor implements AutoCloseable {
         it.unimi.dsi.fastutil.longs.Long2LongMap byShape = terrainPipelines.get(key);
         long pipeline = byShape != null ? byShape.get(shapeKey) : 0L;
         if (pipeline == 0L) {
+            // PRODSCAN13: defer fragment module scanning (fragmentHasDiscard),
+            // early-fragment-tests SPIR-V injection (full array scan+copy), and
+            // blend-spec derivation to pipeline-cache misses only. None of them
+            // contribute to shapeKey, so steady-state cache hits skip all of them.
+            int[] effectiveFragmentWords;
+            BlendStateSpec effectiveBlendSpec;
+            if (depthPrepass) {
+                effectiveFragmentWords = fragmentHasDiscard(program.spirv().fragmentWords())
+                        ? program.depthPrepassFragmentWords()
+                        : null;
+                effectiveBlendSpec = noWriteBlendSpec(program.targetFormats().colorAttachmentCount());
+            } else {
+                // The (program, bucket) variant is the colour pass' fragment
+                // module (q-0487); the EQUAL colour pass' early-fragment-tests
+                // injection composes on top of whichever variant was selected.
+                // The depth prepass keeps its own DCE module in the branch above
+                // and stays bucket-independent.
+                effectiveFragmentWords = stateVariantFragmentWords(key, program.spirv().fragmentWords());
+                if (equalColor && effectiveFragmentWords != null
+                        && !noAnvOpt) {
+                    effectiveFragmentWords = org.soutalab.facet.shader.compiler.SpirvAnvOptimizer
+                            .injectEarlyFragmentTests(effectiveFragmentWords);
+                }
+                effectiveBlendSpec = program.blendSpec();
+            }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
                     + "/" + effectiveDepthWrite + "/" + program.faceCullEnabled()
                     + "/" + effectiveDepthOp + "/" + mode
@@ -5032,10 +5035,15 @@ public final class PackFrameExecutor implements AutoCloseable {
      * order (location order) - the attribute list a captured draw is repacked against.
      * Null when the pack does not define the program.
      */
+    private static final List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute> ABSENT_WINDOW_ATTRIBUTES =
+            new ArrayList<>(0);
+
     List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute> windowAttributes(
             String programName) {
-        if (windowAttributeCache.containsKey(programName)) {
-            return windowAttributeCache.get(programName);
+        List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute> cached =
+                windowAttributeCache.get(programName);
+        if (cached != null) {
+            return cached == ABSENT_WINDOW_ATTRIBUTES ? null : cached;
         }
         List<org.soutalab.facet.core.shader.PackVertexRepack.Attribute> attributes = null;
         var spec = pack.nonTerrainPrograms().program(programName);
@@ -5043,7 +5051,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             attributes = attributesOf(
                     SpirvReflection.reflect(spec.get().spirv().vertexWords()).inputs());
         }
-        windowAttributeCache.put(programName, attributes);
+        windowAttributeCache.put(programName,
+                attributes != null ? attributes : ABSENT_WINDOW_ATTRIBUTES);
         return attributes;
     }
 
@@ -5082,9 +5091,24 @@ public final class PackFrameExecutor implements AutoCloseable {
         return windowUniformOffsets.getOrDefault(fieldName, -1);
     }
 
+    private java.lang.foreign.MemorySegment[][] cachedFrameUniformSegments;
+    private long cachedFrameUniformBufferHandle;
+
     /** The frame block segment of one stage slice of one frame slot (the windows' read seat). */
     java.lang.foreign.MemorySegment frameUniformSegment(int slot, PackStageSlice slice) {
-        return uniforms.stageSegment(slot, slice);
+        long handle = uniforms.bufferHandle();
+        int slotIdx = Math.floorMod(slot, framesInFlight);
+        int sliceIdx = slice.ordinal();
+        if (cachedFrameUniformSegments == null || cachedFrameUniformBufferHandle != handle) {
+            cachedFrameUniformSegments = new java.lang.foreign.MemorySegment[framesInFlight][SLICE_COUNT];
+            cachedFrameUniformBufferHandle = handle;
+        }
+        java.lang.foreign.MemorySegment seg = cachedFrameUniformSegments[slotIdx][sliceIdx];
+        if (seg == null) {
+            seg = uniforms.stageSegment(slotIdx, slice);
+            cachedFrameUniformSegments[slotIdx][sliceIdx] = seg;
+        }
+        return seg;
     }
 
     /**
@@ -5226,6 +5250,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     private PackStageSlice diffWindowSlice;
     private long diffWindowRingHandle;
     private long diffWindowLayout;
+    private ProgramInfo diffWindowProgramInfo;
     private long diffWindowSet1;
     private long diffWindowTexView;
     private long diffWindowTexSampler;
@@ -5237,6 +5262,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         diffWindowSlice = null;
         diffWindowRingHandle = 0L;
         diffWindowLayout = 0L;
+        diffWindowProgramInfo = null;
         diffWindowSet1 = 0L;
         diffWindowTexView = 0L;
         diffWindowTexSampler = 0L;
@@ -5259,23 +5285,28 @@ public final class PackFrameExecutor implements AutoCloseable {
                                int slot, PackStageSlice slice, PackFrameEnvironment env,
                                long textureView, long textureSampler, int drawIndex) {
         long ringHandle = windowDrawRing != null ? windowDrawRing.bufferHandle() : 0L;
-        long layout = descriptors.pipelineLayout(programName);
         boolean set0Same = programName.equals(diffWindowProgram)
                 && slot == diffWindowSlot
                 && slice == diffWindowSlice
-                && ringHandle == diffWindowRingHandle
-                && layout == diffWindowLayout;
+                && ringHandle == diffWindowRingHandle;
+        long layout;
+        ProgramInfo info;
         if (!set0Same) {
+            layout = descriptors.pipelineLayout(programName);
+            info = programs.get(programName);
             bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, programName, slot, env, slice);
             diffWindowProgram = programName;
             diffWindowSlot = slot;
             diffWindowSlice = slice;
             diffWindowRingHandle = ringHandle;
             diffWindowLayout = layout;
+            diffWindowProgramInfo = info;
             diffWindowSet1 = 0L;
             diffWindowTexValid = false;
+        } else {
+            layout = diffWindowLayout;
+            info = diffWindowProgramInfo;
         }
-        ProgramInfo info = programs.get(programName);
         if (info != null && !info.materialBindings.isEmpty()) {
             boolean sameTexture = set0Same && diffWindowTexValid && diffWindowSet1 != 0L
                     && textureView == diffWindowTexView
