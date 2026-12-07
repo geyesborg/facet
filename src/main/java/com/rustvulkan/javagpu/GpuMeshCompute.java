@@ -657,7 +657,8 @@ public final class GpuMeshCompute implements AutoCloseable {
             if (!timestampSet.equals(MemorySegment.NULL)) {
                 readTimestamps(count);
             }
-            encodeAndSubmitOutputCopies(count, denseHeaders, sortedHeaders);
+            MemorySegment[][] staging = asyncEnabled() ? new MemorySegment[count][] : null;
+            encodeAndSubmitOutputCopies(count, denseHeaders, sortedHeaders, staging);
             long outputSubmitEndNs = System.nanoTime();
             AtomicInteger[] statuses = new AtomicInteger[count];
             MemorySegment[] mapped = new MemorySegment[count];
@@ -691,7 +692,11 @@ public final class GpuMeshCompute implements AutoCloseable {
                             uploadEach, 0L, mapEach, 0L);
                     WebGPU.wgpuBufferUnmap(outputReadbacks[i]);
                     long copyEndNs = System.nanoTime();
-                    batch.get(i).future.complete(new Result(result, copyEndNs - copyStartNs));
+                    Result completed = new Result(result, copyEndNs - copyStartNs);
+                    if (staging != null && staging[i] != null) {
+                        completed.staging = staging[i];
+                    }
+                    batch.get(i).future.complete(completed);
                 }
             }
             long batchEndNs = System.nanoTime();
@@ -779,12 +784,42 @@ public final class GpuMeshCompute implements AutoCloseable {
     /** Second copy wave: exact populated dense layer extents and sorted quads.
      * Headers were already read from the tiny first-wave header buffer, so the
      * host readback need not contain them. */
-    private void encodeAndSubmitOutputCopies(int count, int[][] denseHeaders, int[][] sortedHeaders) {
+    private void encodeAndSubmitOutputCopies(int count, int[][] denseHeaders, int[][] sortedHeaders,
+            MemorySegment[][] stagingOut) {
         MemorySegment encoder = MemorySegment.NULL;
         MemorySegment commandBuffer = MemorySegment.NULL;
         try (Arena submitArena = Arena.ofConfined()) {
             encoder = Wgpu.require(WebGPU.wgpuDeviceCreateCommandEncoder(device, MemorySegment.NULL), "mesh output encoder");
             for (int slot = 0; slot < count; slot++) {
+                if (stagingOut != null) {
+                    // Direct-output slice: copy each opaque layer into its own
+                    // device-local staging buffer, so the upload can copy
+                    // straight into the terrain arena without the bytes ever
+                    // reaching the CPU. Per-layer buffers match the per-layer
+                    // upload consumption exactly — uploads are independently
+                    // cancellable, so sharing one buffer would leak or double-
+                    // release. Ownership passes to the section's Result; the
+                    // compute thread never releases them.
+                    MemorySegment[] layerStaging = null;
+                    for (int layer = 0; layer < 3; layer++) {
+                        int words = Math.min(denseHeaders[slot][layer] * 7, DENSE_CAP * 7);
+                        if (words == 0) {
+                            continue;
+                        }
+                        MemorySegment staging = createBuffer(words * 4L,
+                                Wgpu.BUFFER_USAGE_COPY_SRC | Wgpu.BUFFER_USAGE_COPY_DST, "mesh staging");
+                        long offset = (DENSE_HEADER + layer * DENSE_CAP * 7) * 4L;
+                        WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder,
+                                denseBuffer, slot * DENSE_WORDS * 4L + offset, staging, 0, words * 4L);
+                        if (layerStaging == null) {
+                            layerStaging = new MemorySegment[3];
+                        }
+                        layerStaging[layer] = staging;
+                    }
+                    if (layerStaging != null) {
+                        stagingOut[slot] = layerStaging;
+                    }
+                }
                 for (int layer = 0; layer < 4; layer++) {
                     int words = Math.min(denseHeaders[slot][layer] * 7, DENSE_CAP * 7);
                     if (words == 0) {
@@ -925,6 +960,43 @@ public final class GpuMeshCompute implements AutoCloseable {
         public final long encodeSubmitNs;
         public final long mapWaitNs;
         public final long resultCopyNs;
+        /** Direct-output staging: one device-local buffer packing layers 0-2
+         * contiguously, with per-layer byte offsets. Owned by the result;
+         * whoever consumes it for an arena copy must call releaseStaging.
+         * Null when async direct output is off or the section has no opaque
+         * geometry. */
+        private MemorySegment[] staging;
+
+        public MemorySegment staging(int layer) {
+            return staging == null || layer >= staging.length || staging[layer] == null
+                    ? MemorySegment.NULL : staging[layer];
+        }
+
+        /** Single-owner consumption per layer: the first caller takes the
+         * buffer reference and must release it after encoding the copy. */
+        public synchronized MemorySegment takeStaging(int layer) {
+            if (staging == null || layer >= staging.length) {
+                return MemorySegment.NULL;
+            }
+            MemorySegment out = staging[layer];
+            staging[layer] = null;
+            return out == null ? MemorySegment.NULL : out;
+        }
+
+        /** Aborted-compile cleanup: releases any unconsumed staging buffers.
+         * Safe to call in any case. */
+        public synchronized void releaseStaging() {
+            if (staging == null) {
+                return;
+            }
+            for (int layer = 0; layer < staging.length; layer++) {
+                MemorySegment buf = staging[layer];
+                if (buf != null && !buf.equals(MemorySegment.NULL)) {
+                    WebGPU.wgpuBufferRelease(buf);
+                    staging[layer] = null;
+                }
+            }
+        }
 
         /** Reads only the populated output extent from the mapped combined
          * readback. The fixed dense buffer is megabytes per section; copying

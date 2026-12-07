@@ -45,6 +45,19 @@ public final class GpuMeshAsync {
             this.z = z;
             this.pos = pos;
         }
+
+        /** Aborted-compile cleanup: if the GPU result landed but no upload
+         * ever consumed its staging buffer, release it here. Awaiting a done
+         * handle does not block. Idempotent across the four builders sharing
+         * this pending state. */
+        void releaseStagingIfDone() {
+            if (handle.isDone()) {
+                try {
+                    handle.await().releaseStaging();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private static final Map<BufferBuilder, Pending> PENDING = new IdentityHashMap<>();
@@ -52,7 +65,10 @@ public final class GpuMeshAsync {
     /** Compile start: drop anything a previous compile left on these builders. */
     public static synchronized void clearBuilders(Iterable<BufferBuilder> builders) {
         for (BufferBuilder builder : builders) {
-            PENDING.remove(builder);
+            Pending stale = PENDING.remove(builder);
+            if (stale != null) {
+                stale.releaseStagingIfDone();
+            }
         }
     }
 
@@ -78,7 +94,32 @@ public final class GpuMeshAsync {
      * layer produced no vertices. The entry is consumed either way, so an
      * upload can never inject twice.
      */
-    public static void inject(BlockRenderLayer layer, BufferBuilder builder, CompiledChunk compiled) {
+    /** A pending GPU-direct arena copy for one glBuffer, registered at
+     * injection and consumed by JavaTerrain.uploaded when vanilla's (empty)
+     * upload for the same buffer arrives moments later in the same call. */
+    public static final class DirectCopy {
+        public final java.lang.foreign.MemorySegment staging;
+        public final long srcOffset;
+        public final int vertices;
+
+        DirectCopy(java.lang.foreign.MemorySegment staging, long srcOffset, int vertices) {
+            this.staging = staging;
+            this.srcOffset = srcOffset;
+            this.vertices = vertices;
+        }
+    }
+
+    private static final Map<Integer, DirectCopy> DIRECT = new java.util.HashMap<>();
+
+    /** JavaTerrain.uploaded: the pending GPU-direct copy for this buffer, or
+     * null. Consumed exactly once; the caller owns the staging reference and
+     * must release it after encoding the copy. */
+    public static synchronized DirectCopy takeDirect(int glBuffer) {
+        return DIRECT.remove(glBuffer);
+    }
+
+    public static void inject(BlockRenderLayer layer, BufferBuilder builder, CompiledChunk compiled,
+            net.minecraft.client.renderer.chunk.RenderChunk renderChunk) {
         Pending pending;
         synchronized (GpuMeshAsync.class) {
             pending = PENDING.remove(builder);
@@ -93,6 +134,21 @@ public final class GpuMeshAsync {
         }
         int j = layer.ordinal();
         if (result.layerVertices(j) == 0) {
+            return;
+        }
+        if (j < 3 && !result.staging(j).equals(java.lang.foreign.MemorySegment.NULL)) {
+            // Direct output: opaque layers never touch the CPU. Register the
+            // staging copy against the upload's glBuffer; vanilla proceeds to
+            // upload the empty builder and JavaTerrain.uploaded consumes the
+            // registration instead. The layer is still marked used so the
+            // compiled chunk renders the layer the copy will fill.
+            int glBuffer = ((com.rustvulkan.mixin.VertexBufferAccessor) (Object)
+                    renderChunk.getVertexBufferByLayer(j)).rvGlBufferId();
+            java.lang.foreign.MemorySegment staging = result.takeStaging(j);
+            synchronized (GpuMeshAsync.class) {
+                DIRECT.put(glBuffer, new DirectCopy(staging, 0, result.layerVertices(j)));
+            }
+            ((com.rustvulkan.mixin.CompiledChunkAccessor) compiled).rvSetLayerUsed(layer);
             return;
         }
         builder.begin(7, net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK);

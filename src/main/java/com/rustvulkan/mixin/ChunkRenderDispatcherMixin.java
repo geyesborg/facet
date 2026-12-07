@@ -34,7 +34,7 @@ public abstract class ChunkRenderDispatcherMixin {
     private void rv$gpuMeshInject(BlockRenderLayer layer, BufferBuilder builder, RenderChunk renderChunk,
             CompiledChunk compiledChunk, double distanceSq, CallbackInfoReturnable<?> ci) {
         if (Minecraft.getMinecraft().isCallingFromMinecraftThread() && GpuMeshAsync.pending(builder)) {
-            GpuMeshAsync.inject(layer, builder, compiledChunk);
+            GpuMeshAsync.inject(layer, builder, compiledChunk, renderChunk);
         }
     }
 }

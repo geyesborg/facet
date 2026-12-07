@@ -88,9 +88,22 @@ public final class JavaTerrain {
     /** {@code VertexBuffer.bufferData} TAIL (client thread). */
     public static void uploaded(int glBuffer, net.minecraft.client.renderer.vertex.VertexFormat format, int vertexCount,
             ByteBuffer data) {
+        // GPU-mesher direct output consumes its registration here whether or
+        // not the pipeline can take it: the staging reference must be released
+        // exactly once. Vanilla always calls bufferData, even for the empty
+        // builders of GPU-direct layers.
+        com.rustvulkan.javagpu.GpuMeshAsync.DirectCopy direct = com.rustvulkan.javagpu.GpuMeshAsync.takeDirect(glBuffer);
         TerrainPipeline target = pipeline;
         if (target == null || !enabled() || !data.isDirect()
                 || format != net.minecraft.client.renderer.vertex.DefaultVertexFormats.BLOCK) {
+            if (direct != null) {
+                com.rustvulkan.wgpu.WebGPU.wgpuBufferRelease(direct.staging);
+            }
+            return;
+        }
+        if (direct != null) {
+            target.uploadGpu(glBuffer, direct.staging, direct.srcOffset, direct.vertices);
+            com.rustvulkan.wgpu.WebGPU.wgpuBufferRelease(direct.staging);
             return;
         }
         target.upload(glBuffer, MemorySegment.ofBuffer(data), vertexCount);

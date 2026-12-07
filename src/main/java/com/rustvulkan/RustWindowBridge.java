@@ -120,6 +120,7 @@ public final class RustWindowBridge implements WindowBridge {
     /** Swaps the installed bridge for ours only when the native renderer is
      * running; otherwise the SDL bridge stays and everything behaves as before. */
     public static void install(WindowBridge fallback, com.cleanroommc.client.sdl.Window sdlWindow) {
+        LoadingScreen.windowCreated();
         if (JavaGpuProbe.enabled()) {
             suppressRustWindow();
             WindowBridge javaGpu = JavaGpuProbe.wrap(fallback, sdlWindow);

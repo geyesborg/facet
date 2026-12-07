@@ -446,6 +446,60 @@ public final class TerrainPipeline implements AutoCloseable {
         }
     }
 
+    /** GPU-mesher direct output: same arena allocation as {@link #upload}, but
+     * the bytes come from a device-local staging buffer instead of the CPU.
+     * The copy is encoded in its own one-off submit; the source stays valid
+     * because the producer released its reference only after encoding. */
+    public void uploadGpu(int glBuffer, MemorySegment srcBuffer, long srcOffset, int vertexCount) {
+        release(glBuffer);
+        long bytes = (long) vertexCount * VERTEX_BYTES;
+        if (vertexCount <= 0) {
+            return;
+        }
+        if (bytes > pageCap || vertexCount > 0x7ffffff) {
+            overflowed++;
+            return;
+        }
+        int page = 0;
+        long offset = -1;
+        for (; page < pages.size(); page++) {
+            offset = allocate(pageFree.get(page), bytes);
+            if (offset >= 0) {
+                break;
+            }
+        }
+        if (offset < 0) {
+            int last = pages.size() - 1;
+            if (last >= 0 && grow(last, bytes)) {
+                page = last;
+            } else if (addPage(bytes)) {
+                page = pages.size() - 1;
+            } else {
+                overflowed++;
+                return;
+            }
+            offset = allocate(pageFree.get(page), bytes);
+        }
+        MemorySegment encoder = MemorySegment.NULL;
+        MemorySegment commandBuffer = MemorySegment.NULL;
+        try (Arena submitArena = Arena.ofConfined()) {
+            encoder = Wgpu.require(WebGPU.wgpuDeviceCreateCommandEncoder(device, MemorySegment.NULL), "terrain copy encoder");
+            WebGPU.wgpuCommandEncoderCopyBufferToBuffer(encoder, srcBuffer, srcOffset, pages.get(page), offset, bytes);
+            commandBuffer = Wgpu.require(WebGPU.wgpuCommandEncoderFinish(encoder, MemorySegment.NULL), "terrain copy command buffer");
+            MemorySegment commands = submitArena.allocate(ValueLayout.ADDRESS, 1);
+            commands.setAtIndex(ValueLayout.ADDRESS, 0, commandBuffer);
+            WebGPU.wgpuQueueSubmit(queue, 1, commands);
+        } finally {
+            if (!commandBuffer.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuCommandBufferRelease(commandBuffer);
+            }
+            if (!encoder.equals(MemorySegment.NULL)) {
+                WebGPU.wgpuCommandEncoderRelease(encoder);
+            }
+        }
+        chunks.put(glBuffer, pack(page, offset, vertexCount));
+    }
+
     private static long allocate(TreeMap<Long, Long> free, long bytes) {
         for (Map.Entry<Long, Long> range : free.entrySet()) {
             // Read both before removing: TreeMap.remove can recycle this entry

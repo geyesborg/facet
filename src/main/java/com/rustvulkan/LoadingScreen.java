@@ -132,6 +132,35 @@ public final class LoadingScreen implements Runnable {
         if (worker != null) {
             LockSupport.unpark(worker);
         }
+        pumpWindow();
+    }
+
+    // With Forge's splash stood down nothing processes the game window's
+    // messages during mod loading. Windows then treats the window as hung and
+    // Explorer (taskbar, Start, Alt+Tab) stalls waiting on it. Progress-bar
+    // calls on the window's own thread pump it, at most every 16 ms.
+    private static volatile Thread windowThread;
+    private static long lastPumpNanos;
+
+    /** Game-window creation (client thread): the thread that may pump it. */
+    public static void windowCreated() {
+        windowThread = Thread.currentThread();
+    }
+
+    private static void pumpWindow() {
+        if (!owns || done || Thread.currentThread() != windowThread) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - lastPumpNanos < 16_000_000L) {
+            return;
+        }
+        lastPumpNanos = now;
+        try {
+            org.lwjgl.opengl.Display.processMessages();
+        } catch (Throwable unavailable) {
+            windowThread = null;
+        }
     }
 
     /** The native screen replaces Forge's splash: Forge's own splash thread,
