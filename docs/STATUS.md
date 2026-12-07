@@ -3679,3 +3679,30 @@ ALSO: glint renders RED — vanilla enchanted_item_glint glColor is
 (-8372020) — check the channel packing/order in the glint color array.
 Diagnostics in tree: hand mv raw + hand base (JavaEntities), hand item root
 (FirstPersonCapture) — remove before merge.
+
+### Hand glint missing + next queue (2026-12-07)
+
+Matthew confirmed: no enchant glint renders in hand at all (the red streaks in
+screenshots were just the enchanted-book texture). Verified mechanically correct
+so far: emission path runs (no rejection warnings), texture captured (miss0 in
+probe stats), blend factor mapping SRC_COLOR/ONE correct, draw order is emission
+order (base before glint), depth func 514/alphaFunc validation fine, color
+packing 0xFF8040CC correct purple. UNTESTED ISOLATION: whether world/dropped
+enchanted items glint (flatPose path shares the entity pipeline machinery).
+Next suspects in order: (1) depth-EQUAL failing in the hand pass — check how
+the hand pass depth buffer is cleared/shared and whether base item depth writes
+actually land (Depth24PlusStencil8 bit-exactness should hold for identical
+geometry); (2) the tex matrix or material state breaking the draw silently in
+the shader; (3) glint emission never actually firing (hasEffect false for these
+stacks? — log once per item). Game process gotcha RESOLVED: close-test-game
+only closes windows titled 'Cleanroom'; the javaw may have no visible title —
+verify with Get-Process javaw and Stop-Process -Force when needed; Prism
+silently ignores launches while the instance runs, so ALL "relaunches" between
+22:54 and 23:32 were no-ops against the old process.
+
+QUEUE from Matthew: (1) hand glint in progress, (2) splash screen in the
+Rust/Vulkan window (window-pump experiment still uncommitted in LoadingScreen/
+RustWindowBridge), (3) main-menu panorama missing — verify + port,
+(4) stock Cleanroom -Instance stock compat, (5) pre-splash Cleanroom 0.8.0.
+Diagnostics still in tree to remove before merge: hand mv raw / hand base /
+hand item root per-model logging in FirstPersonCapture+JavaEntities.
