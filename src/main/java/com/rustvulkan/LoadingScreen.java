@@ -167,6 +167,13 @@ public final class LoadingScreen implements Runnable {
         windowThread = Thread.currentThread();
     }
 
+    /** Whether the calling thread is the client thread — the only thread that
+     * may load GPU classes during launch without racing Foundation's
+     * transformer registration (the invalid-classes crash). */
+    public static boolean onClientThread() {
+        return Thread.currentThread() == windowThread;
+    }
+
     private static void pumpWindow() {
         if (!owns || done || Thread.currentThread() != windowThread) {
             return;
@@ -255,9 +262,11 @@ public final class LoadingScreen implements Runnable {
                     NativeRender.loadingSet(snapshot);
                     published = snapshot;
                 }
-                // Quiet periods between bar updates still animate the memory
-                // bar: the daemon's 1 Hz wake drives those frames.
-                JavaSplash.renderFrame();
+                // No splash render here: the daemon must not touch the probe
+                // classes during launch — loading them off the client thread
+                // races Foundation's transformer registration and poisons the
+                // class for the whole session (the documented invalid-classes
+                // crash). Bar hooks fire on the client thread and render there.
             } catch (Throwable t) {
                 // A malformed config value or a transient failure: the next pass retries.
             }
