@@ -117,8 +117,12 @@ class PackDescriptorSupplyContractTest {
                 "staging must live in its extracted seat");
         assertTrue(frontend.contains("stageDescriptors();\n        LightGridBuilder.Result result;"),
                 "prepareFrame must still stage through the extracted seat");
-        int supply = frontend.indexOf("public synchronized void supplyFrameDescriptors(int seatSlot)");
-        assertTrue(supply >= 0, "the public supply seat is missing");
+        assertTrue(frontend.contains("public void supplyFrameDescriptors(int seatSlot)"),
+                "the public supply seat is missing");
+        // C-10 (q-facet-v040-0606): the public seat is a thin timing wrapper; the
+        // synchronized body carries the staging/upload sequence pinned below.
+        int supply = frontend.indexOf("private synchronized void supplyFrameDescriptorsBody(int seatSlot");
+        assertTrue(supply >= 0, "the synchronized supply body is missing");
         int stage = frontend.indexOf("stageDescriptors();", supply);
         int upload = frontend.indexOf("uploadFrameDescriptors(slot);", supply);
         assertTrue(stage > supply && upload > stage,

@@ -262,7 +262,9 @@ class K3RetreatContractTest {
         String vanilla = window(frontend, "private void prepareFrame(float[] viewProj16, CameraPose origin", 700);
         assertTrue(vanilla.contains("facet$refreshPackDefaults();"),
                 "the vanilla frame entry re-resolves, so a mid-session pack flip is followed within a frame");
-        String pack = window(frontend, "public synchronized void supplyFrameDescriptors(int seatSlot)", 400);
+        // C-10 (q-facet-v040-0606): the public supply seat is a timing wrapper;
+        // the re-resolution lives in the synchronized body it delegates to.
+        String pack = window(frontend, "private synchronized void supplyFrameDescriptorsBody(int seatSlot", 400);
         assertTrue(pack.contains("facet$refreshPackDefaults();"),
                 "the pack frame entry re-resolves too (its frames never reach prepareFrame)");
     }
