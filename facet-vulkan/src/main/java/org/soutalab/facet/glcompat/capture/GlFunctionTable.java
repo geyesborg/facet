@@ -460,7 +460,13 @@ public final class GlFunctionTable {
                 // order, so new rows go at the very end and renumber nothing. Both names carry a
                 // direct route in DirectGlCaptureEntry - glDispatchComputeIndirect to the executor's
                 // indirect dispatch, glClipControl to the clip control ledger.
-                "glDispatchComputeIndirect", "glClipControl"
+                "glDispatchComputeIndirect", "glClipControl",
+                // Appended last (framebuffer-object advertising, 2026-12-07): the 1D/3D attach
+                // spellings in EXT/ARB form. Their core spellings are no-op rows above; these four
+                // were unregistered entirely (unknown-symbol record on arrival). All six spellings
+                // carry direct routes to GLSMFramebuffer in DirectGlCaptureEntry.
+                "glFramebufferTexture1DEXT", "glFramebufferTexture3DEXT",
+                "glFramebufferTexture1DARB", "glFramebufferTexture3DARB"
         };
         for (String name : noops) {
             // Rough signature for the table: every arg marshals as int/pointer uniformly - the noop discards them,
@@ -473,5 +479,15 @@ public final class GlFunctionTable {
             java.util.Arrays.fill(args, A_PTR);
             DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_NOOP, args);
         }
+        // Appended last of all (framebuffer-object advertising, 2026-12-07): the framebuffer
+        // family's two parameter queries in EXT/ARB spelling. The core rows carry SEM_STATUS
+        // (registerNamesAndQueries); these alias to the same semantics and argument shapes, so a
+        // suffixed caller is answered from the same attachment/renderbuffer record. Without these
+        // rows the suffixed names fell into the unknown-symbol record, which kept the whole
+        // framebuffer-object family short of the capabilities predicate (VoxelMap seat).
+        DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetFramebufferAttachmentParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetRenderbufferParameterivEXT", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
+        DirectGlCaptureEntry.fn("glGetRenderbufferParameterivARB", DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_STATUS, A_INT, A_INT, A_PTR);
     }
 }

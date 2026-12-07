@@ -40,7 +40,29 @@ class GlCapabilitiesWhitelistContractTest {
             "GL_ARB_multi_draw_indirect", List.of(
                     "glMultiDrawArraysIndirect", "glMultiDrawElementsIndirect"),
             "GL_ARB_compute_shader", List.of("glDispatchCompute", "glDispatchComputeIndirect"),
-            "GL_ARB_clip_control", List.of("glClipControl"));
+            "GL_ARB_clip_control", List.of("glClipControl"),
+            // The framebuffer-object pair (2026-12-07, VoxelMap seat): gen/delete/bind/is and
+            // the status rows carry substantive semantics, the attach/storage/mipmap rows carry
+            // direct routes to the name switch's own GLSMFramebuffer destinations, and the two
+            // parameter queries carry SEM_STATUS rows in every spelling. A mod that gates its
+            // FBO path on the EXT flag (VoxelMap does, once, at class load) must find it true.
+            "GL_ARB_framebuffer_object", List.of(
+                    "glGenFramebuffers", "glDeleteFramebuffers", "glBindFramebuffer",
+                    "glIsFramebuffer", "glCheckFramebufferStatus",
+                    "glFramebufferTexture1D", "glFramebufferTexture2D", "glFramebufferTexture3D",
+                    "glFramebufferRenderbuffer", "glGetFramebufferAttachmentParameteriv",
+                    "glGenerateMipmap",
+                    "glGenRenderbuffers", "glDeleteRenderbuffers", "glBindRenderbuffer",
+                    "glIsRenderbuffer", "glRenderbufferStorage", "glGetRenderbufferParameteriv"),
+            "GL_EXT_framebuffer_object", List.of(
+                    "glGenFramebuffersEXT", "glDeleteFramebuffersEXT", "glBindFramebufferEXT",
+                    "glIsFramebufferEXT", "glCheckFramebufferStatusEXT",
+                    "glFramebufferTexture1DEXT", "glFramebufferTexture2DEXT",
+                    "glFramebufferTexture3DEXT", "glFramebufferRenderbufferEXT",
+                    "glGetFramebufferAttachmentParameterivEXT", "glGenerateMipmapEXT",
+                    "glGenRenderbuffersEXT", "glDeleteRenderbuffersEXT", "glBindRenderbufferEXT",
+                    "glIsRenderbufferEXT", "glRenderbufferStorageEXT",
+                    "glGetRenderbufferParameterivEXT"));
 
     /** Extensions the converter does not support end to end; each must advertise false. */
     private static final List<String> UNSUPPORTED = List.of(
@@ -65,7 +87,6 @@ class GlCapabilitiesWhitelistContractTest {
             // direct route, but glDrawArraysIndirect is a counted no-op arrival on this
             // surface, so the extension's defining pair is incomplete.
             "GL_ARB_draw_indirect",
-            "GL_ARB_framebuffer_object",
             "GL_ARB_shader_objects",
             "GL_ARB_uniform_buffer_object",
             "GL_ARB_sampler_objects",
