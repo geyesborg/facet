@@ -2396,8 +2396,8 @@ public final class FacetTerrainDriver {
                     } finally {
                         org.soutalab.facet.vulkan.FramePassTimings.end("stToRaw");
                     }
-                    backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
-                    if (backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
+                    boolean uploaded = backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
+                    if (uploaded && backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);
                         // R-125 instrument 4: the build stamp of the accepted upload, so a
@@ -2419,6 +2419,13 @@ public final class FacetTerrainDriver {
                         // The store refused the upload (slab pressure): keep the section
                         // dirty so it is rebuilt and retried once space frees, instead of
                         // marking a residency that does not exist (a permanent hole). The
+                        // refusal must be read off the upload's own outcome, not off
+                        // hasSection: a refused RE-upload of an already-resident section
+                        // leaves the old geometry resident, so presence alone reported
+                        // success and the rebuilt mesh was dropped with no retry queued -
+                        // a block edit under slab pressure (the pack footprint: aux, mid
+                        // and midBlock columns per section) never reached the screen
+                        // until an unrelated full requeue (pack toggle) rebuilt it. The
                         // retry waits out a cooldown so a full slab cannot turn into a
                         // rebuild-every-frame churn (Gate G1 measured 8,146 refusals).
                         markDirty(k);
