@@ -125,6 +125,80 @@ class AsyncPresentSubmitterTest {
         }
     }
 
+    private static void setField(Object target, String name, Object value) throws Exception {
+        java.lang.reflect.Field field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    @Test
+    void dropsJobWhoseBorrowGenerationRetiredWhileQueued() throws Exception {
+        // Item 23: a job enqueued against one swapchain generation must not be submitted
+        // after a recreation retired that generation while the job sat in the queue -
+        // that cross-generation submit is the resize freeze's device-lost shape.
+        PresentEngine engine = new PresentEngine(null, null);
+        engine.adoptSwapchain(0x7777L, new long[] { 11L }, new long[] { 12L }, 37);
+        PresentEngine.BorrowedImage borrow = TestInstances.allocate(PresentEngine.BorrowedImage.class);
+        setField(borrow, "owner", engine);
+        setField(borrow, "image", 11L);
+        setField(borrow, "view", 12L);
+        setField(borrow, "generation", engine.generation());
+        setField(borrow, "valid", true);
+        assertTrue(borrow.isValid());
+
+        CountDownLatch entered = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        List<String> submitted = new CopyOnWriteArrayList<>();
+        AtomicInteger presentCalls = new AtomicInteger();
+        AtomicInteger abandonCallbacks = new AtomicInteger();
+        AsyncPresentSubmitter<String, String> submitter = new AsyncPresentSubmitter<>(
+                (batch, entries) -> {
+                    submitted.add(batch);
+                    if ("wedge".equals(batch)) {
+                        entered.countDown();
+                        try {
+                            release.await(10, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                    return null;
+                },
+                (borrowed, renderFinished) -> {
+                    presentCalls.incrementAndGet();
+                    return VK_SUCCESS;
+                },
+                (batch, entries) -> {},
+                borrowed -> {
+                    abandonCallbacks.incrementAndGet();
+                    return null;
+                });
+        try {
+            submitter.enqueue("wedge", submitter.borrowEntriesList(), 0x7777L, null, 1L);
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            submitter.enqueue("stale", submitter.borrowEntriesList(), 0x7777L, borrow, 2L);
+            // The recreation lands while "stale" is still queued behind the wedge.
+            engine.retireSwapchain();
+            assertTrue(borrow.isGenerationRetired());
+            release.countDown();
+            submitter.awaitIdle();
+
+            assertEquals(List.of("wedge"), submitted);
+            assertEquals(0, presentCalls.get());
+            assertEquals(1, abandonCallbacks.get());
+            assertEquals(1L, submitter.staleDropped());
+            List<AsyncPresentSubmitter.Verdict> verdicts = submitter.drainVerdicts();
+            assertEquals(1, verdicts.size());
+            assertEquals(0x7777L, verdicts.get(0).swapchainHandle);
+            assertEquals(VK_ERROR_OUT_OF_DATE_KHR, verdicts.get(0).presentResult);
+            assertEquals(2L, verdicts.get(0).renderFinishedSemaphore);
+            assertEquals(null, verdicts.get(0).submitFailure);
+        } finally {
+            release.countDown();
+            submitter.close();
+        }
+    }
+
     @Test
     void awaitIdleBlocksUntilInFlightWorkerFinishes() throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
