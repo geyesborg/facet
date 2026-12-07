@@ -365,6 +365,10 @@ public final class GameLoopTiming {
         }
         openDisplayNanos = 0L;
         displayInsideLoop += System.nanoTime() - started;
+        // The loop span's display part (q-facet-v040-0713): the span from this display update's present
+        // mark to here is the update's share of the outside interval. Filed here because this hook owns
+        // the re-entry depth and loop-open guards the measurement needs.
+        org.soutalab.facet.vulkan.FrameBudgetTimings.noteOutsideDisplayTail();
     }
 
     /**

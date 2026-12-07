@@ -14,6 +14,15 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * cell from the quad normal's dominant axis, so a cross quad on a slope read
  * the (sky=0, block=0) interior of the hill its diagonal normal pointed into
  * and rendered pitch black (the black grass of the streamfix frames).
+ *
+ * <p>Item 27 qualification (play report 2026-12-07): the facing-cell half of
+ * the rule holds only for a quad whose plane reaches the cell boundary its
+ * facing points at - the line Forge's VertexLighterFlat draws with its
+ * half-cell vertex shift (neighbour light only past &plusmn;0.99) and vanilla's
+ * AmbientOcclusionFace draws with shape bit 0. An inset quad (the door
+ * panel's broad face at 3/16) opens into its own cell and takes its own
+ * cell's light; the unqualified form read the facing cell for it too, so an
+ * opaque cube placed against a door blackened the door's whole facing side.
  */
 class SectionMesherGeneralLightContractTest {
 
@@ -322,5 +331,57 @@ class SectionMesherGeneralLightContractTest {
                 stub(TerrainDirs.EAST, GeneralQuad.packNormal(0, 1, 0)));
         assertEquals(lightWord(7, 2), word,
                 "a facing quad takes the light of the cell its cull facing points into");
+    }
+
+    /** The door panel's broad face: an EAST-cull quad whose plane sits at
+     * x = 3/16, deep inside its own cell (the panel hugs the west side). */
+    private static final float[] DOOR_QUAD = {
+            0.1875f, 0, 0, 0.1875f, 1, 0, 0.1875f, 1, 1, 0.1875f, 0, 1};
+
+    private static SectionMesherTest.Stub insetDoorStub(boolean modelAo) {
+        SectionMesherTest.Stub stub = new SectionMesherTest.Stub();
+        SectionMesherTest.Stub.Row row = stub.rows[PLANT];
+        row.fullCube = false;
+        row.occludes = false;
+        row.modelAo = modelAo;
+        row.quads = new float[][]{DOOR_QUAD};
+        row.quadCullFaces = new int[]{TerrainDirs.EAST};
+        row.quadNormals = new int[]{GeneralQuad.packNormal(1, 0, 0)};
+        return stub;
+    }
+
+    @Test
+    void insetFacingQuadTakesOwnCellLightWhenFaceCellIsDark() {
+        // Item 27 (play report 2026-12-07): a stone placed against a door.
+        // The face cell here carries the stone's signature in the snapshot
+        // arrays - stored light 0 - but the door's broad face is inset at
+        // 3/16, so it opens into its own cell: the light is the door cell's
+        // (15/3). The pre-fix form stepped a full cell along the cull
+        // facing for every quad and rendered the whole side pitch black.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 15, 3);
+        light(snap, 9, 8, 8, 0, 0);
+        int word = meshLightWord(snap, insetDoorStub(false));
+        assertEquals(lightWord(15, 3), word,
+                "an inset facing quad takes its own cell's light");
+    }
+
+    @Test
+    void insetAoOffFacingQuadCornerFieldsAreFlatOwnCell() {
+        // The door form end to end: AO off (the door templates declare
+        // "ambientocclusion": false) and a dark face cell - the flat corner
+        // fields are four times the OWN cell, not the face cell's zero.
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, PLANT);
+        light(snap, 8, 8, 8, 15, 3);
+        light(snap, 9, 8, 8, 0, 0);
+        MeshBuffers out = meshOut(snap, insetDoorStub(false));
+        for (int c = 0; c < 4; c++) {
+            int field = cornerField(out, c);
+            assertEquals(60, skySum(field), "corner " + c + " sky sum is four times the own cell");
+            assertEquals(12, blockSum(field), "corner " + c + " block sum is four times the own cell");
+            assertEquals(15, aoStep(field), "corner " + c + " AO step is unoccluded");
+        }
     }
 }

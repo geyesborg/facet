@@ -75,6 +75,11 @@ class GameLoopTimingCheck {
         stub.parent.mkdir(parents=True)
         stub.write_text("package org.soutalab.facet.vulkan; public final class FramePassTimings "
                         "{ public static void noteTick() {} }")
+        # GameLoopTiming files the display tail of the loop span into the frame budget report
+        # (q-facet-v040-0713); a stand-in keeps this check off the Vulkan module's classpath.
+        budget = Path(tmp) / "org/soutalab/facet/vulkan/FrameBudgetTimings.java"
+        budget.write_text("package org.soutalab.facet.vulkan; public final class FrameBudgetTimings "
+                          "{ public static void noteOutsideDisplayTail() {} }")
         # GameLoopTiming arms its tail switch through the shared DebugProps parse; a stand-in with
         # the unset defaults keeps this check off facet-core's classpath.
         props = Path(tmp) / "org/soutalab/facet/core/DebugProps.java"
@@ -97,7 +102,7 @@ class GameLoopTimingCheck {
                          "public static Integer probeInt(String k, int d) { return d; } "
                          "public static Long probeLong(String k) { return null; } "
                          "public static Long probeLong(String k, long d) { return d; } }")
-        subprocess.run([shutil.which("javac"), "-d", tmp, str(SOURCE), str(stub), str(props), str(flags), str(path)],
+        subprocess.run([shutil.which("javac"), "-d", tmp, str(SOURCE), str(stub), str(budget), str(props), str(flags), str(path)],
                        check=True)
         subprocess.run([shutil.which("java"), "-cp", tmp, "GameLoopTimingCheck"], check=True)
 

@@ -70,6 +70,7 @@ final class DirectGlRecords {
         ByteBuffer shadow;
         long sinkId;
         boolean sinkCreated;
+        boolean computeWritten;
         boolean immutable;
         int usage;
         /**
