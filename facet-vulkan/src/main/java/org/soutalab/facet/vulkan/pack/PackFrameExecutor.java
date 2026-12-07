@@ -5028,7 +5028,7 @@ public final class PackFrameExecutor implements AutoCloseable {
      * S-4, kept in the new form: the initialisation used to copy the whole
      * slice so a field the patch does not touch carried the right stage's
      * value; the record now starts from the same values, copied field by
-     * field - the eight per-draw fields only, never the whole 2.5-4 KB
+     * field - the nine per-draw fields only, never the whole 2.5-4 KB
      * block). A field the plan does not declare starts at zero, the record's
      * defined default. The window patches the record with the draw's own
      * values before binding. Null when the ring is full for this frame (a
@@ -5046,7 +5046,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         return Math.floorMod(slot, framesInFlight) * windowDrawCapacity + localIndex;
     }
 
-    /** Per-(frame, stageSlice) pre-built 336B draw-record templates: populated once per slice per frame. */
+    /** Per-(frame, stageSlice) pre-built 352B draw-record templates: populated once per slice per frame. */
     private final java.lang.foreign.MemorySegment[] windowDrawTemplates =
             new java.lang.foreign.MemorySegment[SLICE_COUNT];
     private final long[] windowDrawTemplateSerial = new long[SLICE_COUNT];

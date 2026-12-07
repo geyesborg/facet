@@ -10,10 +10,11 @@ import java.util.stream.Collectors;
 
 /**
  * The per-draw supply of a Lane 2 window draw, in its Vulkan-native form
- * (pack conversion audit P0-4): the eight values that genuinely differ per
+ * (pack conversion audit P0-4): the nine values that genuinely differ per
  * draw - the draw's model view and its derived seats, its projection pair,
- * its colour modulator, its render stage and its rendered item id - travel
- * in one std430 record array (the draw SSBO), and a draw names its own
+ * its colour modulator, its render stage, its rendered item id and its
+ * entity overlay colour - travel in one std430 record array (the draw
+ * SSBO), and a draw names its own
  * record through the {@code facetDrawIndex} push constant. The frame block
  * keeps only frame values; nothing per draw is copied out of it any more.
  *
@@ -23,8 +24,8 @@ import java.util.stream.Collectors;
  * {@link #BINDING} for the array, and the executor patches records at the
  * offsets below. The layout is computed here, not measured from a shader:
  * std430 rules give mat4 a 64-byte stride, mat3 three columns at a 16-byte
- * column stride (48 bytes), and the record's 16-byte alignment rounds the
- * 328 used bytes up to a 336-byte array stride.
+ * column stride (48 bytes), and the entity colour's vec4 alignment seats
+ * it at 336, rounding the 352 used bytes to the record's array stride.
  *
  * <p>Binding 47 sits directly below the terrain fetch ABI's reserved range
  * (48-51, {@code FacetTerrainFetch}): the fetch seats are terrain-only, so a
@@ -41,14 +42,14 @@ public final class PackDrawData {
     public static final int PUSH_OFFSET_BYTES = 8;
 
     /** The byte size of one draw record (the array's stride). */
-    public static final int STRIDE_BYTES = 336;
+    public static final int STRIDE_BYTES = 352;
 
     /** One per-draw field: its plan (frame block) name, its record member, and its GLSL type. */
     public record Field(String planName, String member, String glslType,
                         int offsetBytes, int sizeBytes) {
     }
 
-    /** The eight per-draw fields, in record declaration order. */
+    /** The nine per-draw fields, in record declaration order. */
     public static final List<Field> FIELDS = List.of(
             new Field("iris_ModelViewMatrix", "mv", "mat4", 0, 64),
             new Field("iris_ModelViewMatrixInverse", "mvInverse", "mat4", 64, 64),
@@ -57,7 +58,13 @@ public final class PackDrawData {
             new Field("iris_ProjectionMatrixInverse", "projInverse", "mat4", 240, 64),
             new Field("iris_ColorModulator", "colorModulator", "vec4", 304, 16),
             new Field("renderStage", "renderStage", "int", 320, 4),
-            new Field("currentRenderedItemId", "renderedItemId", "int", 324, 4));
+            new Field("currentRenderedItemId", "renderedItemId", "int", 324, 4),
+            // The entity overlay (the hurt flash's red, a team colour): Iris
+            // supplies it as the per-draw entityColor uniform, so it rides
+            // the record like every other per-draw value. The member is not
+            // named entityColor: the header's define rewrites that name
+            // wherever it appears, the struct body included.
+            new Field("entityColor", "overlay", "vec4", 336, 16));
 
     private static final Map<String, Field> BY_PLAN_NAME = FIELDS.stream()
             .collect(Collectors.toUnmodifiableMap(Field::planName, Function.identity()));
@@ -89,6 +96,7 @@ public final class PackDrawData {
             case "iris_ColorModulator" -> 304;
             case "renderStage" -> 320;
             case "currentRenderedItemId" -> 324;
+            case "entityColor" -> 336;
             default -> -1;
         };
     }

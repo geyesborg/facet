@@ -86,8 +86,18 @@ public final class PackVertexRepack {
     /**
      * The draw's constant attribute values (GL current state at the capture seat), each
      * either a full set of components or null when the game never set one this frame.
+     * The overlay is the texture-environment combine constant in effect for the draw
+     * (the hurt flash / team colour vanilla's {@code RenderLivingBase.setBrightness}
+     * installs): not a vertex attribute source - the window seat patches it into the
+     * draw record's {@code entityColor} field instead - and null when no combine was
+     * in effect, which the record reads as no overlay.
      */
-    public record DrawConstants(float[] color, float[] texCoord, float[] lightmap) {
+    public record DrawConstants(float[] color, float[] texCoord, float[] lightmap, float[] overlay) {
+
+        /** The three attribute constants alone; no overlay in effect. */
+        public DrawConstants(float[] color, float[] texCoord, float[] lightmap) {
+            this(color, texCoord, lightmap, null);
+        }
 
         public static final DrawConstants NONE = new DrawConstants(null, null, null);
     }

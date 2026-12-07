@@ -217,7 +217,7 @@ class PackWindowEntityPatcherContractTest {
         }
     }
 
-    /** All eight draw fields declared as uniforms and read: the attribute
+    /** All nine draw fields declared as uniforms and read: the attribute
      * patch must not turn any of them into a plain global fed from the
      * entity attribute - the patcher's names and the record's fields are
      * disjoint sets. */
