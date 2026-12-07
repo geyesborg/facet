@@ -505,9 +505,10 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return false;
         }
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isShadowInput(input, true)
-                    && !isShadowInputDisabled(input)
+        ensureBuckets();
+        for (int i = 0, n = shadowTranslucentBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = shadowTranslucentBucket.get(i);
+            if (!isShadowInputDisabled(input)
                     && !shadowDistanceCulled(input)) {
                 return true;
             }
@@ -520,15 +521,16 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (executor == null) {
             return;
         }
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (isShadowInput(input, true)) {
-                if (isShadowInputDisabled(input)) {
-                    session.ledger().consumeSkippedShadow(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-                } else if (shadowDistanceCulled(input)) {
-                    session.ledger().consumeSkippedShadow(input.id(),
-                            Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
-                }
+        ensureBuckets();
+        Lane2CaptureLedger ledger = session.ledger();
+        for (int i = 0, n = shadowTranslucentBucket.size(); i < n; i++) {
+            Lane2CaptureLedger.Input input = shadowTranslucentBucket.get(i);
+            if (isShadowInputDisabled(input)) {
+                ledger.consumeSkippedShadow(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
+            } else if (shadowDistanceCulled(input)) {
+                ledger.consumeSkippedShadow(input.id(),
+                        Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
             }
         }
     }
@@ -708,11 +710,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
      * neutral) or a missing distance fact never culls.
      */
     static boolean shadowDistanceCulled(float[] modelView, float maxDistance) {
-        if (maxDistance < 0.0f) {
+        if (maxDistance < 0.0f || modelView == null || modelView.length < 15) {
             return false;
         }
-        float distance = modelViewDistance(modelView);
-        return distance >= 0.0f && distance > maxDistance;
+        double x = modelView[12];
+        double y = modelView[13];
+        double z = modelView[14];
+        double maxD = maxDistance;
+        return x * x + y * y + z * z > maxD * maxD;
     }
 
     // ------------------------------------------------------------------ sky
@@ -1032,11 +1037,11 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         PackRepackCache.Hit cacheHit = null;
         int stagedIdx = -1;
         if (gpuPrepared == null) {
-            cacheKey = cache.buildKey(
+            cacheHit = cache.lookupProbe(
                     payload.vertices(), payload.formatId(), payload.drawMode(),
                     payload.entityId(), payload.constants(), attributes);
-            cacheHit = cache.lookup(cacheKey);
             if (cacheHit == null) {
+                cacheKey = cache.materializeProbeKey();
                 stagedIdx = findCachedStagedVertexIndex(input.id(), attributes);
             }
         }
@@ -1117,7 +1122,8 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                 return Lane2CaptureLedger.SkipReason.STAGING_OVERFLOW;
             }
             if (pipeline != diffPipeline || width != diffWidth || height != diffHeight) {
-                PackPipelineFactory.bindGraphics(cmd, pipeline, width, height);
+                PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
+                        0f, 0f, width, height, 0f, width, height);
                 diffPipeline = pipeline;
                 diffWidth = width;
                 diffHeight = height;
