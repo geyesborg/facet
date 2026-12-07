@@ -201,6 +201,121 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private int translucentVisibleCount;
     private long translucentVisibleHash;
 
+    // D-2 (q-facet-v040-0529): the visible cache above is ONE slot, but a frame
+    // alternates between at least two full keys - the main view's set and the
+    // shadow view's set (different frustum/pose/gate/culling), plus the
+    // translucent-only variant of each when GPU indirect handles the opaque
+    // passes. With one slot, the first pass of each view rebuilt the whole set
+    // (full store scan + opaque front-to-back order) every frame even with a
+    // static camera. The cache state now lives in four slots keyed by
+    // (shadow, translucentOnly); selecting a slot swaps the field set above
+    // (array references only, no copying), and each slot keeps the full key
+    // validation it had as the single slot, so a slot hit is exactly the old
+    // single-slot hit for that key and a stale slot rebuilds exactly as
+    // before. The translucent order states stay per pass (main/shadow): they
+    // key on the translucent fingerprint (count + hash over cache indices and
+    // slots), and a restored slot reproduces the identical cache contents the
+    // fingerprint was built against, so a fingerprint match still proves the
+    // order and its plans index the restored cache correctly.
+    private static final class VisibleCacheSlot {
+        FrustumPlanes cachedFrustum;
+        CameraPose cachedPose;
+        boolean cachedShadow;
+        boolean cachedTranslucentOnly;
+        long cachedGeneration = -1L;
+        float cachedShadowDistance;
+        float cachedShadowGate = -1.0f;
+        org.soutalab.facet.core.shader.ShadowCulling cachedCulling;
+        FrustumPlanes cachedMainFrustum;
+        CameraPose cachedMainPose;
+        SectionDesc[] cacheDescs = new SectionDesc[0];
+        TerrainSectionStore.LayerRange[][] cacheRanges = new TerrainSectionStore.LayerRange[0][];
+        int[][] cacheFaceCounts = new int[0][];
+        float[][] cacheCentroids = new float[0][];
+        boolean[] cacheCoplanar = new boolean[0];
+        int[] cacheSlots = new int[0];
+        int cacheCount;
+        int[] opaqueOrder = new int[0];
+        int[] opaqueOrderScratch = new int[0];
+        double[] opaqueDistances = new double[0];
+        double[] opaqueDistanceScratch = new double[0];
+        boolean opaqueOrderValid;
+        int translucentVisibleCount;
+        long translucentVisibleHash;
+    }
+
+    private final VisibleCacheSlot[] visibleCacheSlots = {
+            new VisibleCacheSlot(), new VisibleCacheSlot(),
+            new VisibleCacheSlot(), new VisibleCacheSlot()};
+    private int activeVisibleCacheSlot = -1;
+
+    private void storeVisibleCache(VisibleCacheSlot s) {
+        s.cachedFrustum = cachedFrustum;
+        s.cachedPose = cachedPose;
+        s.cachedShadow = cachedShadow;
+        s.cachedTranslucentOnly = cachedTranslucentOnly;
+        s.cachedGeneration = cachedGeneration;
+        s.cachedShadowDistance = cachedShadowDistance;
+        s.cachedShadowGate = cachedShadowGate;
+        s.cachedCulling = cachedCulling;
+        s.cachedMainFrustum = cachedMainFrustum;
+        s.cachedMainPose = cachedMainPose;
+        s.cacheDescs = cacheDescs;
+        s.cacheRanges = cacheRanges;
+        s.cacheFaceCounts = cacheFaceCounts;
+        s.cacheCentroids = cacheCentroids;
+        s.cacheCoplanar = cacheCoplanar;
+        s.cacheSlots = cacheSlots;
+        s.cacheCount = cacheCount;
+        s.opaqueOrder = opaqueOrder;
+        s.opaqueOrderScratch = opaqueOrderScratch;
+        s.opaqueDistances = opaqueDistances;
+        s.opaqueDistanceScratch = opaqueDistanceScratch;
+        s.opaqueOrderValid = opaqueOrderValid;
+        s.translucentVisibleCount = translucentVisibleCount;
+        s.translucentVisibleHash = translucentVisibleHash;
+    }
+
+    private void loadVisibleCache(VisibleCacheSlot s) {
+        cachedFrustum = s.cachedFrustum;
+        cachedPose = s.cachedPose;
+        cachedShadow = s.cachedShadow;
+        cachedTranslucentOnly = s.cachedTranslucentOnly;
+        cachedGeneration = s.cachedGeneration;
+        cachedShadowDistance = s.cachedShadowDistance;
+        cachedShadowGate = s.cachedShadowGate;
+        cachedCulling = s.cachedCulling;
+        cachedMainFrustum = s.cachedMainFrustum;
+        cachedMainPose = s.cachedMainPose;
+        cacheDescs = s.cacheDescs;
+        cacheRanges = s.cacheRanges;
+        cacheFaceCounts = s.cacheFaceCounts;
+        cacheCentroids = s.cacheCentroids;
+        cacheCoplanar = s.cacheCoplanar;
+        cacheSlots = s.cacheSlots;
+        cacheCount = s.cacheCount;
+        opaqueOrder = s.opaqueOrder;
+        opaqueOrderScratch = s.opaqueOrderScratch;
+        opaqueDistances = s.opaqueDistances;
+        opaqueDistanceScratch = s.opaqueDistanceScratch;
+        opaqueOrderValid = s.opaqueOrderValid;
+        translucentVisibleCount = s.translucentVisibleCount;
+        translucentVisibleHash = s.translucentVisibleHash;
+    }
+
+    /** Parks the live cache fields in their slot and makes the (shadow, translucentOnly) slot live. */
+    private void selectVisibleCacheSlot(boolean shadow, boolean translucentOnly) {
+        int idx = (shadow ? 2 : 0) | (translucentOnly ? 1 : 0);
+        if (idx == activeVisibleCacheSlot) {
+            return;
+        }
+        if (activeVisibleCacheSlot >= 0) {
+            storeVisibleCache(visibleCacheSlots[activeVisibleCacheSlot]);
+        }
+        loadVisibleCache(visibleCacheSlots[idx]);
+        activeVisibleCacheSlot = idx;
+    }
+
     private IndirectDrawSink indirectSink;
     private long indirectFrame;
     private boolean armed;
@@ -465,6 +580,29 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 && java.util.Objects.equals(cachedMainPose, mainPose)) {
             return translucentVisibleCount > 0;
         }
+        // D-2: the shadow set may be parked in its slot while another view's
+        // slot is live; a parked slot whose full key still matches answers
+        // exactly as the live cache would have (its translucent fingerprint
+        // was counted by the same visibility walk the scan below repeats).
+        for (int sIdx = 2; sIdx < 4; sIdx++) {
+            if (sIdx == activeVisibleCacheSlot) {
+                continue;
+            }
+            VisibleCacheSlot s = visibleCacheSlots[sIdx];
+            long slotGeneration = s.cachedTranslucentOnly
+                    ? store.translucentGeneration() : store.generation();
+            if (s.cachedShadow
+                    && java.util.Objects.equals(s.cachedFrustum, frustum)
+                    && java.util.Objects.equals(s.cachedPose, pose)
+                    && s.cachedGeneration == slotGeneration
+                    && s.cachedShadowGate == gate
+                    && s.cachedShadowDistance == shadowDistance
+                    && java.util.Objects.equals(s.cachedCulling, culling)
+                    && java.util.Objects.equals(s.cachedMainFrustum, mainFrustum)
+                    && java.util.Objects.equals(s.cachedMainPose, mainPose)) {
+                return s.translucentVisibleCount > 0;
+            }
+        }
         double yaw = Math.toRadians(pose.yawDegrees());
         double pitch = Math.toRadians(pose.pitchDegrees());
         double cosPitch = Math.cos(pitch);
@@ -521,6 +659,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // When opaque passes run via GPU indirect, only translucent falls back to the CPU
         // visible cache: scan only translucent-bearing sections instead of the whole store.
         boolean translucentOnly = translucent && gpuIndirectActive;
+        // D-2: work on this key's own cache slot from here on; the full key
+        // validation below runs against the slot's stored key unchanged.
+        selectVisibleCacheSlot(kind.isShadow(), translucentOnly);
         FrustumPlanes frustum = kind.isShadow() ? world.shadowFrustum() : world.mainFrustum();
         if (frustum == null) {
             throw new IllegalStateException("terrain pass " + kind + " recorded before its view "
