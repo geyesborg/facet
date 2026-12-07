@@ -628,6 +628,9 @@ final class BackendDiagnostics {
                 + " mainClearsQueued=" + funnel.mainClearsQueuedCount()
                 + " mainClearsRescued=" + funnel.mainClearsRescuedCount()
                 + " mainClearRefusals=[" + funnel.mainClearRefusalSummary() + "]"
+                + " depthOnlyMainClears=[" + funnel.depthOnlyMainClearSummary() + "]"
+                + " depthOnlyPendingClears=[" + (funnel.offTargetTarget() == null ? "none"
+                        : funnel.offTargetTarget().depthOnlyPendingClearSummary()) + "]"
                 + " flushReasons=[" + funnel.flushReasonSummary() + " flushSiteCounts=" + funnel.flushSiteSummary() + "]"
                 + " offTargetByTarget=[" + funnel.offTargetSummary() + "] offTargetTargets=" + funnel.targetStatistics.offTargetTargetsCreated()
                 + " refusedBeforeAppend=" + funnel.immediateStatistics.refusedBeforeAppend()

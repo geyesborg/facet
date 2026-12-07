@@ -6573,6 +6573,85 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long mainClearRefusedNoGroup;
 
 
+    /*
+     * Depth-only main clear route attribution (q-facet-v040-0769, item 20-継).
+     * <p>
+     * The aggregate counters above cannot say where one individual clear went: JourneyMap's minimap
+     * confinement is a depth-only main clear (mask 0x100, issued with clear depth 0.0) whose mask draws
+     * write depth 0.0 so the map tiles and grid that follow test inside the frame only. Leg jm0731
+     * proved the family - JM's main clears are refused noGroup about 4.0 a frame against 3.0 carried -
+     * but not whether the depth-only clear itself is the refused one, nor which value each route
+     * carried. These counters split depth-only main clears by route (carried by the queue / refused
+     * for no queued main group / refused for another reason, the refused ones falling back to the
+     * pending latch the frame target applies at the next acquire) and by value (0.0 or not), and the
+     * first {@link #DEPTH_CLEAR_ROUTE_PRINT_LIMIT} decisions print individually, so one leg names the
+     * depth plane clear's route and value without a new flag. The apply seats are counted where they
+     * happen: {@link #facet$recordQueuedClearsInPass} for the carried route and
+     * {@code GllessFrameTarget.applyGameClears} for the pending route.
+     */
+
+    /** Depth-only main clears carried by the queue, split by the depth value they carried. */
+    long depthOnlyMainClearsQueuedZero;
+    long depthOnlyMainClearsQueuedNonZero;
+    /** Depth-only main clears refused because no main group was queued (the pending-latch route). */
+    long depthOnlyMainClearsRefusedNoGroupZero;
+    long depthOnlyMainClearsRefusedNoGroupNonZero;
+    /** Depth-only main clears refused for any other reason (also the pending-latch route). */
+    long depthOnlyMainClearsRefusedOtherZero;
+    long depthOnlyMainClearsRefusedOtherNonZero;
+    /** Carried depth-only main clears actually recorded in a pass, split by value. */
+    long depthOnlyMainClearsAppliedInPassZero;
+    long depthOnlyMainClearsAppliedInPassNonZero;
+    /** Individual depth-clear route lines already printed; the census above is the unbounded record. */
+    long depthClearRoutePrints;
+
+    /** How many individual {@code FACET_DEPTH_CLEAR_ROUTE} lines print before only the census remains. */
+    static final int DEPTH_CLEAR_ROUTE_PRINT_LIMIT = 24;
+
+    /** {@return whether a clear mask names exactly the depth buffer and nothing else}. */
+    static boolean facet$isDepthOnlyClear(int mask) {
+        return mask == 0x0100;
+    }
+
+    /** Records one depth-only main clear's route and value, printing the first few individually. */
+    void facet$noteDepthOnlyMainClear(String route, double depth) {
+        boolean zero = depth == 0.0D;
+        switch (route) {
+            case "queued" -> {
+                if (zero) this.depthOnlyMainClearsQueuedZero++; else this.depthOnlyMainClearsQueuedNonZero++;
+            }
+            case "refused-noGroup" -> {
+                if (zero) this.depthOnlyMainClearsRefusedNoGroupZero++; else this.depthOnlyMainClearsRefusedNoGroupNonZero++;
+            }
+            case "refused-other" -> {
+                if (zero) this.depthOnlyMainClearsRefusedOtherZero++; else this.depthOnlyMainClearsRefusedOtherNonZero++;
+            }
+            case "queued-applied" -> {
+                if (zero) this.depthOnlyMainClearsAppliedInPassZero++; else this.depthOnlyMainClearsAppliedInPassNonZero++;
+            }
+            default -> {
+                return;
+            }
+        }
+        if (this.depthClearRoutePrints < DEPTH_CLEAR_ROUTE_PRINT_LIMIT) {
+            this.depthClearRoutePrints++;
+            System.out.println("[Facet] FACET_DEPTH_CLEAR_ROUTE route=" + route + " depth=" + depth);
+        }
+    }
+
+    /** {@return the depth-only main clear route census, so a leg separates the plane clear's route}. */
+    String depthOnlyMainClearSummary() {
+        return "queued0=" + this.depthOnlyMainClearsQueuedZero
+                + " queuedNon0=" + this.depthOnlyMainClearsQueuedNonZero
+                + " refusedNoGroup0=" + this.depthOnlyMainClearsRefusedNoGroupZero
+                + " refusedNoGroupNon0=" + this.depthOnlyMainClearsRefusedNoGroupNonZero
+                + " refusedOther0=" + this.depthOnlyMainClearsRefusedOtherZero
+                + " refusedOtherNon0=" + this.depthOnlyMainClearsRefusedOtherNonZero
+                + " appliedInPass0=" + this.depthOnlyMainClearsAppliedInPassZero
+                + " appliedInPassNon0=" + this.depthOnlyMainClearsAppliedInPassNonZero;
+    }
+
+
     /** {@return the refusal census, so a leg that carries nothing says which guard stopped it}. */
     String mainClearRefusalSummary() {
         return "noMask=" + this.mainClearRefusedNoMask + " busy=" + this.mainClearRefusedBusy
@@ -6615,11 +6694,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$carryMainClearInQueue(int mask) {
         int effective = FramebufferClearState.effectiveClearMask(mask);
+        // Depth-only main clear attribution (q-facet-v040-0769): decided here, where the route is
+        // chosen; the live depth at this seat is the value this clear was issued with.
+        boolean depthOnlyMain = facet$isDepthOnlyClear(effective)
+                && FramebufferBindings.current().drawIsMain();
+        long noGroupBefore = this.mainClearRefusedNoGroup;
         int reserved = facet$carriedReservationMask();
         if (reserved != 0) {
             if (reserved == effective) {
                 // The same glClear reaches this method twice (GlStateManager.clear's own hook and the glClear it
                 // issues), and the first call already attached it. Attaching it again would record two clears.
+                if (depthOnlyMain) {
+                    facet$noteDepthOnlyMainClear("queued", FramebufferClearState.current().depth());
+                }
                 return true;
             }
             // A reservation no clear consumed: carrying this one with the earlier clear's values would erase the wrong
@@ -6627,6 +6714,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             facet$dropCarriedReservation();
         }
         if (!facet$queueCanCarryMainClear(effective)) {
+            if (depthOnlyMain) {
+                facet$noteDepthOnlyMainClear(
+                        this.mainClearRefusedNoGroup > noGroupBefore ? "refused-noGroup" : "refused-other",
+                        FramebufferClearState.current().depth());
+            }
             return false;
         }
         long main = this.targetRegistry.mainIdentity();
@@ -6687,6 +6779,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                         drawFbo, group.target, channelMask);
                 this.glsmFrameState.clearState().noteQueuedCarried();
                 this.mainClearsQueued++;
+                if (depthOnlyMain) {
+                    facet$noteDepthOnlyMainClear("queued", depth);
+                }
                 return true;
             }
         }
@@ -18854,6 +18949,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     facet$recordNativeQueuedClear(stack, clear, colorBit, depthBit, w, h);
                 }
                 this.gameClearsAppliedInPass++;
+                if (facet$isDepthOnlyClear(clear.mask)
+                        && (identity == this.targetRegistry.mainIdentity() || identity == 0L)) {
+                    facet$noteDepthOnlyMainClear("queued-applied", clear.depth);
+                }
                 if (identity == this.targetRegistry.mainIdentity() || identity == 0L) {
                     // S2-2: a main group's queued clears are the carried main clears (the
                     // facet$gameClear route returns before the queue for the main identity),
