@@ -1300,15 +1300,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean shadowPlayer = false;
 
             // D-5: last-wins over the plan's ShadowPasses, resolved at construction.
-            if (lastShadowPass != null) {
-                shadowEntities = lastShadowPass.renderEntities();
-                shadowBlockEntities = lastShadowPass.renderBlockEntities();
+            PackExecutionPlan.OrderedPass.ShadowPass shadowPass = lastShadowPass;
+            if (shadowPass != null) {
+                shadowEntities = shadowPass.renderEntities();
+                shadowBlockEntities = shadowPass.renderBlockEntities();
                 // The entity shadow distance (issue #442): the plan's
                 // multiplier resolved against the frame's base shadow
                 // distance; negative leaves every caster ungated.
                 shadowEntityCullDistance =
-                        lastShadowPass.entityCullDistance(env.shadowDistance());
-                shadowPlayer = lastShadowPass.renderPlayer();
+                        shadowPass.entityCullDistance(env.shadowDistance());
+                shadowPlayer = shadowPass.renderPlayer();
             }
             // The main-window directives (clouds, particles.ordering) are cached
             // at executor construction from PackDirectives; bind the full window
