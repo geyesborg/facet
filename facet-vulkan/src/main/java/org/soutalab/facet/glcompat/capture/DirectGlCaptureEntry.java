@@ -161,6 +161,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_BIND_VERTEX_ARRAY = 38; // (vao) -> recorded vertex array binding
     public static final int SEM_TEXIMAGE_PIXELS = 39; // (target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
+    public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
+    public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
@@ -906,6 +908,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case SEM_TEXSUBIMAGE:
                 VulkanTextureRegistry.captureStore().texSubImage(CaptureUploadContext.current(), c);
+                return 0L;
+            case SEM_TEXSUBIMAGE_NAMED:
+                // The DSA spelling names its texture in slot 0: the patch files under that name, exactly
+                // where the transformer's glTexSubImageNamed route puts the same call.
+                VulkanTextureRegistry.captureStore().texSubImageForName(CaptureUploadContext.current(),
+                        (int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], (int) c[5], (int) c[6],
+                        (int) c[7], c[8]);
+                return 0L;
+            case SEM_TEXIMAGE_NAMED_PIXELS:
+                VulkanTextureRegistry.captureStore().texImageForName(CaptureUploadContext.current(), c);
                 return 0L;
             case SEM_COMPRESSED_TEXIMAGE:
                 // The compressed image lands in the converter's BC sampled image: the

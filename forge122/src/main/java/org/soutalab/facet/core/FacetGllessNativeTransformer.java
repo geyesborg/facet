@@ -2843,6 +2843,34 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }
+            if ("(IIIIIIIIIJ)V".equals(descriptor) && name.endsWith("glTextureSubImage2DEXT")) {
+                // The EXT direct-state-access spelling carries one extra slot the core DSA form does not:
+                // (texture, target, level, x, y, width, height, format, type, pixels). The named route takes
+                // the texture and drops the target - the name, not a binding, decides whose level is patched.
+                // endsWith("glTextureSubImage2D") above cannot see this name (it ends in EXT), so without this
+                // block the EXT spelling fell to the counted fallback and its patches never reached a mirror.
+                method.visitVarInsn(Opcodes.ILOAD, 0);
+                for (int slot = 2; slot < 9; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitVarInsn(Opcodes.LLOAD, 9);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexSubImageNamed", "(IIIIIIIIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("(IIIIIIIIIJ)V".equals(descriptor) && name.endsWith("glTextureImage2DEXT")) {
+                // (texture, target, level, internal, width, height, border, format, type, pixels) - the whole
+                // image under a name, forwarded in full to the named tex-image route.
+                for (int slot = 0; slot < 9; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitVarInsn(Opcodes.LLOAD, 9);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glTexImageNamed", "(IIIIIIIIIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
             if ("(IIIII)V".equals(descriptor) && name.endsWith("glTextureStorage2D")) {
                 for (int slot = 0; slot < 5; slot++) {
                     method.visitVarInsn(Opcodes.ILOAD, slot);
@@ -3256,6 +3284,21 @@ public class FacetGllessNativeTransformer implements IClassTransformer {
                 method.visitVarInsn(Opcodes.LLOAD, 8);
                 method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
                         "glTexSubImage2D", "(IIIIIIIIJ)V", false);
+                method.visitInsn(Opcodes.RETURN);
+                return;
+            }
+            if ("nglCompressedTexImage2D".equals(name) || "glCompressedTexImage2D".equals(name)) {
+                // (IIIIIIIJ)V - target, level, internal, width, height, border, imageSize, data. The capture
+                // store's compressedTexImage receiver takes exactly this tuple: it records the level extent
+                // and counts the payload unconverted. The sub-image spelling has no such receiver (its
+                // slots are offsets, not an extent) and stays on the counted fallback rather than being
+                // filed under a wrong extent.
+                for (int slot = 0; slot < 7; slot++) {
+                    method.visitVarInsn(Opcodes.ILOAD, slot);
+                }
+                method.visitVarInsn(Opcodes.LLOAD, 7);
+                method.visitMethodInsn(Opcodes.INVOKESTATIC, "org/soutalab/facet/core/FacetGllessHint",
+                        "glCompressedTexImage2D", "(IIIIIIIJ)V", false);
                 method.visitInsn(Opcodes.RETURN);
                 return;
             }

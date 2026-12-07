@@ -431,6 +431,11 @@ public final class GlFunctionTable {
                 "glDrawElementsIndirect", "glDispatchCompute", "glMemoryBarrier", "glTextureBarrier",
                 "glFramebufferParameteri", "glNamedFramebufferTexture",
                 "glNamedFramebufferRenderbuffer", "glNamedRenderbufferStorage",
+                // glTextureImage2DEXT and glTextureSubImage2D register with real semantics in the loop
+                // below (they carry pixels). Their two neighbours stay no-ops on purpose:
+                // glNamedTexImage2DEXT names no entry point either LWJGL binding declares, so there is no
+                // caller layout to wire; glNamedCopyTexSubImage2DEXT carries no client pixels - its source
+                // is the framebuffer, the copy family whose named form has no capture route.
                 "glTextureImage2DEXT",
                 "glTextureSubImage2D", "glNamedTexImage2DEXT", "glNamedCopyTexSubImage2DEXT", "glTextureStorage2D",
                 "glGenerateTextureMipmap", "glBindTextureUnit",
@@ -463,6 +468,20 @@ public final class GlFunctionTable {
                 "glDispatchComputeIndirect", "glClipControl"
         };
         for (String name : noops) {
+            // Two rows in this list are not no-ops any more (C-07 entry coverage): the DSA sub-image and the
+            // EXT DSA image carry a texture's pixels, and a no-op dropped them while the bound spellings
+            // (glTexSubImage2D / glTexImage2D) recorded theirs. They register here, in their list
+            // positions, with their real semantics - the position is the id, so no id moves.
+            if ("glTextureSubImage2D".equals(name)) {
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXSUBIMAGE_NAMED,
+                        A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
+                continue;
+            }
+            if ("glTextureImage2DEXT".equals(name)) {
+                DirectGlCaptureEntry.fn(name, DirectGlCaptureEntry.R_VOID, DirectGlCaptureEntry.SEM_TEXIMAGE_NAMED_PIXELS,
+                        A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_INT, A_PTR);
+                continue;
+            }
             // Rough signature for the table: every arg marshals as int/pointer uniformly - the noop discards them,
             // so an arg count is all the trampoline needs. glTexSubImage3D is the one row whose
             // route reads past the shared eight (its format, type and pixel pointer sit in slots
