@@ -3650,3 +3650,32 @@ blend, alphaFunc, alphaRef, blendColor, overlay, tex).
   raw captured mv translation/columns in FirstPersonCapture.writeHand to
   confirm, then find why the capture sees pre-loadIdentity state (mixin timing?
   GL stub matrixMode mistracking? Forge hook order?).
+
+### Hand scale — the discriminator (2026-12-06 late 3)
+
+STEADY-STATE in-game evidence (after equip animation settles):
+- Diamond sword (handheld parent, scale 0.68): renders CORRECT-ish size/angle.
+- Enchanted book (generated parent): renders GIANT — fills bottom-right quarter+,
+  extends off-screen. Glint visible but renders RED-ish streaks (color suspect too).
+- Empty arm: renders correctly (registration fix committed).
+
+Numeric facts established: captured mv is pure rotation, zero translation, unit
+scale — correct per vanilla (renderHand does loadIdentity + hurt/bob; ItemRenderer
+then applies rotateArroundXAndY + rotateArm itself). Projection textbook correct.
+Sword display matrix verified numerically correct (m11=0.616=0.68*cos25 exact).
+The sword's hm-trans magnitude 1.44 matches equip=1 mid-animation — join-time
+diagnostics fire during the equip raise, not a bug.
+
+LEADING THEORY: the generated-parent display transform inheritance fails —
+perspective.getRight() returns null for models whose display transforms live on
+the item/generated parent (or the generated scale 0.4 path differs), so display()
+falls back to IDENTITY and the item renders at scale ~1. Handheld items inherit
+correctly (sword verified). NEXT STEP: log perspective.getRight()==null per
+model class in FirstPersonCapture.item() (once per model) — confirms identity
+fallback; then fix inheritance lookup (vanilla ItemModelGenerator/ModelBakery
+transform inheritance: transforms are resolved at bake time into each model's
+ItemCameraTransforms — check how Forge handlePerspective merges parent transforms).
+ALSO: glint renders RED — vanilla enchanted_item_glint glColor is
+(-8372020) — check the channel packing/order in the glint color array.
+Diagnostics in tree: hand mv raw + hand base (JavaEntities), hand item root
+(FirstPersonCapture) — remove before merge.
