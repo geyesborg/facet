@@ -3649,13 +3649,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 beginRendering(cmd, stack, targets, clearColorsOf(outputs));
             }
             try {
-                PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 float vpX = 0f;
                 float vpY = 0f;
                 float vpW = targets.width();
                 float vpH = targets.height();
-                boolean customViewport = viewport != null && !viewport.isFull();
-                if (customViewport) {
+                if (viewport != null && !viewport.isFull()) {
                     // The pass' scale.* directive: the draw covers only the
                     // scaled sub-rectangle of its targets.
                     vpX = viewport.offsetX() * targets.width();
@@ -3663,18 +3661,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     vpW = viewport.scale() * targets.width();
                     vpH = viewport.scale() * targets.height();
                 }
-                if (customViewport || useReadOnlyDepthTestEarlyZ) {
-                    float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
-                    org.lwjgl.vulkan.VkViewport.Buffer scaled =
-                            org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-                    scaled.get(0)
-                            .x(vpX)
-                            .y(vpY)
-                            .width(vpW)
-                            .height(vpH)
-                            .minDepth(minD).maxDepth(1.0f);
-                    vkCmdSetViewport(cmd, 0, scaled);
-                }
+                float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
+                PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
+                        vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
                 if (swapchain != null) {
                     applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
                 } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {

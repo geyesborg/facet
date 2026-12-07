@@ -746,7 +746,9 @@ final class PackPipelineFactory implements AutoCloseable {
     }
 
     /** Binds a pipeline and the dynamic viewport/scissor for an extent. */
-    static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
+    static void bindGraphics(VkCommandBuffer cmd, MemoryStack stack, long pipeline,
+                             float vpX, float vpY, float vpW, float vpH, float minDepth,
+                             int scissorWidth, int scissorHeight) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // Every pipeline this factory creates declares VK_DYNAMIC_STATE_FRONT_FACE, so the
         // bind seat issues the baked base: a draw whose command buffer never saw the call
@@ -754,16 +756,20 @@ final class PackPipelineFactory implements AutoCloseable {
         // pass with a different truth - the final, whose face follows the present borrow -
         // re-issues it in PackFrameExecutor.applyFinalPresentFlip after this bind.
         vkCmdSetFrontFace(cmd, FRONT_FACE);
+        org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
+        org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
+        viewport0.x(vpX).y(vpY).width(vpW).height(vpH).minDepth(minDepth).maxDepth(1f);
+        vkCmdSetViewport(cmd, 0, viewport);
+        org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
+        org.lwjgl.vulkan.VkRect2D scissor0 = scissor.get(0);
+        scissor0.offset().set(0, 0);
+        scissor0.extent().set(scissorWidth, scissorHeight);
+        vkCmdSetScissor(cmd, 0, scissor);
+    }
+
+    static void bindGraphics(VkCommandBuffer cmd, long pipeline, int width, int height) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkViewport.Buffer viewport = org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-            org.lwjgl.vulkan.VkViewport viewport0 = viewport.get(0);
-            viewport0.x(0f).y(0f).width(width).height(height).minDepth(0f).maxDepth(1f);
-            vkCmdSetViewport(cmd, 0, viewport);
-            org.lwjgl.vulkan.VkRect2D.Buffer scissor = org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
-            org.lwjgl.vulkan.VkRect2D scissor0 = scissor.get(0);
-            scissor0.offset().set(0, 0);
-            scissor0.extent().set(width, height);
-            vkCmdSetScissor(cmd, 0, scissor);
+            bindGraphics(cmd, stack, pipeline, 0f, 0f, width, height, 0f, width, height);
         }
     }
 
