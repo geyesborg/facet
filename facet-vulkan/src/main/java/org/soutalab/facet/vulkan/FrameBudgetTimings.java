@@ -461,6 +461,24 @@ public final class FrameBudgetTimings {
     private static final long[] loopOutsideRing = new long[CAPACITY];
     /** Loop-span samples: a frame boundary to the present that follows it. */
     private static final long[] loopTailRing = new long[CAPACITY];
+    /**
+     * The outside split's Facet-side parts, filed beside each outside sample (q-facet-v040-0713): the
+     * frame-pacing call after {@code updateDisplay}, the SDL/GLFW event pump, and the post-present tail
+     * of {@code updateDisplay} itself. What none of them covers is filed as the loop rest - the game's
+     * own side of the interval (tick batch, scheduled tasks, FML hooks, loop glue). The parts are
+     * accumulated between filings rather than between the present mark and the boundary, because the
+     * event pump that belongs to a present runs inside that present, just before its mark; each outside
+     * sample therefore carries the pump of the present that opened it, and the rest is floored at zero
+     * for the microseconds by which that phase offset can overshoot.
+     */
+    private static final long[] loopOutsidePacingRing = new long[CAPACITY];
+    private static final long[] loopOutsideEventsRing = new long[CAPACITY];
+    private static final long[] loopOutsideDisplayRing = new long[CAPACITY];
+    private static final long[] loopOutsideRestRing = new long[CAPACITY];
+    /** Outside parts accumulated since the last filed outside sample. */
+    private static long outsidePacingPending;
+    private static long outsideEventsPending;
+    private static long outsideDisplayPending;
     private static int loopOutsideSamples;
     private static int loopTailSamples;
     /** Loop-span lines printed, against the same {@link #MAX_LINES} budget. */
@@ -485,8 +503,17 @@ public final class FrameBudgetTimings {
         if (loopLastPresentNanos != 0L) {
             long outside = outsideSpan(now, loopLastPresentNanos);
             if (outside >= 0L) {
-                loopOutsideRing[loopOutsideSamples % CAPACITY] = outside;
+                int slot = loopOutsideSamples % CAPACITY;
+                loopOutsideRing[slot] = outside;
+                loopOutsidePacingRing[slot] = outsidePacingPending;
+                loopOutsideEventsRing[slot] = outsideEventsPending;
+                loopOutsideDisplayRing[slot] = outsideDisplayPending;
+                loopOutsideRestRing[slot] = outsideRest(outside, outsidePacingPending,
+                        outsideEventsPending, outsideDisplayPending);
                 loopOutsideSamples++;
+                outsidePacingPending = 0L;
+                outsideEventsPending = 0L;
+                outsideDisplayPending = 0L;
             }
             loopLastPresentNanos = 0L;
         }
@@ -531,6 +558,50 @@ public final class FrameBudgetTimings {
         return presentNanos - boundaryNanos;
     }
 
+    /** {@return the outside remainder after its named Facet-side parts}, floored at zero (see the rings' comment). */
+    static long outsideRest(long outside, long pacing, long events, long display) {
+        return Math.max(0L, outside - pacing - events - display);
+    }
+
+    /**
+     * {@return the start clock for one outside part}, or 0 when the loop span is off - the call sites
+     * (frame pacing, the event pump) run on every frame either way, so asking costs one field read.
+     */
+    public static long outsidePartStarted() {
+        return LOOP_SPAN ? System.nanoTime() : 0L;
+    }
+
+    /** Closes a {@link #outsidePartStarted()} span over the frame-pacing call after {@code updateDisplay}. */
+    public static void outsidePacingEnded(long started) {
+        if (started != 0L) {
+            outsidePacingPending += System.nanoTime() - started;
+        }
+    }
+
+    /** Closes a {@link #outsidePartStarted()} span over one event pump (SDL or GLFW). */
+    public static void outsideEventsEnded(long started) {
+        if (started != 0L) {
+            outsideEventsPending += System.nanoTime() - started;
+        }
+    }
+
+    /**
+     * Files the post-present tail of the {@code updateDisplay} now returning: the present mark inside it
+     * opened the current outside interval, so the span from that mark to here is the display update's own
+     * share of the interval. Called from the loop timing's display hook, which owns the re-entry depth
+     * and loop-open guards; a display update with no present inside it (the anchor is already consumed)
+     * files nothing.
+     */
+    public static void noteOutsideDisplayTail() {
+        if (!LOOP_SPAN || loopLastPresentNanos == 0L || loopBoundaryNanos != 0L) {
+            return;
+        }
+        long tail = System.nanoTime() - loopLastPresentNanos;
+        if (tail >= 0L) {
+            outsideDisplayPending += tail;
+        }
+    }
+
     /** Prints the loop span's window line, in the same triple form as the frame budget's. */
     private static void printLoopSpanWindow() {
         int outsideCount = Math.min(loopOutsideSamples, CAPACITY);
@@ -538,7 +609,11 @@ public final class FrameBudgetTimings {
         System.out.println("[Facet] FACET_LOOP_SPAN boundaries=" + loopOutsideSamples
                 + " ms[outside=" + triple(loopOutsideRing, outsideCount, loopOutsideSamples)
                 + " tail=" + (tailCount == 0 ? "0.0/0.0/0.0"
-                        : triple(loopTailRing, tailCount, loopTailSamples)) + "]");
+                        : triple(loopTailRing, tailCount, loopTailSamples)) + "]"
+                + " outsidePartsMs[pacing=" + triple(loopOutsidePacingRing, outsideCount, loopOutsideSamples)
+                + " events=" + triple(loopOutsideEventsRing, outsideCount, loopOutsideSamples)
+                + " display=" + triple(loopOutsideDisplayRing, outsideCount, loopOutsideSamples)
+                + " loopRest=" + triple(loopOutsideRestRing, outsideCount, loopOutsideSamples) + "]");
     }
 
     /** {@return} frames per second implied by a window's median interval as {@code p50}}. */
@@ -777,7 +852,11 @@ public final class FrameBudgetTimings {
             System.out.println("[Facet] FACET_LOOP_SPAN_SUMMARY boundaries=" + loopOutsideSamples
                     + " ms[outside=" + triple(loopOutsideRing, outsideCount, loopOutsideSamples)
                     + " tail=" + (tailCount == 0 ? "0.0/0.0/0.0"
-                            : triple(loopTailRing, tailCount, loopTailSamples)) + "]");
+                            : triple(loopTailRing, tailCount, loopTailSamples)) + "]"
+                    + " outsidePartsMs[pacing=" + triple(loopOutsidePacingRing, outsideCount, loopOutsideSamples)
+                    + " events=" + triple(loopOutsideEventsRing, outsideCount, loopOutsideSamples)
+                    + " display=" + triple(loopOutsideDisplayRing, outsideCount, loopOutsideSamples)
+                    + " loopRest=" + triple(loopOutsideRestRing, outsideCount, loopOutsideSamples) + "]");
         }
         if (!ENABLED) {
             return;
