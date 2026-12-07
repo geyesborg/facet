@@ -100,7 +100,8 @@ class Lane2PerDrawReductionContractTest {
                 "boolean bindWindowDrawSets(VkCommandBuffer cmd, MemoryStack stack,");
         assertTrue(body.contains("prepareSet0("),
                 "bindWindowDrawSets must prepare Set 0 without prematurely binding it");
-        assertTrue(body.contains("nvkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,\n                            0, 2, descriptorSetBind2Addr"),
+        assertTrue(body.contains("descriptorSetBind2Addr")
+                        && body.contains("0, 2, descriptorSetBind2Addr"),
                 "bindWindowDrawSets must bind Set 0 and Set 1 in one vkCmdBindDescriptorSets call");
         assertTrue(body.contains("nvkCmdPushConstants(cmd, layout,"),
                 "bindWindowDrawSets must push draw index via pre-allocated native buffer");

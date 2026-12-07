@@ -4273,24 +4273,17 @@ public final class PackFrameExecutor implements AutoCloseable {
     private PackFrameEnvironment cachedEnvTextureOwner;
     private long cachedEnvTextureStamp;
 
-    private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
-                         int slot, PackFrameEnvironment env, PackStageSlice slice) {
-        ProgramInfo info = programs.get(programKey);
-        long set = prepareSet0(programKey, info, slot, env, slice);
-        descriptorSetBind1.put(0, set);
-        nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
-                0, 1, descriptorSetBind1Addr, 0, 0L);
+    private long lastPreparedSet0;
+
+    private long prepareSet0(String programKey, int slot, PackFrameEnvironment env, PackStageSlice slice) {
+        bindSet(null, VK_PIPELINE_BIND_POINT_GRAPHICS, programKey, slot, env, slice);
+        return lastPreparedSet0;
     }
 
-    /**
-     * Ensures Set 0 for {@code (programKey, slot, slice)} carries the current frame's
-     * descriptors (via U-2 stamp fast path or diff update) and returns its handle without
-     * recording the bind command, so callers such as {@link #bindWindowDrawSets} can bind
-     * Set 0 and Set 1 in a single {@code vkCmdBindDescriptorSets} call.
-     */
-    private long prepareSet0(String programKey, ProgramInfo info,
-                             int slot, PackFrameEnvironment env, PackStageSlice slice) {
+    private void bindSet(VkCommandBuffer cmd, int bindPoint, String programKey,
+                         int slot, PackFrameEnvironment env, PackStageSlice slice) {
         long set = descriptors.set(programKey, slot);
+        ProgramInfo info = programs.get(programKey);
         boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
         int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
         long stamp = 0L;
@@ -4298,7 +4291,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             // U-2: while every input resolution reads is unchanged since the
             // snapshot for this (slot, slice) was resolved, the set already
             // carries exactly those writes - skip the resolution and the
-            // write diff, and return the ready set handle.
+            // write diff, and record only the bind below (or return via
+            // lastPreparedSet0 when cmd == null for merged Set 0+1 bind).
             stamp = resolutionStamp(info, slot, env);
             if (info.writtenBySlotSlice[flag]
                     && info.lastWritesBySlotSlice[flag] != null
@@ -4315,7 +4309,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PackTextures.noteFallback(reason, currentFrameId);
                     }
                 }
-                return set;
+                lastPreparedSet0 = set;
+                if (cmd != null) {
+                    descriptorSetBind1.put(0, set);
+                    nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                            0, 1, descriptorSetBind1Addr, 0, 0L);
+                }
+                return;
             }
             u2StampMisses++;
         } else {
@@ -4376,7 +4376,12 @@ public final class PackFrameExecutor implements AutoCloseable {
             // inputs the stamp was taken over (U-2).
             info.resolvedStampBySlotSlice[flag] = stamp;
         }
-        return set;
+        lastPreparedSet0 = set;
+        if (cmd != null) {
+            descriptorSetBind1.put(0, set);
+            nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                    0, 1, descriptorSetBind1Addr, 0, 0L);
+        }
     }
 
     /**
@@ -5422,7 +5427,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (!set0Same) {
             layout = descriptors.pipelineLayout(programName);
             info = programs.get(programName);
-            set0 = prepareSet0(programName, info, slot, env, slice);
+            set0 = prepareSet0(programName, slot, env, slice);
             diffWindowProgram = programName;
             diffWindowSlot = slot;
             diffWindowSlice = slice;
