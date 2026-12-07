@@ -154,6 +154,22 @@ public abstract class EntityRendererMixin {
         org.soutalab.facet.vulkan.FramePassTimings.end("wpCamera");
     }
 
+    // q-facet-v040-0541: setupFog whole, timed like wpCamera/weather above. setupFog
+    // (func_78468_a) runs inside renderWorldPass after the camera transform and again
+    // around the entity/particle sections; none of it had a name, so it sat in the
+    // worldPass residual (agera vanilla split 2026-12-07: ~1.1-1.7 ms unnamed).
+    @Inject(method = "func_78468_a", at = @At("HEAD"), require = 0)
+    private void facet$wpFogTimedBegin(int startCoords, float partialTicks,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.begin("wpFog");
+    }
+
+    @Inject(method = "func_78468_a", at = @At("RETURN"), require = 0)
+    private void facet$wpFogTimedEnd(int startCoords, float partialTicks,
+            org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
+        org.soutalab.facet.vulkan.FramePassTimings.end("wpFog");
+    }
+
     @Inject(method = "func_78474_d", at = @At("HEAD"), require = 0)
     private void facet$weatherTimedBegin(float partialTicks,
             org.spongepowered.asm.mixin.injection.callback.CallbackInfo info) {
@@ -322,7 +338,14 @@ public abstract class EntityRendererMixin {
             }
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
-                backend.beginWorldPass();
+                // q-facet-v040-0541: the adapter's own pass-boundary dispatch, priced
+                // under wpAdapter (with the endWorldPass half in facet$worldPassEnd).
+                org.soutalab.facet.vulkan.FramePassTimings.begin("wpAdapter");
+                try {
+                    backend.beginWorldPass();
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("wpAdapter");
+                }
             }
         } catch (Throwable ignored) {
         }
@@ -334,7 +357,12 @@ public abstract class EntityRendererMixin {
         try {
             FacetBackend backend = FacetBackends.current();
             if (backend != null) {
-                backend.endWorldPass();
+                org.soutalab.facet.vulkan.FramePassTimings.begin("wpAdapter");
+                try {
+                    backend.endWorldPass();
+                } finally {
+                    org.soutalab.facet.vulkan.FramePassTimings.end("wpAdapter");
+                }
             }
         } catch (Throwable ignored) {
         }
