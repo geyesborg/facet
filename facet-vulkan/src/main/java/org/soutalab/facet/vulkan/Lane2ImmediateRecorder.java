@@ -14365,7 +14365,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // An ordering flush: the batch that is about to be refused is drawn by GL, so what is already
                     // accepted has to reach the image first, inside the pass that is already open.
                     this.immediateDrawSite = "order-flush-in-pass";
-                    drawPendingImmediate(Long.valueOf(this.activeImmediateTarget));
+                    drawPendingImmediateForTarget(this.activeImmediateTarget);
                 } else {
                     // The window's own census, taken before the window so a failure still names its caller.
                     facet$noteWindowOpenSite();
@@ -14451,7 +14451,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.flushEntryPassesByTarget.put(flushIdentity,
                     this.flushEntryPassesByTarget.get(flushIdentity) + 1);
         }
-        closeCurrentImmediateGroup();
+        if (this.currentImmediateMesh != null || this.currentGeometryLease != null
+                || this.fontBatch.facet$hasPendingWork()) {
+            closeCurrentImmediateGroup();
+        }
         if (this.immediateGroups.isEmpty()) return;
         // The Lane 2 capture hold (Sol ruling), at this funnel too: the window-cause
         // entries reach here without passing flushPendingBeforeGlDraw.
@@ -16995,7 +16998,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // that pass loads or the game's last clear left there.
         this.immediateDrawSite = "immediate-only-window";
         org.soutalab.facet.vulkan.FramePassTimings.begin("wrecLoop");
-        drawPendingImmediate(Long.valueOf(this.activeImmediateTarget));
+        drawPendingImmediateForTarget(this.activeImmediateTarget);
         org.soutalab.facet.vulkan.FramePassTimings.end("wrecLoop");
         // The pass close on its own (see winPrefix): the unnamed remainder of a window is either its prefix or this.
         FramePassTimings.begin("winPassEnd");
@@ -21927,7 +21930,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     void drawPendingImmediate(Long onlyTarget) {
-        long target = onlyTarget == null ? this.targetRegistry.mainIdentity() : onlyTarget.longValue();
+        drawPendingImmediateForTarget(onlyTarget == null ? this.targetRegistry.mainIdentity() : onlyTarget.longValue());
+    }
+
+    void drawPendingImmediateForTarget(long target) {
         this.modelBindValid = false;
         // The window diagnostics live in their own method: with them inline this method was 8282 bytes of bytecode,
         // over HotSpot's 8000-byte HugeMethodLimit, so it was never JIT-compiled and ran interpreted - 29.9% of the
@@ -21959,7 +21965,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // whatever ran between this window and the last (terrain, the previous pass, a blit) bound other values, so
         // the cache is only valid inside one drawPendingImmediate segment.
         java.util.Arrays.fill(this.immediateBindCache, -1L);
-        closeCurrentImmediateGroup();
+        if (this.currentImmediateMesh != null || this.currentGeometryLease != null
+                || this.fontBatch.facet$hasPendingWork()) {
+            closeCurrentImmediateGroup();
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // 256, not 208: the lit ITEM pipeline's block is five lighting vec4 (128..207), the light-map coordinate
             // pair at 208..215 and the fog block at 224..255, and every other pipeline clamps to its own declared range

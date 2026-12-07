@@ -752,7 +752,47 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             int[] visBits = shadowPass
                     ? visibilityGraph.computeShadowVisibility(view)
                     : visibilityGraph.computeMainVisibility(view, pose, frustum);
-            for (int idx = 0; idx < candidateCount; idx++) {
+            if (!shadowPass && !translucentOnly && gate < 0.0f && visibilityGraph.hasMainVisibleSlots()) {
+                // Fast path: SectionVisibilityGraph.runMainBfs already produced the dense list
+                // of visible slots and frustum-culled every section outside the 3x3x3 camera
+                // neighbourhood. Walk only those slots and test frustum only for the <=27
+                // near-camera sections.
+                int[] visSlots = visibilityGraph.mainVisibleSlots();
+                int visCount = visibilityGraph.lastMainVisibleCount();
+                int camSX = Math.floorDiv((int) Math.floor(poseX), 16);
+                int camSY = Math.floorDiv((int) Math.floor(poseY), 16);
+                int camSZ = Math.floorDiv((int) Math.floor(poseZ), 16);
+                for (int idx = 0; idx < visCount; idx++) {
+                    int slot = visSlots[idx];
+                    int cBase = slot * 3;
+                    int sx = coords[cBase];
+                    int sy = coords[cBase + 1];
+                    int sz = coords[cBase + 2];
+                    if (Math.abs(sx - camSX) <= 1 && Math.abs(sy - camSY) <= 1 && Math.abs(sz - camSZ) <= 1) {
+                        if (!frustum.intersectsSectionAabb(
+                                sx * 16.0 - poseX,
+                                sy * 16.0 - poseY,
+                                sz * 16.0 - poseZ)) {
+                            continue;
+                        }
+                    }
+                    SectionDesc desc = descriptors[slot];
+                    cacheDescs[count] = desc;
+                    cacheRanges[count] = snapLayers[slot];
+                    cacheFaceCounts[count] = snapFaceCounts[slot];
+                    cacheCentroids[count] = snapCentroids[slot];
+                    cacheCoplanar[count] = snapCoplanar[slot];
+                    cacheSlots[count] = slot;
+                    TerrainSectionStore.LayerRange translucentRange =
+                            cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
+                    if (translucentRange.axisQuadCount() + translucentRange.generalQuadCount() > 0) {
+                        translucentVisibleCount++;
+                        translucentVisibleHash = translucentVisibleHash * 31L + count;
+                        translucentVisibleHash = translucentVisibleHash * 31L + slot;
+                    }
+                    count++;
+                }
+            } else for (int idx = 0; idx < candidateCount; idx++) {
                 int slot = candidateSlots[idx];
                 if ((visBits[slot >>> 5] & (1 << (slot & 31))) == 0) {
                     continue;

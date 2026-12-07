@@ -729,8 +729,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             // The retired terrain pass refreshed the atlas/lightmap mirrors once per frame
             // before drawing; the lane1 entry inherits that seat, or the mirrors never
             // establish and every layer is skipped at the views guard below.
-            refreshTextures();
-            facet$lane1PrepareFrame(frontend, projection, modelView, cameraX, cameraY, cameraZ);
+            FramePassTimings.begin("terrainRefresh");
+            try {
+                refreshTextures();
+            } finally {
+                FramePassTimings.end("terrainRefresh");
+            }
+            FramePassTimings.begin("terrainPrep");
+            try {
+                facet$lane1PrepareFrame(frontend, projection, modelView, cameraX, cameraY, cameraZ);
+            } finally {
+                FramePassTimings.end("terrainPrep");
+            }
             this.lane1PreparedFrame = this.frameCoordinator.frameId;
         }
         if (this.atlasTexture == null || this.funnel.lightmapTexture == null
@@ -763,17 +773,22 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                 this.funnel.cullClosedAttempts++;
                 this.funnel.facet$noteClosedRecordAttempt("cull");
             } else {
+                FramePassTimings.begin("terrainPrep");
                 int cullSlot = this.funnel.facet$beginNamedPassTimestamp();
                 try {
                     frontend.recordCullDispatch(this.frameCoordinator.commandBuffer, this.frameCoordinator.frameSlot);
                 } finally {
                     this.funnel.facet$closeNamedPassTimestamp(cullSlot, "S1_cull_lightgrid");
+                    FramePassTimings.end("terrainPrep");
                 }
             }
         }
         // No pre-terrain flush here: it already ran ahead of the recording guard above
         // (R-141), which is the seat where its window can still serve this pass.
         try (MemoryStack stack = MemoryStack.stackPush()) {
+            FramePassTimings.begin("terrainBegin");
+            boolean terrainBeginOpen = true;
+            try {
             this.funnel.frameTarget.recordAcquireBarriers(this.frameCoordinator.commandBuffer);
             int colorFormat = this.context.facet$frameColorFormat();
             int depthFormat = VulkanDepthFormat.chosen();
@@ -811,6 +826,8 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
             this.frameCoordinator.commandState.beginPass(this.funnel.activeImmediateTarget);
             try {
                 this.funnel.setViewportAndScissor(stack, this.funnel.targetWidth, this.funnel.targetHeight);
+                FramePassTimings.end("terrainBegin");
+                terrainBeginOpen = false;
                 this.lane1RecordPasses++;
                 if (this.lane1LayerRecordPasses == null) {
                     this.lane1LayerRecordPasses = new long[3];
@@ -869,10 +886,20 @@ public final class VulkanBackendAdapter implements VulkanRenderer, PackStageStat
                     FramePassTimings.end("terrainRecord");
                 }
             } finally {
-                org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
-                this.frameCoordinator.commandState.endPass();
-                this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
-                this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
+                FramePassTimings.begin("terrainEnd");
+                try {
+                    org.soutalab.facet.vulkan.hal.VulkanDynamicRendering.endRendering(this.frameCoordinator.commandBuffer);
+                    this.frameCoordinator.commandState.endPass();
+                    this.frameCoordinator.endTerrainStatistics(statsQuery, statsPass);
+                    this.funnel.facet$closeNamedPassTimestamp(passSlot, Lane2ImmediateRecorder.facet$lane1PassTimingName(kind));
+                } finally {
+                    FramePassTimings.end("terrainEnd");
+                }
+            }
+            } finally {
+                if (terrainBeginOpen) {
+                    FramePassTimings.end("terrainBegin");
+                }
             }
         }
     }

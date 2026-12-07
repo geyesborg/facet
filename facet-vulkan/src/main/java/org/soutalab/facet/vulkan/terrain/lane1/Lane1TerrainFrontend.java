@@ -320,6 +320,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final GpuOrHostBuffer textureCellBuffer;
     private final GpuOrHostBuffer textureRectBuffer;
     private final VulkanHostBuffer[] indirectBuffers = new VulkanHostBuffer[FRAME_SLOTS];
+    private final MemorySegment[] indirectSegments = new MemorySegment[FRAME_SLOTS];
+    private final long[] indirectSegmentAddresses = new long[FRAME_SLOTS];
     private final int[] indirectCursor = new int[FRAME_SLOTS];
     private int[] indirectStageScratch = new int[256 * 5];
     private long indirectFrame = -1L;
@@ -1268,8 +1270,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     scratch[dst + 3] = packed[command + 1] * 4;
                     scratch[dst + 4] = packed[command + 2];
                 }
-                MemorySegment segment = MemorySegment.ofAddress(indirectBuffers[slot].mappedAddress())
-                        .reinterpret(INDIRECT_BYTES);
+                long mappedAddr = indirectBuffers[slot].mappedAddress();
+                MemorySegment segment = indirectSegments[slot];
+                if (segment == null || indirectSegmentAddresses[slot] != mappedAddr) {
+                    segment = MemorySegment.ofAddress(mappedAddr).reinterpret(INDIRECT_BYTES);
+                    indirectSegments[slot] = segment;
+                    indirectSegmentAddresses[slot] = mappedAddr;
+                }
                 MemorySegment.copy(scratch, 0, segment, ValueLayout.JAVA_INT,
                         (long) base * COMMAND_STRIDE, wordsNeeded);
                 org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkStage");

@@ -13,6 +13,7 @@ import net.minecraft.world.chunk.IBlockStatePalette;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Field;
 import java.lang.reflect.Modifier;
 import java.util.Arrays;
@@ -62,15 +63,30 @@ public final class ForgeSectionScanner {
 
     // One-time type-based lookup of BlockStateContainer's storage, palette, and bits fields
     // (works identically under MCP dev names and SRG obfuscated runtimes without hardcoded strings).
+    // Adapted to exact MethodTypes so captureRaw can invokeExact without polymorphic adaptation.
     private static final MethodHandle BSC_STORAGE;
     private static final MethodHandle BSC_PALETTE;
     private static final MethodHandle BSC_BITS;
+    private static final MethodHandle LINEAR_PALETTE_SIZE;
     static final boolean RAW_CAPTURE_AVAILABLE;
+
+    // Render-thread direct-mapped identity cache for captureRaw palette validation:
+    // avoids repeated IdentityHashMap lookups, ensurePopulated, and 6 per-state flag checks
+    // across the 27-section neighbourhood (terrain states repeat heavily across adjacent sections).
+    private static final int RAW_STATE_CACHE_MASK = 255;
+    private static final byte RAW_FLAG_DYNAMIC = 1;
+    private static final byte RAW_FLAG_FALLBACK = 2;
+    private static final IBlockState[] RAW_CACHE_STATES = new IBlockState[RAW_STATE_CACHE_MASK + 1];
+    private static final int[] RAW_CACHE_IDS = new int[RAW_STATE_CACHE_MASK + 1];
+    private static final byte[] RAW_CACHE_FLAGS = new byte[RAW_STATE_CACHE_MASK + 1];
+    private static ForgeBlockFaceData rawCacheTable;
+    private static long rawCacheEpoch = Long.MIN_VALUE;
 
     static {
         MethodHandle hStorage = null;
         MethodHandle hPalette = null;
         MethodHandle hBits = null;
+        MethodHandle hLinearSize = null;
         try {
             MethodHandles.Lookup lookup = MethodHandles.lookup();
             for (Field f : BlockStateContainer.class.getDeclaredFields()) {
@@ -80,23 +96,46 @@ public final class ForgeSectionScanner {
                 Class<?> t = f.getType();
                 if (t == BitArray.class && hStorage == null) {
                     f.setAccessible(true);
-                    hStorage = lookup.unreflectGetter(f);
+                    hStorage = lookup.unreflectGetter(f).asType(
+                            MethodType.methodType(BitArray.class, BlockStateContainer.class));
                 } else if (t == IBlockStatePalette.class && hPalette == null) {
                     f.setAccessible(true);
-                    hPalette = lookup.unreflectGetter(f);
+                    hPalette = lookup.unreflectGetter(f).asType(
+                            MethodType.methodType(IBlockStatePalette.class, BlockStateContainer.class));
                 } else if (t == int.class && hBits == null) {
                     f.setAccessible(true);
-                    hBits = lookup.unreflectGetter(f);
+                    hBits = lookup.unreflectGetter(f).asType(
+                            MethodType.methodType(int.class, BlockStateContainer.class));
                 }
+            }
+            // BlockStatePaletteLinear holds two int fields: bits (declared first) and arraySize (second).
+            // Only bind when the class has exactly two non-static int fields so layout cannot be misread.
+            int intCount = 0;
+            Field secondInt = null;
+            for (Field f : net.minecraft.world.chunk.BlockStatePaletteLinear.class.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) || f.getType() != int.class) {
+                    continue;
+                }
+                intCount++;
+                if (intCount == 2) {
+                    secondInt = f;
+                }
+            }
+            if (intCount == 2 && secondInt != null) {
+                secondInt.setAccessible(true);
+                hLinearSize = lookup.unreflectGetter(secondInt).asType(
+                        MethodType.methodType(int.class, net.minecraft.world.chunk.BlockStatePaletteLinear.class));
             }
         } catch (Throwable ignored) {
             hStorage = null;
             hPalette = null;
             hBits = null;
+            hLinearSize = null;
         }
         BSC_STORAGE = hStorage;
         BSC_PALETTE = hPalette;
         BSC_BITS = hBits;
+        LINEAR_PALETTE_SIZE = hLinearSize;
         RAW_CAPTURE_AVAILABLE = hStorage != null && hPalette != null && hBits != null;
     }
 
@@ -236,6 +275,12 @@ public final class ForgeSectionScanner {
             return false;
         }
         table.refreshColumnTintCacheable();
+        long epoch = table.columnTintCacheEpoch();
+        if (rawCacheTable != table || rawCacheEpoch != epoch) {
+            Arrays.fill(RAW_CACHE_STATES, null);
+            rawCacheTable = table;
+            rawCacheEpoch = epoch;
+        }
         raw.sectionX = sectionX;
         raw.sectionY = sectionY;
         raw.sectionZ = sectionZ;
@@ -313,9 +358,9 @@ public final class ForgeSectionScanner {
                     IBlockStatePalette palette;
                     int bits;
                     try {
-                        bitArray = (BitArray) BSC_STORAGE.invoke(data);
-                        palette = (IBlockStatePalette) BSC_PALETTE.invoke(data);
-                        bits = (int) BSC_BITS.invoke(data);
+                        bitArray = (BitArray) BSC_STORAGE.invokeExact(data);
+                        palette = (IBlockStatePalette) BSC_PALETTE.invokeExact(data);
+                        bits = (int) BSC_BITS.invokeExact(data);
                     } catch (Throwable ignored) {
                         return false;
                     }
@@ -323,10 +368,22 @@ public final class ForgeSectionScanner {
                         return false;
                     }
                     int paletteCap = 1 << bits;
+                    int paletteScan = paletteCap;
+                    if (LINEAR_PALETTE_SIZE != null
+                            && palette instanceof net.minecraft.world.chunk.BlockStatePaletteLinear linearPalette) {
+                        try {
+                            int linearLen = (int) LINEAR_PALETTE_SIZE.invokeExact(linearPalette);
+                            if (linearLen >= 0 && linearLen <= paletteCap) {
+                                paletteScan = linearLen;
+                            }
+                        } catch (Throwable ignored) {
+                            // keep paletteCap bound
+                        }
+                    }
                     IBlockState[] pStates = raw.paletteStates[cx][cz][sy];
                     int[] pIds = raw.paletteDenseIds[cx][cz][sy];
                     boolean[] pDyn = raw.paletteDynamic[cx][cz][sy];
-                    for (int p = 0; p < paletteCap; p++) {
+                    for (int p = 0; p < paletteScan; p++) {
                         IBlockState s = palette.getBlockState(p);
                         if (s == null) {
                             pStates[p] = null;
@@ -334,31 +391,49 @@ public final class ForgeSectionScanner {
                             pDyn[p] = false;
                             continue;
                         }
-                        int id = table.idOfState(s);
-                        if (id < 0) {
-                            id = fallbackStateId(table, s);
-                        }
-                        if (table.isDynamicModel(id)) {
-                            return false;
-                        }
-                        boolean dyn = table.stateResolvesActualState(id);
-                        if (dyn && s.getBlock().hasTileEntity(s)) {
-                            return false;
-                        }
-                        if (!table.isLiquid(id)) {
-                            int[] tintIndices = table.stateTintIndices(id);
-                            if (tintIndices != null && !table.stateUsesColumnTintCache(id)) {
-                                return false;
+                        int slot = (System.identityHashCode(s) * 0x9E3779B9) >>> 24;
+                        int id;
+                        byte flags;
+                        if (RAW_CACHE_STATES[slot] == s) {
+                            id = RAW_CACHE_IDS[slot];
+                            flags = RAW_CACHE_FLAGS[slot];
+                        } else {
+                            id = table.idOfState(s);
+                            if (id < 0) {
+                                id = fallbackStateId(table, s);
                             }
+                            boolean fallback = table.isDynamicModel(id);
+                            boolean dyn = !fallback && table.stateResolvesActualState(id);
+                            if (dyn && s.getBlock().hasTileEntity(s)) {
+                                fallback = true;
+                            }
+                            if (!fallback && !table.isLiquid(id)) {
+                                int[] tintIndices = table.stateTintIndices(id);
+                                if (tintIndices != null && !table.stateUsesColumnTintCache(id)) {
+                                    fallback = true;
+                                }
+                            }
+                            flags = (byte) ((dyn ? RAW_FLAG_DYNAMIC : 0) | (fallback ? RAW_FLAG_FALLBACK : 0));
+                            RAW_CACHE_STATES[slot] = s;
+                            RAW_CACHE_IDS[slot] = id;
+                            RAW_CACHE_FLAGS[slot] = flags;
+                        }
+                        if ((flags & RAW_FLAG_FALLBACK) != 0) {
+                            return false;
                         }
                         pStates[p] = s;
                         pIds[p] = id;
-                        pDyn[p] = dyn;
+                        pDyn[p] = (flags & RAW_FLAG_DYNAMIC) != 0;
                     }
-                    if (pStates[0] == null) {
+                    if (paletteScan == 0 || pStates[0] == null) {
                         pStates[0] = Blocks.AIR.getDefaultState();
+                        pIds[0] = 0;
+                        pDyn[0] = false;
+                        if (paletteScan == 0) {
+                            paletteScan = 1;
+                        }
                     }
-                    raw.paletteLengths[cx][cz][sy] = paletteCap;
+                    raw.paletteLengths[cx][cz][sy] = paletteScan;
                     raw.bitsPerEntry[cx][cz][sy] = bits;
                     long[] srcLongs = bitArray.getBackingLongArray();
                     long[] dstLongs = raw.ensureBacking(cx, cz, sy, srcLongs.length);
@@ -390,10 +465,17 @@ public final class ForgeSectionScanner {
             StaticBeBaker.STORE.clearSection(sectionX, sectionY, sectionZ);
         }
 
-        lastFillFingerprint = fingerprintFromGathered(raw.chunkPresent[1][1], raw.chunkPresent,
+        return true;
+    }
+
+    /**
+     * Worker-thread light fingerprint over a cloned {@link RawSectionNeighborhood},
+     * shifting the 27-section light-array hash walk off the render thread's {@code stAsync} span.
+     */
+    static int computeRawFingerprint(RawSectionNeighborhood raw) {
+        return fingerprintFromGathered(raw.chunkPresent[1][1], raw.chunkPresent,
                 raw.storagePresent, raw.skyLight, raw.blockLight,
                 raw::heightAt);
-        return true;
     }
 
     /**

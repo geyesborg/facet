@@ -63,6 +63,8 @@ public final class SectionVisibilityGraph {
     private CameraPose mainCachePose;
     private FrustumPlanes mainCacheFrustum;
     private int[] mainVisibleBits = new int[0];
+    private int[] mainVisibleSlots = new int[0];
+    private boolean mainVisibleSlotsValid;
     private int mainVisibleCount;
     private int mainSectionCount;
 
@@ -79,6 +81,16 @@ public final class SectionVisibilityGraph {
 
     public int lastMainVisibleCount() {
         return mainVisibleCount;
+    }
+
+    /** Whether {@link #mainVisibleSlots()} holds the exact BFS-selected visible slot list for the last main query. */
+    boolean hasMainVisibleSlots() {
+        return mainVisibleSlotsValid;
+    }
+
+    /** Dense list of visible slot indices (valid entries {@code 0..lastMainVisibleCount()-1}) when {@link #hasMainVisibleSlots()} is true. */
+    int[] mainVisibleSlots() {
+        return mainVisibleSlots;
     }
 
     public int lastMainSectionCount() {
@@ -129,6 +141,7 @@ public final class SectionVisibilityGraph {
 
         if (!ENABLED || view.activeCount == 0 || pose == null || frustum == null) {
             fillAllVisible(mainVisibleBits, slotCount);
+            mainVisibleSlotsValid = false;
             mainVisibleCount = view.activeCount;
             return mainVisibleBits;
         }
@@ -136,6 +149,7 @@ public final class SectionVisibilityGraph {
         ensureGrid(view);
         if (!gridValid || !hasAnyBakedFlags) {
             fillAllVisible(mainVisibleBits, slotCount);
+            mainVisibleSlotsValid = false;
             mainVisibleCount = view.activeCount;
             return mainVisibleBits;
         }
@@ -169,6 +183,7 @@ public final class SectionVisibilityGraph {
 
         if (!ENABLED || sectionCount == 0 || pose == null || frustum == null) {
             fillAllVisible(mainVisibleBits, sectionCount);
+            mainVisibleSlotsValid = false;
             mainVisibleCount = sectionCount;
             return mainVisibleBits;
         }
@@ -176,6 +191,7 @@ public final class SectionVisibilityGraph {
         ensureGrid(snapshot);
         if (!gridValid || !hasAnyBakedFlags) {
             fillAllVisible(mainVisibleBits, sectionCount);
+            mainVisibleSlotsValid = false;
             mainVisibleCount = sectionCount;
             return mainVisibleBits;
         }
@@ -195,10 +211,15 @@ public final class SectionVisibilityGraph {
         if (relX < 0 || relX >= gridSizeX || relZ < 0 || relZ >= gridSizeZ) {
             // Camera outside loaded horizontal bounds: stay conservative.
             fillAllVisible(mainVisibleBits, bitCount);
+            mainVisibleSlotsValid = false;
             mainVisibleCount = fallbackVisibleCount;
             return mainVisibleBits;
         }
 
+        if (mainVisibleSlots.length < fallbackVisibleCount) {
+            mainVisibleSlots = new int[Math.max(fallbackVisibleCount, Math.max(64, mainVisibleSlots.length * 2))];
+        }
+        int[] visibleSlotsOut = mainVisibleSlots;
         Arrays.fill(mainVisibleBits, 0, words, 0);
         Arrays.fill(visitedOutDirs, 0, gridVolume, (byte) 0);
         int head = 0;
@@ -214,8 +235,9 @@ public final class SectionVisibilityGraph {
             int startCell = relX + gridSizeX * (relZ + gridSizeZ * relY);
             int slotPlus1 = slotAtCell[startCell];
             if (slotPlus1 > 0) {
-                if (setBit(mainVisibleBits, slotPlus1 - 1)) {
-                    visible++;
+                int slot = slotPlus1 - 1;
+                if (setBit(mainVisibleBits, slot)) {
+                    visibleSlotsOut[visible++] = slot;
                 }
             }
             tail = enqueue(tail, startCell, ROOT_ENTRY, 0);
@@ -235,8 +257,11 @@ public final class SectionVisibilityGraph {
                     }
                     int cell = yzBase + x;
                     int slotPlus1 = slotAtCell[cell];
-                    if (slotPlus1 > 0 && setBit(mainVisibleBits, slotPlus1 - 1)) {
-                        visible++;
+                    if (slotPlus1 > 0) {
+                        int slot = slotPlus1 - 1;
+                        if (setBit(mainVisibleBits, slot)) {
+                            visibleSlotsOut[visible++] = slot;
+                        }
                     }
                     tail = enqueue(tail, cell, UP, 1 << DOWN);
                 }
@@ -255,8 +280,11 @@ public final class SectionVisibilityGraph {
                     }
                     int cell = yzBase + x;
                     int slotPlus1 = slotAtCell[cell];
-                    if (slotPlus1 > 0 && setBit(mainVisibleBits, slotPlus1 - 1)) {
-                        visible++;
+                    if (slotPlus1 > 0) {
+                        int slot = slotPlus1 - 1;
+                        if (setBit(mainVisibleBits, slot)) {
+                            visibleSlotsOut[visible++] = slot;
+                        }
                     }
                     tail = enqueue(tail, cell, DOWN, 1 << UP);
                 }
@@ -320,8 +348,11 @@ public final class SectionVisibilityGraph {
                 }
                 int nCell = nx + gridSizeX * (nz + gridSizeZ * ny);
                 int slotPlus1 = slotAtCell[nCell];
-                if (slotPlus1 > 0 && setBit(mainVisibleBits, slotPlus1 - 1)) {
-                    visible++;
+                if (slotPlus1 > 0) {
+                    int slot = slotPlus1 - 1;
+                    if (setBit(mainVisibleBits, slot)) {
+                        visibleSlotsOut[visible++] = slot;
+                    }
                 }
                 if ((visitedOutDirs[nCell] & ALL_DIRS) != ALL_DIRS) {
                     tail = enqueue(tail, nCell, d ^ 1, dirsVisited | (1 << d));
@@ -330,6 +361,7 @@ public final class SectionVisibilityGraph {
         }
 
         mainVisibleCount = visible;
+        mainVisibleSlotsValid = true;
         return mainVisibleBits;
     }
 
