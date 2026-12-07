@@ -17,7 +17,7 @@ at render distance 12. See "M2b" below.
 3. **Stock Cleanroom compatibility check** — verify the one jar runs
    without wide IDs: dev-run.ps1 -Instance stock.
 4. **Pre-splash Cleanroom 0.8.0 instance** — verify against the
-    instance (Java 26 pinned in
+   1.12.2 Cleanroom-0.8.0 presplash instance (Java 26 pinned in
    instance.cfg; edit only while Prism is fully closed).
 
 ## Java terrain + GPU capability layer (2026-12-02, validated live)
