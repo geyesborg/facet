@@ -46,6 +46,7 @@ public final class FacetDebugFlags {
             "facet.f3.fullSummary",
             "facet.releaseTextureCpuData",
             "facet.vulkan.asyncPresent",
+            "facet.vulkan.asyncPresentWaitBoundMillis",
             "facet.vulkan.bindless",
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
