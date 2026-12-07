@@ -79,6 +79,11 @@ public final class GlsmImmediateState {
     public float[] lightAmbientDefault() { return this.lightAmbientDefault; }
 
     public void saveForCompile() {
+        // A second arrival for the same compile (the other layer's report of the same
+        // glNewList) is dropped rather than re-snapshotting: by then the list may already
+        // have recorded a colour, and snapshotting that would make the restore bring back
+        // the list's own value instead of the caller's (0.3, commit c08d23f5e).
+        if (this.hasSaved) return;
         this.savedRed = this.red; this.savedGreen = this.green;
         this.savedBlue = this.blue; this.savedAlpha = this.alpha;
         this.hasSaved = true;
@@ -90,6 +95,16 @@ public final class GlsmImmediateState {
         this.blue = this.savedBlue; this.alpha = this.savedAlpha;
         this.hasSaved = false;
         this.version++;
+    }
+
+    /**
+     * Drops the compile snapshot without applying it: a {@code GL_COMPILE_AND_EXECUTE}
+     * list recorded <em>and</em> executed, so its colour legitimately stays current.
+     * The snapshot must still be consumed at {@code glEndList}, or it would block the
+     * next compile's {@link #saveForCompile()} for the rest of the session.
+     */
+    public void discardCompileSave() {
+        this.hasSaved = false;
     }
 
     public long version() { return this.version; }

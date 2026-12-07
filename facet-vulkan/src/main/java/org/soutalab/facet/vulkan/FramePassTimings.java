@@ -1141,6 +1141,24 @@ public final class FramePassTimings {
 
     /** Opens a pass bracket. Nested passes are allowed: an inner pass's time stays inside its outer pass. */
     public static void begin(String pass) {
+        beginBracket(pass, true);
+    }
+
+    /**
+     * Opens a bracket whose name is diagnostic-only: it never names a world section (every such name
+     * falls through to the classification switch's default), so the classification step is skipped.
+     * The per-section emit-walk brackets (tdsWalk*, tdsEmitPlanCopy) run once per visible section per
+     * frame, and the switch they skipped was a string hash plus comparison chain paid even with the
+     * timings off, because begin() classifies before it ever asks enabled(). Everything else -
+     * the GUI/screen identity checks, the opt-in call counts and the timing itself - is identical
+     * to begin(). Only call this for names that are not world-section names and never will be:
+     * a name the switch does classify must keep using begin()/end().
+     */
+    public static void beginUnclassified(String pass) {
+        beginBracket(pass, false);
+    }
+
+    private static void beginBracket(String pass, boolean classify) {
         // The GUI flag first, by identity: the call sites pass string literals, so this is the same comparison indexOf
         // made, without the hash lookup. It has to stay unconditional because the group logic reads it while the timings
         // are off.
@@ -1150,7 +1168,9 @@ public final class FramePassTimings {
         if (pass == "screen") {
             screenDepth++;
         }
-        noteWorldSectionBegin(pass);
+        if (classify) {
+            noteWorldSectionBegin(pass);
+        }
         // The call counts used to run on every bracket whether the timings were enabled or not - 1.1% of the render
         // thread in a steady-state JFR, spent on a hash lookup per bracket. The question they answer ("was the bracket
         // opened at all, or opened and empty?") is only asked while diagnosing, so they are opt-in now.
@@ -1181,6 +1201,15 @@ public final class FramePassTimings {
 
     /** Closes a pass bracket and adds its time to the current frame. */
     public static void end(String pass) {
+        endBracket(pass, true);
+    }
+
+    /** Closes a bracket opened by {@link #beginUnclassified(String)}; see that method for the contract. */
+    public static void endUnclassified(String pass) {
+        endBracket(pass, false);
+    }
+
+    private static void endBracket(String pass, boolean classify) {
         // The GUI flag is the only thing this method needs with the timings off, and it is one string comparison
         // against a literal - which is a pointer compare for the interned name the mixin passes - rather than the
         // map lookup the index needs. With the timings on, both are wanted and the lookup is paid once as before.
@@ -1194,7 +1223,9 @@ public final class FramePassTimings {
                 screenDepth--;
             }
         }
-        noteWorldSectionEnd(pass);
+        if (classify) {
+            noteWorldSectionEnd(pass);
+        }
         if (!enabled()) return;
         // Off the context thread the close pairs with a count-only open: see contextThread.
         if (!onContextThread()) return;
