@@ -106,4 +106,63 @@ class PackGpuVertexRepackCrossFrameTest {
                 1024L, BUFFER_A, CAPACITY);
         assertEquals(0, cache.retainedEntries());
     }
+
+    @Test
+    void steadyStateReusePerformsZeroAdditionalRetentionClones() {
+        var cache = new PackGpuVertexRepack.CrossFrameCache();
+        byte[] bytes = {1, 2, 3, 4, 5, 6, 7, 8};
+        cache.commitGeneration(Map.of(key(bytes), draw(BUFFER_A, 0L, 128)),
+                4096L, BUFFER_A, CAPACITY);
+        assertEquals(1L, cache.retentionClones());
+
+        // Generation 2: hit via lookupEntry and commit the owned key -> 0 extra clones.
+        PackGpuVertexRepack.CrossFrameCache.RetainedEntry hit =
+                cache.lookupEntry(key(bytes.clone()), BUFFER_A);
+        assertNotNull(hit);
+        assertTrue(hit.ownedKey().owned());
+        cache.commitGeneration(Map.of(hit.ownedKey(), hit.draw()),
+                4096L, BUFFER_A, CAPACITY);
+        assertEquals(1L, cache.retentionClones());
+
+        // Generation 3: even a non-owned key matching an existing entry avoids re-cloning.
+        cache.commitGeneration(Map.of(key(bytes.clone()), hit.draw()),
+                4096L, BUFFER_A, CAPACITY);
+        assertEquals(1L, cache.retentionClones());
+    }
+
+    @Test
+    void mixedGenerationClonesOnlyNewlyDispatchedKeys() {
+        var cache = new PackGpuVertexRepack.CrossFrameCache();
+        byte[] staticBytes = {11, 22, 33, 44};
+        byte[] dynamicBytes = {55, 66, 77, 88};
+        cache.commitGeneration(Map.of(key(staticBytes), draw(BUFFER_A, 0L, 64)),
+                2048L, BUFFER_A, CAPACITY);
+        assertEquals(1L, cache.retentionClones());
+
+        PackGpuVertexRepack.CrossFrameCache.RetainedEntry hit =
+                cache.lookupEntry(key(staticBytes.clone()), BUFFER_A);
+        assertNotNull(hit);
+        byte[] retainedArrayRef = hit.ownedKey().bytes();
+
+        cache.commitGeneration(
+                Map.of(hit.ownedKey(), hit.draw(),
+                        key(dynamicBytes), draw(BUFFER_A, 2048L, 64)),
+                4096L, BUFFER_A, CAPACITY);
+        // Only the 1 new dynamic key is cloned; the static key keeps its owned array.
+        assertEquals(2L, cache.retentionClones());
+        PackGpuVertexRepack.CrossFrameCache.RetainedEntry hitAfter =
+                cache.lookupEntry(key(staticBytes.clone()), BUFFER_A);
+        assertNotNull(hitAfter);
+        assertSame(retainedArrayRef, hitAfter.ownedKey().bytes());
+    }
+
+    @Test
+    void requiredOutBytesSizesOnlyActualMisses() {
+        // All draws hit cross-frame -> zero output growth required.
+        assertEquals(0L, PackGpuVertexRepack.requiredOutBytes(8_000_000L, 0L, 12L));
+        // Partial hits -> must preserve [0, reuseBase) and append missOutBytes.
+        assertEquals(8_500_000L, PackGpuVertexRepack.requiredOutBytes(8_000_000L, 500_000L, 4L));
+        // Zero hits -> [0, reuseBase) is reclaimed, so only missOutBytes is needed.
+        assertEquals(500_000L, PackGpuVertexRepack.requiredOutBytes(8_000_000L, 500_000L, 0L));
+    }
 }
