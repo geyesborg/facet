@@ -1526,8 +1526,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 } else {
                     boolean captureTerrainSnapshot = shadowReuse.isPackCompatible()
                             && shadowCacheEnabled;
+                    // Harvest B3: while the rebuild budget is on, the shadow stage's CPU
+                    // record time is the budget's adaptation signal (the 0.3 budget read
+                    // its rebuilds the same way, off the record call itself).
+                    long shadowStageStarted = ShadowMapReuseController.isRebuildBudgetEnabled()
+                            ? System.nanoTime() : 0L;
                     runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot,
                             captureTerrainSnapshot, activeShadowCasters);
+                    if (shadowStageStarted != 0L) {
+                        shadowReuse.noteShadowStageCpuNanos(System.nanoTime() - shadowStageStarted);
+                    }
                     shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
                             pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision,
                             shadowCasterFingerprint);
