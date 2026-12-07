@@ -737,6 +737,64 @@ sections/s GPU throughput, latency-bound); that is now parallel capacity
 rather than blocked workers. Next: direct terrain-arena output (removes the
 readback entirely) and larger in-flight batching.
 
+### Direct terrain-arena output — design investigation (2026-12-05, not yet implemented)
+
+Goal: remove the GPU→CPU→GPU round trip. Today the compute thread reads
+mesh output back to the CPU only for upload to push it straight back into
+the terrain arena with queueWriteBuffer. The bytes are never needed on the
+CPU for opaque layers.
+
+Facts from TerrainPipeline that shape the design:
+
+- The arena is per-page GPU buffers with a CPU free-range allocator, keyed
+  by glBuffer id. `upload` allocates exact bytes then queueWriteBuffer;
+  `release` frees the range. All of this is client-thread state.
+- The batch slots' dense output buffers are scratch reused by later
+  batches, so a device-local copy out of them must be encoded before the
+  slot is reused — injection time (a frame later) is far too late.
+- The compute thread already reads back the tiny counts header before the
+  byte readback, so it knows exact per-layer sizes immediately after the
+  mesh pass — without waiting for the byte copy.
+
+Design (staging variant):
+
+1. After the counts readback, the compute thread encodes exact-sized
+   dense→staging buffer-to-buffer copies into a per-section device-local
+   staging allocation (simple bump/pool allocator owned by the compute
+   thread). No CPU byte traffic beyond the count header, which the async
+   result already carries.
+2. Injection (client thread, counts already in the Result) allocates the
+   arena range via TerrainPipeline and encodes one staging→arena copy per
+   layer instead of queueWriteBuffer; the staging allocation returns to
+   the pool once the copy submits.
+3. Layer 3 (translucent) keeps the CPU readback + queueWriteBuffer path:
+   RESORT_TRANSPARENCY compiles operate on CPU bytes in the builder
+   (setVertexState/sortVertexData), so those bytes must exist host-side
+   unless the resort is itself ported to the GPU (possible later — the
+   mesher inputs stay resident and the sort is already a shader pass).
+   Layers 0-2 never resort, so they are the safe bulk win: most terrain
+   bytes are opaque.
+4. The injection still writes the CPU builder bytes for layer 3 exactly as
+   today; layers 0-2 skip builder materialization entirely (nothing reads
+   them — verify: resort touches only translucent, visibility is
+   geometry-independent, getByteBuffer consumers are upload-only).
+
+Open questions to settle while implementing:
+
+- Whether wgpu queue write timing vs copy encoding ordering needs the
+  copies in the same submit as the mesh pass or a follow-up submit.
+- Staging pool sizing/eviction for sections whose upload never arrives
+  (aborted compiles) — the pool must expire entries, not just leak.
+- Interaction with arena growth: injection-time allocation can trigger
+  page growth/rebind — same as today, but confirm no assumption that
+  uploads only happen at vanilla upload time is violated by the earlier
+  GPU-side write.
+
+Estimated win: removes the largest remaining per-section cost in the
+compute thread (the byte readback round trip) and the client-thread
+upload write. After this, remaining costs are input packing (~0.45 ms)
+and the latency-bound multi-pass dispatch structure itself.
+
 ### Remaining gaps before production-quality GPU meshing
 
 - The capture is now fully covered, but it is still only one modded test
