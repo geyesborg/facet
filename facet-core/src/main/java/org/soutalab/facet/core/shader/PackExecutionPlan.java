@@ -331,17 +331,31 @@ public record PackExecutionPlan(
      * ({@code stareval}) uniforms packed into one std140 block, written once per frame through a
      * {@code MemorySegment} (see {@code TerrainPackProgramSet.updateFrameUniforms}).
      */
-    public record PackUniformLayout(List<UniformField> fields, int blockSizeBytes) {
+    public record PackUniformLayout(List<UniformField> fields, int blockSizeBytes,
+                                    Map<String, UniformField> fieldsByName) {
 
         public PackUniformLayout {
             fields = List.copyOf(Objects.requireNonNull(fields, "fields"));
             if (blockSizeBytes < 0) {
                 throw new IllegalArgumentException("blockSizeBytes must not be negative");
             }
+            // fieldsByName is a derived index, rebuilt here exactly once per
+            // layout so callers pass null/Map.of(): first field wins, matching
+            // the semantics of the linear findFirst scan this replaces (the
+            // layout is frame-invariant, but fieldNamed runs per frame).
+            Map<String, UniformField> index = new LinkedHashMap<>();
+            for (UniformField field : fields) {
+                index.putIfAbsent(field.name(), field);
+            }
+            fieldsByName = Collections.unmodifiableMap(index);
+        }
+
+        public PackUniformLayout(List<UniformField> fields, int blockSizeBytes) {
+            this(fields, blockSizeBytes, null);
         }
 
         public Optional<UniformField> fieldNamed(String name) {
-            return fields.stream().filter(field -> field.name().equals(name)).findFirst();
+            return Optional.ofNullable(fieldsByName.get(name));
         }
 
         /**
