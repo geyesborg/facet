@@ -1140,12 +1140,18 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
                     color.length > 2 ? color[2] : 1.0f,
                     color.length > 3 ? color[3] : 1.0f);
         }
-        float[] modelView = scratchModelView;
-        System.arraycopy(payload.modelView(), 0, modelView, 0, 16);
+        // The captured model view is used as-is unless a shadow rebase
+        // composes over it: multiply writes all 16 elements of its out
+        // array, so staging the payload into the scratch first would be a
+        // dead copy on the rebase path and a pure copy on the plain path
+        // (the payload's array is capture-owned and neither writeMatrix nor
+        // resolveModelViewInverse mutates its input).
+        float[] modelView = payload.modelView();
         if (shadow) {
             float[] rebase = shadowRebase(frame);
             if (rebase != null) {
-                PackMatrixMath.multiply(rebase, payload.modelView(), modelView);
+                PackMatrixMath.multiply(rebase, payload.modelView(), scratchModelView);
+                modelView = scratchModelView;
             }
         }
         writeMatrix(record, OFF_MODEL_VIEW, modelView);
