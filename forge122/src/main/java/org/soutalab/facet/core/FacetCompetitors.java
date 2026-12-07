@@ -160,9 +160,22 @@ public final class FacetCompetitors {
         }
         StringBuilder found = collectKnown(loader);
         if (found.length() > 0) {
-            throw new IllegalStateException("Facet replaces Minecraft's renderer and cannot run with mods that"
+            throw refuse("Facet replaces Minecraft's renderer and cannot run with mods that"
                     + " replace the same parts. Remove these mods from the instance:" + found);
         }
+    }
+
+    /**
+     * Builds a startup refusal after first writing its full message to {@code System.err} (issue #734).
+     * The exception's FATAL line is routed by log4j to {@code logs/latest.log} only, so in launcher
+     * consoles (Prism/MultiMC/etc.) the game otherwise exits with code 1 and no explanation at all.
+     * {@code System.err} reaches the launcher console directly. The exception itself is unchanged:
+     * same type, same message text.
+     */
+    private static IllegalStateException refuse(String message) {
+        System.err.println(message);
+        System.err.flush();
+        return new IllegalStateException(message);
     }
 
     private static StringBuilder collectKnown(ClassLoader loader) {
@@ -218,10 +231,10 @@ public final class FacetCompetitors {
                 + " prevents Facet itself from loading";
         StringBuilder found = collectKnown(loader);
         if (found.length() > 0) {
-            throw new IllegalStateException("Facet replaces Minecraft's renderer and cannot run with mods that"
+            throw refuse("Facet replaces Minecraft's renderer and cannot run with mods that"
                     + " replace the same parts. Remove these mods from the instance:" + found + shadowLine);
         }
-        throw new IllegalStateException("Facet cannot load: another mod ships a class with the same name as"
+        throw refuse("Facet cannot load: another mod ships a class with the same name as"
                 + " Facet's loading plugin, so Facet's own plugin was replaced before it could run."
                 + " Remove these mods from the instance:" + shadowLine);
     }
