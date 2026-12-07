@@ -165,8 +165,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     }
 
     // Reusable per-frame window buckets populated lazily in a single pass over inputs().
+    private static final byte SHADOW_STATUS_ACTIVE = 0;
+    private static final byte SHADOW_STATUS_DISABLED = 1;
+    private static final byte SHADOW_STATUS_DISTANCE_CULLED = 2;
+
     private final ArrayList<Lane2CaptureLedger.Input> shadowOpaqueBucket = new ArrayList<>();
     private final ArrayList<Lane2CaptureLedger.Input> shadowTranslucentBucket = new ArrayList<>();
+    private byte[] shadowOpaqueStatus = new byte[0];
+    private byte[] shadowTranslucentStatus = new byte[0];
+    private boolean hasActiveTranslucentShadowDraws;
     private final ArrayList<Lane2CaptureLedger.Input> skyBucket = new ArrayList<>();
     private final ArrayList<Lane2CaptureLedger.Input> entitiesBucket = new ArrayList<>();
     private final ArrayList<Lane2CaptureLedger.Input> tailBucket = new ArrayList<>();
@@ -302,11 +309,55 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private void clearBuckets() {
         shadowOpaqueBucket.clear();
         shadowTranslucentBucket.clear();
+        hasActiveTranslucentShadowDraws = false;
         skyBucket.clear();
         entitiesBucket.clear();
         tailBucket.clear();
         handBucket.clear();
         bucketsBuilt = false;
+    }
+
+    private static byte[] ensureStatusCapacity(byte[] arr, int index) {
+        if (index < arr.length) {
+            return arr;
+        }
+        return Arrays.copyOf(arr, Math.max(index + 1, Math.max(16, arr.length * 2)));
+    }
+
+    /**
+     * Classifies a shadow-casting input once per frame using at most one {@code session.payload}
+     * lookup, shared by {@link #drawShadow}, {@link #hasTranslucentShadowDraws},
+     * {@link #consumeSkippedTranslucentShadowDraws}, and {@link #computeShadowCasterFingerprint}.
+     */
+    private byte classifyShadowInput(Lane2CaptureLedger.Input input) {
+        Lane2CaptureLedger.InputKind kind = input.kind();
+        Lane2CaptureSession.Payload payload = null;
+        boolean disabled = switch (kind) {
+            case ENTITY, MODEL -> {
+                if (!shadowRenderEntities) {
+                    yield true;
+                }
+                if (!shadowRenderPlayer) {
+                    payload = session.payload(input.id());
+                    yield payload != null && payload.player();
+                }
+                yield false;
+            }
+            case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
+            default -> false;
+        };
+        if (disabled) {
+            return SHADOW_STATUS_DISABLED;
+        }
+        if (shadowEntityCullDistance >= 0.0f && isEntityCaster(kind)) {
+            if (payload == null) {
+                payload = session.payload(input.id());
+            }
+            if (payload != null && shadowDistanceCulled(payload.modelView(), shadowEntityCullDistance)) {
+                return SHADOW_STATUS_DISTANCE_CULLED;
+            }
+        }
+        return SHADOW_STATUS_ACTIVE;
     }
 
     /**
@@ -319,6 +370,7 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
         shadowOpaqueBucket.clear();
         shadowTranslucentBucket.clear();
+        hasActiveTranslucentShadowDraws = false;
         skyBucket.clear();
         entitiesBucket.clear();
         tailBucket.clear();
@@ -329,9 +381,19 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         for (int i = 0, n = inputs.size(); i < n; i++) {
             Lane2CaptureLedger.Input input = inputs.get(i);
             if (input.castsShadow() || input.shadowOnly()) {
+                byte status = classifyShadowInput(input);
                 if (input.translucent()) {
+                    int idx = shadowTranslucentBucket.size();
+                    shadowTranslucentStatus = ensureStatusCapacity(shadowTranslucentStatus, idx);
+                    shadowTranslucentStatus[idx] = status;
                     shadowTranslucentBucket.add(input);
+                    if (status == SHADOW_STATUS_ACTIVE) {
+                        hasActiveTranslucentShadowDraws = true;
+                    }
                 } else {
+                    int idx = shadowOpaqueBucket.size();
+                    shadowOpaqueStatus = ensureStatusCapacity(shadowOpaqueStatus, idx);
+                    shadowOpaqueStatus[idx] = status;
                     shadowOpaqueBucket.add(input);
                 }
             }
@@ -510,29 +572,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         ensureBuckets();
         ArrayList<Lane2CaptureLedger.Input> bucket =
                 translucentPhase ? shadowTranslucentBucket : shadowOpaqueBucket;
+        byte[] statuses = translucentPhase ? shadowTranslucentStatus : shadowOpaqueStatus;
         for (int i = 0, n = bucket.size(); i < n; i++) {
             Lane2CaptureLedger.Input input = bucket.get(i);
-            // The pack's content directives gate the caster kinds: a kind
-            // the pack turned off is consumed as skipped under its own
-            // reason, never drawn and never lost. Water casters carry no
-            // directive and always cast. The phase filter above runs
-            // first, so a disabled caster is consumed exactly once - in
-            // its own phase's call (BH10-3). The player rides the entity
-            // gate with its own directive on top: the capture stamps the
-            // player's draws (the pack-space entity id cannot name the
-            // player), and shadowPlayer - whose grammar default is off -
-            // decides whether they cast.
-            boolean disabled = isShadowInputDisabled(input);
-            if (disabled) {
+            byte status = statuses[i];
+            if (status == SHADOW_STATUS_DISABLED) {
                 session.ledger().consumeSkippedShadow(input.id(),
                         Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-            } else if (shadowDistanceCulled(input)) {
-                // The pack's entity shadow distance gates entity casters
-                // only (issue #442): a caster whose captured model view
-                // sits beyond the scaled base distance is consumed as
-                // skipped under its own reason. Water casters are not
-                // entity casters and are never distance-gated; a caster
-                // without a captured model view is drawn, not guessed at.
+            } else if (status == SHADOW_STATUS_DISTANCE_CULLED) {
                 session.ledger().consumeSkippedShadow(input.id(),
                         Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
             } else {
@@ -541,29 +588,13 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         }
     }
 
-    private boolean isShadowInputDisabled(Lane2CaptureLedger.Input input) {
-        return switch (input.kind()) {
-            case ENTITY, MODEL -> !shadowRenderEntities
-                    || (isPlayerCaster(input) && !shadowRenderPlayer);
-            case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
-            default -> false;
-        };
-    }
-
     @Override
     public boolean hasTranslucentShadowDraws() {
         if (executor == null) {
             return false;
         }
         ensureBuckets();
-        for (int i = 0, n = shadowTranslucentBucket.size(); i < n; i++) {
-            Lane2CaptureLedger.Input input = shadowTranslucentBucket.get(i);
-            if (!isShadowInputDisabled(input)
-                    && !shadowDistanceCulled(input)) {
-                return true;
-            }
-        }
-        return false;
+        return hasActiveTranslucentShadowDraws;
     }
 
     @Override
@@ -574,12 +605,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         ensureBuckets();
         Lane2CaptureLedger ledger = session.ledger();
         for (int i = 0, n = shadowTranslucentBucket.size(); i < n; i++) {
-            Lane2CaptureLedger.Input input = shadowTranslucentBucket.get(i);
-            if (isShadowInputDisabled(input)) {
-                ledger.consumeSkippedShadow(input.id(),
+            byte status = shadowTranslucentStatus[i];
+            if (status == SHADOW_STATUS_DISABLED) {
+                ledger.consumeSkippedShadow(shadowTranslucentBucket.get(i).id(),
                         Lane2CaptureLedger.SkipReason.DISABLED_BY_DIRECTIVE);
-            } else if (shadowDistanceCulled(input)) {
-                ledger.consumeSkippedShadow(input.id(),
+            } else if (status == SHADOW_STATUS_DISTANCE_CULLED) {
+                ledger.consumeSkippedShadow(shadowTranslucentBucket.get(i).id(),
                         Lane2CaptureLedger.SkipReason.DISTANCE_CULLED);
             }
         }
@@ -622,34 +653,32 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
         if (hasInvView) {
             gbufferModelViewInverse.get(scratchInvViewMatrix);
         }
+        ensureBuckets();
         long hash = 0x9E3779B97F4A7C15L;
         int activeCount = 0;
-        for (Lane2CaptureLedger.Input input : session.ledger().inputs()) {
-            if (!input.shadowOnly() && !input.castsShadow()) {
-                continue;
-            }
-            boolean disabled = switch (input.kind()) {
-                case ENTITY, MODEL -> !shadowRenderEntities
-                        || (isPlayerCaster(input) && !shadowRenderPlayer);
-                case BLOCK_ENTITY, TESR -> !shadowRenderBlockEntities;
-                default -> false;
-            };
-            if (disabled || shadowDistanceCulled(input)) {
-                continue;
-            }
-            activeCount++;
-            hash = mixHash(hash, input.kind().ordinal());
-            hash = mixHash(hash, input.translucent() ? 1L : 0L);
-            hash = mixHash(hash, input.vertexCount());
-            hash = mixHash(hash, input.drawMode());
-            Lane2CaptureSession.Payload payload = session.payload(input.id());
-            if (payload != null) {
-                hash = mixHash(hash, payload.entityId());
-                hash = mixHash(hash, payload.player() ? 1L : 0L);
-                hash = hashCasterTransform(hash, payload.modelView(),
-                        hasInvView ? scratchInvViewMatrix : null,
-                        scratchWorldMatrix, camX, camY, camZ);
-                hash = hashVertexBytes(hash, payload.vertices());
+        for (int pass = 0; pass < 2; pass++) {
+            ArrayList<Lane2CaptureLedger.Input> bucket =
+                    pass == 0 ? shadowOpaqueBucket : shadowTranslucentBucket;
+            byte[] statuses = pass == 0 ? shadowOpaqueStatus : shadowTranslucentStatus;
+            for (int i = 0, n = bucket.size(); i < n; i++) {
+                if (statuses[i] != SHADOW_STATUS_ACTIVE) {
+                    continue;
+                }
+                Lane2CaptureLedger.Input input = bucket.get(i);
+                activeCount++;
+                hash = mixHash(hash, input.kind().ordinal());
+                hash = mixHash(hash, input.translucent() ? 1L : 0L);
+                hash = mixHash(hash, input.vertexCount());
+                hash = mixHash(hash, input.drawMode());
+                Lane2CaptureSession.Payload payload = session.payload(input.id());
+                if (payload != null) {
+                    hash = mixHash(hash, payload.entityId());
+                    hash = mixHash(hash, payload.player() ? 1L : 0L);
+                    hash = hashCasterTransform(hash, payload.modelView(),
+                            hasInvView ? scratchInvViewMatrix : null,
+                            scratchWorldMatrix, camX, camY, camZ);
+                    hash = hashVertexBytes(hash, payload.vertices());
+                }
             }
         }
         hash = mixHash(hash, activeCount);
