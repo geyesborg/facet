@@ -3627,3 +3627,26 @@ blend, alphaFunc, alphaRef, blendColor, overlay, tex).
   can go stale — use --rerun-tasks (build/buildjar.ps1 has it now).
 - Empty-hand arm never renders (Matthew-confirmed) — diagnostics in dev.100
   will identify the bail once the game is played with an empty hand.
+
+### Hand scale/root-cause progress (2026-12-06 late 2)
+
+- FIXED: empty-hand arm never rendered — JavaEntities.framePose read REGISTERED
+  but only the world pose() path lazily registers entity models; first-person
+  players never pose in the world. framePose now lazily registers too. VERIFIED:
+  arm renders in game.
+- Numeric verification (logged once per session in JavaEntities.framePose,
+  diagnostic still in tree): item base scale is EXACTLY correct (0.68 handheld),
+  hand projection is textbook vanilla fov-70 (proj[0]=0.803 [5]=1.428 [11]=-1),
+  shader composition proj*mv is direct. NOT the bug.
+- THE BUG: handMatrix translation is wrong — e.g. hm-trans [0.56,-1.70,-0.60]
+  where vanilla rest state is ~(0.56,-0.52,-0.72); item center ends up at
+  eye-space z=-0.36 (vs correct -0.72) making it appear ~2x giant and shifted
+  off-screen right/down — matches Matthew's giant-book visual exactly.
+- ROOT CAUSE NARROWED: vanilla EntityRenderer.renderHand does loadIdentity on
+  the modelview then applies ONLY hurtCameraEffect+applyBobbing (verified in
+  bundled Cleanroom sources line ~695) — NO camera yaw/pitch/translation. The
+  captured mv apparently contains the WORLD camera transform (rotation+eye
+  translation), consistent with all numeric fingerprints. Next step: log the
+  raw captured mv translation/columns in FirstPersonCapture.writeHand to
+  confirm, then find why the capture sees pre-loadIdentity state (mixin timing?
+  GL stub matrixMode mistracking? Forge hook order?).

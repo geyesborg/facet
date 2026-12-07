@@ -69,6 +69,11 @@ public final class JavaEntities {
     private static final float[][] HAND_TEXMAT = new float[64][];
     private static final long[] HAND_KEY = new long[64];
     private static int handDraws;
+    private static int handDiagCount;
+
+    private static float len(float[] m, int col) {
+        return (float) Math.sqrt(m[col * 4] * m[col * 4] + m[col * 4 + 1] * m[col * 4 + 1] + m[col * 4 + 2] * m[col * 4 + 2]);
+    }
 
     // Matrix scratch, reused per pose evaluation on the client thread.
     private static final float[] BASE = new float[16];
@@ -350,12 +355,24 @@ public final class JavaEntities {
         JavaFirstPerson.matrix(hand, handMatrix);
         float[] base = new float[16];
         multiply(base, handMatrix, root);
+        if (handDiagCount < 4) {
+            handDiagCount++;
+            float[] proj = JavaFirstPerson.hand(slot).proj;
+            RustVulkanMod.LOGGER.warn("hand base: scale [{}, {}, {}] trans [{}, {}, {}] hm-trans [{}, {}, {}] proj [{}, {}, {}, {}, {}]",
+                    len(base, 0), len(base, 1), len(base, 2), base[12], base[13], base[14],
+                    handMatrix[12], handMatrix[13], handMatrix[14],
+                    proj[0], proj[5], proj[10], proj[11], proj[14]);
+        }
 
         int[] vertices = itemBases(target, model);
         java.util.List<EntityModels.Node> nodes = null;
         if (vertices == null) {
             vertices = REGISTERED.get(model);
             nodes = NODES.get(model);
+            if (vertices == null && nodes != null) {
+                vertices = register(target, nodes);
+                REGISTERED.put(model, vertices);
+            }
         }
         if (vertices == null) {
             return;
