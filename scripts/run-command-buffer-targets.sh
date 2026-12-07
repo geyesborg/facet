@@ -48,10 +48,11 @@ resolve_jar() {
     printf '%s' "${usable[0]}"
 }
 CLIENT_JAR=$(resolve_jar 'facet-validation-client-*.jar' | tail -1)
+MOD_JAR=$(resolve_jar 'facet-forge-mc1.12.2-*.jar' | tail -1)
 python3 scripts/prism_validation.py "${FACET_PRISM_INSTANCE:-$HOME/.local/share/PrismLauncher/instances/cleanroom-0.6.13-alpha}" \
   --output ".facet-work/sol-command-buffer/$name-lock.json" \
   --game-dir ".facet-work/runtime/$name" \
-  --mod build-1122/build/libs/2.5.12-facet.0.1.0-dev.1/facet-forge-mc1.12.2-2.5.12-facet.0.1.0-dev.1.jar \
+  --mod "$MOD_JAR" \
   --mod "$CLIENT_JAR" \
   --library .facet-work/runtime/facet-headless-interop/test-libraries/lwjgl-vulkan-3.4.1.jar \
   --harness-file "$harness" \

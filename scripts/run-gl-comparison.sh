@@ -11,7 +11,6 @@ esac
 suffix="${2:?a suffix naming this comparison is required}"
 [[ "$suffix" =~ ^[A-Za-z0-9._-]+$ ]] || exit 2
 reference=.facet-work/upstream-baseline/build-1122/build/libs/2.5.12-upstream.989ebf2e/celeritas-forge-mc12.2-2.5.12-upstream.989ebf2e.jar
-candidate=build-1122/build/libs/2.5.12-facet.0.1.0-dev.1/facet-forge-mc1.12.2-2.5.12-facet.0.1.0-dev.1.jar
 # Jar resolution follows the D-18 rule (see scripts/format5_verify_run.sh): never pin a versioned path -
 # the pre-rebrand name (2.5.12-facet.0.1.0-dev.1) sorts after the current one, so a pinned or glob-last
 # path silently picks pre-rename bytes. Resolve by name family + mtime from the build output, excluding
@@ -40,6 +39,7 @@ resolve_jar() {
     printf '%s' "${usable[0]}"
 }
 fixture=$(resolve_jar 'facet-validation-client-*.jar' | tail -1)
+candidate=$(resolve_jar 'facet-forge-mc1.12.2-*.jar' | tail -1)
 bindings=.facet-work/runtime/facet-headless-interop/test-libraries/lwjgl-vulkan-3.4.1.jar
 [[ -f "$reference" ]] || { echo "missing pinned upstream jar: $reference" >&2; exit 2; }
 
