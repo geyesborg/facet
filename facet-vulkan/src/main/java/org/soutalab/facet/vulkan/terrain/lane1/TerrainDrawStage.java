@@ -1088,9 +1088,10 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         // plan was built with falls back to the walk, and both outcomes are
         // counted for the FACET_TDS_COUNTS line.
         boolean useOpaquePlan = false;
+        boolean shadowPass = kind.isShadow();
         if (!translucent && opaquePlanValid) {
             if (!opaquePlanBuilt[layer]) {
-                buildOpaquePlanLayer(layer, pose, kind.isShadow());
+                buildOpaquePlanLayer(layer, pose, shadowPass);
             }
             useOpaquePlan = faceBucketCulling == opaquePlanFaceBucketCulling[layer];
             if (useOpaquePlan) {
