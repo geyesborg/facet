@@ -166,7 +166,18 @@ public final class PackFrameCorrespondence {
         Integer stages = null;
         synchronized (PENDING) {
             stages = PENDING.remove(frameId);
-            PENDING.keySet().removeIf(id -> id < frameId);
+            // PENDING is insertion-ordered and frame IDs are issued in increasing
+            // order, so stale entries form a prefix: stop at the first live entry
+            // instead of scanning the whole map with removeIf on every present.
+            // The cap eviction in notePackFrame still bounds the map even if an
+            // out-of-order insert ever left a stale entry behind the prefix.
+            java.util.Iterator<Long> stale = PENDING.keySet().iterator();
+            while (stale.hasNext()) {
+                if (stale.next() >= frameId) {
+                    break;
+                }
+                stale.remove();
+            }
         }
         boolean packInput = stages != null && (stages & BIT_FINAL) != 0 && (stages & FINAL_SKIPPED_BIT) == 0;
         if (presented) {
