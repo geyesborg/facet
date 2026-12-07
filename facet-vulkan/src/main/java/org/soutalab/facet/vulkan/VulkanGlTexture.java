@@ -1608,6 +1608,13 @@ public final class VulkanGlTexture {
      */
     private static long fullUploadSkips;
     /**
+     * Backlog applications skipped because the filed content hash matched the hash of what the image already
+     * holds, so neither the queue drain nor the patch copies were paid. Counted apart from
+     * {@link #fullUploadSkips}: that one is the whole-record path's skip, this is the atlas backlog's - the
+     * F3+T re-stitch is the population, and the two numbers answer for different code.
+     */
+    private static long backlogUploadSkips;
+    /**
      * Where a full upload's wall time goes, so the 3.85 ms a call the census reports can be attributed.
      * <p>
      * The three parts are the only ones that can plausibly own it and they have different owners: {@code read} is the
@@ -1668,6 +1675,7 @@ public final class VulkanGlTexture {
                 .append(" bytes=").append(fullUploadBytes)
                 .append(" millis=").append(fullUploadNanos / 1000000L)
                 .append(" skips=").append(fullUploadSkips)
+                .append(" backlogSkips=").append(backlogUploadSkips)
                 .append(" parts[read=").append(fullUploadReadNanos / 1000000L)
                 .append(" hash=").append(fullUploadHashNanos / 1000000L)
                 .append(" copy=").append(fullUploadCopyNanos / 1000000L).append(']')
@@ -1837,6 +1845,35 @@ public final class VulkanGlTexture {
                     GL_TEXTURE_HEIGHT);
             if (extentW > 0 && extentH > 0
                     && (level == null || level.width != extentW || level.height != extentH)) {
+                // The backlog path's content-identity skip, the whole-record hash skip's equivalent for a level
+                // whose writes arrive as patches. The serial check at this method's head cannot see a re-stitch:
+                // a resource reload forgets the filed records and files every sprite again under new serials,
+                // so an atlas whose sprites all came back identical still pays the drain and the full patch
+                // application - at FTB atlas scale some 340 MB of copies concentrated into the frames right
+                // after the reload finishes. The filed content hash names the write sequence itself (record,
+                // then patches in serial order, each folded with its geometry), and this image keeps the fold
+                // of the sequence it was built from; equality means the filed bytes are already the image's
+                // bytes, so the drain, the copies and the patch application are all skipped and only the
+                // serials move. The mip application still runs: it is serial-gated per level, so it is a
+                // no-op for levels the reload re-filed identically and stays correct for one it did not.
+                long filedContentHash = VulkanTextureRegistry.captureStore()
+                        .textureFiledContentHash(glTextureId, 0);
+                if (filedContentHash != Long.MIN_VALUE && this.lastBacklogHashValid
+                        && filedContentHash == this.lastBacklogHash
+                        && extentW == this.width && extentH == this.height) {
+                    this.lastUploadSerial = uploadSerial;
+                    if (uploadSerial > this.lastAppliedPatchSerial) {
+                        this.lastAppliedPatchSerial = uploadSerial;
+                        VulkanTextureRegistry.captureStore().texturePatchesConsumed(glTextureId, 0,
+                                uploadSerial);
+                    }
+                    applyCapturedMipLevels(glTextureId, extentW, extentH);
+                    synchronized (VulkanGlTexture.class) {
+                        backlogUploadSkips++;
+                    }
+                    this.backlogLevelSerial = Long.MIN_VALUE;
+                    return true;
+                }
                 if (MIRROR_UPLOAD_LOGS < MIRROR_UPLOAD_LOG_LIMIT) {
                     MIRROR_UPLOAD_LOGS++;
                     System.out.println("[Facet] FACET_MIRROR_UPLOAD glTexture=" + glTextureId
@@ -1850,8 +1887,18 @@ public final class VulkanGlTexture {
                             + " serial=" + uploadSerial
                             + " (a whole-record re-supply; the census says which textures pay for it)");
                 }
+                // The fold of the writes this application adds to the image, kept beside lastBacklogHash: every
+                // write applied below - the record first, then the patches in serial order - folds in, so the
+                // result names the sequence the image's level 0 was built from, which is what the skip above
+                // compares the filed hash against. A fold whose history is unknown stays unknown: an image
+                // filled before its fold was kept, or by a patch filed without a hash, can prove nothing.
+                boolean foldKnown = this.lastBacklogHashValid;
+                long fold = foldKnown ? this.lastBacklogHash : TextureCaptureStore.CONTENT_HASH_SEED;
                 if (extentW != this.width || extentH != this.height) {
                     recreateImageResources(extentW, extentH);
+                    // The image was destroyed, so the writes below are its whole history: the fold restarts.
+                    fold = TextureCaptureStore.CONTENT_HASH_SEED;
+                    foldKnown = true;
                 }
                 long applied = this.lastAppliedPatchSerial;
                 // One command buffer and coalesced multi-region copies for the whole drain (see patchBatch).
@@ -1875,6 +1922,8 @@ public final class VulkanGlTexture {
                     VulkanTextureRegistry.captureStore().textureUploadOffset(glTextureId, 0, offset);
                     uploadPatchedLevels(level.width, level.height, offset[0], offset[1],
                             singleSurface(level.pixels), 1, glTextureId);
+                    fold = TextureCaptureStore.mixContentHash(fold, TextureCaptureStore.patchContentHash(
+                            level.pixels, offset[0], offset[1], level.width, level.height));
                     this.backlogLevelSerial = uploadSerial;
                     spentBytes += (long) level.width * (long) level.height * BYTES_PER_PIXEL;
                     spentPatches++;
@@ -1897,6 +1946,11 @@ public final class VulkanGlTexture {
                     uploadPatchedLevels(patch.width, patch.height, patch.x, patch.y,
                             singleSurface(patch.pixels), 1, glTextureId);
                     applied = Math.max(applied, patch.serial);
+                    if (patch.contentHashKnown) {
+                        fold = TextureCaptureStore.mixContentHash(fold, patch.contentHash);
+                    } else {
+                        foldKnown = false;
+                    }
                     spentBytes += (long) patch.width * (long) patch.height * BYTES_PER_PIXEL;
                     spentPatches++;
                 }
@@ -1910,6 +1964,13 @@ public final class VulkanGlTexture {
                     VulkanTextureRegistry.captureStore().texturePatchesConsumed(glTextureId, 0,
                             applied);
                 }
+                // The fold commits even on a partial (budgeted) drain: it names the prefix sequence this
+                // image has actually absorbed, the continuation call resumes folding from it (the level
+                // record is not re-applied - backlogLevelSerial guards it - and already-applied patches
+                // are serial-skipped), and the skip check above compares against the filed sequence's
+                // full fold, so a prefix fold can never produce a false skip.
+                this.lastBacklogHash = fold;
+                this.lastBacklogHashValid = foldKnown;
                 if (!backlogDrained) {
                     // The mip supply and the upload-serial commit wait for the finishing call: a mirror
                     // published mid-drain would sample a level 0 its mips do not match, and committing
@@ -2609,6 +2670,20 @@ public final class VulkanGlTexture {
     /** The backlog serial this image has already written into itself; see {@link #uploadFromGlTexture}. */
     private long lastAppliedPatchSerial;
     /**
+     * The fold ({@link TextureCaptureStore#mixContentHash}) of the filed write sequence this image's level 0
+     * was built from by the backlog application in {@link #uploadFromGlTexture}: the base record's hash, then
+     * each applied patch's own hash, in application order. Compared against the store's
+     * {@link TextureCaptureStore#textureFiledContentHash} for the same level: equality means the filed bytes
+     * are already this image's bytes, which is the whole-record hash skip's equivalent for the backlog path -
+     * the case a resource reload (F3+T) hits when the atlas is re-stitched sprite by sprite with every sprite
+     * identical and every serial new. Maintained only by that branch and dropped by
+     * {@link #invalidateUploadCache}, like {@link #lastPixelHash}; meaningful only when
+     * {@link #lastBacklogHashValid} is set, which an applied patch without a filed content hash clears.
+     */
+    private long lastBacklogHash;
+    /** Whether {@link #lastBacklogHash} names this image's current level-0 content; see its documentation. */
+    private boolean lastBacklogHashValid;
+    /**
      * The level write serial whose captured record a budgeted backlog drain has already applied, so a
      * continuation call does not write the same record again ahead of the remaining patches; reset when
      * a drain completes, so the next drain for a newer serial applies its own record first again.
@@ -2880,6 +2955,7 @@ public final class VulkanGlTexture {
     private void invalidateUploadCache() {
         this.lastPixelHashValid = false;
         this.lastUploadSerial = -1L;
+        this.lastBacklogHashValid = false;
     }
 
     /** Cache the accepted transfer, not the intent to perform one. GPU completion is the context's separate contract. */

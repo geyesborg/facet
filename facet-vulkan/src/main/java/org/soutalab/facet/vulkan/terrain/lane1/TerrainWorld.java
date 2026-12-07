@@ -72,6 +72,18 @@ public final class TerrainWorld {
     /** Every registered block entity within the origin-relative frustum's culling tolerance. */
     public synchronized java.util.List<BlockEntityEntry> blockEntitiesIn(FrustumPlanes frustum, CameraPose origin) {
         java.util.List<BlockEntityEntry> inside = new java.util.ArrayList<>();
+        forEachBlockEntityIn(frustum, origin, inside::add);
+        return inside;
+    }
+
+    /**
+     * Callback form of {@link #blockEntitiesIn} (prodscan4): the shadow
+     * gather consumes each entry immediately and discards the list, so it
+     * avoids the per-frame ArrayList allocation entirely. The consumer runs
+     * inside this world's monitor, exactly as the list build did before.
+     */
+    public synchronized void forEachBlockEntityIn(FrustumPlanes frustum, CameraPose origin,
+            java.util.function.Consumer<BlockEntityEntry> consumer) {
         for (BlockEntityEntry entry : blockEntities.values()) {
             double x = entry.blockX() + 0.5 - origin.x();
             double y = entry.blockY() + 0.5 - origin.y();
@@ -84,10 +96,9 @@ public final class TerrainWorld {
                 }
             }
             if (in) {
-                inside.add(entry);
+                consumer.accept(entry);
             }
         }
-        return inside;
     }
 
     // -- view state -------------------------------------------------------------
