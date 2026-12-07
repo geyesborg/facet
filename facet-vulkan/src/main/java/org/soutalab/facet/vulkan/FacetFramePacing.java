@@ -55,16 +55,53 @@ public final class FacetFramePacing {
 
     public static void setPacingEnabledOverride(Boolean enabled) {
         pacingEnabledOverride = enabled;
+        // The push is one of the latch's inputs: the next pacingEnabled() re-resolves
+        // against it instead of waiting out the recheck cadence.
+        pacingSwitchDirty = true;
     }
 
+    /**
+     * The longest the latched {@link #pacingEnabled()} answer may stand before it is re-resolved
+     * (PERF-SCOUT6 F-2b, 2026-12-07). The answer's only movable input besides the settings override
+     * is the {@code facet.vulkan.paceToRefresh} launch property, and no seat in a running JVM
+     * rewrites a launch property - the settings screen pushes through the override, which dirties
+     * the latch immediately - so the latch is bounded exactly like the refresh interval's (BH16-1):
+     * the per-frame call re-reads the property at most once per this interval instead of on every
+     * frame. A property set programmatically mid-run (a test, a debugger) is honoured within one
+     * cadence rather than on the next frame; that is the whole of the behavioural difference.
+     */
+    static final long SWITCH_RECHECK_NANOS = 1_000_000_000L;
+    /** {@link System#nanoTime()} of the last pacing-switch resolution; 0 means never resolved. */
+    private static long lastSwitchResolveNanos;
+    /** Set by the override's setter: the next {@link #pacingEnabled()} re-resolves at once. */
+    private static volatile boolean pacingSwitchDirty = true;
+    /** The latched answer. */
+    private static boolean latchedPacingEnabled;
+
     public static boolean pacingEnabled() {
-        // A launch line that named the property keeps the last word over the
-        // settings value pushed at startup (the A/B seat stays a seat).
-        if (System.getProperty("facet.vulkan.paceToRefresh") != null) {
-            return ENABLED;
+        long now = System.nanoTime();
+        if (pacingSwitchDirty || facet$switchRecheckDue(lastSwitchResolveNanos, now)) {
+            lastSwitchResolveNanos = now;
+            pacingSwitchDirty = false;
+            // A launch line that named the property keeps the last word over the
+            // settings value pushed at startup (the A/B seat stays a seat).
+            if (System.getProperty("facet.vulkan.paceToRefresh") != null) {
+                latchedPacingEnabled = ENABLED;
+            } else {
+                Boolean override = pacingEnabledOverride;
+                latchedPacingEnabled = override != null ? override.booleanValue() : ENABLED;
+            }
         }
-        Boolean override = pacingEnabledOverride;
-        return override != null ? override.booleanValue() : ENABLED;
+        return latchedPacingEnabled;
+    }
+
+    /**
+     * {@return whether the latched pacing switch is due for a re-resolution}: the first resolution
+     * is always due; after that, one re-resolution per {@link #SWITCH_RECHECK_NANOS}. Pure, so the
+     * boundary is the one the contract tests pin.
+     */
+    static boolean facet$switchRecheckDue(long lastResolveNanos, long nowNanos) {
+        return lastResolveNanos == 0L || nowNanos - lastResolveNanos >= SWITCH_RECHECK_NANOS;
     }
     private static long intervalNanos = 1_000_000_000L / 60L;
     private static long nextFrameNanos;
@@ -407,5 +444,7 @@ public final class FacetFramePacing {
         idleCapIdleFps = 0;
         idleCapDelayNanos = 0L;
         lastInputNanos = 0L;
+        lastSwitchResolveNanos = 0L;
+        pacingSwitchDirty = true;
     }
 }

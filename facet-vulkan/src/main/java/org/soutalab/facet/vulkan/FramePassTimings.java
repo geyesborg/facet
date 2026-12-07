@@ -449,22 +449,37 @@ public final class FramePassTimings {
      * {@link #MICROS} and {@link #ACCEPT_FLUSH}).
      * <p>
      * Called once when this class initialises, so a run that never opens a frame observes exactly the old
-     * class-init resolution, and again at every {@link #beginFrame()} - once a frame, never per bracket, so the
-     * property walk the JFR census priced stays off the bracket path. The frame open is the moment the
-     * configuration of the frame being recorded is taken, and taking it there is what makes the resolution robust
-     * against this class being initialised earlier by an unrelated touch: a production path a unit test exercises
-     * can initialise the class before the harness configuration exists (the HUD census' flush hook evaluates this
-     * class's UI-section state as a call argument at the head of {@code flushPendingBeforeGlDraw}, so its test
-     * initialised the class with no harness properties set), and a resolution fixed at that moment used to hold for
-     * the whole JVM - the coverage test then recorded nothing however it set its own properties (hud-census-1
-     * sections 9/10, 2026-11-23). A player's run fixes its configuration before launch, so the re-take reads the
-     * same values every frame and changes nothing there.
+     * class-init resolution, and again from {@link #beginFrame()} whenever the resolution's inputs have
+     * changed since the last take - never per bracket, so the property walk the JFR census priced stays off
+     * the bracket path. The frame open is the moment the configuration of the frame being recorded is taken,
+     * and taking it there is what makes the resolution robust against this class being initialised earlier
+     * by an unrelated touch: a production path a unit test exercises can initialise the class before the
+     * harness configuration exists (the HUD census' flush hook evaluates this class's UI-section state as a
+     * call argument at the head of {@code flushPendingBeforeGlDraw}, so its test initialised the class with
+     * no harness properties set), and a resolution fixed at that moment used to hold for the whole JVM - the
+     * coverage test then recorded nothing however it set its own properties (hud-census-1 sections 9/10,
+     * 2026-11-23). A player's run fixes its configuration before launch, so the re-take reads the same
+     * values every frame and changes nothing there.
+     * <p>
+     * The re-take used to run unconditionally at every frame open (PERF-SCOUT6 F-2a, 2026-12-07): nine
+     * {@link HarnessConfig} accessors per frame, each walking the harness file map, the master switch and -
+     * with the harness on - two legacy property spellings whose names were concatenated on the spot. The
+     * resolution is a pure function of a fixed input set, so the frame open now only fingerprints those
+     * inputs and re-takes when one actually moved: the master property and the two settings overrides are
+     * read every frame (one property read, two volatile reads), and the eighteen legacy spellings are read
+     * only while the master switch is on, because {@link HarnessConfig} never consults them while it is off
+     * - a spelling set under a stopped harness is inert until the switch itself moves, and the switch is in
+     * the every-frame fingerprint. The harness file half of the inputs is loaded once by
+     * {@link HarnessConfig} and cannot move. Any input change is therefore honoured at the very next frame
+     * open, exactly as the unconditional re-take honoured it; an unchanged frame pays no concatenation, no
+     * parsing and no volatile writes.
      */
     // The video settings screen's overrides for the two report switches a player-facing
-    // support session asks for, or null when unset. resolveSwitches() re-resolves from
-    // the harness every frame, so the overrides are consulted there rather than written
-    // over the fields: the harness keeps its seats in a leg, and the setting wins in a
-    // player's run while it is pushed.
+    // support session asks for, or null when unset. resolveSwitches() consults them on
+    // every re-resolution, so they are read there rather than written over the fields:
+    // the harness keeps its seats in a leg, and the setting wins in a player's run
+    // while it is pushed. Both references are part of the frame open's input
+    // fingerprint, so a push is honoured at the next frame open.
     private static volatile Boolean passSplitOverride;
     private static volatile Boolean tickPercentilesOverride;
 
@@ -492,6 +507,74 @@ public final class FramePassTimings {
         COUNT_CALLS = HarnessConfig.bool("passCounts", false);
         MICROS = HarnessConfig.bool("passSplitMicros", false);
         ACCEPT_FLUSH = HarnessConfig.bool("acceptFlush", false);
+    }
+
+    /**
+     * The legacy command-line spellings {@link #resolveSwitches()} can observe, pre-built so the frame
+     * open's fingerprint never concatenates a property name: for each of the nine switch keys, the
+     * {@code facet.vulkan.} spelling {@link HarnessConfig} asks first and the {@code facet.validation.}
+     * spelling it asks second.
+     */
+    private static final String[] SWITCH_SPELLING_NAMES = buildSwitchSpellingNames();
+
+    private static String[] buildSwitchSpellingNames() {
+        String[] keys = {"passSplit", "brackets", "passSplitCpu", "tickSplitFrames", "tickPercentiles",
+                "tickPercentileFrames", "passCounts", "passSplitMicros", "acceptFlush"};
+        String[] names = new String[keys.length * 2];
+        for (int i = 0; i < keys.length; i++) {
+            names[i * 2] = "facet.vulkan." + keys[i];
+            names[i * 2 + 1] = "facet.validation." + keys[i];
+        }
+        return names;
+    }
+
+    /** The master property's value at the last resolution; part of the fingerprint, read every frame. */
+    private static String latchedMasterValue;
+    /** The legacy spellings' values at the last resolution, parallel to {@link #SWITCH_SPELLING_NAMES}. */
+    private static final String[] latchedSpellingValues = new String[SWITCH_SPELLING_NAMES.length];
+    /** The override references the last resolution was taken with. */
+    private static Boolean latchedPassSplitOverride;
+    private static Boolean latchedTickPercentilesOverride;
+    /** Whether the fingerprint above holds a taken resolution at all. */
+    private static boolean switchesLatched;
+
+    /**
+     * Re-takes the resolution at a frame open only when one of its inputs moved since the last take
+     * (PERF-SCOUT6 F-2a). The fingerprint is exact - it covers every input {@link #resolveSwitches()}
+     * can observe: the harness file is loaded once and cannot move, so the movable inputs are the
+     * master property, the legacy spellings (consulted only while the master switch is on, so they are
+     * fingerprinted only then) and the two settings overrides. Render-thread only, like the frame open
+     * itself; the overrides are volatile because the settings screen pushes them from its own thread,
+     * and a push landing mid-fingerprint is seen by the next frame's fingerprint instead.
+     */
+    private static void resolveSwitchesIfInputsChanged() {
+        String master = System.getProperty("facet.validation");
+        boolean changed = !switchesLatched
+                || passSplitOverride != latchedPassSplitOverride
+                || tickPercentilesOverride != latchedTickPercentilesOverride
+                || !java.util.Objects.equals(master, latchedMasterValue);
+        if (!changed && "true".equalsIgnoreCase(master)) {
+            for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
+                if (!java.util.Objects.equals(System.getProperty(SWITCH_SPELLING_NAMES[i]),
+                        latchedSpellingValues[i])) {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        latchedMasterValue = master;
+        if ("true".equalsIgnoreCase(master)) {
+            for (int i = 0; i < SWITCH_SPELLING_NAMES.length; i++) {
+                latchedSpellingValues[i] = System.getProperty(SWITCH_SPELLING_NAMES[i]);
+            }
+        }
+        latchedPassSplitOverride = passSplitOverride;
+        latchedTickPercentilesOverride = tickPercentilesOverride;
+        switchesLatched = true;
+        resolveSwitches();
     }
 
     static {
@@ -712,7 +795,9 @@ public final class FramePassTimings {
     /** Brackets the frame itself. */
     public static void beginFrame() {
         // The frame's configuration is taken here, once per frame: see resolveSwitches().
-        resolveSwitches();
+        // The take itself is latched on its inputs, so an unchanged frame pays only the
+        // fingerprint: see resolveSwitchesIfInputsChanged().
+        resolveSwitchesIfInputsChanged();
         if (!enabled()) return;
         noteContextThread();
         coverage.reset();
