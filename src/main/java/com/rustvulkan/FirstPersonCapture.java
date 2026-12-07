@@ -66,7 +66,7 @@ public final class FirstPersonCapture {
             if (stack.isEmpty()) {
                 return main && !player.isInvisible() && arm(feed, mc, player, slot, right, swing, equip, lightmap);
             }
-            return !(stack.getItem() instanceof ItemMap) && !stack.hasEffect()
+            return !(stack.getItem() instanceof ItemMap)
                     && item(feed, mc, player, partialTicks, hand, slot, right, swing, stack, equip, lightmap);
         } catch (IllegalArgumentException unsupported) {
             if (!warned) {
@@ -77,18 +77,29 @@ public final class FirstPersonCapture {
         }
     }
     private static boolean warned;
+    private static boolean warnedArm;
+    private static boolean warnedNodes;
+    private static boolean warnedRoot;
 
     /** {@code RenderPlayer.renderRightArm}'s posing, read as part transforms. */
     private static boolean arm(FeedBuffer feed, Minecraft mc, AbstractClientPlayer player, int slot, boolean right,
             float swing, float equip, float[] lightmap) {
         Render<AbstractClientPlayer> render = mc.getRenderManager().getEntityRenderObject(player);
         if (render == null || render.getClass() != RenderPlayer.class) {
+            if (!warnedArm) {
+                warnedArm = true;
+                RustVulkanMod.LOGGER.warn("first-person arm bail: renderer {}", render == null ? "null" : render.getClass().getName());
+            }
             return false;
         }
         RenderPlayer renderer = (RenderPlayer) render;
         ModelPlayer model = renderer.getMainModel();
         EntityModels.Binding binding = EntityModels.register(model, JavaModelCapture.roots(model));
         if (binding == null) {
+            if (!warnedArm) {
+                warnedArm = true;
+                RustVulkanMod.LOGGER.warn("first-person arm bail: model not registered");
+            }
             return false;
         }
         ((RenderPlayerAccessor) renderer).rvSetModelVisibilities(player);
@@ -102,6 +113,10 @@ public final class FirstPersonCapture {
         Integer armNode = binding.index().get(arm);
         Integer wearNode = binding.index().get(wear);
         if (armNode == null || wearNode == null) {
+            if (!warnedNodes) {
+                warnedNodes = true;
+                RustVulkanMod.LOGGER.warn("first-person arm bail: arm node {} wear node {}", armNode, wearNode);
+            }
             return false;
         }
         List<EntityModels.Transform> parts = hidden(binding.index().size());
@@ -166,7 +181,65 @@ public final class FirstPersonCapture {
                 return false;
             }
         }
+        if (stack.hasEffect() && !glint(mc, registered, slot, root)) {
+            return false;
+        }
         return true;
+    }
+
+    /** Vanilla's renderEffect for the hand: two depth-equal additive redraws
+     * of the whole model in the glint texture under its animated texture
+     * matrices. The entity pipeline already keys blend/depth variants and
+     * per-draw texture matrices from the material, same as the world glint. */
+    private static final net.minecraft.util.ResourceLocation GLINT_RES =
+            new net.minecraft.util.ResourceLocation("textures/misc/enchanted_item_glint.png");
+    private static final int GLINT_FLAGS = 1 | 2 | 8 | 32; // cull, depth test, blend, alpha test — no depth write, no lighting
+
+    private static boolean glint(Minecraft mc, ItemModels.Registered registered, int slot, float[] root) {
+        mc.getTextureManager().bindTexture(GLINT_RES);
+        EntityTextures.Binding glintTex = EntityTextures.capture();
+        int packed = -8372020;
+        float[] color = {(packed >> 16 & 255) / 255.0F, (packed >> 8 & 255) / 255.0F, (packed & 255) / 255.0F,
+                (packed >> 24 & 255) / 255.0F};
+        float[] lightmap = {240, 240};
+        long time = Minecraft.getSystemTime();
+        List<EntityModels.Transform> parts = new ArrayList<>();
+        for (int n = 0; n < registered.tints().length; n++) {
+            parts.add(EntityModels.Transform.identity());
+        }
+        for (int sweep = 0; sweep < 2; sweep++) {
+            float f = sweep == 0 ? (time % 3000L) / 3000.0F / 8.0F : -((time % 4873L) / 4873.0F / 8.0F);
+            float degrees = sweep == 0 ? -50.0F : 10.0F;
+            float[] tex = scaleMatrix(8.0F);
+            tex = JavaModelCapture.mul(tex, JavaModelCapture.translation(f, 0, 0));
+            tex = JavaModelCapture.mul(tex, rotateZ(degrees));
+            EntityModels.Material material = new EntityModels.Material(glintTex.texture(), glintTex.sampler(),
+                    color, lightmap, GLINT_FLAGS, 514, new int[] {768, 1, 768, 1, 32774, 32774}, 516, 0.1F,
+                    new float[4], new float[4], tex);
+            if (!EntityModels.framePose(registered.id(), -1 - slot, 0, 0, 0, root, material, parts)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static float[] scaleMatrix(float s) {
+        float[] m = IDENTITY.clone();
+        m[0] = m[5] = m[10] = s;
+        return m;
+    }
+
+    /** Column-major rotation about Z, matching GlStateManager.rotate semantics. */
+    private static float[] rotateZ(float degrees) {
+        float[] m = IDENTITY.clone();
+        float rad = degrees * 0.017453292F;
+        float cos = (float) Math.cos(rad);
+        float sin = (float) Math.sin(rad);
+        m[0] = cos;
+        m[1] = sin;
+        m[4] = -sin;
+        m[5] = cos;
+        return m;
     }
 
     /** Forge's {@code handleCameraTransforms} matrix, column-major; the left

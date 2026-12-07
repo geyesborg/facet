@@ -220,6 +220,7 @@ public final class EntityPipeline implements AutoCloseable {
     private int[] drawTexture = new int[START_DRAWS];
     private int[] drawCull = new int[START_DRAWS];
     private int[] drawVerts = new int[START_DRAWS];
+    private int[] drawSampler = new int[START_DRAWS];
     private long[] drawKey = new long[START_DRAWS];
     private int drawCount;
     private int overflowed;
@@ -532,8 +533,51 @@ public final class EntityPipeline implements AutoCloseable {
 
     /** One bind group per entity texture; the lightmap view is frame-stable,
      * and a re-uploaded texture invalidates through {@link #invalidate}. */
-    private MemorySegment bindGroupFor(int glId, MemorySegment view, MemorySegment lightView) {
-        MemorySegment existing = bindGroups.get(glId);
+    /** Per-GL-state samplers, indexed by the low 6 sampler bits captured with
+     * the texture (wrap/filter). Layout matches {@code EntityTextures#samplerFlags}.
+     * The enchant glint needs repeat wrap for its 8x-scaled UVs — a fixed
+     * clamp-to-edge sampler samples the glint texture's transparent edge and
+     * the alpha test discards everything. */
+    private final MemorySegment[] samplers = new MemorySegment[64];
+
+    private MemorySegment samplerFor(int flags) {
+        int key = flags & 0x3F;
+        MemorySegment existing = samplers[key];
+        if (existing != null) {
+            return existing;
+        }
+        try (Arena scratch = Arena.ofConfined()) {
+            MemorySegment descriptor = scratch.allocate(WGPUSamplerDescriptor.layout()).fill((byte) 0);
+            WGPUSamplerDescriptor.addressModeU(descriptor, addressMode((key >> 2) & 3));
+            WGPUSamplerDescriptor.addressModeV(descriptor, addressMode((key >> 4) & 3));
+            WGPUSamplerDescriptor.addressModeW(descriptor, WebGPU.WGPUAddressMode_ClampToEdge());
+            WGPUSamplerDescriptor.magFilter(descriptor, (key & 2) != 0
+                    ? WebGPU.WGPUFilterMode_Linear() : WebGPU.WGPUFilterMode_Nearest());
+            WGPUSamplerDescriptor.minFilter(descriptor, (key & 1) != 0
+                    ? WebGPU.WGPUFilterMode_Linear() : WebGPU.WGPUFilterMode_Nearest());
+            WGPUSamplerDescriptor.mipmapFilter(descriptor, WebGPU.WGPUMipmapFilterMode_Nearest());
+            WGPUSamplerDescriptor.lodMinClamp(descriptor, 0);
+            WGPUSamplerDescriptor.lodMaxClamp(descriptor, 0);
+            WGPUSamplerDescriptor.maxAnisotropy(descriptor, (short) 1);
+            MemorySegment created = Wgpu.require(WebGPU.wgpuDeviceCreateSampler(device, descriptor), "entity sampler");
+            samplers[key] = created;
+            return created;
+        }
+    }
+
+    private static int addressMode(int wrap) {
+        if (wrap == 1) {
+            return WebGPU.WGPUAddressMode_ClampToEdge();
+        }
+        if (wrap == 2) {
+            return WebGPU.WGPUAddressMode_MirrorRepeat();
+        }
+        return WebGPU.WGPUAddressMode_Repeat();
+    }
+
+    private MemorySegment bindGroupFor(int glId, int samplerFlags, MemorySegment view, MemorySegment lightView) {
+        int key = (glId << 6) | (samplerFlags & 0x3F);
+        MemorySegment existing = bindGroups.get(key);
         if (existing != null) {
             return existing;
         }
@@ -545,7 +589,7 @@ public final class EntityPipeline implements AutoCloseable {
             WGPUBindGroupEntry.textureView(textureBinding, view);
             MemorySegment samplerBinding = bindings.asSlice(stride, WGPUBindGroupEntry.layout());
             WGPUBindGroupEntry.binding(samplerBinding, 1);
-            WGPUBindGroupEntry.sampler(samplerBinding, sampler);
+            WGPUBindGroupEntry.sampler(samplerBinding, samplerFor(samplerFlags));
             MemorySegment lightBinding = bindings.asSlice(stride * 2, WGPUBindGroupEntry.layout());
             WGPUBindGroupEntry.binding(lightBinding, 2);
             WGPUBindGroupEntry.textureView(lightBinding, lightView);
@@ -557,17 +601,20 @@ public final class EntityPipeline implements AutoCloseable {
             WGPUBindGroupDescriptor.entryCount(descriptor, 4);
             WGPUBindGroupDescriptor.entries(descriptor, bindings);
             MemorySegment created = Wgpu.require(WebGPU.wgpuDeviceCreateBindGroup(device, descriptor), "entity group1");
-            bindGroups.put(glId, created);
+            bindGroups.put(key, created);
             return created;
         }
     }
 
     /** A texture this pipeline bound was re-uploaded or deleted: its group is
-     * stale. Mirrors the other pipelines' invalidation. */
+     * stale. Keys are {@code (glId << 6) | samplerFlags} — drop every variant. */
     public void invalidate(int glId) {
-        MemorySegment group = bindGroups.remove(glId);
-        if (group != null) {
-            WebGPU.wgpuBindGroupRelease(group);
+        int base = glId << 6;
+        for (int flags = 0; flags < 64; flags++) {
+            MemorySegment group = bindGroups.remove(base | flags);
+            if (group != null) {
+                WebGPU.wgpuBindGroupRelease(group);
+            }
         }
     }
 
@@ -660,7 +707,7 @@ public final class EntityPipeline implements AutoCloseable {
      * modelview; the record layout matches the WGSL Draw struct. */
     public boolean draw(float[] mv, float[] color, float[] overlay, float lightU, float lightV,
             int alphaFunc, float alphaRef, int flags, int glTexture, int baseVertex, int quadCount, int cull,
-            float[] texMatrix, long variantKey) {
+            float[] texMatrix, long variantKey, int samplerFlags) {
         if (quadCount <= 0 || baseVertex < 0) {
             return true;
         }
@@ -679,6 +726,7 @@ public final class EntityPipeline implements AutoCloseable {
             drawTexture = java.util.Arrays.copyOf(drawTexture, grown);
             drawCull = java.util.Arrays.copyOf(drawCull, grown);
             drawKey = java.util.Arrays.copyOf(drawKey, grown);
+            drawSampler = java.util.Arrays.copyOf(drawSampler, grown);
         }
         MemorySegment staging = ring.staging();
         long base = CAMERA_SLOT + (long) drawCount * DRAW_WORDS * 4;
@@ -703,6 +751,7 @@ public final class EntityPipeline implements AutoCloseable {
         drawTexture[drawCount] = glTexture;
         drawCull[drawCount] = cull;
         drawKey[drawCount] = variantKey;
+        drawSampler[drawCount] = samplerFlags;
         drawVerts[drawCount] = quadCount * 6;
         drawCount++;
         return true;
@@ -730,10 +779,11 @@ public final class EntityPipeline implements AutoCloseable {
                 continue;
             }
             drawn++;
-            if (texture != currentTexture) {
-                WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1, bindGroupFor(texture, view, lightView), 0,
-                        MemorySegment.NULL);
-                currentTexture = texture;
+            int composite = (texture << 6) | (drawSampler[i] & 0x3F);
+            if (composite != currentTexture) {
+                WebGPU.wgpuRenderPassEncoderSetBindGroup(pass, 1,
+                        bindGroupFor(texture, drawSampler[i], view, lightView), 0, MemorySegment.NULL);
+                currentTexture = composite;
             }
             long key = drawKey[i];
             if (key != currentKey) {

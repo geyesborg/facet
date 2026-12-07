@@ -63,17 +63,13 @@ public final class JavaEntities {
     private static final float[] HAND_ALPHA_REF = new float[64];
     private static final int[] HAND_FLAGS = new int[64];
     private static final int[] HAND_TEXTURE = new int[64];
+    private static final int[] HAND_SAMPLER = new int[64];
     private static final int[] HAND_BASE = new int[64];
     private static final int[] HAND_QUADS = new int[64];
     private static final int[] HAND_CULL = new int[64];
     private static final float[][] HAND_TEXMAT = new float[64][];
     private static final long[] HAND_KEY = new long[64];
     private static int handDraws;
-    private static int handDiagCount;
-
-    private static float len(float[] m, int col) {
-        return (float) Math.sqrt(m[col * 4] * m[col * 4] + m[col * 4 + 1] * m[col * 4 + 1] + m[col * 4 + 2] * m[col * 4 + 2]);
-    }
 
     // Matrix scratch, reused per pose evaluation on the client thread.
     private static final float[] BASE = new float[16];
@@ -226,7 +222,7 @@ public final class JavaEntities {
                 nodeDraws++;
                 target.draw(composed, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
                         com.rustvulkan.EntityTextures.glForHandle(material.texture()), vertices[i],
-                        node.quads().size(), cull, material.rawTex(), keyFor(material, cull));
+                        node.quads().size(), cull, material.rawTex(), keyFor(material, cull), material.sampler());
             }
         }
     }
@@ -332,7 +328,7 @@ public final class JavaEntities {
             nodeDraws++;
             target.draw(BASE, color, overlay, lightmap[0], lightmap[1], alphaFunc, alphaRef, shaderFlags,
                     gl, vertices[i], itemQuadCount(model, vertices[i]), cull, material.rawTex(),
-                    keyFor(material, cull));
+                    keyFor(material, cull), material.sampler());
         }
     }
 
@@ -355,15 +351,6 @@ public final class JavaEntities {
         JavaFirstPerson.matrix(hand, handMatrix);
         float[] base = new float[16];
         multiply(base, handMatrix, root);
-        if (handDiagCount < 4) {
-            handDiagCount++;
-            float[] proj = JavaFirstPerson.hand(slot).proj;
-            RustVulkanMod.LOGGER.warn("hand base: scale [{}, {}, {}] trans [{}, {}, {}] hm-trans [{}, {}, {}] proj [{}, {}, {}, {}, {}]",
-                    len(base, 0), len(base, 1), len(base, 2), base[12], base[13], base[14],
-                    handMatrix[12], handMatrix[13], handMatrix[14],
-                    proj[0], proj[5], proj[10], proj[11], proj[14]);
-        }
-
         int[] vertices = itemBases(target, model);
         java.util.List<EntityModels.Node> nodes = null;
         if (vertices == null) {
@@ -422,6 +409,7 @@ public final class JavaEntities {
             HAND_ALPHA_REF[at] = alphaRef;
             HAND_FLAGS[at] = shaderFlags;
             HAND_TEXTURE[at] = com.rustvulkan.EntityTextures.glForHandle(material.texture());
+            HAND_SAMPLER[at] = material.sampler();
             HAND_BASE[at] = vertices[i];
             HAND_QUADS[at] = itemQuadCount(model, vertices[i]);
             HAND_CULL[at] = cull;
@@ -519,7 +507,7 @@ public final class JavaEntities {
         for (int i = 0; i < handDraws; i++) {
             target.draw(HAND_MV[i], HAND_COLOR[i], HAND_OVERLAY[i], HAND_LU[i], HAND_LV[i],
                     HAND_ALPHA_FUNC[i], HAND_ALPHA_REF[i], HAND_FLAGS[i], HAND_TEXTURE[i], HAND_BASE[i],
-                    HAND_QUADS[i], HAND_CULL[i], HAND_TEXMAT[i], HAND_KEY[i]);
+                    HAND_QUADS[i], HAND_CULL[i], HAND_TEXMAT[i], HAND_KEY[i], HAND_SAMPLER[i]);
         }
         target.draw(pass, lightView);
         handDraws = 0;
