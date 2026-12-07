@@ -169,17 +169,28 @@ At p50 Facet is ahead of the Demonica reference in both packs on this GPU, but s
 short of the project's own target of half the reference frame time (40.3 FPS for BSL,
 25.2 FPS for Complementary): the goal is not yet met on UHD Graphics 630.
 
-### Intel HD Graphics 620 — 1280×720, measured 2026-12-06
+### Intel HD Graphics 620 — 1280×720, measured 2026-12-06 – 2026-12-07
 
-Build `811ba3b0` (main). Generated world (seed 12345678), render distance 12, in flight;
-validation layers and present readback off (speed form). FPS is derived from the median
-(p50) frame time — p50 is the typical frame. Runs: `agera-2x-plan-1206`.
+Two sessions on this GPU; the rows are not from the same run, so each row names its
+own build and date. All are generated-world measurements (seed 12345678) at render
+distance 12, in flight; validation layers and present readback off (speed form). FPS
+is derived from the median (p50) frame time — p50 is the typical frame. Reference
+figures are pinned values measured once under the same conditions.
 
-| Scene | Facet | Reference |
-| --- | ---: | ---: |
-| Vanilla | 129 FPS | Celeritas: 208 FPS |
-| BSL v10.1.8 | 23.0 FPS | Demonica (OpenGL) + BSL: 21.9 FPS |
-| ComplementaryReimagined r5.9.3 | 17.4 FPS | Demonica (OpenGL) + Complementary: 10.5 FPS |
+| Scene | Facet | Reference | Build / form |
+| --- | ---: | ---: | --- |
+| Vanilla | 129 FPS | Celeritas: 208 FPS | `811ba3b0` (main), in flight, 2026-12-06. Runs: `agera-2x-plan-1206` |
+| BSL v10.1.8 | 23.0 FPS | Demonica (OpenGL) + BSL: 21.9 FPS | `811ba3b0` (main), in flight, 2026-12-06. Runs: `agera-2x-plan-1206` |
+| ComplementaryReimagined r5.9.3 | 20.2 FPS | Demonica (OpenGL) + Complementary: 10.5 FPS | `43b2ea33` (main), in flight, 2026-12-07. Runs: `leg566-1207` |
+
+The Complementary row is **+92% FPS** against the Demonica reference (Facet p50 frame
+time 49.574 ms; Demonica pinned at 95.273 ms). It is the first established
+Complementary measurement on this GPU since the pack's shader compilation ran away:
+on the builds immediately before it, compilation accumulated memory until the process
+was killed before the pack became active. The fix — a cap on transitive expansion in
+the register-pressure pass (PR #718) — is what made the run complete. At 20.2 FPS the
+pack is still just short of the project's own target of half the reference frame time
+(21.0 FPS).
 
 ## License
 
