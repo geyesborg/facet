@@ -168,9 +168,10 @@ public final class SwapchainCreateArguments {
      * colour-attachment usage is dropped and displayable DCC compression metadata on RDNA3 proprietary
      * drivers never collides with {@code UNDEFINED -> TRANSFER_DST} presents. This is the BH-18
      * contract's default for this entry point: {@link VulkanSwapchain} makes its own selection through
-     * the explicit overloads below, passing the direct path's shape (direct present has been the
-     * default since the Stage 2 integration landing restored it under ruling lanechat #9168, and is
-     * the only present form since stage 8 removed the opt-out), whose mode requires
+     * the explicit overloads below, passing the transfer-only shape on the AMD proprietary
+     * driver (the #422 (a) seat, restored as that driver's default) and the direct path's shape
+     * on every other driver (direct present has been the default since the Stage 2 integration
+     * landing restored it under ruling lanechat #9168), whose mode requires
      * colour-attachment usage and keeps transfer usage
      * wherever the surface offers it (the readback/dump block and the loading screen's standalone
      * present read those bits).
@@ -189,8 +190,9 @@ public final class SwapchainCreateArguments {
      * Chooses the creation arguments, optionally dropping {@link #USAGE_COLOR_ATTACHMENT} so swapchain images are
      * allocated as transfer surfaces rather than renderable colour attachments (issue #422 (a): avoids RDNA3
      * displayable DCC compression metadata colliding with {@code UNDEFINED -> TRANSFER_DST} blit presents).
-     * The transfer-only request is the composite fallback path's shape, kept in the contract for
-     * the shape it describes; no caller requests it since direct present became the only form.
+     * The transfer-only request is the shape {@link VulkanSwapchain} asks for on the AMD
+     * proprietary driver (and under the {@code facet.vulkan.presentTransferOnly} override);
+     * every other driver takes the direct shape below.
      *
      * @param surface             what the surface reported
      * @param requestedWidth      the window's framebuffer width

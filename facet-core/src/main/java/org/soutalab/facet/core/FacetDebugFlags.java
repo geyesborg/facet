@@ -51,6 +51,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
+            "facet.vulkan.presentTransferOnly",
             "facet.vulkan.packShadowRebuildBudget",
             "facet.vulkan.packShadowRebuildCap",
             "facet.vulkan.packShadowRebuildTargetMicros",

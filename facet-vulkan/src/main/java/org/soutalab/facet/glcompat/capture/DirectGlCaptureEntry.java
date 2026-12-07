@@ -161,6 +161,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
     public static final int SEM_BIND_VERTEX_ARRAY = 38; // (vao) -> recorded vertex array binding
     public static final int SEM_TEXIMAGE_PIXELS = 39; // (target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8
     public static final int SEM_TEXSUBIMAGE = 40;     // (target,level,x,y,w,h,fmt,type,pixels) -> patch into a captured level
+    public static final int SEM_TEXSUBIMAGE_NAMED = 83; // (texture,level,x,y,w,h,fmt,type,pixels) -> the same patch, texture named (DSA)
+    public static final int SEM_TEXIMAGE_NAMED_PIXELS = 84; // (texture,target,level,internal,w,h,border,fmt,type,pixels) -> extent + RGBA8 under the name (EXT DSA)
     public static final int SEM_COMPRESSED_TEXIMAGE = 41; // (target,level,internal,w,h,border,size,data) -> BC image upload
     public static final int SEM_PIXEL_STORE = 42;     // (pname,value) -> the unpack state upload conversion needs
     public static final int SEM_VERTEX_POINTER = 43;  // (size,type,stride,offset) -> how to read the bound array buffer
@@ -336,11 +338,20 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * <li>{@code GL_ARB_compute_shader} (glDispatchCompute, glDispatchComputeIndirect - direct
      * routes; the compiler's compute lowering and the sink's dispatch execute them);</li>
      * <li>{@code GL_ARB_clip_control} (glClipControl - direct route into the clip-control
-     * ledger the present path consumes).</li>
+     * ledger the present path consumes);</li>
+     * <li>{@code GL_ARB_framebuffer_object} and {@code GL_EXT_framebuffer_object} (the
+     * gen/delete/bind/is/status rows carry substantive semantics - {@code SEM_GEN},
+     * {@code SEM_DELETE}, {@code SEM_BIND_FRAMEBUFFER}, {@code SEM_IS_OBJECT},
+     * {@code SEM_FBO_COMPLETE}, {@code SEM_STATUS} for the two parameter queries - and the
+     * attach/storage/mipmap rows carry direct routes to the same {@code GLSMFramebuffer}
+     * destinations the legacy name switch already served them through, so the sink executes
+     * the whole defining set; measured as a live compat seat on 2026-12-07: VoxelMap reads
+     * {@code GL_EXT_framebuffer_object} once at class load and, finding it false, never
+     * creates the framebuffer its minimap renders through).</li>
      * </ul>
      * Deliberate under-claims, recorded rather than argued around: families whose defining
-     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the framebuffer
-     * attach family, the shader lifecycle family, instanced draws, {@code glWaitSync},
+     * calls are carried by the legacy name switch over {@code SEM_NOOP} rows (the shader
+     * lifecycle family, instanced draws, {@code glWaitSync},
      * {@code glFlushMappedBufferRange}) fail the predicate by its own design and stay
      * unadvertised until those rows gain substantive semantics or direct routes;
      * {@code GL_ARB_draw_indirect} is incomplete on this surface - glDrawElementsIndirect
@@ -359,7 +370,9 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
             "GL_ARB_copy_image",
             "GL_ARB_multi_draw_indirect",
             "GL_ARB_compute_shader",
-            "GL_ARB_clip_control");
+            "GL_ARB_clip_control",
+            "GL_ARB_framebuffer_object",
+            "GL_EXT_framebuffer_object");
 
     /**
      * {@return the extension-name set {@link #installFirstCapabilities()} hands to the
@@ -906,6 +919,16 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 return 0L;
             case SEM_TEXSUBIMAGE:
                 VulkanTextureRegistry.captureStore().texSubImage(CaptureUploadContext.current(), c);
+                return 0L;
+            case SEM_TEXSUBIMAGE_NAMED:
+                // The DSA spelling names its texture in slot 0: the patch files under that name, exactly
+                // where the transformer's glTexSubImageNamed route puts the same call.
+                VulkanTextureRegistry.captureStore().texSubImageForName(CaptureUploadContext.current(),
+                        (int) c[0], (int) c[1], (int) c[2], (int) c[3], (int) c[4], (int) c[5], (int) c[6],
+                        (int) c[7], c[8]);
+                return 0L;
+            case SEM_TEXIMAGE_NAMED_PIXELS:
+                VulkanTextureRegistry.captureStore().texImageForName(CaptureUploadContext.current(), c);
                 return 0L;
             case SEM_COMPRESSED_TEXIMAGE:
                 // The compressed image lands in the converter's BC sampled image: the
@@ -3582,6 +3605,8 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
 
     private void statusAnswer(GlFn fn, long[] c) {
         if (fn.name.equals("glGetFramebufferAttachmentParameteriv")
+                || fn.name.equals("glGetFramebufferAttachmentParameterivEXT")
+                || fn.name.equals("glGetFramebufferAttachmentParameterivARB")
                 || fn.name.equals("glGetNamedFramebufferAttachmentParameteriv")) {
             // (target-or-fbo, attachment, pname, params*) - the one status row whose out slot is c[3].
             // Answered from the attachment table, as the shipped stub answered it: a colour
@@ -4753,6 +4778,15 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * with stride zero), compute dispatch routes to the GLSM program door its transformed
      * callers already use, {@code glClipControl} routes to the clip control ledger, and
      * {@code glTextureBarrier} routes to the barrier door under the texture-fetch bit.
+     * <p>
+     * The framebuffer attach family (bind-renderbuffer, the texture/renderbuffer attach calls,
+     * renderbuffer storage, mipmap generation, in core and ARB/EXT spellings) routes to the
+     * same {@code GLSMFramebuffer} / {@code GLSMTextures} destinations the legacy name switch
+     * below already sends them to, so execution is unchanged; the routes exist so the
+     * family's implementation is provable to {@link #isImplemented(String)} and the
+     * framebuffer-object extensions can be advertised (2026-12-07, VoxelMap seat: the mod
+     * gates its whole FBO map path on {@code GL_EXT_framebuffer_object} and silently fell
+     * back when the flag read false, even though every call it makes was already served).
      */
     private static final java.util.Map<String, java.util.function.Consumer<long[]>> DIRECT_ROUTES =
             buildDirectRoutes();
@@ -4775,6 +4809,38 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
                 c -> GLSMBuffers.glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT));
         routes.put("glClipControl",
                 c -> GLStateManager.glClipControl((int) c[0], (int) c[1]));
+        // The framebuffer attach family: the destinations are the name switch's own, verbatim.
+        for (String name : new String[] {"glBindRenderbuffer", "glBindRenderbufferEXT", "glBindRenderbufferARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glBindRenderbuffer((int) c[0], (int) c[1]));
+        }
+        for (String name : new String[] {"glFramebufferTexture2D", "glFramebufferTexture2DEXT",
+                "glFramebufferTexture2DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture2D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4]));
+        }
+        for (String name : new String[] {"glFramebufferTexture1D", "glFramebufferTexture1DEXT",
+                "glFramebufferTexture1DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture1D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4]));
+        }
+        for (String name : new String[] {"glFramebufferTexture3D", "glFramebufferTexture3DEXT",
+                "glFramebufferTexture3DARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferTexture3D((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3], (int) c[4], (int) c[5]));
+        }
+        for (String name : new String[] {"glFramebufferRenderbuffer", "glFramebufferRenderbufferEXT",
+                "glFramebufferRenderbufferARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glFramebufferRenderbuffer((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3]));
+        }
+        for (String name : new String[] {"glRenderbufferStorage", "glRenderbufferStorageEXT",
+                "glRenderbufferStorageARB"}) {
+            routes.put(name, c -> GLSMFramebuffer.glRenderbufferStorage((int) c[0], (int) c[1], (int) c[2],
+                    (int) c[3]));
+        }
+        for (String name : new String[] {"glGenerateMipmap", "glGenerateMipmapEXT", "glGenerateMipmapARB"}) {
+            routes.put(name, c -> GLSMTextures.glGenerateMipmap((int) c[0]));
+        }
         return java.util.Collections.unmodifiableMap(routes);
     }
 

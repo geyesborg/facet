@@ -2616,7 +2616,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     /**
-     * {@link #resolvedClearColor(RenderTargetSpec)} written into a reused slot
+     * The resolved clear colour written into a reused slot
      * instead of a fresh array (C-6): fog targets resolve against the frame's
      * fog colour, every other target copies its (immutable) stored colour.
      */
@@ -3657,13 +3657,11 @@ public final class PackFrameExecutor implements AutoCloseable {
                 beginRendering(cmd, stack, targets, clearColorsOf(outputs));
             }
             try {
-                PackPipelineFactory.bindGraphics(cmd, pipeline, targets.width(), targets.height());
                 float vpX = 0f;
                 float vpY = 0f;
                 float vpW = targets.width();
                 float vpH = targets.height();
-                boolean customViewport = viewport != null && !viewport.isFull();
-                if (customViewport) {
+                if (viewport != null && !viewport.isFull()) {
                     // The pass' scale.* directive: the draw covers only the
                     // scaled sub-rectangle of its targets.
                     vpX = viewport.offsetX() * targets.width();
@@ -3671,18 +3669,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     vpW = viewport.scale() * targets.width();
                     vpH = viewport.scale() * targets.height();
                 }
-                if (customViewport || useReadOnlyDepthTestEarlyZ) {
-                    float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
-                    org.lwjgl.vulkan.VkViewport.Buffer scaled =
-                            org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-                    scaled.get(0)
-                            .x(vpX)
-                            .y(vpY)
-                            .width(vpW)
-                            .height(vpH)
-                            .minDepth(minD).maxDepth(1.0f);
-                    vkCmdSetViewport(cmd, 0, scaled);
-                }
+                float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
+                PackPipelineFactory.bindGraphics(cmd, stack, pipeline,
+                        vpX, vpY, vpW, vpH, minD, targets.width(), targets.height());
                 if (swapchain != null) {
                     applyFinalPresentFlip(cmd, stack, key, targets, vpX, vpY, vpW, vpH);
                 } else if (halfResPlan != null && halfResPlan.fragCoordScaled()) {
@@ -3913,13 +3902,37 @@ public final class PackFrameExecutor implements AutoCloseable {
                         PresentFlip.fragCoordBias(borrowed, height)));
     }
 
+    /** The fullscreen path's clear-colour scratch, twin of {@link #lane1ClearColorsScratch}. */
+    private float[][] fullscreenClearColorsScratch = new float[0][];
+
     private float[][] clearColorsOf(List<String> outputs) {
-        float[][] clearColors = new float[outputs.size()][];
+        // P-2 (q-facet-v040-0667): serve the clear colours from the executor's
+        // reused scratch instead of allocating an outer array (plus one
+        // float[4] per fog-cleared output) on every fullscreen pass of every
+        // frame. The only reader (beginRendering, both call sites below)
+        // consumes the values synchronously before this method can run again,
+        // the same discipline the Lane 1 path's scratch already relies on.
+        // Slots past the filled prefix are nulled exactly as the fresh array's
+        // untouched slots were.
+        float[][] clearColors = fullscreenClearColorsScratch;
+        if (clearColors.length < outputs.size()) {
+            float[][] grown = new float[outputs.size()][];
+            System.arraycopy(clearColors, 0, grown, 0, clearColors.length);
+            clearColors = grown;
+            fullscreenClearColorsScratch = grown;
+        }
         int colorIndex = 0;
         for (String output : outputs) {
             if (attachments.has(output) && !PackAttachments.isDepth(attachments.spec(output))) {
-                clearColors[colorIndex++] = resolvedClearColor(attachments.spec(output));
+                if (clearColors[colorIndex] == null) {
+                    clearColors[colorIndex] = new float[4];
+                }
+                resolvedClearColor(attachments.spec(output), clearColors[colorIndex]);
+                colorIndex++;
             }
+        }
+        for (int i = colorIndex; i < outputs.size(); i++) {
+            clearColors[i] = null;
         }
         return clearColors;
     }
@@ -3984,11 +3997,6 @@ public final class PackFrameExecutor implements AutoCloseable {
                 w, h, mv, proj,
                 sun.x(), sun.y(), sun.z(),
                 fog.x(), fog.y(), fog.z(), fogStart, fogEnd);
-    }
-
-    private float[] resolvedClearColor(PackExecutionPlan.RenderTargetSpec spec) {
-        var fog = pack.frameState().fogColor();
-        return spec.resolvedClearColor(fog.x(), fog.y(), fog.z());
     }
 
     private void runComputePass(VkCommandBuffer cmd, String passName,
