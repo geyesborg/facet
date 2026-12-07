@@ -5,6 +5,21 @@ block shapes, in a separate debug window.** Rust reads blockstates, models and t
 the jars itself; Java only names each block state once. 120 fps (vsync), ~2750 section meshes
 at render distance 12. See "M2b" below.
 
+## Work queue (Matthew, 2026-12-05, prioritized)
+
+1. **First-person hand and items in hand** — still incomplete/needs proper
+   modelling (the hand port exists but Matthew reports it is not done).
+   Verify what renders today, then finish the port.
+2. **Splash screen during loading** — get the loading splash rendering in
+   the Rust/Vulkan window (today the window pumps but shows nothing useful
+   during load; see also the uncommitted window-pump experiment in
+   LoadingScreen.java/RustWindowBridge.java, which must not be lost).
+3. **Stock Cleanroom compatibility check** — verify the one jar runs
+   without wide IDs: dev-run.ps1 -Instance stock.
+4. **Pre-splash Cleanroom 0.8.0 instance** — verify against the
+    instance (Java 26 pinned in
+   instance.cfg; edit only while Prism is fully closed).
+
 ## Java terrain + GPU capability layer (2026-12-02, validated live)
 
 Direction: see docs/PLAN.md "CURRENT DIRECTION" (Java-owned renderer).
