@@ -253,10 +253,18 @@ public final class FacetFramePacing {
      * only while an idle cap is engaged, and otherwise leaves the loop exactly as unpaced as the game left it.
      */
     public static void pace(int targetFps) {
-        if (!pacingEnabled()) {
-            return;
+        // The loop span's pacing part (q-facet-v040-0713): this call runs after updateDisplay, inside
+        // the present-to-boundary interval the span calls outside, so its whole cost - the park slices
+        // and their event pumps included - is filed against that interval when the span is measured.
+        long outsideStarted = FrameBudgetTimings.outsidePartStarted();
+        try {
+            if (!pacingEnabled()) {
+                return;
+            }
+            facet$paceWithCap(targetFps, idleCapEnabled ? activeCapFps() : 0);
+        } finally {
+            FrameBudgetTimings.outsidePacingEnded(outsideStarted);
         }
-        facet$paceWithCap(targetFps, idleCapEnabled ? activeCapFps() : 0);
     }
 
     /**

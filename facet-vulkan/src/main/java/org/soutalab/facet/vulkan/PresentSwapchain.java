@@ -1058,6 +1058,9 @@ final class PresentSwapchain {
 
     /** Polls the window's events. The caller skips Display.update when a frame was presented, and that call polls them. */
     public void facet$pollEvents() {
+        // The loop span's event-pump part (q-facet-v040-0713): this pump belongs to the present it runs
+        // inside, which is the present that opens the outside interval filed at the next boundary.
+        long outsideStarted = FrameBudgetTimings.outsidePartStarted();
         try {
             if (!FacetWindow.sdl()) {
                 // SDL pumps its own events in the loader's frame loop; calling GLFW there would be a
@@ -1066,6 +1069,8 @@ final class PresentSwapchain {
             }
         } catch (RuntimeException | LinkageError ignored) {
             // Polling is not worth failing a frame over.
+        } finally {
+            FrameBudgetTimings.outsideEventsEnded(outsideStarted);
         }
     }
 

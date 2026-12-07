@@ -129,6 +129,14 @@ class FrameBudgetTimingsTest {
     }
 
     @Test
+    void outsideRestIsWhatTheNamedPartsLeave() {
+        assertEquals(1_100_000L, FrameBudgetTimings.outsideRest(1_700_000L, 300_000L, 100_000L, 200_000L),
+                "outside minus pacing, events and display is the game loop's own share");
+        assertEquals(0L, FrameBudgetTimings.outsideRest(500_000L, 300_000L, 100_000L, 200_000L),
+                "parts that overshoot the interval (the pump's phase offset) floor the rest, never go negative");
+    }
+
+    @Test
     void loopSpanIsOptInLikeTheCadence() {
         // The harness's loopSpan=true turns the pairing on; a normal run must not pay for it.
         assertFalse(FrameBudgetTimings.loopSpanEnabled(), "the loop span must stay opt-in");
