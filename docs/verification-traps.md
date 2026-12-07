@@ -737,11 +737,13 @@ forge122 の mixin プラグインで、設計は ITEM356-DESIGN-2026-11-18.md �
   0.2.5 期に compact 24B が既定化された記録（D23）はあるが、§8 の欠陥の根因特定・修正・
   再検証を記録した文書は現行のどこにもない。**「直った」とも「現行で再発する」とも言わない。
   座の経路が消えた、が正確な言い方。**
-- 検証手段の死: fixture スイッチ `compactVertexFormat` の読み手は `ValidationClient` に
-  残っているが、宛先フィールド `FacetConfig.PerformanceSettings.useCompactVertexFormat` が
-  現行に無く、今立てても `unavailable` と記録されるだけで何も切り替わらない。
+- 検証手段の死→処分済み (2026-12-07、D-13 残件処分): fixture スイッチ `compactVertexFormat` の
+  読み手は `ValidationClient` に残っていたが、宛先フィールド
+  `FacetConfig.PerformanceSettings.useCompactVertexFormat` が現行に無く、立てても `unavailable` と
+  記録されるだけで何も切り替わらなかった。現行の lane1 vertex-pulling 経路には 24B/32B の
+  頂点フォーマット選択機構そのものが無いため繋ぎ直す宛先は存在せず、読み手は削除した。
   terrain_solid 系を将来復活させるなら、§8 の切り分け範囲と次の一手が再挑戦の出発点であり、
-  その前にスイッチの宛先を現行の選択機構へ繋ぎ直すか読み手を削除するかが必要。
+  その時に選択機構と fixture スイッチを対で新設すること。
 
 ## 測定の自己訂正（撤回された主張と理由、2026-10-21）
 
