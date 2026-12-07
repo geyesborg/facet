@@ -114,6 +114,28 @@ class ShadowVertexCensusTest {
     }
 
     @Test
+    void measuredPipelineStatsStaySeparateFromDerived4x() {
+        ShadowVertexCensus.noteGpuShadowCullSample(1807, 412L, 580L, 100_000L);
+        // GPU-counted sample: 100,000 quads = 200,000 IA primitives; VS ran 600,000 times
+        // (measured 6.0/quad - deliberately NOT the derived 4, so the two cannot be conflated).
+        ShadowVertexCensus.noteMeasuredShadowPipelineStats(400_000L, 200_000L, 600_000L);
+
+        assertEquals(1L, ShadowVertexCensus.measuredShadowSamples());
+        assertEquals(400_000L, ShadowVertexCensus.lastMeasuredShadowIaVertices());
+        assertEquals(600_000L, ShadowVertexCensus.lastMeasuredShadowVsInvocations());
+        assertEquals(6.0, ShadowVertexCensus.measuredShadowVsPerQuad(), 1e-9);
+        assertEquals(400_000L, ShadowVertexCensus.lastGpuShadowVertices4x());
+
+        String line = ShadowVertexCensus.formatShadowPassLine(302L);
+        assertTrue(line.contains("shadowVertices4x=400000"), line);
+        assertTrue(line.contains("verticesPerQuad=4"), line);
+        assertTrue(line.contains("measuredSamples=1"), line);
+        assertTrue(line.contains("gpuShadowIaVerticesMeasured=400000"), line);
+        assertTrue(line.contains("gpuShadowVsInvocationsMeasured=600000"), line);
+        assertTrue(line.contains("gpuShadowVsPerQuadMeasured=6.000"), line);
+    }
+
+    @Test
     void passVerticesCadenceFiresUnconditionallyEvery200Frames() {
         ShadowVertexCensus.noteSinkDraw(false, 5, 900L);
         ShadowVertexCensus.noteStagePass(false, 5, 225L);
