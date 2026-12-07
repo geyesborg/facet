@@ -50,6 +50,7 @@ public final class FacetDebugFlags {
             "facet.vulkan.frameSlots",
             "facet.vulkan.swapchainImages",
             "facet.vulkan.paceToRefresh",
+            "facet.vulkan.presentTransferOnly",
             "facet.vulkan.shadowCache",
             "facet.vulkan.shadowUpdateInterval",
             "facet.lane1.gpuCull",
