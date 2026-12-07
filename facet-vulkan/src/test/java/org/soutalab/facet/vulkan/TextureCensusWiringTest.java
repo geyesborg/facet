@@ -69,7 +69,7 @@ class TextureCensusWiringTest {
     void atlasWatchIsArmedBeforeTheEstablishmentSupply() throws IOException {
         String readSide = read(READ_SIDE);
         int arm = readSide.indexOf("AtlasRectHashCensus.watchAtlas(atlasId, image);");
-        int establish = readSide.indexOf("funnel.facet$establishAtlasImage(atlasId, image, \"atlas\");");
+        int establish = readSide.indexOf("if (!funnel.facet$establishAtlasImage(atlasId, image, \"atlas\")) {");
         assertTrue(arm >= 0 && establish > arm,
                 "the watch arms before establishAtlasImage runs the establishment supply");
     }
