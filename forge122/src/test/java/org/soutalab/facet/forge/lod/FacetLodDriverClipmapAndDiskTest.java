@@ -92,6 +92,78 @@ class FacetLodDriverClipmapAndDiskTest {
         }
     }
 
+    /** Backend recording every near-overlap / inner-coverage mask update it receives. */
+    private static final class MaskRecordingBackend extends StubBackend {
+        final java.util.Map<String, Integer> masks = new java.util.HashMap<>();
+
+        @Override
+        public void facet$lane4UpdateNearOverlapMask(int lodLevel, int tileX, int tileZ, int mask16) {
+            masks.put(lodLevel + ":" + tileX + ":" + tileZ, mask16);
+        }
+    }
+
+    @Test
+    void innerCoverageMaskMatchesActualL1RingCoverageAtDistance128(@TempDir Path tmp) throws Exception {
+        FacetLodDriver.configure(true, 128, 96);
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            driver.updateClipmapRing(0, 1, 0.0, 0.0, new StubBackend());
+            // L1 ring: center tile (0,0), radius 8 tiles of 64 blocks => coverage [-512, 576).
+            assertEquals(0xFFFF, driver.computeInnerCoverageMask16(2, 3, 0),
+                    "offset-3 L2 tile lies fully inside the L1 ring's actual coverage, even though "
+                            + "the scheduling exclusion (|d| < 3) still lets it be generated — this is "
+                            + "the fully-overlapped half of the z-fight band (q-facet-v040-0598)");
+            assertEquals(0x3333, driver.computeInnerCoverageMask16(2, 4, 0),
+                    "offset-4 L2 tile: only the sub-chunks with x in [512, 576) are covered");
+            assertEquals(0, driver.computeInnerCoverageMask16(2, 5, 0),
+                    "offset-5 L2 tile is fully outside the L1 ring");
+            assertEquals(0xFFFF, driver.computeInnerCoverageMask16(2, -4, 0),
+                    "negative side: tile [-512, -384) is fully inside [-512, 576)");
+            assertEquals(0, driver.computeInnerCoverageMask16(2, -5, 0),
+                    "negative side: tile [-640, -512) only touches the coverage edge");
+            assertEquals(0, driver.computeInnerCoverageMask16(1, 0, 0),
+                    "L1 has no inner LOD level to be covered by");
+        }
+    }
+
+    @Test
+    void innerCoverageMaskForL3UsesL2RingCoverage(@TempDir Path tmp) throws Exception {
+        FacetLodDriver.configure(true, 128, 96);
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            driver.updateClipmapRing(0, 2, 0.0, 0.0, new StubBackend());
+            // L2 ring: center tile (0,0), radius 8 tiles of 128 blocks => coverage [-1024, 1152).
+            assertEquals(0xFFFF, driver.computeInnerCoverageMask16(3, 3, 0),
+                    "offset-3 L3 tile [768, 1024) is fully inside the L2 ring's actual coverage");
+            assertEquals(0x3333, driver.computeInnerCoverageMask16(3, 4, 0),
+                    "offset-4 L3 tile: sub-chunks with x in [1024, 1152) are covered, rest outside");
+            assertEquals(0, driver.computeInnerCoverageMask16(3, 5, 0),
+                    "offset-5 L3 tile is fully outside the L2 ring");
+        }
+    }
+
+    @Test
+    void bandTileIsScheduledButCarriesFullInnerCoverageMask(@TempDir Path tmp) throws Exception {
+        FacetLodDriver.configure(true, 128, 96);
+        LodPalette palette = new LodPalette();
+        int stone = palette.registerSynthetic(0x7F7F7F, LodQuad.MAX_ALPHA_6, 0,
+                LodQuad.MATERIAL_SAND_STONE, false);
+        LodDiskStore writer = new LodDiskStore(tmp);
+        // L2 tile (3,0) covers chunks x 24..31.
+        writer.writeChunk(0, 24, 0, chunkGrid(palette, stone), palette);
+
+        try (FacetLodDriver driver = new FacetLodDriver(tmp)) {
+            MaskRecordingBackend backend = new MaskRecordingBackend();
+            driver.updateClipmapRing(0, 1, 0.0, 0.0, backend);
+            driver.updateClipmapRing(0, 2, 0.0, 0.0, backend);
+            assertTrue(driver.isTileResidentOrQueued(2, 3, 0),
+                    "band tile (3,0) is outside the scheduling exclusion and gets generated");
+            // Second scan: the now-resident band tile gets its mask refreshed.
+            driver.updateClipmapRing(0, 2, 0.0, 0.0, backend);
+            assertEquals(0xFFFF, backend.masks.getOrDefault("2:3:0", -1),
+                    "band tile (3,0) must carry a full inner-coverage mask so every fragment "
+                            + "is discarded instead of z-fighting the L1 ring");
+        }
+    }
+
     /** An 8x8 L1 chunk grid whose single column layer at y=0 uses {@code materialId}. */
     private static ColumnarSpan.ColumnGrid chunkGrid(LodPalette palette, int materialId) {
         int w = 8;

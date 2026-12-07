@@ -338,6 +338,14 @@ public final class FacetLodDriver implements AutoCloseable {
                     backend.facet$lane4UpdateNearOverlapMask(1, tx, tz, mask);
                     continue;
                 }
+                if (level >= 2 && residentOrQueuedTiles.contains(key)) {
+                    // Refresh the inner-coverage mask for resident coarse tiles: the
+                    // inner ring's center drifts independently (per-level hysteresis),
+                    // so the exact overlap boundary moves without any tile rebuild.
+                    int mask = computeInnerCoverageMask16(level, tx, tz);
+                    backend.facet$lane4UpdateNearOverlapMask(level, tx, tz, mask);
+                    continue;
+                }
                 if (!residentOrQueuedTiles.contains(key)) {
                     if (hasAnyCachedChunkForTile(dim, level, tx, tz)) {
                         residentOrQueuedTiles.add(key);
@@ -377,7 +385,8 @@ public final class FacetLodDriver implements AutoCloseable {
         int distTiles = (int) Math.hypot(
                 (originX + tileWidthBlocks * 0.5 - camX) / tileWidthBlocks,
                 (originZ + tileWidthBlocks * 0.5 - camZ) / tileWidthBlocks);
-        int overlapMask = level == 1 ? computeNearOverlapMask16(dim, tx, tz, backend) : 0;
+        int overlapMask = level == 1 ? computeNearOverlapMask16(dim, tx, tz, backend)
+                : computeInnerCoverageMask16(level, tx, tz);
 
         scheduler.submitMesh(level, tx, tz, originX, originZ, overlapMask, true, distTiles, palette,
                 () -> assembleTileGrid(dim, level, tx, tz));
@@ -571,7 +580,10 @@ public final class FacetLodDriver implements AutoCloseable {
      * Inner-hole exclusion radius, in this level's tiles, for clipmap rings at
      * {@code level >= 2}: the inner level's ring radius converted to this level's tile
      * units, shrunk by one tile as a safety margin for the per-level hysteresis centers
-     * drifting apart (DIAG-LANE4 seat #3a).
+     * drifting apart (DIAG-LANE4 seat #3a). This is only a scheduling optimization —
+     * it keeps fully-buried tiles from being generated at all. The exact overlap
+     * boundary is {@link #computeInnerCoverageMask16}, whose per-sub-chunk discard
+     * covers the band this radius deliberately leaves behind (q-facet-v040-0598).
      */
     int innerExcludeRadiusTiles(int level) {
         if (level < 2) {
@@ -584,6 +596,61 @@ public final class FacetLodDriver implements AutoCloseable {
     boolean isCoveredByInnerRing(int level, int dx, int dz) {
         int exclude = innerExcludeRadiusTiles(level);
         return exclude > 0 && Math.abs(dx) < exclude && Math.abs(dz) < exclude;
+    }
+
+    /**
+     * Inner-coverage mask for one coarse ({@code level >= 2}) tile, in the same 16-bit
+     * sub-chunk layout as {@code nearOverlapMask16} (bit {@code subZ * 4 + subX} for the
+     * tile's 4×4 grid of 8-voxel sub-chunks): a bit is set when that sub-chunk's world
+     * rectangle lies fully inside the inner level's ring rectangle, computed from the
+     * inner ring's <em>actual</em> center and radius.
+     *
+     * <p>Seat (q-facet-v040-0598, play-report item 3): the scheduling-time inner-hole
+     * exclusion ({@link #innerExcludeRadiusTiles}) shrinks the inner radius by one
+     * coarse tile as a drift safety margin, so it is strictly smaller than the inner
+     * ring's real coverage (at LOD distance 128 the L1 ring spans 17×64 = 1088 blocks
+     * = 4.25 L2 tiles, while the exclusion removes only offsets {@code |d| < 3}).
+     * Coarse tiles at offsets 3 (fully covered) and 4 (partly covered) were therefore
+     * generated and drawn coplanar with the inner level — same surface plane, no depth
+     * bias — producing the z-fighting black band at the level boundary.
+     *
+     * <p>Prescription: inner-hole discard in the fragment shader, not a mesher-side
+     * clip. The mesher is camera- and ring-agnostic and the coverage boundary moves
+     * whenever either level's hysteresis center shifts, so a mesh-time clip would need
+     * a rebuild on every ring shift; the mask instead rides the existing
+     * {@code nearOverlapMask16} descriptor channel (refreshed per frame for resident
+     * tiles, exactly like the L1 mask) and the fragment discards covered sub-chunks.
+     * Sub-chunk boundaries always align with inner-tile boundaries (an inner tile is
+     * exactly 2×2 coarse sub-chunks), so the mask is exact, never partial.
+     */
+    int computeInnerCoverageMask16(int level, int tileX, int tileZ) {
+        if (level < 2 || !ringInitialized[level - 1]) {
+            return 0;
+        }
+        int innerLevel = level - 1;
+        int innerWidthBlocks = 32 << innerLevel;
+        int innerRadius = ringRadiusTiles(innerLevel);
+        int innerMinX = (ringCenterX[innerLevel] - innerRadius) * innerWidthBlocks;
+        int innerMaxX = (ringCenterX[innerLevel] + innerRadius + 1) * innerWidthBlocks;
+        int innerMinZ = (ringCenterZ[innerLevel] - innerRadius) * innerWidthBlocks;
+        int innerMaxZ = (ringCenterZ[innerLevel] + innerRadius + 1) * innerWidthBlocks;
+
+        int widthBlocks = 32 << level;
+        int subBlocks = widthBlocks / 4;
+        int originX = tileX * widthBlocks;
+        int originZ = tileZ * widthBlocks;
+        int mask = 0;
+        for (int subZ = 0; subZ < 4; subZ++) {
+            for (int subX = 0; subX < 4; subX++) {
+                int x0 = originX + subX * subBlocks;
+                int z0 = originZ + subZ * subBlocks;
+                if (x0 >= innerMinX && x0 + subBlocks <= innerMaxX
+                        && z0 >= innerMinZ && z0 + subBlocks <= innerMaxZ) {
+                    mask |= 1 << (subZ * 4 + subX);
+                }
+            }
+        }
+        return mask;
     }
 
     boolean isTileResidentOrQueued(int level, int tx, int tz) {
