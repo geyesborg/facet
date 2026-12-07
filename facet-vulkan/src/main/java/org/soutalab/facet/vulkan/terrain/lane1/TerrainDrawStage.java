@@ -1090,7 +1090,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         boolean useOpaquePlan = false;
         if (!translucent && opaquePlanValid) {
             if (!opaquePlanBuilt[layer]) {
-                buildOpaquePlanLayer(layer, pose, shadowPass);
+                buildOpaquePlanLayer(layer, pose, kind.isShadow());
             }
             useOpaquePlan = faceBucketCulling == opaquePlanFaceBucketCulling[layer];
             if (useOpaquePlan) {
