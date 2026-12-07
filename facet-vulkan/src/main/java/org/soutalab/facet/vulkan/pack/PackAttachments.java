@@ -1410,6 +1410,40 @@ final class PackAttachments implements AutoCloseable {
     }
 
     /**
+     * P-1 (PRODPACK-2026-12-07): derives the all-LOAD variant of an attachment set
+     * built with {@code clear=true}, without a second {@link #activeTargets} build.
+     * The {@code clear=false} build of the same outputs produces exactly this set:
+     * it consumes no {@code clearArmed} (consumption is gated on {@code clear}) and
+     * every view it emits carries {@code LoadOp.LOAD} with the same handle, format
+     * and store op, so rewriting the load ops of the clear variant is identical.
+     * Returns the input unchanged when every view already loads.
+     */
+    static ActiveRenderTargets deriveLoadVariant(ActiveRenderTargets targets) {
+        List<ActiveRenderTargets.RenderTargetView> colors =
+                new ArrayList<>(targets.colorAttachments().size());
+        boolean changed = false;
+        for (ActiveRenderTargets.RenderTargetView view : targets.colorAttachments()) {
+            if (view.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
+                colors.add(new ActiveRenderTargets.RenderTargetView(view.imageViewHandle(),
+                        view.format(), ActiveRenderTargets.LoadOp.LOAD, view.storeOp()));
+                changed = true;
+            } else {
+                colors.add(view);
+            }
+        }
+        ActiveRenderTargets.RenderTargetView depth = targets.depthAttachment();
+        if (depth != null && depth.loadOp() != ActiveRenderTargets.LoadOp.LOAD) {
+            depth = new ActiveRenderTargets.RenderTargetView(depth.imageViewHandle(),
+                    depth.format(), ActiveRenderTargets.LoadOp.LOAD, depth.storeOp());
+            changed = true;
+        }
+        if (!changed) {
+            return targets;
+        }
+        return new ActiveRenderTargets(colors, depth, targets.width(), targets.height());
+    }
+
+    /**
      * Publishes a layout the read image was moved to by a seat that records its own
      * barriers outside this tracker (the Lane 1 Hi-Z build, C-2a). The tracker's own
      * transitions keep working from the recorded layout, so the next boundary is a

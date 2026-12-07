@@ -657,3 +657,98 @@ forge122 の mixin プラグインで、設計は ITEM356-DESIGN-2026-11-18.md �
 - 規約: entity を残す新フラグを足したら、削除側の全箇所を grep して免除を揃える。較正キーに
   フラグを足す前に、その leg の期待 verdict 表（どの arm が PASSED でどれが INCONCLUSIVE か）を
   先に書く。A/B は render tick 駆動＋毎フレーム代入が既定形。
+
+## 状態が効かないときは「未ミラー」を先に疑う（BH-09/10/11、2026-10-11 実測）
+
+- 症状: UI の clip が効かない、depth-only のはずの pass が色を書く、といった状態系の欠陥。
+- 実例: scissor / colour mask / polygon offset は当時、フックも状態フィールドも存在せず、
+  「ミラー済みだが未使用」ではなく**未ミラー**が原典で確定した。backend の scissor は
+  描画先全面＋viewport 矩形の流用だったため、game の `glScissor` は原理的に届いていなかった。
+- 規約: 状態が効かないときは適用側の前に、ミラー自体の存在（フック・フィールド・状態キーへの
+  混入）を先に確認する。colour mask のように pipeline を分ける状態は状態キーに載せないと、
+  depth-only pass と後続の可視 pass が pipeline を共有する同型のバグになる。scissor の処方は
+  「game の clip と target 矩形の intersection を取る箇所は、group 矩形が Vulkan の
+  viewport/scissor になる1箇所だけ」。
+
+## 放棄経路の semaphore と、記録先の身元（device-lost の2機構、2026-10-11/12 実測）
+
+- 放棄された GL-less フレームが signal した `waitSemaphore` を誰も消費しないまま次の
+  `beginFrame` が再 signal し、`VUID-vkQueueSubmit-pSignalSemaphores-00067` →
+  `VK_ERROR_DEVICE_LOST` になった。**放棄経路は、signal 済み・未消費の semaphore を
+  消費するか作り直すところまでが仕事**で、数えて終わりにしない。
+- target-driven drain は、コマンドバッファが開かれた身元と違う target に対して barrier と
+  pass を記録したため device-lost になった（実測 3/3 失敗、巻き戻しで 2/2 合格）。
+  フィールドを `finally` で復元しても**記録済みの内容は戻らない**。対象ごとに pass を
+  開き直し、その対象の状態を再発行するのが正しい形。
+
+## 同期と資源の作法（BH-27 / BH-24 / buffer 成長）
+
+- upload / present 経路に whole-queue idle を置かない。提出ごとのフェンス待ちにし、
+  bound を付け（当時は5秒）、timeout 時は command buffer を解放せず quarantine する。
+  device-lost は完了同等として扱う。
+- buffer / uniform buffer の成長は「置換を完全に作ってから publish し、旧を壊すのは最後」。
+  途中で失敗したら旧バッファが無傷で残るのが契約（半分 publish した handle を持つ状態が欠陥）。
+- 旧 buffer の破棄前には queue drain かフェンスによる完了証明が要る。使用中破棄は
+  `VUID-vkDestroyBuffer-buffer-00922` の use-after-free ハザード。
+
+## カリングと並べ替えの不変条件（旧 new_architecture.md §3.5/§8/§9 から復元）
+
+- **偽陰性（本来見えるものを消す）は許容しない。不明は visible。** per-frame の可視性再利用は
+  object / camera / target / resource の epoch で失効させ、CPU と GPU の view epoch を一致させる。
+- 前フレームの Hi-Z を無条件に信頼しない。camera motion / scene dirty と保守的な screen bounds
+  を扱う。GPU culling は depth prepass + Hi-Z build + compute + compaction + barriers の
+  全費用を見て、数十 draw しかない軽い scene では省く。
+- 透明 / GUI / Forge event を機械的に並べ替えない。性能のための違う画像は不合格。
+- MDI 化・descriptor 配列化だけでは最速化を証明しない。実測反例: descriptor 配列単独の悪化、
+  viewport を run key に入れた場合の run 分断、CPU 頂点結合の悪化。
+- section graph の「見えた」は描画の完成ではない。GPU visible / indirect commands /
+  presented image まで追跡して初めて言う。
+
+## indirect の実測反例（コマンドは正しい、呼び出しがずれる、2026-10 実測）
+
+- RX 6400 で、indirect コマンドの**内容を読み戻して direct draw で発行すると参照フレームと
+  完全一致（mean 6.86）**するのに、`vkCmdDrawIndexedIndirect` で発行すると 11.4〜12.4 に
+  ずれた（4構成すべて）。コマンド内容・slot 算術・run 分割は正しいと分離できた。
+- 規約: indirect の画がずれる系では、まず readback + direct で「内容は正しいか」を分離し、
+  次の一手は全体 fixture ではなく 1 region・1 command の最小シーンで indirect だけを
+  分離すること。途中で見つかった実欠陥（device limit チェックが 256B block を扱える
+  device で pipeline 作成を拒否していた）もこの分離の産物。
+
+## 受入ゲートが欠落を捕捉できない形（旧 vanilla-acceptance.md の方法論）
+
+- 最頻色からの差分率（nonBg 型）のゲートは、「世界が描かれている」と「平らな空に HUD が
+  描かれている」を区別できない。空だけのフレーム（mode は空色、HUD 画素だけが非背景）でも
+  `PASSED` が複数出た。地形の有無は HUD 画素では満たせないカウンタ（`passes`、layer 別
+  section 数）で見る。
+- ディスク方針で証拠（run のレポート・スクリーンショット）が削除され数値だけが残った行は、
+  「再検証済み」と読まない。数値は残っても測定の再導出はできない。再取得には再走が要る。
+
+## compact 頂点の未解決欠陥は「経路消滅で moot、解消証拠なし」（旧 optimizations.md §8、2026-12-07 照合）
+
+- 旧記録: 24B compact 頂点（帯域 −25%）は Vulkan backend で破綻したまま未解決だった
+  （同一シーンで参照 6.86 に対し mean difference 76.8、空と暗い楔形）。pipeline の頂点入力・
+  使用モジュール・shader decode は参照と一致を確認済みで、単一項の除去でも直らなかった。
+  指定されていた次の一手は「既知ブロック1セクションについて `CompactChunkVertex` の
+  encoder と packed fields を直接突き合わせる」。
+- 現行照合（2026-12-07、main `20939b24`）: その encoder クラスは現行ツリーに存在せず、
+  実地形経路は lane1 の vertex-pulling 設計（`PackedAxisQuad`、quad あたり 16B）に
+  置き換わった。`terrain_solid.vert` の 24B 契約は shader 側に残るが、本番ローダから
+  呼ばれている形跡は grep で確認できない（テストがソース形状だけを pin している）。
+  0.2.5 期に compact 24B が既定化された記録（D23）はあるが、§8 の欠陥の根因特定・修正・
+  再検証を記録した文書は現行のどこにもない。**「直った」とも「現行で再発する」とも言わない。
+  座の経路が消えた、が正確な言い方。**
+- 検証手段の死→処分済み (2026-12-07、D-13 残件処分): fixture スイッチ `compactVertexFormat` の
+  読み手は `ValidationClient` に残っていたが、宛先フィールド
+  `FacetConfig.PerformanceSettings.useCompactVertexFormat` が現行に無く、立てても `unavailable` と
+  記録されるだけで何も切り替わらなかった。現行の lane1 vertex-pulling 経路には 24B/32B の
+  頂点フォーマット選択機構そのものが無いため繋ぎ直す宛先は存在せず、読み手は削除した。
+  terrain_solid 系を将来復活させるなら、§8 の切り分け範囲と次の一手が再挑戦の出発点であり、
+  その時に選択機構と fixture スイッチを対で新設すること。
+
+## 測定の自己訂正（撤回された主張と理由、2026-10-21）
+
+| 当時の主張 | 撤回理由 | 規律 |
+|---|---|---|
+| 1フレーム 6〜9 draw / multi-draw は無効 | 計数点が2箇所だけの部分計数だった（地形の逐次 draw と terrain/shadow の indirect を数えていない） | 全面の draw 数は全発行点を数えてから語る |
+| pre-transform の bake は KPI 2.28x で効果なし | 変更後でない固定 JAR を測っていた | 変更後の JAR で測る（jar の同一性は [development.md](<development.md>) の固定手順で） |
+| 3.20ms の内訳は steady state | cold window（worldTicks 120..200）の数字だった | warm 区間の数字を使う |

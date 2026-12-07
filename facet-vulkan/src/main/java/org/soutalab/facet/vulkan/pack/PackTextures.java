@@ -540,9 +540,11 @@ final class PackTextures implements AutoCloseable {
             return new PlaceholderShape(TextureType.TEXTURE_2D, VK_FORMAT_R8G8B8A8_UNORM);
         }
         int vkFormat;
-        if (glslType.matches("u(sampler|texture|image).*")) {
+        if (glslType.startsWith("usampler") || glslType.startsWith("utexture")
+                || glslType.startsWith("uimage")) {
             vkFormat = VK_FORMAT_R8G8B8A8_UINT;
-        } else if (glslType.matches("i(sampler|texture|image).*")) {
+        } else if (glslType.startsWith("isampler") || glslType.startsWith("itexture")
+                || glslType.startsWith("iimage")) {
             vkFormat = VK_FORMAT_R8G8B8A8_SINT;
         } else {
             vkFormat = VK_FORMAT_R8G8B8A8_UNORM;
