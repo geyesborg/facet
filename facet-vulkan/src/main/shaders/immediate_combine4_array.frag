@@ -15,6 +15,7 @@ layout(location = 6) flat in float v_Combine;
 layout(location = 7) flat in vec4 v_FogColour;
 layout(location = 8) flat in vec4 v_FogParams;
 layout(location = 9) flat in int v_TextureIndex;
+layout(location = 10) flat in float v_CombineAlphaRef;
 layout(location = 0) out vec4 fragColor;
 
 float facetFogAmount(float distance) {
@@ -48,6 +49,11 @@ void main() {
         colour = texture(u_Textures[nonuniformEXT(v_TextureIndex)], v_TexCoord) * v_Color;
     }
     if (v_AlphaColour.x < 0.0) {
+        // The alpha test still applies under the combine (GREATER), on the reference displaced to
+        // v_CombineAlphaRef - the same branch as immediate_combine4_records.frag.
+        if (v_CombineAlphaRef > 0.0 && colour.a <= v_CombineAlphaRef) {
+            discard;
+        }
         colour.rgb = mix(colour.rgb, v_AlphaColour.yzw, -v_AlphaColour.x);
     } else if (v_AlphaColour.x > 0.0 && colour.a < v_AlphaColour.x) {
         discard;
