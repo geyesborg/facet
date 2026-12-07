@@ -48,6 +48,16 @@ public final class SectionVisibilityGraph {
     private int[] slotAtCell = new int[0];
     /** Baked {@link SectionDesc#flags()} per cell ({@code 0} = unbaked / open air). */
     private int[] flagsAtCell = new int[0];
+    /**
+     * Cell indices written by the last {@code ensureGrid} population (shared by both variants,
+     * which share the arrays). Rebuilds clear only these cells instead of filling the whole
+     * grid volume: the population loops are the only writers of {@code slotAtCell} /
+     * {@code flagsAtCell}, every write is recorded here, and clearing is by raw index, so it
+     * stays correct across grid shape changes and SlotView/snapshot switches. Reset whenever
+     * the arrays are reallocated (fresh arrays are zero-initialised).
+     */
+    private int[] gridWrittenCells = new int[0];
+    private int gridWrittenCount;
     /** Per-cell 6-bit mask of outgoing directions already expanded in the active BFS. */
     private byte[] visitedOutDirs = new byte[0];
     /**
@@ -584,16 +594,7 @@ public final class SectionVisibilityGraph {
             return;
         }
         int volume = sizeX * sizeY * sizeZ;
-        if (slotAtCell.length < volume) {
-            slotAtCell = new int[volume];
-            flagsAtCell = new int[volume];
-            visitedOutDirs = new byte[volume];
-            visitedEpoch = new int[volume];
-            bfsEpoch = 0;
-        } else {
-            Arrays.fill(slotAtCell, 0, volume, 0);
-            Arrays.fill(flagsAtCell, 0, volume, 0);
-        }
+        prepareCellArrays(volume, activeCount);
         gridMinX = minX;
         gridMinY = minY;
         gridMinZ = minZ;
@@ -611,6 +612,7 @@ public final class SectionVisibilityGraph {
             int ry = coords[cBase + 1] - minY;
             int rz = coords[cBase + 2] - minZ;
             int cell = rx + sizeX * (rz + sizeZ * ry);
+            gridWrittenCells[gridWrittenCount++] = cell;
             slotAtCell[cell] = slot + 1;
             flagsAtCell[cell] = descs[slot].flags();
         }
@@ -667,16 +669,7 @@ public final class SectionVisibilityGraph {
             return;
         }
         int volume = sizeX * sizeY * sizeZ;
-        if (slotAtCell.length < volume) {
-            slotAtCell = new int[volume];
-            flagsAtCell = new int[volume];
-            visitedOutDirs = new byte[volume];
-            visitedEpoch = new int[volume];
-            bfsEpoch = 0;
-        } else {
-            Arrays.fill(slotAtCell, 0, volume, 0);
-            Arrays.fill(flagsAtCell, 0, volume, 0);
-        }
+        prepareCellArrays(volume, count);
         gridMinX = minX;
         gridMinY = minY;
         gridMinZ = minZ;
@@ -693,8 +686,42 @@ public final class SectionVisibilityGraph {
             int ry = coords[cBase + 1] - minY;
             int rz = coords[cBase + 2] - minZ;
             int cell = rx + sizeX * (rz + sizeZ * ry);
+            gridWrittenCells[gridWrittenCount++] = cell;
             slotAtCell[cell] = i + 1;
             flagsAtCell[cell] = descs[i].flags();
+        }
+    }
+
+    /**
+     * Makes {@code slotAtCell} / {@code flagsAtCell} all-zero over {@code [0, volume)} without a
+     * full-volume fill: clears exactly the cells the previous population wrote (see
+     * {@link #gridWrittenCells}). {@code writeBound} is an upper bound on the number of cells
+     * the upcoming population will write, used to size the record array.
+     * <p>
+     * Load-bearing details: the {@code ensureGrid} early returns (empty / unbaked / oversized)
+     * must NOT reset {@code gridWrittenCount} — the record must keep describing the last
+     * populated generation until this method runs — and no early return may sit between this
+     * call and the population loop. The clear loop indexes with raw prior-generation indices,
+     * which is safe only because the arrays never shrink.
+     */
+    private void prepareCellArrays(int volume, int writeBound) {
+        if (slotAtCell.length < volume) {
+            slotAtCell = new int[volume];
+            flagsAtCell = new int[volume];
+            visitedOutDirs = new byte[volume];
+            visitedEpoch = new int[volume];
+            bfsEpoch = 0;
+            gridWrittenCount = 0;
+        } else {
+            for (int i = 0; i < gridWrittenCount; i++) {
+                int cell = gridWrittenCells[i];
+                slotAtCell[cell] = 0;
+                flagsAtCell[cell] = 0;
+            }
+            gridWrittenCount = 0;
+        }
+        if (gridWrittenCells.length < writeBound) {
+            gridWrittenCells = new int[writeBound];
         }
     }
 
