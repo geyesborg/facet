@@ -5605,17 +5605,19 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             System.out.printf(java.util.Locale.ROOT,
                     "[Facet] FACET_PACK_TERRAIN_STATS frame=%d visGraph=%b resident=%d mainVis=%d shadowVis=%d"
-                            + " shadowIaVerts=%d shadowVs=%d shadowFs=%d"
-                            + " gbufIaVerts=%d gbufVs=%d gbufFs=%d%n",
+                            + " shadowIaVerts=%d shadowVs=%d shadowFs=%d shadowVsiPerQuad=%.3f"
+                            + " gbufIaVerts=%d gbufVs=%d gbufFs=%d gbufVsiPerQuad=%.3f%n",
                     frameId,
                     org.soutalab.facet.vulkan.terrain.lane1.SectionVisibilityGraph.isEnabled(),
                     resident, mainVis, shadowVis,
                     lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
                     lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
                     lastShadowStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS],
+                    org.soutalab.facet.vulkan.TerrainStatisticsReport.vsiPerQuad(lastShadowStats),
                     lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.IA_VERTICES],
                     lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.VS_INVOCATIONS],
-                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS]);
+                    lastGbufStats[org.soutalab.facet.vulkan.TerrainStatisticsReport.FS_INVOCATIONS],
+                    org.soutalab.facet.vulkan.TerrainStatisticsReport.vsiPerQuad(lastGbufStats));
         }
     }
 
