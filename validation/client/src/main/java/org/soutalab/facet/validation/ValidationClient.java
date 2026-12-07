@@ -5158,6 +5158,35 @@ public final class ValidationClient {
                         + " after=" + (after == null ? "?" : after[0] + "x" + after[1]));
             }
             worldTicks++;
+            if ((worldTicks == 61 || worldTicks == 100 || worldTicks == 283) && mc.player != null && mc.world != null) {
+                // q-facet-shadow-0052 probe: the saved save has every flat-stack column complete to y10 while its
+                // stored HeightMap reads 5, yet in-run frames show the near columns missing (SHADOW-Q0051-CEM-LEG
+                // §1/§3). Sample the run's own world at the spawn+1, tick100 and tick283 capture points: player
+                // posY/onGround, and per scene column the live getHeight, isBlockLoaded and the block actually
+                // sitting at getHeight-1. Printed to stdout as well as the report, because the q0051 run's report
+                // JSON was not recoverable from its evidence set while its log was.
+                int q52px = (int) Math.floor(mc.player.posX), q52pz = (int) Math.floor(mc.player.posZ);
+                int[][] q52cols = {{0, 0}, {0, -6}, {-2, -8}, {0, -10}, {2, -8}, {-3, -12}, {-1, -6}, {1, -7}, {2, -5}, {0, -3}};
+                StringBuilder q52 = new StringBuilder();
+                for (int i = 0; i < q52cols.length; i++) {
+                    net.minecraft.util.math.BlockPos q52pos = new net.minecraft.util.math.BlockPos(
+                            q52px + q52cols[i][0], 0, q52pz + q52cols[i][1]);
+                    int q52h = mc.world.getHeight(q52pos).getY();
+                    Object q52top = q52h > 0 ? mc.world.getBlockState(q52pos.up(q52h - 1)).getBlock().getRegistryName() : "none";
+                    q52.append(q52cols[i][0]).append(',').append(q52cols[i][1])
+                            .append(":h=").append(q52h)
+                            .append(",loaded=").append(mc.world.isBlockLoaded(q52pos))
+                            .append(",top=").append(q52top).append(' ');
+                    report.addProperty("captureProbe" + worldTicks + "Col" + q52cols[i][0] + "_" + q52cols[i][1] + "Height",
+                            Integer.valueOf(q52h));
+                    report.addProperty("captureProbe" + worldTicks + "Col" + q52cols[i][0] + "_" + q52cols[i][1] + "Loaded",
+                            Boolean.valueOf(mc.world.isBlockLoaded(q52pos)));
+                }
+                report.addProperty("captureProbe" + worldTicks + "PlayerPosY", Double.valueOf(mc.player.posY));
+                report.addProperty("captureProbe" + worldTicks + "PlayerOnGround", Boolean.valueOf(mc.player.onGround));
+                System.out.println("[Facet] FACET_CAPTURE_PROBE tick=" + worldTicks + " playerPosY=" + mc.player.posY
+                        + " onGround=" + mc.player.onGround + " cols=" + q52.toString().trim());
+            }
             if (worldTicks == 50 || worldTicks == 150 || worldTicks == 300) {
                 // Renderer-independent: what the client world holds, so a picture missing distant terrain can be told
                 // apart from a client that never received those chunks (the same line prints under the GL reference).
