@@ -7592,6 +7592,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     int hudCacheFrameGroups;
     long hudCacheLineFrames;
     boolean hudCacheRedirectActive;
+    /** True while the HUD-cache override is suspended because a mod's own (non-main) FBO is bound. */
+    boolean hudCacheOverrideSuspendedOffMain;
     private final org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass hudBackFacePass =
             new org.soutalab.facet.vulkan.hud.HudCacheRuntime.BackFacePass();
     private HudCacheCompositePass hudCacheCompositePass;
@@ -7606,7 +7608,29 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             flushPendingBeforeGlDraw();
         }
         this.hudCacheRedirectActive = active;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(active);
+    }
+
+    /**
+     * Non-main FBO protection for the HUD-cache override (ruling 2026-12-07, finding 1): while
+     * the back-face redirect is active, a bind to a mod's own framebuffer suspends
+     * {@code GLSMConfig.hudCacheOverride} (setHudCacheOverride reissues the blend func), and a
+     * bind back to the main framebuffer resumes it. With the redirect inactive this is a single
+     * field read per bind - zero cost when {@code useHudCache} is off.
+     */
+    void facet$syncHudCacheOverrideForBind(boolean isMain) {
+        if (!this.hudCacheRedirectActive) {
+            return;
+        }
+        boolean effective = org.soutalab.facet.glcompat.GLSMBlend.hudCacheOverrideEffective(true, isMain);
+        if (effective && this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = false;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(true);
+        } else if (!effective && !this.hudCacheOverrideSuspendedOffMain) {
+            this.hudCacheOverrideSuspendedOffMain = true;
+            org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
+        }
     }
 
     @Override
@@ -7691,6 +7715,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     void facet$destroyHudCacheComposite() {
         this.hudCacheRedirectActive = false;
+        this.hudCacheOverrideSuspendedOffMain = false;
         org.soutalab.facet.glcompat.GLSMBlend.setHudCacheOverride(false);
         if (this.hudCacheCompositePass != null) {
             this.hudCacheCompositePass.destroyIdle();
@@ -8652,6 +8677,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     public void bindFramebuffer(long targetIdentity, boolean isMain) {
+        facet$syncHudCacheOverrideForBind(isMain);
         this.framebufferIdentityIsMain.put(targetIdentity, isMain);
         // The stub classifies a clear by this decision, not by the raw GL name: the game's main render target is not
         // necessarily the default framebuffer, so name-based classification dropped the frame's own clears.

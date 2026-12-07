@@ -84,6 +84,18 @@ fastutil 呼び出しがあれば失敗する。コンパイル先を 8.5.18 へ
 差が見える）。この検査は `scripts/cpu-contract/transformer-route-verify.sh` の対象外なので、
 `scripts/build.sh :facet-vulkan:test` を回すこと。
 
+### shaderc の同梱は LWJGL の版に固定される（2026-10-22 判明）
+
+shaderc のバインディングは **LWJGL の版に固定**されており、「mod に同梱すれば解決」ではない。
+実測: LWJGL 3.4.1 の shaderc jar を 3.4.3 ランタイムに置くと
+`ClassNotFoundException: Found org.lwjgl.util.shaderc.Shaderc in invalid classes` でロード自体が
+失敗する。**同梱した版が実行時と食い違えば、同梱しない（graceful degradation）より悪い。**
+
+選択肢は3つ: (1) パック利用時のみ、実行時 LWJGL に合う shaderc を要求する（instance 側の依存として
+文書化）、(2) per-version の同梱（jar サイズとネイティブのパス解決の問題がある）、(3) shaderc を
+使わない。影は埋め込み SPIR-V で回避済みなので、影響範囲はパックのコンパイル経路。
+**「shaderc を同梱する」を単純な作業として計画に置かない。**
+
 ## 4. freshなGPU leg
 
 **この環境でAMD legは実行できる（2026-11-02実測）**。`facet-world-accept` は無いが、`plain`モードの
