@@ -106,6 +106,22 @@ public final class BackendCallCounters {
     private static long lane2WindowSkips;
 
     /**
+     * C-12 time split (q-facet-v040-0652): the Lane 2 emit recording time, filed once per
+     * {@code PackLane2Windows.emit} call by the window itself - {@code lane2EmitNanos} is the
+     * entry-to-return total of every emit (repack, staging, uniform patch, descriptor bind and
+     * the recorded draw), and {@code lane2EmitDrawNanos} is the same total restricted to the
+     * emits that ended drawn, so the per-draw fixed cost of the window path separates as
+     * {@code lane2EmitDrawNanos / (lane2WindowDraws + lane2WindowShadowDraws)} beside the
+     * window line's counts, and the skip share is the difference of the two totals. The C-12
+     * census above carried only the counts; without the time keys a leg could not divide the
+     * window path's share of packRecord by anything. Timings are filed only while the
+     * measurement family is collecting (the caller checks {@link #enabled()} first, the C-10
+     * shape), so an instrument-OFF run pays one folded branch per emit.
+     */
+    private static long lane2EmitNanos;
+    private static long lane2EmitDrawNanos;
+
+    /**
      * Lane 3 excursions: one per {@code DirectGlDispatcher.enterLane3} depth 0&rarr;1 transition,
      * counted unconditionally like the sink counters above (PERF-SCOUT4 V-2). The transition is
      * in exact 1:1 correspondence with the register sync pair the converter pays per outermost
@@ -151,6 +167,8 @@ public final class BackendCallCounters {
     private static long lastReportedLane2WindowDrawsMain;
     private static long lastReportedLane2WindowDrawsShadow;
     private static long lastReportedLane2WindowSkips;
+    private static long lastReportedLane2EmitNanos;
+    private static long lastReportedLane2EmitDrawNanos;
     private static final long[] lastReportedLane3Ops = new long[Lane3Op.values().length];
     private static long lastReportedFrame = -1L;
 
@@ -352,6 +370,28 @@ public final class BackendCallCounters {
         return lane2WindowSkips;
     }
 
+    /**
+     * Files one Lane 2 emit's recording time (C-12 time split, q-facet-v040-0652). The
+     * window measures entry-to-return and calls this once per emit, and only while
+     * {@link #enabled()}; {@code drawn} files the time under the drawn-only total as well.
+     */
+    public static void noteLane2Emit(long nanos, boolean drawn) {
+        lane2EmitNanos += nanos;
+        if (drawn) {
+            lane2EmitDrawNanos += nanos;
+        }
+    }
+
+    /** The Lane 2 emit recording time across all filed emits, nanoseconds (C-12). */
+    public static long lane2EmitNanos() {
+        return lane2EmitNanos;
+    }
+
+    /** The Lane 2 emit recording time across emits that ended drawn, nanoseconds (C-12). */
+    public static long lane2EmitDrawNanos() {
+        return lane2EmitDrawNanos;
+    }
+
     /** The keys as one space-separated fragment, for a reader that prints its own line. */
     public static String format() {
         return "stubDispatchCalls=" + calls + " stubDispatchNanos=" + callNanos
@@ -366,6 +406,8 @@ public final class BackendCallCounters {
                 + " lane2WindowDraws=" + lane2WindowDrawsMain
                 + " lane2WindowShadowDraws=" + lane2WindowDrawsShadow
                 + " lane2WindowSkips=" + lane2WindowSkips
+                + " lane2EmitNanos=" + lane2EmitNanos
+                + " lane2EmitDrawNanos=" + lane2EmitDrawNanos
                 + " lane3Excursions=" + lane3Excursions + " lane3BootExcursions=" + lane3BootExcursions
                 + " lane3Ops=[" + opBreakdown(lane3Ops) + "]"
                 + " lane3BootOps=[" + opBreakdown(lane3BootOps) + "]";
@@ -417,6 +459,8 @@ public final class BackendCallCounters {
                 + " lane2WindowDraws=" + (lane2WindowDrawsMain - lastReportedLane2WindowDrawsMain)
                 + " lane2WindowShadowDraws=" + (lane2WindowDrawsShadow - lastReportedLane2WindowDrawsShadow)
                 + " lane2WindowSkips=" + (lane2WindowSkips - lastReportedLane2WindowSkips)
+                + " lane2EmitNanos=" + (lane2EmitNanos - lastReportedLane2EmitNanos)
+                + " lane2EmitDrawNanos=" + (lane2EmitDrawNanos - lastReportedLane2EmitDrawNanos)
                 + " lane3Excursions=" + (lane3Excursions - lastReportedLane3Excursions));
         Lane3Op[] ops = Lane3Op.values();
         for (int i = 0; i < ops.length; i++) {
@@ -444,6 +488,8 @@ public final class BackendCallCounters {
         lastReportedLane2WindowDrawsMain = lane2WindowDrawsMain;
         lastReportedLane2WindowDrawsShadow = lane2WindowDrawsShadow;
         lastReportedLane2WindowSkips = lane2WindowSkips;
+        lastReportedLane2EmitNanos = lane2EmitNanos;
+        lastReportedLane2EmitDrawNanos = lane2EmitDrawNanos;
         System.arraycopy(lane3Ops, 0, lastReportedLane3Ops, 0, lane3Ops.length);
         lastReportedFrame = frameId;
     }
