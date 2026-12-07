@@ -3566,3 +3566,35 @@ with `build/cropimg.ps1`. Findings:
 - Creative-menu cube shading/culling — FIXED earlier (commit ca98096):
   vanilla's two-light GUI diffuse gated on the captured GL_LIGHTING state,
   plus back-face culling. Matthew confirmed.
+
+### First-person hand/items — in progress (2026-12-06)
+
+The capture chain exists end to end (FirstPersonCapture + JavaFirstPerson +
+JavaEntities framePose into HAND draws through EntityPipeline). Verified in
+game: non-enchanted flat items (flint-and-steel) render correctly. Two open
+problems:
+
+- Enchanted items render GIANT in hand (dev.98): the enchanted book fills a
+  quarter of the screen, clearly oversized, while a held block looked closer
+  to correct scale. The base emission path is shared with the working flint
+  case, so the scale error is either in how multi-part/tint item models
+  resolve or an interaction exposed only once hasEffect items pass the gate
+  (they were previously rejected and invisible). NOT yet diagnosed — compare
+  JavaFirstPerson.matrix against native/src/first_person.rs (the Rust chain
+  was verified correct) and check whether root/display-transform composition
+  differs. The glint emission itself (tex matrix) cannot scale geometry —
+  it only touches UVs — so the giant base-shaped book points elsewhere.
+- The dev.98 crash had two independent layers: (1) deploy-while-running zip
+  corruption (the jar was overwritten at 20:48 while the JVM lazily loaded
+  classes — NEVER deploy while the game is up; close-test-game.ps1 first),
+  and (2) a genuine ItemPipeline overflow: the state-key scan hit index
+  1048576 == capacity, meaning ~1M item quads in one frame or op ranges
+  desynced from written quads. Diagnostics committed: one-shot stack capture
+  when the batch crosses 64k quads, plus a scan clamp. Reproduce with an
+  enchanted item in hand + inventory open and read the logged stack.
+
+The hand glint emission (FirstPersonCapture.glint) is UNCOMMITTED in the
+working tree — it exposes enchanted items to the broken-scale path, so it
+should not ship until the scale bug is fixed. The Material constructor order
+was verified correct (texture, sampler, color, lightmap, flags, depth,
+blend, alphaFunc, alphaRef, blendColor, overlay, tex).
