@@ -32,6 +32,24 @@ public final class SectionVisibilityGraph {
     private static final int[] DX = {0, 0, 0, 0, -1, 1};
     private static final int[] DY = {-1, 1, 0, 0, 0, 0};
     private static final int[] DZ = {0, 0, -1, 1, 0, 0};
+    /** Upper two bits of {@link #visitedOutDirs}: per-cell frustum test memoization within one BFS epoch. */
+    private static final int FRUSTUM_TESTED = 0x40;
+    private static final int FRUSTUM_INSIDE = 0x80;
+    /** Maps a 6-bit {@code dirsVisited} mask to the mask of their opposite directions ({@code d ^ 1}). */
+    private static final int[] OPPOSITE_MASK_64 = new int[64];
+    static {
+        for (int mask = 0; mask < 64; mask++) {
+            int opp = 0;
+            for (int d = 0; d < 6; d++) {
+                if ((mask & (1 << d)) != 0) {
+                    opp |= 1 << (d ^ 1);
+                }
+            }
+            OPPOSITE_MASK_64[mask] = opp;
+        }
+    }
+    /** Per-direction cell index deltas for the active grid: {-strideY, +strideY, -sizeX, +sizeX, -1, +1}. */
+    private final int[] dCell = new int[6];
 
     private static final int MAX_GRID_XZ = 96;
     private static final int MAX_GRID_Y = 48;
@@ -248,6 +266,13 @@ public final class SectionVisibilityGraph {
         double camY = pose.y();
         double camZ = pose.z();
         int strideY = gridSizeX * gridSizeZ;
+        int[] step = dCell;
+        step[0] = -strideY;
+        step[1] = strideY;
+        step[2] = -gridSizeX;
+        step[3] = gridSizeX;
+        step[4] = -1;
+        step[5] = 1;
 
         if (relY >= 0 && relY < gridSizeY) {
             int startCell = relX + gridSizeX * (relZ + gridSizeZ * relY);
@@ -319,15 +344,13 @@ public final class SectionVisibilityGraph {
             int allowedOut;
             if (entryFace == ROOT_ENTRY) {
                 allowedOut = ALL_DIRS;
+            } else if ((flags & SectionDesc.FLAG_VISIBILITY_BAKED) == 0) {
+                allowedOut = ALL_DIRS & ~(1 << entryFace) & ~OPPOSITE_MASK_64[dirsVisited];
             } else {
+                int blocked = (1 << entryFace) | OPPOSITE_MASK_64[dirsVisited];
                 allowedOut = 0;
-                for (int d = 0; d < 6; d++) {
-                    if (d == entryFace) {
-                        continue;
-                    }
-                    if ((dirsVisited & (1 << (d ^ 1))) != 0) {
-                        continue;
-                    }
+                for (int candidates = ALL_DIRS & ~blocked; candidates != 0; candidates &= candidates - 1) {
+                    int d = Integer.numberOfTrailingZeros(candidates);
                     if (SectionDesc.canSeeThrough(flags, entryFace, d)) {
                         allowedOut |= (1 << d);
                     }
@@ -345,26 +368,34 @@ public final class SectionVisibilityGraph {
             int z = cellCoordZ[cell];
             int x = cellCoordX[cell];
 
-            for (int d = 0; d < 6; d++) {
-                if ((newOut & (1 << d)) == 0) {
-                    continue;
-                }
+            for (int bits = newOut; bits != 0; bits &= bits - 1) {
+                int d = Integer.numberOfTrailingZeros(bits);
                 int nx = x + DX[d];
                 int ny = y + DY[d];
                 int nz = z + DZ[d];
                 if (nx < 0 || nx >= gridSizeX || ny < 0 || ny >= gridSizeY || nz < 0 || nz >= gridSizeZ) {
                     continue;
                 }
+                int nCell = cell + step[d];
                 int worldX = gridMinX + nx;
                 int worldY = gridMinY + ny;
                 int worldZ = gridMinZ + nz;
                 if (Math.abs(worldX - camSX) > 1 || Math.abs(worldY - camSY) > 1 || Math.abs(worldZ - camSZ) > 1) {
-                    if (!frustum.intersectsSectionAabb(
-                            worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ)) {
-                        continue;
+                    int nState = visitedEpoch[nCell] == bfsEpoch ? (visitedOutDirs[nCell] & 0xFF) : 0;
+                    if ((nState & FRUSTUM_TESTED) != 0) {
+                        if ((nState & FRUSTUM_INSIDE) == 0) {
+                            continue;
+                        }
+                    } else {
+                        boolean inside = frustum.intersectsSectionAabb(
+                                worldX * 16.0 - camX, worldY * 16.0 - camY, worldZ * 16.0 - camZ);
+                        visitedEpoch[nCell] = bfsEpoch;
+                        visitedOutDirs[nCell] = (byte) (nState | FRUSTUM_TESTED | (inside ? FRUSTUM_INSIDE : 0));
+                        if (!inside) {
+                            continue;
+                        }
                     }
                 }
-                int nCell = nx + gridSizeX * (nz + gridSizeZ * ny);
                 int slotPlus1 = slotAtCell[nCell];
                 if (slotPlus1 > 0) {
                     int slot = slotPlus1 - 1;
@@ -780,8 +811,9 @@ public final class SectionVisibilityGraph {
     }
 
     private void storeVisitedMask(int cell, int mask) {
+        int existing = visitedEpoch[cell] == bfsEpoch ? (visitedOutDirs[cell] & 0xC0) : 0;
         visitedEpoch[cell] = bfsEpoch;
-        visitedOutDirs[cell] = (byte) mask;
+        visitedOutDirs[cell] = (byte) (existing | (mask & 0x3F));
     }
 
     private int enqueue(int tail, int cell, int entryFace, int dirsVisited) {
