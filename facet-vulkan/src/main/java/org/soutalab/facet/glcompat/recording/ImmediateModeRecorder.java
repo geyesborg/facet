@@ -206,6 +206,36 @@ public final class ImmediateModeRecorder {
     private static final AtomicInteger INVALID_READ_LOG_COUNT = new AtomicInteger();
     private static final int INVALID_READ_LOG_LIMIT = 64;
 
+    // Record-time loss census for client-array draws. The 0.3 line lost this draw family twice -
+    // once at list registration and once at the uploader (14c9ee397) - and both times the loss was
+    // silent: the list stored state commands only and replayed as nothing. These counters name the
+    // ways a recorded client-array draw can still come back empty, so a leg can separate "the draw
+    // never entered the recording" from "recorded but not drawn" instead of guessing from pixels.
+    private static final AtomicInteger DLREC_PROCESS_CALLS = new AtomicInteger();
+    private static final AtomicInteger DLREC_NULL_NO_POSITION = new AtomicInteger();
+    private static final AtomicInteger DLREC_NULL_EMPTY = new AtomicInteger();
+    private static final AtomicInteger DLREC_ADDRESS_ATTRIBS_READ = new AtomicInteger();
+
+    /** Client-array draw conversions attempted during recording (all three process* entries). */
+    public static int dlrecProcessCalls() {
+        return DLREC_PROCESS_CALLS.get();
+    }
+
+    /** Conversions that produced nothing because no position reader could be built. */
+    public static int dlrecNullNoPosition() {
+        return DLREC_NULL_NO_POSITION.get();
+    }
+
+    /** Conversions that produced no geometry (empty index scan, unreadable element buffer, empty primitive). */
+    public static int dlrecNullEmpty() {
+        return DLREC_NULL_EMPTY.get();
+    }
+
+    /** Enabled attribs read through the raw-address form while recording. */
+    public static int dlrecAddressAttribsRead() {
+        return DLREC_ADDRESS_ATTRIBS_READ.get();
+    }
+
     static {
         for (int i = 0; i < NUM_ATTRIBS; i++) {
             readers[i] = new AttribReader();
@@ -217,12 +247,18 @@ public final class ImmediateModeRecorder {
      * Reads vertex data from VBOs or client memory referenced by VAOManager and converts to immediate mode geometry.
      */
     public static DirectTessellator processDrawArraysFromAttribs(int mode, int first, int count) {
+        DLREC_PROCESS_CALLS.incrementAndGet();
         final int readVBOCount = readbackAttribVBOs(first, count);
 
         try {
             prepareReaders();
-            if (positionReaderIndex < 0) return null;
-            return readVerticesFromBuffer(mode, first, count);
+            if (positionReaderIndex < 0) {
+                DLREC_NULL_NO_POSITION.incrementAndGet();
+                return null;
+            }
+            final DirectTessellator result = readVerticesFromBuffer(mode, first, count);
+            if (result == null) DLREC_NULL_EMPTY.incrementAndGet();
+            return result;
         } finally {
             freeReadbackBuffers(readVBOCount);
         }
@@ -233,14 +269,21 @@ public final class ImmediateModeRecorder {
      * The index range is scanned first so only the vertex window the draw actually touches is read back.
      */
     public static DirectTessellator processDrawElementsFromAttribs(int mode, int count, int indexType, long indices) {
+        DLREC_PROCESS_CALLS.incrementAndGet();
         final long minMax = QuadConverter.scanMinMaxIndex(indices, indexType, count);
-        if (minMax == -1L) return null;
+        if (minMax == -1L) {
+            DLREC_NULL_EMPTY.incrementAndGet();
+            return null;
+        }
         final int minVertex = (int) (minMax & 0xFFFFFFFFL);
         final int maxVertex = (int) (minMax >>> 32);
         final int readVBOCount = readbackAttribVBOs(minVertex, maxVertex - minVertex + 1);
         try {
             prepareReaders();
-            if (positionReaderIndex < 0) return null;
+            if (positionReaderIndex < 0) {
+                DLREC_NULL_NO_POSITION.incrementAndGet();
+                return null;
+            }
             begin(mode);
             final DirectTessellator t = tessellator();
             final int indexSize = GLTypes.sizeBytes(indexType);
@@ -253,7 +296,9 @@ public final class ImmediateModeRecorder {
                 };
                 readVertexFromBuffer(t, vertex);
             }
-            return end();
+            final DirectTessellator result = end();
+            if (result == null) DLREC_NULL_EMPTY.incrementAndGet();
+            return result;
         } finally {
             freeReadbackBuffers(readVBOCount);
         }
@@ -264,18 +309,23 @@ public final class ImmediateModeRecorder {
      */
     public static DirectTessellator processDrawElementsFromVBO(int mode, int indicesCount, int indexType, long indicesOffset, int eboId) {
         if (eboId == 0) return null;
+        DLREC_PROCESS_CALLS.incrementAndGet();
 
         final int readVBOCount = readbackAttribVBOs(-1, 0);
 
         try {
             prepareReaders();
-            if (positionReaderIndex < 0) return null;
+            if (positionReaderIndex < 0) {
+                DLREC_NULL_NO_POSITION.incrementAndGet();
+                return null;
+            }
 
             final int prevEBO = GLStateManager.getBoundEBO();
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, eboId);
             final int eboSize = EXECUTOR.getBufferParameteri(GL15.GL_ELEMENT_ARRAY_BUFFER, GL15.GL_BUFFER_SIZE);
             if (eboSize <= 0) {
                 GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEBO);
+                DLREC_NULL_EMPTY.incrementAndGet();
                 return null;
             }
 
@@ -285,6 +335,7 @@ public final class ImmediateModeRecorder {
             if (eboReadOffset + eboReadSize > eboSize) {
                 GLStateManager.LOGGER.warn("[EBO] Read range {}+{} exceeds buffer size {}", eboReadOffset, eboReadSize, eboSize);
                 GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEBO);
+                DLREC_NULL_EMPTY.incrementAndGet();
                 return null;
             }
             final ByteBuffer eboData = MemoryUtilities.memAlloc(eboReadSize);
@@ -292,7 +343,9 @@ public final class ImmediateModeRecorder {
             GLSMBuffers.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, prevEBO);
 
             try {
-                return readVerticesFromBufferIndexed(mode, eboData, indexType, 0, indicesCount);
+                final DirectTessellator result = readVerticesFromBufferIndexed(mode, eboData, indexType, 0, indicesCount);
+                if (result == null) DLREC_NULL_EMPTY.incrementAndGet();
+                return result;
             } finally {
                 MemoryUtilities.memFree(eboData);
             }
@@ -378,6 +431,25 @@ public final class ImmediateModeRecorder {
             } else if (a.clientPointer != null) {
                 // Client-memory attrib — use pointer directly (no allocation needed)
                 scratchAttribBuffers[i] = a.clientPointer;
+            } else if (a.clientAddress != 0L) {
+                // Address-form attrib: the pointer argument was a raw memory address - no
+                // ARRAY_BUFFER bound and no buffer object. This is the form every LWJGL
+                // buffer-overload call takes once the transformer routes it to the
+                // long-pointer entry points: GVCR2's Tessellator2 and Flan's TmtTessellator
+                // both draw their display lists this way. The live path reads the same
+                // address through VAOManager.uploadClientArraysToVBO; the recorder skipped
+                // the attrib outright, so no position reader was ever built, the draw was
+                // dropped at compile time, and the list kept only its state commands -
+                // recorded, replayed, and presenting nothing. The extent is the draw's own
+                // vertex window, the only bound an address carries; the base offset is
+                // a.offset, which for this form IS the address (VAOManager.store), so the
+                // readers index from the start of the wrapped window.
+                final int extent = VAOManager.computeAddressUploadLength(a, firstVertex, vertexCount);
+                if (extent > 0) {
+                    scratchAttribBuffers[i] = MemoryUtilities.memByteBuffer(a.clientAddress, extent);
+                    scratchAttribBaseOffsets[i] = a.offset;
+                    DLREC_ADDRESS_ATTRIBS_READ.incrementAndGet();
+                }
             }
         }
 

@@ -36,6 +36,20 @@ final class TextureCopyServiceGetTexImageRefusalContractTest {
     }
 
     @Test
+    void mainColourNameFallsBackToTheFrameImage() throws Exception {
+        String source = Files.readString(Path.of(
+                "src/main/java/org/soutalab/facet/vulkan/TextureCopyService.java"));
+        int start = source.indexOf("public boolean facet$getTexImage(");
+        int end = source.indexOf("private int getTexImageServes;", start);
+        assertTrue(start > 0 && end > start, "facet$getTexImage body must be locatable");
+        String body = source.substring(start, end);
+        assertTrue(body.contains("FACET_GET_TEX_IMAGE_WINDOW"),
+                "an unplaceable read of the main framebuffer's colour texture must be served from the frame image");
+        assertTrue(body.contains("framebufferColorTextureName(mainIdentity)"),
+                "the fallback must be scoped to the name the main identity's attachment record carries");
+    }
+
+    @Test
     void captureEntrySurfacesUnservedReads() throws Exception {
         String source = Files.readString(Path.of(
                 "src/main/java/org/soutalab/facet/glcompat/capture/DirectGlCaptureEntry.java"));

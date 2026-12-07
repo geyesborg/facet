@@ -185,6 +185,38 @@ colour texture が駐留鍵と違えば先に `facet$forgetDeletedFramebuffer(id
 駐留リークを伸ばしているのが計測されたとき（`deleteTexture` の通知ループを全 slot へ広げる）、332 が identity の
 **導出**に触る設計に変わったとき。恒久案は allocator 側で名前に発行世代を付け、identity を `(name, issueSerial)` にする。
 
+## 広告する GL 文字列の決定（BH-35 の継承）
+
+スタブが `glGetString` に答える値は「名乗れる最高」ではなく、**列挙で見つけた全ゲートを通過し、
+裏付けのある最小**に決める（BH-35、2026-10-12。原典は削除済み `docs/scope-and-limits.md` §2.1）。
+入口を no-op で答えるのに上位版や拡張を名乗るのは、同じ欠陥である。
+
+- 床の根拠: バニラ `OpenGlHelper.initializeShaders` の `framebufferSupported` は
+  `openGL14 && (FBO 拡張 || OpenGL30)` で、拡張を広告しない以上 `OpenGL30` が唯一の成立項。
+  3.0 未満では `shadersSupported` が落ち、輪郭・スペクタクル・ポストプロセス経路が消える。
+- 現行値: 実装の唯一の出所は `GlContextTerms`（`facet-vulkan` の `glcompat/capture`）で、
+  スタブ・LWJGL3 経路・状態トラッカ・整数クエリの全サーフェスが同じ terms を読む。
+  既定は **`GL_VERSION = "3.3.0 Facet"`**——GL45 広告 census（2026-11-30）が 3.3 面の
+  全ゲートに裏付けがあると実測し、床が BH-35 の 3.0 から上がった。要求された版そのものは
+  名乗らない（4.6 要求でも 3.3 が上限）。`GL_SHADING_LANGUAGE_VERSION` は同じ terms から
+  導出する（3.3 → `"3.30"`）。`GL_EXTENSIONS` は `""`（`DirectGlStateTracker` が答える）。
+- no-op で答えてよい基準: **自分が読む状態を持たず、画素を変えない**呼び出しだけ。
+  現行の no-op 一覧の実体は `GlFunctionTable` の `noops` 配列。描画経路にある名前を
+  no-op にするのは境界違反であり、未モデルの到達は記録される側に置く。
+
+### array-records（bindless 即時描画）の設計確定事項（2026-10-31）
+
+旧 `docs/new_architecture.md` 末尾の設計確定メモから復元。records 経路に触るときの前提事実:
+
+- records の stride は 224B。lit が 208..215 を使うため **216..223 の 8B が空き**で、
+  texture array index はそこへ書く。
+- bindless set は `UPDATE_AFTER_BIND` 前提（記録バッファが名前を残したまま書き換わる）。
+  array index の寿命は window 内で固定（array は reset されない）。
+- 誤帰属の訂正: `drawn[perFrame]=112` の正体は即時 group ではなく **model multi-draw run**
+  （`ModelReplay` が texture array + multi-draw indirect で既にまとめ描画している）。
+  同日の draw-key census（groups=13,440 / distinctKeys=54 / switches=12,839）も、
+  即時 path の値ではなくこの run 集合の話として読み直すこと。
+
 ## 参考実装と採用順位
 
 | 優先 | 実装 | 取り入れるもの | ライセンス |
