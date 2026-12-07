@@ -201,9 +201,16 @@ class DirectGlMainTargetBracketContractTest {
         int end = source.indexOf("VulkanGlTexture.beginLayoutRecording", start);
         assertTrue(end > start, "the publication block ends before layout recording begins");
         String seat = source.substring(start, end);
-        assertTrue(seat.contains("frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT"),
+        assertTrue(seat.contains("mainFramePublicationCache.getOrCreate("),
+                "the publication seat delegates pair construction to MainFramePublicationCache");
+        assertTrue(seat.contains("frameTarget.colorImage()") && seat.contains("frameTarget.depthImage()"),
+                "the publication seat passes the owner's colour and depth images");
+        int cacheStart = source.indexOf("static final class MainFramePublicationCache");
+        assertTrue(cacheStart > end, "MainFramePublicationCache is defined in FrameCoordinator");
+        String cache = source.substring(cacheStart);
+        assertTrue(cache.contains("colorImage, GllessFrameTarget.COLOR_RENDER_LAYOUT"),
                 "the published colour layout is the owner's main render layout");
-        assertTrue(seat.contains("frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
+        assertTrue(cache.contains("depthImage, GllessFrameTarget.DEPTH_RENDER_LAYOUT"),
                 "the published depth layout is the owner's render layout");
         // The defect this pins: the seat once read the frame-head tracked snapshot and
         // substituted VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL whenever it differed,
@@ -214,9 +221,11 @@ class DirectGlMainTargetBracketContractTest {
         // VUID-vkCmdBeginRendering-pRenderingInfo-09592, and the probe families recorded
         // under the invalid begin never landed in the image. The published pair therefore
         // derives from the owner's render layouts, never from the tracked snapshot.
-        assertTrue(!seat.contains("colorImageLayout()") && !seat.contains(".depthLayout()"),
+        assertTrue(!seat.contains("colorImageLayout()") && !seat.contains(".depthLayout()")
+                        && !cache.contains("colorImageLayout()") && !cache.contains(".depthLayout()"),
                 "the published pair does not derive from the tracked snapshot");
-        assertTrue(!seat.contains("VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL"),
+        assertTrue(!seat.contains("VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL")
+                        && !cache.contains("VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL"),
                 "no substitution toward an attachment-optimal layout at the publication seat");
     }
 

@@ -1061,19 +1061,6 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // chooser rather than restated as a literal that can drift from the image.
             if (seatTargets != null && this.funnel.frameTarget instanceof GllessFrameTarget frameTarget) {
                 int depthFormat = VulkanDepthFormat.chosen(this.context.physicalDevice());
-                org.soutalab.facet.core.frame.ActiveRenderTargets mainTargets =
-                        new org.soutalab.facet.core.frame.ActiveRenderTargets(
-                                java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                        frameTarget.colorView(), frameTarget.colorFormat(),
-                                        org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                        org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                                frameTarget.depthStencilView() != 0L
-                                        ? new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                                frameTarget.depthStencilView(), depthFormat,
-                                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)
-                                        : null,
-                                frameTarget.width(), frameTarget.height());
                 // The main images ride with the publication for the sink's LOAD resume:
                 // the layouts its own rendering keeps, unconditionally - colour
                 // COLOR_RENDER_LAYOUT, depth DEPTH_RENDER_LAYOUT. The frame target's
@@ -1084,11 +1071,14 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
                 // layout the image never has (the confirmation leg measured exactly
                 // that as VUID-vkCmdBeginRendering-pRenderingInfo-09592). The tracked
                 // snapshot is therefore not consulted for the published pair at all.
-                DirectGlFrameBridge.bindFrame(this.commandBuffer, mainTargets,
-                        new DirectGlFrameBridge.MainImages(
-                                frameTarget.colorImage(), GllessFrameTarget.COLOR_RENDER_LAYOUT,
-                                frameTarget.depthImage(), GllessFrameTarget.DEPTH_RENDER_LAYOUT,
-                                VulkanDepthFormat.hasStencil(depthFormat)));
+                // L5: cache the immutable (ActiveRenderTargets, MainImages) pair keyed by the
+                // complete input handle/format/extent tuple so swapchain borrow cycling and
+                // resize/rebuild stay exact with zero steady-state allocations.
+                MainFramePublication publication = this.mainFramePublicationCache.getOrCreate(
+                        frameTarget.colorImage(), frameTarget.colorView(), frameTarget.colorFormat(),
+                        frameTarget.depthImage(), frameTarget.depthStencilView(), depthFormat,
+                        frameTarget.width(), frameTarget.height());
+                DirectGlFrameBridge.bindFrame(this.commandBuffer, publication.targets(), publication.images());
             }
             // N05(2): bind every foreign-image transition recorded into this buffer to this recording. It becomes
             // fact only when the submission that carries it is accepted; opening a recording on a handle that still
@@ -3757,5 +3747,86 @@ public void setLastFrameReachedQueue(boolean reached) {
         return className.startsWith("org.soutalab.facet.vulkan.Lane2ImmediateRecorder")
                 || className.startsWith("org.soutalab.facet.vulkan.FrameCoordinator")
                 || className.startsWith("org.soutalab.facet.vulkan.VulkanBackendAdapter");
+    }
+
+    /** L5: per-coordinator cache of the immutable main-frame publication pair (targets + images). */
+    private final MainFramePublicationCache mainFramePublicationCache = new MainFramePublicationCache();
+
+    record MainFramePublication(
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets,
+            DirectGlFrameBridge.MainImages images) {
+    }
+
+    /**
+     * Small fixed-size associative cache for {@link MainFramePublication} keyed by every non-constant
+     * input to {@link org.soutalab.facet.core.frame.ActiveRenderTargets} and
+     * {@link DirectGlFrameBridge.MainImages}:
+     * {@code (colorImage, colorView, colorFormat, depthImage, depthStencilView, depthFormat, width, height)}.
+     * Holds all swapchain borrow images plus the owned fallback image simultaneously across frames;
+     * any resize, swapchain rebuild, format change, or handle replacement misses and builds a fresh
+     * immutable pair.
+     */
+    static final class MainFramePublicationCache {
+        static final int CAPACITY = 8;
+
+        private final long[] colorImages = new long[CAPACITY];
+        private final long[] colorViews = new long[CAPACITY];
+        private final int[] colorFormats = new int[CAPACITY];
+        private final long[] depthImages = new long[CAPACITY];
+        private final long[] depthStencilViews = new long[CAPACITY];
+        private final int[] depthFormats = new int[CAPACITY];
+        private final int[] widths = new int[CAPACITY];
+        private final int[] heights = new int[CAPACITY];
+        private final MainFramePublication[] values = new MainFramePublication[CAPACITY];
+        private int count;
+        private int cursor;
+
+        MainFramePublication getOrCreate(
+                long colorImage, long colorView, int colorFormat,
+                long depthImage, long depthStencilView, int depthFormat,
+                int width, int height) {
+            for (int i = 0; i < this.count; i++) {
+                if (this.colorViews[i] == colorView
+                        && this.colorImages[i] == colorImage
+                        && this.depthStencilViews[i] == depthStencilView
+                        && this.depthImages[i] == depthImage
+                        && this.widths[i] == width
+                        && this.heights[i] == height
+                        && this.colorFormats[i] == colorFormat
+                        && this.depthFormats[i] == depthFormat) {
+                    return this.values[i];
+                }
+            }
+            org.soutalab.facet.core.frame.ActiveRenderTargets mainTargets =
+                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                    colorView, colorFormat,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                            depthStencilView != 0L
+                                    ? new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                            depthStencilView, depthFormat,
+                                            org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                            org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)
+                                    : null,
+                            width, height);
+            DirectGlFrameBridge.MainImages mainImages = new DirectGlFrameBridge.MainImages(
+                    colorImage, GllessFrameTarget.COLOR_RENDER_LAYOUT,
+                    depthImage, GllessFrameTarget.DEPTH_RENDER_LAYOUT,
+                    VulkanDepthFormat.hasStencil(depthFormat));
+            MainFramePublication created = new MainFramePublication(mainTargets, mainImages);
+            int slot = this.count < CAPACITY ? this.count++ : this.cursor;
+            this.cursor = (slot + 1) % CAPACITY;
+            this.colorImages[slot] = colorImage;
+            this.colorViews[slot] = colorView;
+            this.colorFormats[slot] = colorFormat;
+            this.depthImages[slot] = depthImage;
+            this.depthStencilViews[slot] = depthStencilView;
+            this.depthFormats[slot] = depthFormat;
+            this.widths[slot] = width;
+            this.heights[slot] = height;
+            this.values[slot] = created;
+            return created;
+        }
     }
 }

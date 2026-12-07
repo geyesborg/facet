@@ -2218,9 +2218,64 @@ public final class VulkanSwapchain {
                 return "present image: vkQueuePresentKHR returned " + presented;
             }
             this.lastPresentSucceeded = true;
-            return "present image: blitted " + width + "x" + height + " onto image " + index.get(0) + " (" + presented
-                    + ")";
+            return formatBlitPresentResult(width, height, index.get(0), presented);
         }
+    }
+
+    /** L8 (PERF-SCOUT6 F-3): pre-built present success strings so steady-state presents allocate nothing. */
+    private static final int CACHED_PRESENT_IMAGE_INDICES = 8;
+    private static final String[] DIRECT_ASYNC_RESULT_STRINGS = buildDirectAsyncResultStrings();
+    private static final String[] DIRECT_SUCCESS_RESULT_STRINGS = buildDirectSuccessResultStrings();
+    private int cachedBlitResultWidth = -1;
+    private int cachedBlitResultHeight = -1;
+    private final String[] cachedBlitSuccessResults = new String[CACHED_PRESENT_IMAGE_INDICES];
+
+    private static String[] buildDirectAsyncResultStrings() {
+        String[] table = new String[CACHED_PRESENT_IMAGE_INDICES];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = "present image: direct image " + i + " (async)";
+        }
+        return table;
+    }
+
+    private static String[] buildDirectSuccessResultStrings() {
+        String[] table = new String[CACHED_PRESENT_IMAGE_INDICES];
+        for (int i = 0; i < table.length; i++) {
+            table[i] = "present image: direct image " + i + " (" + VK_SUCCESS + ")";
+        }
+        return table;
+    }
+
+    static String formatDirectAsyncResult(int imageIndex) {
+        if (imageIndex >= 0 && imageIndex < CACHED_PRESENT_IMAGE_INDICES) {
+            return DIRECT_ASYNC_RESULT_STRINGS[imageIndex];
+        }
+        return "present image: direct image " + imageIndex + " (async)";
+    }
+
+    static String formatDirectPresentResult(int imageIndex, int presented) {
+        if (presented == VK_SUCCESS && imageIndex >= 0 && imageIndex < CACHED_PRESENT_IMAGE_INDICES) {
+            return DIRECT_SUCCESS_RESULT_STRINGS[imageIndex];
+        }
+        return "present image: direct image " + imageIndex + " (" + presented + ")";
+    }
+
+    String formatBlitPresentResult(int width, int height, int imageIndex, int presented) {
+        if (presented == VK_SUCCESS && imageIndex >= 0 && imageIndex < CACHED_PRESENT_IMAGE_INDICES) {
+            if (this.cachedBlitResultWidth != width || this.cachedBlitResultHeight != height) {
+                java.util.Arrays.fill(this.cachedBlitSuccessResults, null);
+                this.cachedBlitResultWidth = width;
+                this.cachedBlitResultHeight = height;
+            }
+            String cached = this.cachedBlitSuccessResults[imageIndex];
+            if (cached == null) {
+                cached = "present image: blitted " + width + "x" + height + " onto image " + imageIndex
+                        + " (" + VK_SUCCESS + ")";
+                this.cachedBlitSuccessResults[imageIndex] = cached;
+            }
+            return cached;
+        }
+        return "present image: blitted " + width + "x" + height + " onto image " + imageIndex + " (" + presented + ")";
     }
 
     /**
@@ -2532,7 +2587,7 @@ public final class VulkanSwapchain {
                     target.releasePresentBorrow();
                     this.lastPresentSubmitDone = true;
                     this.lastPresentSucceeded = true;
-                    return "present image: direct image " + imageIndex + " (async)";
+                    return formatDirectAsyncResult(imageIndex);
                 }
                 this.context.facet$flushBatchedSubmits();
                 submitError = null;
@@ -2616,7 +2671,7 @@ public final class VulkanSwapchain {
                 return "present image: the direct present returned " + presented;
             }
             this.lastPresentSucceeded = true;
-            return "present image: direct image " + imageIndex + " (" + presented + ")";
+            return formatDirectPresentResult(imageIndex, presented);
         }
     }
 
