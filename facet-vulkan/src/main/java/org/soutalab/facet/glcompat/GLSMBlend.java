@@ -253,6 +253,17 @@ public final class GLSMBlend {
         ctx().blendState.setFuncUnknownState();
     }
 
+    /**
+     * Whether the HUD-cache alpha/blend override may be in force for a draw: only while the
+     * back-face redirect is active AND the bound target is the main framebuffer. A mod that
+     * binds its own FBO mid-redirect (Xaero's minimap framebuffer) must draw with its real
+     * alpha/blend state, or its internal alpha masks (circular clip, transparent background,
+     * icon compositing) are overwritten by the override (ruling 2026-12-07, finding 1).
+     */
+    public static boolean hudCacheOverrideEffective(boolean redirectActive, boolean boundIsMain) {
+        return redirectActive && boundIsMain;
+    }
+
     public static void setHudCacheOverride(boolean enabled) {
         if (GLSMConfig.hudCacheOverride == enabled) return;
         GLSMConfig.hudCacheOverride = enabled;

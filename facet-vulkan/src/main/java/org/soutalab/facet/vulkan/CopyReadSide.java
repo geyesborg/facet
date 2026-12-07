@@ -1320,6 +1320,41 @@ final class CopyReadSide {
         refreshLightmapMirror();
     }
 
+    /**
+     * Advances the atlas mirror's establishment from a frame boundary (item 20): the pre-join ride.
+     * <p>
+     * The establishment's only refresh seats are the terrain entry and the pack frame opening, and
+     * neither runs before the first world frame - so a stitch backlog filed at startup sat untouched
+     * through the title screen and the join loading screen, however long they lasted, and drained in
+     * one slice inside the first terrain frame. This ride runs the same refresh from the frame
+     * boundary every presented frame reaches, menu frames included, so the budgeted drain spends the
+     * pre-join frames - where the client is otherwise waiting on the integrated server - instead of
+     * the join frame. The gates keep it a no-op outside the one window it exists for: a published
+     * mirror ends it, the failure cadence backs it off (the in-world refresh ticks that cadence down
+     * and retries there, as before), an unnamed atlas has nothing to take, and a level with no pending
+     * backlog has no drain to advance - the indivisible supplies stay at their existing seats.
+     */
+    void preEstablishAtlasMirror() {
+        if (seatOwner.atlasTexture != null || funnel.atlasRefreshCountdown > 0) {
+            return;
+        }
+        int atlasId = LightmapIdSource.atlasTextureId();
+        if (atlasId == 0
+                || !VulkanTextureRegistry.captureStore().textureHasPendingPatches(atlasId, 0)) {
+            return;
+        }
+        try {
+            refreshAtlasMirror();
+        } catch (RuntimeException | LinkageError error) {
+            // The refresh's own failure handling covers its establishment block; a failure in the
+            // preamble outside it must still not reach the frame, and it backs off on the same cadence
+            // a failed establishment uses.
+            frame.reports.record("block atlas pre-establish failed: "
+                    + Lane2ImmediateRecorder.describe(error));
+            funnel.atlasRefreshCountdown = 400;
+        }
+    }
+
     /** Takes the block atlas's mirror when its name is known, on the cadence the terrain sampler needs. */
     private void refreshAtlasMirror() {
         // A terrain material names the atlas and lightmap resources. Whichever GUI/entity texture happened to be
@@ -1387,7 +1422,18 @@ final class CopyReadSide {
                 // The R-125 write journal arms on the same seat, so the writes that build
                 // the content and the writes that land after establishment are one record.
                 AtlasWriteJournal.watch(image, atlasId);
-                funnel.facet$establishAtlasImage(atlasId, image, "atlas");
+                if (!funnel.facet$establishAtlasImage(atlasId, image, "atlas")) {
+                    // Item 20: the stitch's backlog is still draining, one budgeted slice per refresh.
+                    // The field keeps naming no mirror - the terrain pass's skip guard reads it for
+                    // null - and the cadence re-arms at once, so the next refresh (a pre-join frame
+                    // boundary, a pack frame opening, or the terrain entry) applies the next slice
+                    // instead of waiting out the 400-frame cadence. The establishment tail below (the
+                    // journal's established mark, the poison control, the PBR companions, the
+                    // publication itself) belongs to the completed supply and runs on the call that
+                    // finishes the drain.
+                    funnel.atlasRefreshCountdown = 0;
+                    return;
+                }
                 AtlasWriteJournal.markEstablished();
                 // The R-125 poison control's firing point (off unless
                 // -Dfacet.debug.atlasPoisonCells): the establishment supply has run
