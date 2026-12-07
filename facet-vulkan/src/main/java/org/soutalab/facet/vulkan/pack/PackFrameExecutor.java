@@ -986,12 +986,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         return terrainKey(kind) + ":general";
     }
 
+    // Pass keys are baked once per distinct pass name and the same String
+    // instance is reused every frame (CPU lever C-3): pass names come from the
+    // immutable plan, so the key set is bounded by the pack's pass table.
+    private static final Map<String, String> PASS_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final Map<String, String> COMPUTE_KEY_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
     static String passKey(String passName) {
-        return "pass:" + passName;
+        return PASS_KEY_CACHE.computeIfAbsent(passName, name -> "pass:" + name);
     }
 
     static String computeKey(String passName) {
-        return "compute:" + passName;
+        return COMPUTE_KEY_CACHE.computeIfAbsent(passName, name -> "compute:" + name);
     }
 
     // ------------------------------------------------------ rendering depth contract
@@ -4279,10 +4285,11 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         if (name != null && attachments.has(name)) {
-            boolean nearest = pack.executionPlan().targetNamed(name)
+            var targetSpec = pack.executionPlan().targetNamed(name);
+            boolean nearest = targetSpec
                     .map(org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec::nearestFilter)
                     .orElse(false);
-            if (shadowSampler && !nearest && pack.executionPlan().targetNamed(name)
+            if (shadowSampler && !nearest && targetSpec
                     .map(spec -> spec.kind()
                                     == org.soutalab.facet.core.shader.PackExecutionPlan.RenderTargetSpec.Kind.SHADOW_MAP
                             && !spec.hardwareFiltering())
