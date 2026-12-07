@@ -6584,9 +6584,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Attaches the main framebuffer's clear to the last queued group of the main image, so the window that records
      * that group records the clear after its draws.
      * <p>
-     * The values are the ones the clear was issued with (the clear seat's mainClearValues), not the live
-     * {@code glClearColor}: the frame machinery learned that lesson already - a {@code framebufferClear} sets its own
-     * colour before clearing another target, so the live read gave the world frame a black clear.
+     * The values are the ones this clear was issued with. This seat reads them live, which at this seat IS the
+     * issued value: the hook runs synchronously inside the guest's {@code glClear} call, after its
+     * {@code glClearColor} / {@code glClearDepth} / {@code glColorMask}, and before the clear is recorded - and
+     * the issue-time snapshot ({@code mainClearValues} / {@code lastMainChannelMask}) is refreshed only by that
+     * recording, so here it still holds the PREVIOUS main clear's values (the #740 depth lesson, extended to the
+     * colour and the channel mask by harvest C-11 / 0.3 {@code f97f01558}). The seats that run later - the latch
+     * and the window acquire - keep reading the snapshot, because by then the live state belongs to whatever
+     * came in between (a {@code framebufferClear} sets its own colour before clearing another target, so a live
+     * read there gave the world frame a black clear).
      *
      * @return whether the clear was carried
      */
@@ -6613,7 +6619,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             closeCurrentImmediateGroup();
         }
         float[] rgba = this.mainClearCarriedRgba;
-        FramebufferClearState.current().mainClearValues(rgba);
+        // The colour is read live, not from the snapshot mainClearValues answers with, for
+        // exactly the reason the depth below is: the snapshot is refreshed only by issue(),
+        // which runs when the clear is recorded - after this hook - so it still holds the
+        // PREVIOUS main clear's colour. The live glClearColor at this seat is this clear's
+        // own value: the guest's glClearColor precedes its glClear in the stream, and this
+        // hook runs synchronously inside that glClear. A guest that re-aims the clear colour
+        // immediately before clearing (a minimap re-aiming its frame colour, say) was
+        // therefore carried with the earlier clear's colour. The black-clear lesson behind
+        // mainClearValues does not apply here: that was a seat reading live AFTER other
+        // clears had run in between; nothing runs between the guest's glClearColor and
+        // this read.
+        FramebufferClearState.current().clearColor(rgba);
         // The depth is read live, not from the snapshot mainClearValues answers with:
         // that snapshot (lastMainDepth) is refreshed only by issue(), and issue() runs
         // when the clear is recorded - after this hook, because both clear entrances
@@ -6633,9 +6650,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 if (group.postClears == null) {
                     group.postClears = new java.util.ArrayList<QueuedClear>(2);
                 }
-                // The channel mask pairs with the values: both are the issue-time snapshot
-                // (mainClearValues / lastMainChannelMask), never the live mask a later draw set.
-                int channelMask = FramebufferClearState.current().lastMainChannelMask();
+                // The channel mask pairs with the values: all three are read live at this
+                // seat, because the hook runs inside this clear's own glClear, before any
+                // later draw can set another mask - the live mask here is the mask THIS
+                // clear was issued under. The snapshot (lastMainChannelMask) still holds
+                // the previous main clear's mask, so an alpha-only clear issued after a
+                // full-mask frame clear (VoxelMap's colorMask (F,F,F,T) pass) was carried
+                // with the frame clear's full mask and erased every channel.
+                int channelMask = NativeRasterState.current().colorMask();
                 group.postClears.add(new QueuedClear(effective, rgba, depth, channelMask));
                 // The owner a discard hands the clear back under: the framebuffer this clear was issued
                 // against, which the predicate above has just shown to be the main one. Read now, while
