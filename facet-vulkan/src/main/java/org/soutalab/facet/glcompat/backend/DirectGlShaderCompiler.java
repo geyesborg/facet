@@ -118,20 +118,37 @@ public final class DirectGlShaderCompiler {
             // handing the sink a pair bundle here would drop the stage silently.
             return refuse(COMPILE_FAILED, "the geometry stage was not lowered");
         }
+        // Per-stage compilation, reviving the 0.3 practice (S2-017): shaderc's
+        // message does not name the stage (both stages enter under the same
+        // input name), so a failure is prefixed with the stage that produced
+        // it and the refusal can be told apart at a glance.
+        int[] vertexWords;
         try {
-            int[] vertexWords = toWords(ModShaderCompiler.compile(translated.vertex(), true));
-            int[] fragmentWords = toWords(ModShaderCompiler.compile(translated.fragment(), false));
-            SpirvModuleBundle bundle = translated.geometry() == null
-                    ? SpirvModuleBundle.of(vertexWords, fragmentWords)
-                    : new SpirvModuleBundle(vertexWords, fragmentWords,
-                            toWords(ModShaderCompiler.compileGeometry(translated.geometry())));
-            return new CompiledProgram(
-                    bundle,
-                    translated.attributes(), translated.uniforms(), translated.uniformBlockSize(),
-                    translated.samplers(), translated.fragOutputCount(), translated.blocks(), null);
+            vertexWords = toWords(ModShaderCompiler.compile(translated.vertex(), true));
         } catch (RuntimeException | LinkageError failure) {
-            return refuse(COMPILE_FAILED, "compilation failed: " + failure.getMessage());
+            return refuse(COMPILE_FAILED, "vertex stage: " + failure.getMessage());
         }
+        int[] fragmentWords;
+        try {
+            fragmentWords = toWords(ModShaderCompiler.compile(translated.fragment(), false));
+        } catch (RuntimeException | LinkageError failure) {
+            return refuse(COMPILE_FAILED, "fragment stage: " + failure.getMessage());
+        }
+        int[] geometryWords = null;
+        if (translated.geometry() != null) {
+            try {
+                geometryWords = toWords(ModShaderCompiler.compileGeometry(translated.geometry()));
+            } catch (RuntimeException | LinkageError failure) {
+                return refuse(COMPILE_FAILED, "geometry stage: " + failure.getMessage());
+            }
+        }
+        SpirvModuleBundle bundle = geometryWords == null
+                ? SpirvModuleBundle.of(vertexWords, fragmentWords)
+                : new SpirvModuleBundle(vertexWords, fragmentWords, geometryWords);
+        return new CompiledProgram(
+                bundle,
+                translated.attributes(), translated.uniforms(), translated.uniformBlockSize(),
+                translated.samplers(), translated.fragOutputCount(), translated.blocks(), null);
     }
 
     /** Translates and compiles one compute program. */

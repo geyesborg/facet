@@ -141,7 +141,6 @@ public final class HudCacheController {
     private boolean lastScreenOpen;
     private boolean lastHideGui;
     private int lastPackIdentity;
-    private long lastWorldTick = -1L;
     private long lastRefreshNanos;
 
     static boolean isLiveElement(RenderGameOverlayEvent.ElementType type, Set<String> userExclusions) {
@@ -157,6 +156,51 @@ public final class HudCacheController {
             default:
                 return userExclusions != null && userExclusions.contains(type.name());
         }
+    }
+
+    /**
+     * Layer-3 bounded refresh, judged on the configured interval alone (ruling 2026-12-07,
+     * finding 2). The previous form OR-ed in world-tick advance, and since the world tick runs
+     * at 20 Hz, any {@code hudCacheRefreshHz} below 20 was silently overwritten to 20 Hz.
+     * The default 20 Hz interval (50 ms) is one tick, so default behaviour is unchanged;
+     * vanilla state changes are still caught immediately by layer 2's fingerprint.
+     */
+    static boolean refreshDue(long lastRefreshNanos, long now, int refreshHz) {
+        long intervalNanos = 1_000_000_000L / Math.max(10, Math.min(60, refreshHz));
+        return lastRefreshNanos == 0L || now - lastRefreshNanos >= intervalNanos;
+    }
+
+    /** Post(ALL) is Cached by default; only an explicit POST_ALL / ALL exclusion makes it Live. */
+    static boolean isPostAllCached(Set<String> userExclusions) {
+        return userExclusions == null
+                || (!userExclusions.contains("POST_ALL") && !userExclusions.contains("ALL"));
+    }
+
+    public boolean isPostAllCached() {
+        return isPostAllCached(LIVE_BY_NAME);
+    }
+
+    /**
+     * True on a HIT frame when the {@code Post(ALL)} bus post itself may be skipped wholesale:
+     * {@code GuiIngameMixin} cancels {@code GuiIngameForge.post(ALL)} before the event bus runs,
+     * so Post(ALL) listeners (Xaero, JourneyMap, WAILA, ...) pay no Java CPU, no self-FBO
+     * switching and no GPU draw at all on cached frames.
+     */
+    public boolean shouldSkipPostAll() {
+        return this.active && isPostAllCached() && this.bridge.canSkipCachedElements();
+    }
+
+    /**
+     * Called by {@code GuiIngameMixin} immediately before a non-skipped {@code Post(ALL)} bus
+     * post: on a MISS (rebuilding) frame the redirect (re-)enters the back face so Post(ALL)
+     * listeners drawing to the main target are captured; when Post(ALL) is user-excluded or the
+     * cache is not rebuilding, recording stays on / returns to the main target (Live draw).
+     */
+    public void beforePostAll() {
+        if (!this.active) {
+            return;
+        }
+        this.bridge.setRedirectToBackFace(isPostAllCached() && this.bridge.rebuilding());
     }
 
     /**
@@ -183,19 +227,15 @@ public final class HudCacheController {
     }
 
     /**
-     * Restores main-target recording at the {@code ALL} post boundary (before any mod's
-     * {@code Post(ALL)} listener runs) rather than after every individual cached element, so
-     * consecutive cached elements batch into a single back-face window while non-cached
-     * {@code Post(ALL)} listeners and subsequent Live elements never draw into the back face.
+     * Per-element Post boundary: deliberately does not restore the main target. Consecutive
+     * cached elements batch into a single back-face window, and since the 2026-12-07 ruling
+     * {@code Post(ALL)} is itself a cached element - its redirect state is decided by
+     * {@link #beforePostAll()} immediately before the bus post, and {@link #frameEnd(long)}
+     * (the tail of {@code func_175180_a}) always restores main-target recording afterwards.
      */
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPost(RenderGameOverlayEvent.Post event) {
-        if (!this.active) {
-            return;
-        }
-        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL) {
-            this.bridge.setRedirectToBackFace(false);
-        }
+        // No-op by design; see class contract above.
     }
 
     /** Frame head, called from GuiIngameMixin at the head of func_175180_a. */
@@ -251,13 +291,10 @@ public final class HudCacheController {
             HudCacheRuntime.invalidate(HudCacheRuntime.Invalidation.VANILLA);
         }
 
-        long tick = mc.world.getTotalWorldTime();
         long now = System.nanoTime();
-        long intervalNanos = 1_000_000_000L / Math.max(10, Math.min(60,
-                refreshHzOverride == null ? 20 : refreshHzOverride.intValue()));
-        if (tick != this.lastWorldTick || now - this.lastRefreshNanos >= intervalNanos) {
+        int refreshHz = refreshHzOverride == null ? 20 : refreshHzOverride.intValue();
+        if (refreshDue(this.lastRefreshNanos, now, refreshHz)) {
             HudCacheRuntime.requestRefresh();
-            this.lastWorldTick = tick;
             this.lastRefreshNanos = now;
         }
 
