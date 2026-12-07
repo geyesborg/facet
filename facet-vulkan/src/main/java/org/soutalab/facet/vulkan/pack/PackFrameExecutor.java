@@ -317,10 +317,16 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     // GPU stage timings: one timestamp pool, 2 queries per stage boundary per slot.
-    private static final int MAX_STAGE_QUERIES = 32;
+    // 128 queries = up to 63 stage spans per frame (BSL/Complementary carry 20-35+ passes).
+    static final int MAX_STAGE_QUERIES = 128;
     private static final String COMPOSITE_TIMING_PREFIX = "composite:";
+    static final String SKIP_STAGES_PROPERTY = "facet.debug.packSkipStages";
     private long timestampPool;
     private double timestampPeriodNanos = 1.0;
+    private long timestampMask = ~0L;
+    private long timingSpansDroppedCapacity;
+    private long timingSpansUnavailable;
+    private final java.util.Set<String> diagnosticSkipStages;
     private final Map<String, Long> stageTimingsNanos = new LinkedHashMap<>();
     private final Map<String, Long> timingSumsScratch = new LinkedHashMap<>();
     private int stageQueryCursor;
@@ -478,6 +484,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.shadowReusePreserveCustomImagesEnabled = org.soutalab.facet.core.FacetDebugFlags.probeBool(
                 "facet.vulkan.shadowReusePreserveCustomImages", true);
         this.shadowCacheEnabled = ShadowMapReuseController.isCacheEnabled();
+        this.diagnosticSkipStages = parseSkipStages(
+                org.soutalab.facet.core.FacetDebugFlags.probeString(SKIP_STAGES_PROPERTY));
         org.soutalab.facet.shader.shaderpack.PackDirectives directives =
                 pack.sourcePack().getProgramSet(pack.dimensionName()).getPackDirectives();
         this.cloudsOff = directives.getCloudSetting()
@@ -1477,6 +1485,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                 recordStageSpan("lodCompose", lodStart, lodEnd);
             }
             String stage = stageNameOf(pass);
+            String label = timingLabel(pass);
+            if (!diagnosticSkipStages.isEmpty() && shouldSkipStage(diagnosticSkipStages, stage, label, pass.name())) {
+                if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+                    env.lane2().skipShadowForCacheReuse();
+                }
+                continue;
+            }
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
@@ -1624,15 +1639,17 @@ public final class PackFrameExecutor implements AutoCloseable {
         // depthtex0 (immutable after HandPass) at the frame tail after FinalPass,
         // eliminating the Graphics->Transfer->Compute->Graphics stall ahead of
         // composite0 while keeping the `hiz` timestamp span isolated.
-        int hizStartQuery = writeTimestamp(cmd, slot);
-        if (usesCenterDepthSmooth) {
-            centerDepthSampler.recordSample(cmd, attachments, slot);
-        }
-        recordPackHiZFromDepth(cmd, slot);
-        attachments.flushBarriers(cmd);
-        int hizEndQuery = writeTimestamp(cmd, slot);
-        if (hizStartQuery >= 0 && hizEndQuery >= 0) {
-            recordStageSpan("hiz", hizStartQuery, hizEndQuery);
+        if (diagnosticSkipStages.isEmpty() || !shouldSkipStage(diagnosticSkipStages, "hiz", "hiz", "hiz")) {
+            int hizStartQuery = writeTimestamp(cmd, slot);
+            if (usesCenterDepthSmooth) {
+                centerDepthSampler.recordSample(cmd, attachments, slot);
+            }
+            recordPackHiZFromDepth(cmd, slot);
+            attachments.flushBarriers(cmd);
+            int hizEndQuery = writeTimestamp(cmd, slot);
+            if (hizStartQuery >= 0 && hizEndQuery >= 0) {
+                recordStageSpan("hiz", hizStartQuery, hizEndQuery);
+            }
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -3043,6 +3060,7 @@ public final class PackFrameExecutor implements AutoCloseable {
     static final String READ_ONLY_DEPTH_EARLY_Z_PROBE = "facet.pack.readOnlyDepthEarlyZ";
 
     private final Map<String, Boolean> skyDiscardProvenCache = new HashMap<>();
+    private final Map<String, Boolean> fragCoordZReadCache = new HashMap<>();
 
     /**
      * Pure-function eligibility gate for binding {@code depthtex0} as a read-only depth
@@ -3082,6 +3100,121 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
         return true;
+    }
+
+    /**
+     * Universal Vulkan 1.0 read-only Early-Z gate for GPUs without {@code depthBounds}
+     * (including Intel Gen9.5 UHD 630 ANV and software/mobile drivers): binds {@code depthtex0}
+     * as {@code DEPTH_READ_ONLY_OPTIMAL} ({@code STORE_OP_NONE}) with {@code depthTest=true},
+     * {@code depthWrite=false}, {@code depthCompareOp=GREATER}, and viewport
+     * {@code minDepth=maxDepth=1.0f} so hardware Early-Z rejects sky pixels ({@code depth == 1.0})
+     * before invoking the fragment shader.
+     */
+    static boolean isFullscreenReadOnlyDepthTestEarlyZEligible(
+            boolean probeEnabled,
+            boolean isSwapchain,
+            boolean depthAvailable,
+            boolean outputsContainsDepth,
+            boolean flipTargetsContainsDepth,
+            int depthWidth,
+            int depthHeight,
+            ActiveRenderTargets colorTargets,
+            BlendStateSpec blendSpec,
+            boolean readsDepthAsSampled,
+            boolean readsDepthAsStorage,
+            boolean skyDiscardProven,
+            boolean readsFragCoordZ) {
+        if (readsFragCoordZ) {
+            return false;
+        }
+        return isFullscreenReadOnlyDepthEarlyZEligible(
+                probeEnabled, true, isSwapchain, depthAvailable,
+                outputsContainsDepth, flipTargetsContainsDepth,
+                depthWidth, depthHeight, colorTargets, blendSpec,
+                readsDepthAsSampled, readsDepthAsStorage, skyDiscardProven);
+    }
+
+    /**
+     * Conservatively checks whether a fragment SPIR-V module may read {@code gl_FragCoord.z}.
+     * Returns {@code false} when {@code BuiltIn FragCoord} is absent or only lanes 0/1 (xy) are read.
+     */
+    static boolean fragmentReadsFragCoordZ(int[] fragWords) {
+        if (fragWords == null || fragWords.length < 5 || fragWords[0] != 0x07230203) {
+            return true;
+        }
+        java.util.Set<Integer> fragCoordVars = new java.util.HashSet<>();
+        Map<Integer, Integer> intConsts = new HashMap<>();
+        int i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (count <= 0 || i + count > fragWords.length) {
+                return true;
+            }
+            // OpDecorate(71): target, decoration(11=BuiltIn), BuiltIn(15=FragCoord)
+            if (opcode == 71 && count >= 4 && fragWords[i + 2] == 11 && fragWords[i + 3] == 15) {
+                fragCoordVars.add(fragWords[i + 1]);
+            } else if (opcode == 43 && count == 4) { // OpConstant (32-bit int/uint)
+                intConsts.put(fragWords[i + 2], fragWords[i + 3]);
+            }
+            i += count;
+        }
+        if (fragCoordVars.isEmpty()) {
+            return false;
+        }
+        java.util.Set<Integer> fragCoordLoads = new java.util.HashSet<>();
+        i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (opcode == 65 && count >= 5 && fragCoordVars.contains(fragWords[i + 3])) {
+                // OpAccessChain: base is FragCoord, check first index
+                Integer lane = intConsts.get(fragWords[i + 4]);
+                if (lane == null || lane < 0 || lane > 1) {
+                    return true;
+                }
+            } else if (opcode == 61 && count >= 4 && fragCoordVars.contains(fragWords[i + 3])) {
+                // OpLoad of whole FragCoord vec4
+                fragCoordLoads.add(fragWords[i + 2]);
+            }
+            i += count;
+        }
+        if (fragCoordLoads.isEmpty()) {
+            return false;
+        }
+        // Verify every use of a loaded FragCoord vec4 only extracts lanes 0 or 1.
+        i = 5;
+        while (i < fragWords.length) {
+            int word0 = fragWords[i];
+            int opcode = word0 & 0xFFFF;
+            int count = word0 >>> 16;
+            if (opcode == 81 && count >= 5 && fragCoordLoads.contains(fragWords[i + 3])) {
+                // OpCompositeExtract: allow only lane 0 or 1
+                int lane = fragWords[i + 4];
+                if (lane < 0 || lane > 1) {
+                    return true;
+                }
+            } else if (opcode == 79 && count >= 6
+                    && (fragCoordLoads.contains(fragWords[i + 3]) || fragCoordLoads.contains(fragWords[i + 4]))) {
+                // OpVectorShuffle: allow only lanes 0 or 1
+                for (int k = 5; k < count; k++) {
+                    int lane = fragWords[i + k];
+                    if (lane < 0 || lane > 1) {
+                        return true;
+                    }
+                }
+            } else if (opcode != 61) {
+                for (int k = 1; k < count; k++) {
+                    if (fragCoordLoads.contains(fragWords[i + k])) {
+                        return true;
+                    }
+                }
+            }
+            i += count;
+        }
+        return false;
     }
 
     /**
@@ -3238,6 +3371,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         applyBarrier(cmd, barrier);
         ActiveRenderTargets targets;
+        boolean useReadOnlyDepthBoundsEarlyZ = false;
+        boolean useReadOnlyDepthTestEarlyZ = false;
         boolean useReadOnlyDepthEarlyZ = false;
         if (swapchain != null) {
             ProgramInfo info = programs.get(key);
@@ -3280,20 +3415,43 @@ public final class PackFrameExecutor implements AutoCloseable {
             boolean depthAvailable = attachments.has("depthtex0")
                     && attachments.readView("depthtex0") != VK_NULL_HANDLE
                     && attachments.formatOf("depthtex0") != 0;
-            useReadOnlyDepthEarlyZ = isFullscreenReadOnlyDepthEarlyZEligible(
+            int depthW = depthAvailable ? attachments.widthOf("depthtex0") : 0;
+            int depthH = depthAvailable ? attachments.heightOf("depthtex0") : 0;
+            boolean outHasDepth = outputs.contains("depthtex0");
+            boolean flipHasDepth = flipTargets.contains("depthtex0");
+            useReadOnlyDepthBoundsEarlyZ = isFullscreenReadOnlyDepthEarlyZEligible(
                     readOnlyDepthEarlyZEnabled,
                     context.depthBoundsEnabled(),
                     false,
                     depthAvailable,
-                    outputs.contains("depthtex0"),
-                    flipTargets.contains("depthtex0"),
-                    depthAvailable ? attachments.widthOf("depthtex0") : 0,
-                    depthAvailable ? attachments.heightOf("depthtex0") : 0,
+                    outHasDepth,
+                    flipHasDepth,
+                    depthW,
+                    depthH,
                     targets,
                     blendSpec,
                     readsDepthAsSampled,
                     readsDepthAsStorage,
                     skyDiscardProven);
+            if (!useReadOnlyDepthBoundsEarlyZ && skyDiscardProven) {
+                boolean readsFragCoordZ = fragCoordZReadCache.computeIfAbsent(key,
+                        k -> fragmentReadsFragCoordZ(program.fragmentWords()));
+                useReadOnlyDepthTestEarlyZ = isFullscreenReadOnlyDepthTestEarlyZEligible(
+                        readOnlyDepthEarlyZEnabled,
+                        false,
+                        depthAvailable,
+                        outHasDepth,
+                        flipHasDepth,
+                        depthW,
+                        depthH,
+                        targets,
+                        blendSpec,
+                        readsDepthAsSampled,
+                        readsDepthAsStorage,
+                        skyDiscardProven,
+                        readsFragCoordZ);
+            }
+            useReadOnlyDepthEarlyZ = useReadOnlyDepthBoundsEarlyZ || useReadOnlyDepthTestEarlyZ;
             // Every attachment this program binds reaches its read layout here,
             // before the rendering scope opens; descriptor resolution inside the
             // scope records no transitions (the renderpass-barrier seat). When
@@ -3337,7 +3495,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         int depthFormat = targets.depthAttachment() != null ? targets.depthAttachment().format() : 0;
         long fsKey = fullscreenFormatKeyOf(targets.colorAttachments(), depthFormat)
-                ^ (useReadOnlyDepthEarlyZ ? 0x9E3779B97F4A7C15L : 0L)
+                ^ (useReadOnlyDepthBoundsEarlyZ ? 0x9E3779B97F4A7C15L : 0L)
+                ^ (useReadOnlyDepthTestEarlyZ ? 0xBF58476D1CE4E5B9L : 0L)
                 ^ stateBucketKeyMix(stateSpecEnabled, currentFrameBucket);
         it.unimi.dsi.fastutil.longs.Long2LongMap fsByShape = fullscreenPipelines.get(key);
         long pipeline = fsByShape != null ? fsByShape.get(fsKey) : 0L;
@@ -3347,7 +3506,8 @@ public final class PackFrameExecutor implements AutoCloseable {
                 colorFormats.add(view.format());
             }
             String cacheKey = key + "@" + colorFormats + "/" + depthFormat
-                    + (useReadOnlyDepthEarlyZ ? "#roDepthBounds" : "")
+                    + (useReadOnlyDepthBoundsEarlyZ ? "#roDepthBounds"
+                            : (useReadOnlyDepthTestEarlyZ ? "#roDepthTestGreater" : ""))
                     + stateBucketKeySuffix(stateSpecEnabled, currentFrameBucket);
             PackPipelineFactory.GraphicsRequest request = new PackPipelineFactory.GraphicsRequest(
                     cacheKey,
@@ -3361,14 +3521,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                     // declares pads with no-write instead of reading past the spec.
                     // Before this the request hardwired null - the factory's opaque
                     // default - and every fullscreen draw overwrote opaquely.
-                    // EST-02 (c): the depth comparison is spec-carried; this seat
-                    // resolves no program value, so it passes DEFAULT.
+                    // EST-02 (c): the depth comparison is spec-carried; universal
+                    // read-only Early-Z uses GREATER against viewport depth=1.0f.
                     colorFormats, depthFormat,
                     blendSpec == null ? null : blendSpec.covering(colorFormats.size()),
-                    false, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                    org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT,
+                    useReadOnlyDepthTestEarlyZ, false, false, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                    useReadOnlyDepthTestEarlyZ
+                            ? org.soutalab.facet.core.shader.DepthCompareOp.GREATER
+                            : org.soutalab.facet.core.shader.DepthCompareOp.DEFAULT,
                     true,
-                    useReadOnlyDepthEarlyZ,
+                    useReadOnlyDepthBoundsEarlyZ,
                     0.0f,
                     SKY_EARLY_Z_MAX_DEPTH_BOUNDS);
             pipeline = pipelines.graphicsPipeline(request);
@@ -3398,13 +3560,17 @@ public final class PackFrameExecutor implements AutoCloseable {
                 float vpY = 0f;
                 float vpW = targets.width();
                 float vpH = targets.height();
-                if (viewport != null && !viewport.isFull()) {
+                boolean customViewport = viewport != null && !viewport.isFull();
+                if (customViewport) {
                     // The pass' scale.* directive: the draw covers only the
                     // scaled sub-rectangle of its targets.
                     vpX = viewport.offsetX() * targets.width();
                     vpY = viewport.offsetY() * targets.height();
                     vpW = viewport.scale() * targets.width();
                     vpH = viewport.scale() * targets.height();
+                }
+                if (customViewport || useReadOnlyDepthTestEarlyZ) {
+                    float minD = useReadOnlyDepthTestEarlyZ ? 1.0f : 0.0f;
                     org.lwjgl.vulkan.VkViewport.Buffer scaled =
                             org.lwjgl.vulkan.VkViewport.calloc(1, stack);
                     scaled.get(0)
@@ -3412,7 +3578,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                             .y(vpY)
                             .width(vpW)
                             .height(vpH)
-                            .minDepth(0f).maxDepth(1f);
+                            .minDepth(minD).maxDepth(1.0f);
                     vkCmdSetViewport(cmd, 0, scaled);
                 }
                 if (swapchain != null) {
@@ -4993,24 +5159,62 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     // ------------------------------------------------------------------ timings
 
+    static java.util.Set<String> parseSkipStages(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return java.util.Set.of();
+        }
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
+            }
+        }
+        return out.isEmpty() ? java.util.Set.of() : java.util.Set.copyOf(out);
+    }
+
+    static boolean shouldSkipStage(java.util.Set<String> skipStages, String stage, String label, String passName) {
+        if (skipStages.isEmpty()) {
+            return false;
+        }
+        if (stage != null && skipStages.contains(stage.toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        if (label != null && skipStages.contains(label.toLowerCase(java.util.Locale.ROOT))) {
+            return true;
+        }
+        return passName != null && skipStages.contains(passName.toLowerCase(java.util.Locale.ROOT));
+    }
+
     private void createTimestampPool() {
         if (!GpuPassTimingReport.enabled()) {
             return;
         }
         try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkQueryPoolCreateInfo poolInfo =
-                    org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
-                            .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
-                            .queryType(VK_QUERY_TYPE_TIMESTAMP)
-                            .queryCount(MAX_STAGE_QUERIES * framesInFlight);
-            java.nio.LongBuffer handle = stack.mallocLong(1);
-            if (vkCreateQueryPool(context.device(), poolInfo, null, handle) == VK_SUCCESS) {
-                timestampPool = handle.get(0);
-            }
             org.lwjgl.vulkan.VkPhysicalDeviceProperties properties =
                     org.lwjgl.vulkan.VkPhysicalDeviceProperties.calloc(stack);
             vkGetPhysicalDeviceProperties(context.physicalDevice(), properties);
             timestampPeriodNanos = properties.limits().timestampPeriod();
+            java.nio.IntBuffer familyCount = stack.mallocInt(1);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), familyCount, null);
+            org.lwjgl.vulkan.VkQueueFamilyProperties.Buffer families =
+                    org.lwjgl.vulkan.VkQueueFamilyProperties.calloc(familyCount.get(0), stack);
+            vkGetPhysicalDeviceQueueFamilyProperties(context.physicalDevice(), familyCount, families);
+            int family = Math.min(context.queueFamilyIndex(), families.capacity() - 1);
+            long validBits = family >= 0
+                    ? Integer.toUnsignedLong(families.get(family).timestampValidBits()) : 0L;
+            timestampMask = org.soutalab.facet.vulkan.FrameCoordinator.timestampMaskForBits(validBits);
+            java.nio.LongBuffer handle = stack.mallocLong(1);
+            if (timestampMask != 0L && timestampPeriodNanos > 0.0) {
+                org.lwjgl.vulkan.VkQueryPoolCreateInfo poolInfo =
+                        org.lwjgl.vulkan.VkQueryPoolCreateInfo.calloc(stack)
+                                .sType(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO)
+                                .queryType(VK_QUERY_TYPE_TIMESTAMP)
+                                .queryCount(MAX_STAGE_QUERIES * framesInFlight);
+                if (vkCreateQueryPool(context.device(), poolInfo, null, handle) == VK_SUCCESS) {
+                    timestampPool = handle.get(0);
+                }
+            }
             if (org.soutalab.facet.vulkan.TerrainStatisticsReport.enabled()
                     && context.pipelineStatisticsQuerySupported()) {
                 org.lwjgl.vulkan.VkQueryPoolCreateInfo statsInfo =
@@ -5027,7 +5231,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     }
 
     private int writeTimestamp(VkCommandBuffer cmd, int slot) {
-        if (timestampPool == 0L || stageQueryCursor >= MAX_STAGE_QUERIES - 1) {
+        if (timestampPool == 0L) {
+            return -1;
+        }
+        if (stageQueryCursor >= MAX_STAGE_QUERIES - 1) {
+            timingSpansDroppedCapacity++;
             return -1;
         }
         int index = slot * MAX_STAGE_QUERIES + stageQueryCursor++;
@@ -5110,12 +5318,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 int start = spanStarts[i] - slotBase;
                 int end = spanEnds[i] - slotBase;
                 if (results.get(start * 2 + 1) == 0L || results.get(end * 2 + 1) == 0L) {
+                    timingSpansUnavailable++;
                     continue;
                 }
-                long delta = (long) ((results.get(end * 2) - results.get(start * 2))
-                        * timestampPeriodNanos);
-                if (delta > 0L) {
-                    mergeStageTiming(sums, spanNames[i], delta);
+                long ticks = org.soutalab.facet.vulkan.FrameCoordinator.timestampDeltaTicks(
+                        results.get(start * 2), results.get(end * 2), timestampMask);
+                if (ticks > 0L) {
+                    long delta = (long) (ticks * timestampPeriodNanos);
+                    if (delta > 0L) {
+                        mergeStageTiming(sums, spanNames[i], delta);
+                    }
                 }
             }
             if (sums.containsKey("composite")) {

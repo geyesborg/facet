@@ -1424,47 +1424,55 @@ final class PackAttachments implements AutoCloseable {
             generateMipmapsSpd(cmd, target, image);
             return;
         }
+        // Batch level 0 -> TRANSFER_SRC and all destination levels 1..mipLevels-1
+        // (UNDEFINED -> TRANSFER_DST) into a single entry barrier, then retire each
+        // finished level directly into SHADER_READ_ONLY_OPTIMAL so the caller's
+        // sampled transition elides the redundant whole-chain barrier.
         barrierLevel(cmd, target, image, 0, image.layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+        barrierLevels(cmd, target, image, 1, target.mipLevels - 1,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        flushBarriers(cmd);
+        int aspectMask = isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+        int filter = mipFilterFor(isDepth(target.spec));
         int width = target.width;
         int height = target.height;
-        for (int level = 1; level < target.mipLevels; level++) {
-            barrierLevel(cmd, target, image, level,
-                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-            int nextWidth = Math.max(1, width >> 1);
-            int nextHeight = Math.max(1, height >> 1);
-            // The blit reads level-1's chain state and this level's fresh
-            // TRANSFER_DST: the accumulated transitions land first (P0-1).
-            flushBarriers(cmd);
-            try (MemoryStack stack = MemoryStack.stackPush()) {
-                org.lwjgl.vulkan.VkImageBlit.Buffer blits =
-                        org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            org.lwjgl.vulkan.VkImageBlit.Buffer blits = org.lwjgl.vulkan.VkImageBlit.calloc(1, stack);
+            for (int level = 1; level < target.mipLevels; level++) {
+                int nextWidth = Math.max(1, width >> 1);
+                int nextHeight = Math.max(1, height >> 1);
                 blits.get(0).srcSubresource()
-                        .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .aspectMask(aspectMask)
                         .mipLevel(level - 1).baseArrayLayer(0).layerCount(1);
                 blits.get(0).srcOffsets(0).set(0, 0, 0);
                 blits.get(0).srcOffsets(1).set(width, height, 1);
                 blits.get(0).dstSubresource()
-                        .aspectMask(isDepth(target.spec) ? VK_IMAGE_ASPECT_DEPTH_BIT
-                                : VK_IMAGE_ASPECT_COLOR_BIT)
+                        .aspectMask(aspectMask)
                         .mipLevel(level).baseArrayLayer(0).layerCount(1);
                 blits.get(0).dstOffsets(0).set(0, 0, 0);
                 blits.get(0).dstOffsets(1).set(nextWidth, nextHeight, 1);
                 org.lwjgl.vulkan.VK13.vkCmdBlitImage(cmd,
                         image.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                         image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                        blits, mipFilterFor(isDepth(target.spec)));
+                        blits, filter);
+                barrierLevel(cmd, target, image, level - 1,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                if (level + 1 < target.mipLevels) {
+                    barrierLevel(cmd, target, image, level,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+                } else {
+                    barrierLevel(cmd, target, image, level,
+                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                }
+                flushBarriers(cmd);
+                width = nextWidth;
+                height = nextHeight;
             }
-            barrierLevel(cmd, target, image, level,
-                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-            width = nextWidth;
-            height = nextHeight;
         }
-        // Flush the final mip's TRANSFER_DST -> TRANSFER_SRC barrier before the caller
-        // appends a whole-chain TRANSFER_SRC -> SHADER_READ_ONLY barrier; otherwise both
-        // transitions for the last mip land in the same vkCmdPipelineBarrier2 call.
-        flushBarriers(cmd);
-        image.layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        image.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        image.visibleReadStages = stageMaskForLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        image.readStagesUsed = 0L;
+        image.attachmentWritePending = false;
     }
 
     /**
