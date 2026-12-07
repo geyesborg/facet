@@ -1527,9 +1527,8 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         if (shadowOrigin == null) {
             throw new IllegalStateException("shadow block entities gathered before the shadow view was prepared");
         }
-        for (TerrainWorld.BlockEntityEntry entry : world.blockEntitiesIn(shadowFrustum, shadowOrigin)) {
-            sink.accept(entry.blockX(), entry.blockY(), entry.blockZ(), entry.typeId());
-        }
+        world.forEachBlockEntityIn(shadowFrustum, shadowOrigin,
+                entry -> sink.accept(entry.blockX(), entry.blockY(), entry.blockZ(), entry.typeId()));
     }
 
     @Override

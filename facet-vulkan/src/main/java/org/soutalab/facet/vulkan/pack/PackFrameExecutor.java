@@ -112,6 +112,16 @@ public final class PackFrameExecutor implements AutoCloseable {
         long pingPongReadMaskLow;
         long[] pingPongReadMaskExtra;
         boolean pingPongReadMaskComputed;
+        /**
+         * The distinct target names this program can read, as a set
+         * (prodscan4): {@code programReadsTarget} runs per output per
+         * fullscreen pass and used to linear-scan {@code nameByBinding}
+         * values with String.equals. Built lazily on first use, after
+         * registration has fixed {@link #nameByBinding} (same pattern as
+         * the C-11 ping-pong mask above).
+         */
+        java.util.Set<String> readTargetNames;
+        boolean readTargetNamesComputed;
         /** Whether this program's fragment SPIR-V contains OpKill / OpDemote / OpTerminate (B-9). */
         boolean fragmentHasDiscard;
         /** Bitmask of fragment Output locations declared in SPIR-V (-1 = unknown/all). */
@@ -1072,12 +1082,29 @@ public final class PackFrameExecutor implements AutoCloseable {
         descriptors.registerProgram(key, info.layoutBindings);
     }
 
+    // Terrain keys are baked once per enum constant (CPU lever, prodscan4):
+    // TerrainPassKind is a closed 6-value enum, so the per-stage lookups in
+    // transitionProgramInputs / bindTerrainProgram reuse identity-stable
+    // String instances instead of concatenating (and re-hashing) two fresh
+    // Strings per kind per stage every frame.
+    private static final String[] TERRAIN_KEYS = buildTerrainKeys(false);
+    private static final String[] TERRAIN_GENERAL_KEYS = buildTerrainKeys(true);
+
+    private static String[] buildTerrainKeys(boolean general) {
+        TerrainPassKind[] kinds = TerrainPassKind.values();
+        String[] keys = new String[kinds.length];
+        for (TerrainPassKind kind : kinds) {
+            keys[kind.ordinal()] = "terrain:" + kind.name() + (general ? ":general" : "");
+        }
+        return keys;
+    }
+
     static String terrainKey(TerrainPassKind kind) {
-        return "terrain:" + kind.name();
+        return TERRAIN_KEYS[kind.ordinal()];
     }
 
     static String terrainGeneralKey(TerrainPassKind kind) {
-        return terrainKey(kind) + ":general";
+        return TERRAIN_GENERAL_KEYS[kind.ordinal()];
     }
 
     // Pass keys are baked once per distinct pass name and the same String
@@ -1497,8 +1524,14 @@ public final class PackFrameExecutor implements AutoCloseable {
                 recordStageSpan("lodCompose", lodStart, lodEnd);
             }
             String stage = stageNameOf(pass);
-            String label = timingLabel(pass);
-            if (!diagnosticSkipStages.isEmpty() && shouldSkipStage(diagnosticSkipStages, stage, label, pass.name())) {
+            // The timing label is only consumed by the diagnostic skip check
+            // above the steady state (and by recordStageSpan below, which
+            // reuses this value): build it only when the skip set is armed,
+            // otherwise the plain stage name is what recordStageSpan needs
+            // for every stage except composite/deferred/gbuffers - those
+            // are resolved lazily at the span call site (prodscan4).
+            String label = diagnosticSkipStages.isEmpty() ? null : timingLabel(pass);
+            if (label != null && shouldSkipStage(diagnosticSkipStages, stage, label, pass.name())) {
                 if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
                     env.lane2().skipShadowForCacheReuse();
                 }
@@ -1639,7 +1672,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             int stageEndQuery = writeTimestamp(cmd, slot);
             if (stageStartQuery >= 0 && stageEndQuery >= 0) {
-                recordStageSpan(timingLabel(pass), stageStartQuery, stageEndQuery);
+                recordStageSpan(label != null ? label : timingLabel(pass), stageStartQuery, stageEndQuery);
             }
         }
         // Nothing pending may outlive the pass list (P0-1): the probes and
@@ -3053,7 +3086,14 @@ public final class PackFrameExecutor implements AutoCloseable {
 
     private boolean programReadsTarget(String programKey, String targetName) {
         ProgramInfo info = programs.get(programKey);
-        return info != null && info.nameByBinding.containsValue(targetName);
+        if (info == null) {
+            return false;
+        }
+        if (!info.readTargetNamesComputed) {
+            info.readTargetNames = new java.util.HashSet<>(info.nameByBinding.values());
+            info.readTargetNamesComputed = true;
+        }
+        return info.readTargetNames.contains(targetName);
     }
 
     /**
