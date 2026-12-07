@@ -36,6 +36,17 @@ class Lane4CensusContractTest {
     }
 
     @Test
+    void fogLineCarriesRawAndEffectiveFog() {
+        // Distance-128 play-report conditions: vanilla RD12 linear fog stretched by
+        // LodFogCurve to start 1536 / end 2048 over a 2048 far end.
+        String line = Lane4LodFrontend.fogLine(1, 144.0f, 192.0f, 1.0f,
+                1, 1536.0f, 2048.0f, 1.0f, 2048.0f, 128, 12);
+        assertEquals("[Facet] FACET_LOD_FOG rawMode=1 rawStart=144.0 rawEnd=192.0"
+                + " rawDensity=1.0000 effMode=1 effStart=1536.0 effEnd=2048.0"
+                + " effDensity=1.0000 farEnd=2048.0 lodChunks=128 rdChunks=12", line);
+    }
+
+    @Test
     void censusCadenceIsStartupPlusPeriodic() {
         assertTrue(Lane4LodFrontend.censusDue(1L), "first call prints the startup reading");
         assertFalse(Lane4LodFrontend.censusDue(2L));

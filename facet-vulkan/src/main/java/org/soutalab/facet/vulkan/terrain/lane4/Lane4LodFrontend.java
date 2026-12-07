@@ -165,6 +165,8 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
     private boolean lastBoundLightmapIsReal;
     /** noteVisibleSet calls so far; drives the FACET_LANE4_CENSUS print cadence. */
     private long censusCalls;
+    /** Last FACET_LOD_FOG line printed; the fog line prints on change only. */
+    private String lastFogLine;
 
     private final Matrix4f tmpProj = new Matrix4f();
     private final Matrix4f tmpMv = new Matrix4f();
@@ -347,6 +349,9 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
         float effFogEnd = effFog.end();
         float effFogDensity = effFog.density();
         int effFogMode = effFog.mode();
+        noteEffectiveFog(fogLine(fogMode, fogStart, fogEnd, fogDensity,
+                effFogMode, effFogStart, effFogEnd, effFogDensity,
+                farEnd, lodDistanceChunks, renderDistanceChunks));
 
         int frontFace = PresentFlip.frontFace(Lane1TerrainFrontend.FRONT_FACE, presentFlip);
         int cmdCursor = 0;
@@ -632,6 +637,34 @@ public final class Lane4LodFrontend implements PackLodDriver, AutoCloseable {
                     lastOpaqueQuads, lastTranslucentQuads, lastTestedTiles, lastCulledByFarPlane,
                     lastBoundLightmapIsReal, store.refusalCount()));
         }
+    }
+
+    /** Prints the FACET_LOD_FOG line when the effective fog tuple changes. */
+    private void noteEffectiveFog(String line) {
+        if (!line.equals(this.lastFogLine)) {
+            this.lastFogLine = line;
+            System.out.println(line);
+        }
+    }
+
+    /**
+     * The permanent Lane 4 effective-fog line (item2 leg, 2026-12-08): the raw fog the game
+     * fed Lane 4 and the LodFogCurve-extended values actually pushed to the LOD shader,
+     * with the far end and both distance settings they were derived from. Before this
+     * promotion the effective curve existed only inside recordOptionAPrePass, so a leg
+     * could not read which curve a presented frame actually used (LOD-PLAYREPORT-2026-12-07
+     * section 6.3 instrument hole). Prints on change only, so the log stays bounded.
+     */
+    static String fogLine(int rawMode, float rawStart, float rawEnd, float rawDensity,
+                          int effMode, float effStart, float effEnd, float effDensity,
+                          float farEnd, int lodDistanceChunks, int renderDistanceChunks) {
+        return String.format(java.util.Locale.ROOT,
+                "[Facet] FACET_LOD_FOG rawMode=%d rawStart=%.1f rawEnd=%.1f rawDensity=%.4f"
+                        + " effMode=%d effStart=%.1f effEnd=%.1f effDensity=%.4f"
+                        + " farEnd=%.1f lodChunks=%d rdChunks=%d",
+                rawMode, rawStart, rawEnd, rawDensity,
+                effMode, effStart, effEnd, effDensity,
+                farEnd, lodDistanceChunks, renderDistanceChunks);
     }
 
     /** Calls between FACET_LANE4_CENSUS prints after the first one. */
