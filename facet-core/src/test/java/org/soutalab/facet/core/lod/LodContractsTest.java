@@ -114,4 +114,28 @@ class LodContractsTest {
         assertEquals(1, fallback.maxMeshThreads());
         assertFalse(fallback.gpuSlabBytes() > uma32.gpuSlabBytes());
     }
+
+    @Test
+    void residentTileCapCoversWorstCaseRingResidency() {
+        // Ring residency demand, hand-derived from the clipmap geometry (ring filled to
+        // the eviction radius, inner-hole exclusion subtracted): the pre-fix tiers
+        // (768 at distance 128) and the old hard cap (1024) both fell short of the
+        // distance-128 demand of 1033, so a filling ring structurally refused the
+        // tiles that complete it.
+        assertEquals(121, LodBudgetLimits.ringResidencyDemand(16));
+        assertEquals(361, LodBudgetLimits.ringResidencyDemand(32));
+        assertEquals(697, LodBudgetLimits.ringResidencyDemand(64));
+        assertEquals(1033, LodBudgetLimits.ringResidencyDemand(128));
+        assertEquals(1897, LodBudgetLimits.ringResidencyDemand(256));
+
+        for (int dist = 16; dist <= 256; dist += 8) {
+            int demand = LodBudgetLimits.ringResidencyDemand(dist);
+            assertTrue(LodBudgetLimits.forDevice(true, dist, 8).maxResidentTiles() >= demand,
+                    "UMA cap below ring demand at distance " + dist);
+            assertTrue(LodBudgetLimits.forDevice(false, dist, 8).maxResidentTiles() >= demand,
+                    "dGPU cap below ring demand at distance " + dist);
+            assertTrue(demand <= LodBudgetLimits.MAX_TILES_HARD_CAP,
+                    "ring demand above the store hard cap at distance " + dist);
+        }
+    }
 }

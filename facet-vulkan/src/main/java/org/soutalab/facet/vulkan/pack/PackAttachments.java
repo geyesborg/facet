@@ -1565,7 +1565,7 @@ final class PackAttachments implements AutoCloseable {
             int batch = Math.min(PackMipSpd.MIPS_PER_PASS, target.mipLevels - 1 - srcLevel);
             int srcW = Math.max(1, target.width >> srcLevel);
             int srcH = Math.max(1, target.height >> srcLevel);
-            mipSpd.recordPass(cmd, target.spec.format(), image.spdPassSets[p], srcW, srcH, batch);
+            mipSpd.recordPass(cmd, target.spec.format(), image.spdPassSets[p], srcW, srcH, batch, p == 0);
             barrierLevels(cmd, target, image, srcLevel + 1, batch,
                     VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
             flushBarriers(cmd);

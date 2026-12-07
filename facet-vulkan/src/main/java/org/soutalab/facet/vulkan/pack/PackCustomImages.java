@@ -197,6 +197,16 @@ final class PackCustomImages implements AutoCloseable {
         return owned == null ? 0 : owned.spec.format();
     }
 
+    /** One resolved custom image: the view and format a binding binds, from a single lookup. */
+    record ResolvedImage(long view, int format) {
+    }
+
+    /** Resolves {@code name} once, or returns null when it resolves to no custom image. */
+    ResolvedImage resolved(String name) {
+        Owned owned = resolve(name);
+        return owned == null ? null : new ResolvedImage(owned.view, owned.spec.format());
+    }
+
     private Owned resolve(String name) {
         Owned owned = bySamplerName.get(name);
         return owned != null ? owned : byImageName.get(name);
