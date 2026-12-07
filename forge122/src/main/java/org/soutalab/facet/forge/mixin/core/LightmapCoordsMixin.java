@@ -1,6 +1,7 @@
 package org.soutalab.facet.forge.mixin.core;
 
 import net.minecraft.client.renderer.OpenGlHelper;
+import org.soutalab.facet.glcompat.GLSMCurrentAttribs;
 import org.soutalab.facet.vulkan.FacetBackend;
 import org.soutalab.facet.vulkan.FacetBackends;
 import org.spongepowered.asm.mixin.Mixin;
@@ -45,6 +46,16 @@ public class LightmapCoordsMixin {
             if (backend != null) {
                 backend.setLightmapCoords(x, y);
             }
+            // The GLSM mirror needs the same pair. The call's own glMultiTexCoord2f is a
+            // SEM_NOOP under the GL-less window, so without this forward the mirror's
+            // lastBrightness is never updated by the per-entity call and every draw whose
+            // vertices carry no lightmap coordinate - the recorded display-list replay
+            // (DisplayListVBO storage VAO) and the streaming drawer's missing-attribute
+            // fill - shades with a stale residue left by an unrelated draw instead of the
+            // brightness of the entity being drawn (item 30, branch B-a: Flan's Mod planes
+            // flickering between full-bright, grey and black at night). Forwarding here
+            // restores exactly the state real GL would hold after this call.
+            GLSMCurrentAttribs.setLightmapTextureCoords(target, x, y);
         } catch (RuntimeException | LinkageError ignored) {
             // A capture must never break the frame the game is drawing.
         }
