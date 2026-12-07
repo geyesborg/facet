@@ -439,7 +439,7 @@ class SectionMesherLiquidHeightContractTest {
 
         // 3x3 ceiling where one cell is glass-like (fullCube=true, occludes=false) -> UP kept.
         FluidStub glassStub = new FluidStub();
-        int glass = 16;
+        int glass = 2;
         glassStub.base.rows[glass].fullCube = true;
         glassStub.base.rows[glass].occludes = false;
         WorldSectionSnapshot withGlass = snapshot();
@@ -466,7 +466,19 @@ class SectionMesherLiquidHeightContractTest {
         }
 
         MeshBuffers out = mesh(snap, new FluidStub());
-        assertTrue(findQuadByNormal(out, TRANSLUCENT, 0, 1, 0) == null,
+        // The neighbour WATER_0 at (9,9,8) emits its own UP quad at y > 9; the cell at (8,8,8)
+        // must not emit an UP quad (which would sit at y in [8, 9]).
+        boolean lowerCellHasUp = false;
+        for (int q = 0; q < out.generalCount(TRANSLUCENT); q++) {
+            GeneralQuad quad = out.generalQuad(TRANSLUCENT, q);
+            int nx = (byte) (quad.normalPacked() & 0xFF);
+            int ny = (byte) ((quad.normalPacked() >> 8) & 0xFF);
+            int nz = (byte) ((quad.normalPacked() >> 16) & 0xFF);
+            if (nx == 0 && ny > 0 && nz == 0 && quad.cornerY(0) <= 9.0f) {
+                lowerCellHasUp = true;
+            }
+        }
+        assertFalse(lowerCellHasUp,
                 "same-material liquid in 3x3 around opaque ceiling does not trigger underside");
     }
 }
