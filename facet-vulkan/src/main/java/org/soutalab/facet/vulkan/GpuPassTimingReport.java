@@ -51,9 +51,37 @@ public final class GpuPassTimingReport {
             Map<String, Long> packTimings, long immediatePassNanos,
             long frameNanos, long headNanos, long tailNanos, int windows, long windowMainNanos, long windowOffNanos,
             long windowMaxNanos, String markTimeline) {
+        printIfDue(frameId, timings, packTimings, immediatePassNanos, frameNanos, headNanos, tailNanos,
+                windows, windowMainNanos, windowOffNanos, windowMaxNanos, markTimeline, 0L, 0L, 0L);
+    }
+
+    /** Mean rendered-shadow cost in microseconds over a window; 0 when no frame in the window re-rendered. */
+    public static long shadowRenderedAvgUs(long renderedNanos, long renderedCount) {
+        return renderedCount > 0L ? renderedNanos / renderedCount / 1000L : 0L;
+    }
+
+    /**
+     * Pack-route variant carrying the shadow window aggregate (SHADOW83 §4): {@code shadowRenderedNanos} /
+     * {@code shadowRenderedCount} cover only frames whose harvest held a real shadow span, and
+     * {@code shadowReuseCount} counts the frames the S-4 cache reused (the synthetic {@code shadow=0} frames).
+     * When the window is non-empty the point-sample {@code shadow=} entry is replaced by
+     * {@code shadowRenderedAvg=<us> shadowRendered=<n> shadowReuse=<m>}, so a median taken over the printed
+     * shadow fields can never mix reuse zeroes into the rendered-frame distribution. The G4 harvest sample
+     * definition follows from this: the shadow sample of a leg is the sequence of printed
+     * {@code shadowRenderedAvg} values (each the rendered-only mean of its window), weighted by
+     * {@code shadowRendered}; {@code shadowReuse} is reported for the reuse share and is never a sample.
+     *
+     * @return whether the line was printed (the caller resets its window only then)
+     */
+    public static boolean printIfDue(long frameId, Map<String, Long> timings,
+            Map<String, Long> packTimings, long immediatePassNanos,
+            long frameNanos, long headNanos, long tailNanos, int windows, long windowMainNanos, long windowOffNanos,
+            long windowMaxNanos, String markTimeline,
+            long shadowRenderedNanos, long shadowRenderedCount, long shadowReuseCount) {
         if (!ENABLED || frameId % EVERY_FRAME != 0 || (timings.isEmpty() && packTimings.isEmpty())) {
-            return;
+            return false;
         }
+        boolean hasShadowWindow = shadowRenderedCount + shadowReuseCount > 0L;
         StringBuilder line = new StringBuilder(192);
         for (Map.Entry<String, Long> entry : timings.entrySet()) {
             if (line.length() > 0) {
@@ -62,10 +90,23 @@ public final class GpuPassTimingReport {
             line.append(entry.getKey()).append('=').append(entry.getValue().longValue() / 1000L).append("us");
         }
         for (Map.Entry<String, Long> entry : packTimings.entrySet()) {
+            if (hasShadowWindow && entry.getKey().equals("shadow")) {
+                // Replaced by the window aggregate below: the point sample is a single slot-predecessor
+                // frame and is 0 on reuse frames, so it must not stay available as a median input.
+                continue;
+            }
             if (line.length() > 0) {
                 line.append(' ');
             }
             line.append(entry.getKey()).append('=').append(entry.getValue().longValue() / 1000L).append("us");
+        }
+        if (hasShadowWindow) {
+            if (line.length() > 0) {
+                line.append(' ');
+            }
+            line.append("shadowRenderedAvg=").append(shadowRenderedAvgUs(shadowRenderedNanos, shadowRenderedCount)).append("us")
+                    .append(" shadowRendered=").append(shadowRenderedCount)
+                    .append(" shadowReuse=").append(shadowReuseCount);
         }
         // The immediate window is not a TerrainRenderPass, so it is printed separately: it is the pass the terrain numbers
         // left unexplained, and it is the one this report exists to localise on the integrated GPU.
@@ -86,5 +127,6 @@ public final class GpuPassTimingReport {
             // Microseconds of GPU time since the previous mark, in recording order, for the frame's last command buffer.
             System.out.println("[Facet] FACET_PASS_GPU_MARKS frame=" + frameId + markTimeline);
         }
+        return true;
     }
 }
