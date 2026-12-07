@@ -92,7 +92,7 @@ class AtlasWriteJournalWiringTest {
     void theJournalArmsBeforeEstablishmentAndMarksAfterIt() throws IOException {
         String readSide = read(READ_SIDE);
         int watch = readSide.indexOf("AtlasWriteJournal.watch(image, atlasId);");
-        int establish = readSide.indexOf("funnel.facet$establishAtlasImage(atlasId, image, \"atlas\");");
+        int establish = readSide.indexOf("if (!funnel.facet$establishAtlasImage(atlasId, image, \"atlas\")) {");
         int mark = readSide.indexOf("AtlasWriteJournal.markEstablished();");
         assertTrue(watch >= 0 && establish > watch && mark > establish,
                 "watch=" + watch + " establish=" + establish + " mark=" + mark);

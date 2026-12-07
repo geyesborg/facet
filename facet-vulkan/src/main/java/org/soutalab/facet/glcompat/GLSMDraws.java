@@ -680,6 +680,9 @@ public final class GLSMDraws {
             }
         }
 
+    /** Upper bound on one glCallLists run: a malformed count must not stall the render thread. */
+    private static final int MAX_CALL_LIST_NAMES = 1 << 16;
+
     /**
      * The pointer form of {@code glCallLists}: decodes every GL name type at the caller's
      * address, including the 2/3/4-byte forms where each byte is one list offset, and calls
@@ -689,6 +692,12 @@ public final class GLSMDraws {
     public static void glCallLists(int count, int type, long address) {
         if (count <= 0 || address == 0L) {
             return;
+        }
+        // The count is caller data; a bogus one loops for as long as it says. Replaying the
+        // first 64 Ki names is bounded work and still draws what a legitimate batch of that
+        // size would (harvested from 0.3, commit 8f73bdcdf).
+        if (count > MAX_CALL_LIST_NAMES) {
+            count = MAX_CALL_LIST_NAMES;
         }
         if (type == 0x1407 || type == 0x1408 || type == 0x1409) { // GL_2_BYTES / GL_3_BYTES / GL_4_BYTES
             int group = type - 0x1405;

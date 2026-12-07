@@ -60,6 +60,11 @@ public class TransformerRouteVerifierCheck {
         "nglCopyTexSubImage2D", "glClearDepth", "glClearDepthf", "glClearColor", "glViewport", "glScissor",
         "nglGetProgramResourceLocation", "nglGetProgramResourceLocationIndex",
         "glTexSubImage2D", "nglTexSubImage2D", "nglTexImage2D", "glBindTexture",
+        // The EXT direct-state-access spellings of the same uploads (C-07 entry coverage): they end in EXT,
+        // so the core DSA route's endsWith never saw them. Listed so the probe declares them with the jar's
+        // own descriptors and the emitted forwards verify. nglCompressedTexImage2D joins them: the raw
+        // compressed upload now routes to the capture store's extent record instead of the bare fallback.
+        "nglTextureSubImage2DEXT", "nglTextureImage2DEXT", "nglCompressedTexImage2D",
         // The program binding. It had no route at all until the GTCEu bloom investigation found the stub's tracked
         // program stuck at 0: the transformer's bare-return fallback answered the native, so the backend's
         // custom-program refusal could never fire and a mod's full-screen composite was drawn with the world

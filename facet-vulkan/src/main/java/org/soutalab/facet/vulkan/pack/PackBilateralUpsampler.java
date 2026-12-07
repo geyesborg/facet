@@ -129,48 +129,50 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float nearPlane;
                         float farPlane;
                     } pc;
-                    float linearDepth(float d) {
-                        float denom = pc.farPlane + pc.nearPlane - d * (pc.farPlane - pc.nearPlane);
-                        return (2.0 * pc.nearPlane * pc.farPlane) / max(denom, 1e-4);
-                    }
                     void main() {
                         ivec2 fullMax = ivec2(pc.fullSize) - ivec2(1);
                         ivec2 halfMax = ivec2(pc.halfSize) - ivec2(1);
                         ivec2 p = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullMax);
                         float dFull = texelFetch(uFullDepth, p, 0).r;
-                        float zFull = linearDepth(dFull);
+                        float nearPlusFar = pc.farPlane + pc.nearPlane;
+                        float farMinusNear = pc.farPlane - pc.nearPlane;
+                        // Algebraic identity: z(d) = 2nf/D(d) => |z0-z1|/z0 = |D1-D0|/D1, so
+                        // 1 / (1 + 64 * relDiff^2) = D1^2 / (D1^2 + 64 * (D1 - D0)^2),
+                        // cutting 3 divisions per tap down to 1 (exact when z0 >= 0.05).
+                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         bool skyFull = dFull >= 0.99999;
 
-                        vec2 halfCoord = (vec2(p) + 0.5) * 0.5 - 0.5;
+                        vec2 halfCoord = vec2(p) * 0.5 - 0.25;
                         ivec2 q0 = ivec2(floor(halfCoord));
                         vec2 f = clamp(halfCoord - vec2(q0), 0.0, 1.0);
 
                         vec4 accum = vec4(0.0);
                         float weightSum = 0.0;
                         vec4 bestColor = vec4(0.0);
-                        float bestDiff = 1e20;
+                        float bestDepthW = -1.0;
 
                         for (int dy = 0; dy <= 1; dy++) {
                             float wy = (dy == 0) ? (1.0 - f.y) : f.y;
+                            int qy = clamp(q0.y + dy, 0, halfMax.y);
+                            int qFullY = min(qy * 2 + 1, fullMax.y);
                             for (int dx = 0; dx <= 1; dx++) {
                                 float wx = (dx == 0) ? (1.0 - f.x) : f.x;
-                                ivec2 q = clamp(q0 + ivec2(dx, dy), ivec2(0), halfMax);
-                                ivec2 qFull = min(q * 2 + ivec2(1), fullMax);
+                                int qx = clamp(q0.x + dx, 0, halfMax.x);
+                                ivec2 q = ivec2(qx, qy);
+                                ivec2 qFull = ivec2(min(qx * 2 + 1, fullMax.x), qFullY);
                                 float dSample = texelFetch(uFullDepth, qFull, 0).r;
-                                float zSample = linearDepth(dSample);
-                                bool skySample = dSample >= 0.99999;
                                 vec4 cSample = texelFetch(uHalfColor, q, 0);
 
-                                float relDiff = abs(zFull - zSample) / max(zFull, 0.05);
-                                float depthW = (skyFull != skySample)
-                                        ? 1e-5
-                                        : 1.0 / (1.0 + 64.0 * relDiff * relDiff);
+                                float d1 = max(nearPlusFar - dSample * farMinusNear, 1e-4);
+                                float dDiff = d1 - d0;
+                                float d1Sq = d1 * d1;
+                                bool skyMismatch = skyFull != (dSample >= 0.99999);
+                                float depthW = skyMismatch ? 1e-5 : d1Sq / (d1Sq + 64.0 * dDiff * dDiff);
                                 float w = max(wx * wy, 0.01) * depthW;
                                 accum += cSample * w;
                                 weightSum += w;
-                                float absDiff = (skyFull != skySample) ? 1e10 : relDiff;
-                                if (absDiff < bestDiff) {
-                                    bestDiff = absDiff;
+                                if (depthW > bestDepthW) {
+                                    bestDepthW = depthW;
                                     bestColor = cSample;
                                 }
                             }
@@ -191,16 +193,14 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float nearPlane;
                         float farPlane;
                     } pc;
-                    float linearDepth(float d) {
-                        float denom = pc.farPlane + pc.nearPlane - d * (pc.farPlane - pc.nearPlane);
-                        return (2.0 * pc.nearPlane * pc.farPlane) / max(denom, 1e-4);
-                    }
                     void main() {
                         ivec2 fullMax = ivec2(pc.fullSize) - ivec2(1);
                         ivec2 halfMax = ivec2(pc.halfSize) - ivec2(1);
                         ivec2 p = clamp(ivec2(gl_FragCoord.xy), ivec2(0), fullMax);
                         float dFull = texelFetch(uFullDepth, p, 0).r;
-                        float zFull = linearDepth(dFull);
+                        float nearPlusFar = pc.farPlane + pc.nearPlane;
+                        float farMinusNear = pc.farPlane - pc.nearPlane;
+                        float d0 = max(nearPlusFar - dFull * farMinusNear, 1e-4);
                         bool skyFull = dFull >= 0.99999;
                         vec3 guideCenter = texelFetch(uFullGuide, p, 0).rgb;
 
@@ -213,7 +213,7 @@ final class PackBilateralUpsampler implements AutoCloseable {
                         float sumAlpha = 0.0;
                         float weightSum = 0.0;
                         vec4 bestColor = vec4(0.0);
-                        float bestDiff = 1e20;
+                        float bestDepthW = -1.0;
 
                         // 5-tap cross guided filter: 44% fewer texture fetches than 3x3 while
                         // preserving full 2D horizontal+vertical luminance/color slope estimation.
@@ -230,28 +230,26 @@ final class PackBilateralUpsampler implements AutoCloseable {
                             ivec2 q = clamp(qCenter + offsets[k], ivec2(0), halfMax);
                             ivec2 qFull = min(q * 2 + ivec2(1), fullMax);
                             float dSample = texelFetch(uFullDepth, qFull, 0).r;
-                            float zSample = linearDepth(dSample);
-                            bool skySample = dSample >= 0.99999;
-
                             vec4 oSample = texelFetch(uHalfColor, q, 0);
                             vec3 iSample = texelFetch(uFullGuide, qFull, 0).rgb;
 
-                            float relDiff = abs(zFull - zSample) / max(zFull, 0.05);
-                            float depthW = (skyFull != skySample)
-                                    ? 1e-5
-                                    : 1.0 / (1.0 + 64.0 * relDiff * relDiff);
+                            float d1 = max(nearPlusFar - dSample * farMinusNear, 1e-4);
+                            float dDiff = d1 - d0;
+                            float d1Sq = d1 * d1;
+                            bool skyMismatch = skyFull != (dSample >= 0.99999);
+                            float depthW = skyMismatch ? 1e-5 : d1Sq / (d1Sq + 64.0 * dDiff * dDiff);
                             float w = spatialWeights[k] * depthW;
+                            vec3 iw = iSample * w;
 
-                            sumI += iSample * w;
+                            sumI += iw;
                             sumO += oSample.rgb * w;
-                            sumII += (iSample * iSample) * w;
-                            sumIO += (iSample * oSample.rgb) * w;
+                            sumII += iw * iSample;
+                            sumIO += iw * oSample.rgb;
                             sumAlpha += oSample.a * w;
                             weightSum += w;
 
-                            float absDiff = (skyFull != skySample) ? 1e10 : relDiff;
-                            if (absDiff < bestDiff) {
-                                bestDiff = absDiff;
+                            if (depthW > bestDepthW) {
+                                bestDepthW = depthW;
                                 bestColor = oSample;
                             }
                         }

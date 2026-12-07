@@ -94,6 +94,23 @@ final class ShadowMapReuseController {
     /** #429-9 thinned-rebuild cadence property (also checked under {@code -Dfacet.debug.probes}). */
     static final String UPDATE_INTERVAL_PROPERTY = "facet.vulkan.shadowUpdateInterval";
 
+    /**
+     * Harvest B3 (item 328, the 0.3 commit d34d1433b transformed to this stage):
+     * {@code -Dfacet.vulkan.packShadowRebuildBudget=on} enables the rebuild budget
+     * for terrain-residency shadow rebuilds. Default OFF - the 0.3 original also
+     * shipped opt-in and never flipped its default, and this controller's strict
+     * contract is the measured baseline the budget must be A/B'd against on a leg
+     * before it may become the default. While off the budget is never consulted
+     * and behaviour is exactly the strict form.
+     */
+    static final String REBUILD_BUDGET_PROPERTY = "facet.vulkan.packShadowRebuildBudget";
+
+    /** Per-window budgeted-rebuild cap property (adaptation ceiling). */
+    static final String REBUILD_BUDGET_CAP_PROPERTY = "facet.vulkan.packShadowRebuildCap";
+
+    /** Per-window rebuild-time target property, in microseconds (adaptation signal). */
+    static final String REBUILD_BUDGET_TARGET_PROPERTY = "facet.vulkan.packShadowRebuildTargetMicros";
+
     /** Default cadence: {@code 1} = rebuild whenever the strict checks demand it (cadence layer inert). */
     static final int DEFAULT_UPDATE_INTERVAL = 1;
 
@@ -247,6 +264,16 @@ final class ShadowMapReuseController {
     private boolean cacheValid;
     private int framesSinceRender;
 
+    // Harvest B3: the item 328 rebuild budget (see PackShadowRebuildBudget). Consulted
+    // only while its property is on; the pending flags carry one evaluate() decision
+    // to the recordShadowRendered that follows its render.
+    private PackShadowRebuildBudget rebuildBudget = new PackShadowRebuildBudget(
+            rebuildBudgetCap(), rebuildBudgetTargetNanos());
+    private long budgetFrameCounter;
+    private boolean pendingBudgetedRebuild;
+    private boolean pendingForcedRebuild;
+    private long pendingRebuildNanos;
+
     // Cached snapshot metadata from the last rendered shadow pass (T_0)
     private String cachedPackIdentity;
     private String cachedDimensionName;
@@ -291,6 +318,7 @@ final class ShadowMapReuseController {
     private long fullRenders;
     private long reuseMisses;
     private long toleratedChanges;
+    private long budgetDeferredRebuilds;
     private long shadowGpuTotalNanos;
     private long shadowGpuSampleCount;
     private InvalidationReason lastInvalidationReason = InvalidationReason.COLD_CACHE;
@@ -410,6 +438,55 @@ final class ShadowMapReuseController {
         return parseInterval(raw);
     }
 
+    /** Whether the harvest B3 rebuild budget is enabled ({@code on}/{@code true}/{@code 1}). */
+    static boolean isRebuildBudgetEnabled() {
+        String raw = System.getProperty(REBUILD_BUDGET_PROPERTY);
+        if (raw == null || raw.isBlank()) {
+            raw = FacetDebugFlags.probeString(REBUILD_BUDGET_PROPERTY);
+        }
+        return parseSwitch(raw, false);
+    }
+
+    static int rebuildBudgetCap() {
+        return parsePositiveInt(propertyOrProbe(REBUILD_BUDGET_CAP_PROPERTY),
+                PackShadowRebuildBudget.DEFAULT_REBUILD_CAP);
+    }
+
+    static long rebuildBudgetTargetNanos() {
+        long micros = parsePositiveInt(propertyOrProbe(REBUILD_BUDGET_TARGET_PROPERTY),
+                (int) (PackShadowRebuildBudget.DEFAULT_TARGET_NANOS / 1_000L));
+        return micros * 1_000L;
+    }
+
+    private static String propertyOrProbe(String name) {
+        String raw = System.getProperty(name);
+        if (raw == null || raw.isBlank()) {
+            raw = FacetDebugFlags.probeString(name);
+        }
+        return raw;
+    }
+
+    static int parsePositiveInt(String raw, int defaultValue) {
+        if (raw == null) {
+            return defaultValue;
+        }
+        try {
+            int parsed = Integer.parseInt(raw.trim());
+            return parsed > 0 ? parsed : defaultValue;
+        } catch (NumberFormatException ignored) {
+            return defaultValue;
+        }
+    }
+
+    /** Replaces the budget (deterministic unit testing of the budget layer). */
+    void setRebuildBudget(PackShadowRebuildBudget budget) {
+        this.rebuildBudget = budget;
+    }
+
+    PackShadowRebuildBudget rebuildBudget() {
+        return this.rebuildBudget;
+    }
+
     /** Parses and clamps an update interval to {@code [1, }{@link #MAX_UPDATE_INTERVAL}{@code ]}. */
     static int parseInterval(String raw) {
         if (raw == null) {
@@ -441,7 +518,7 @@ final class ShadowMapReuseController {
                       long resizeGeneration,
                       PackTerrainDriver terrainDriver) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                0L, false, isCacheEnabled(), updateInterval());
+                0L, false, isCacheEnabled(), updateInterval(), isRebuildBudgetEnabled());
     }
 
     /**
@@ -476,6 +553,12 @@ final class ShadowMapReuseController {
         long savedPartialEntityUpdates = this.partialEntityUpdates;
         long savedReuseMisses = this.reuseMisses;
         long savedToleratedChanges = this.toleratedChanges;
+        long savedBudgetDeferred = this.budgetDeferredRebuilds;
+        long savedBudgetFrameCounter = this.budgetFrameCounter;
+        boolean savedPendingBudgeted = this.pendingBudgetedRebuild;
+        boolean savedPendingForced = this.pendingForcedRebuild;
+        long savedPendingNanos = this.pendingRebuildNanos;
+        PackShadowRebuildBudget.State savedBudget = this.rebuildBudget.snapshot();
         InvalidationReason savedLastReason = this.lastInvalidationReason;
         try {
             return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
@@ -486,6 +569,12 @@ final class ShadowMapReuseController {
             this.partialEntityUpdates = savedPartialEntityUpdates;
             this.reuseMisses = savedReuseMisses;
             this.toleratedChanges = savedToleratedChanges;
+            this.budgetDeferredRebuilds = savedBudgetDeferred;
+            this.budgetFrameCounter = savedBudgetFrameCounter;
+            this.pendingBudgetedRebuild = savedPendingBudgeted;
+            this.pendingForcedRebuild = savedPendingForced;
+            this.pendingRebuildNanos = savedPendingNanos;
+            this.rebuildBudget.restore(savedBudget);
             this.lastInvalidationReason = savedLastReason;
         }
     }
@@ -499,7 +588,8 @@ final class ShadowMapReuseController {
                       long casterFingerprint,
                       boolean terrainSnapshotAvailable) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                casterFingerprint, terrainSnapshotAvailable, isCacheEnabled(), updateInterval());
+                casterFingerprint, terrainSnapshotAvailable, isCacheEnabled(), updateInterval(),
+                isRebuildBudgetEnabled());
     }
 
     /** Package-private overload allowing deterministic unit testing of the A/B switch. */
@@ -510,7 +600,7 @@ final class ShadowMapReuseController {
                       PackTerrainDriver terrainDriver,
                       boolean cacheEnabled) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                0L, false, cacheEnabled, DEFAULT_UPDATE_INTERVAL);
+                0L, false, cacheEnabled, DEFAULT_UPDATE_INTERVAL, false);
     }
 
     /** Package-private overload allowing deterministic unit testing of the cadence layer. */
@@ -522,7 +612,21 @@ final class ShadowMapReuseController {
                       boolean cacheEnabled,
                       int updateInterval) {
         return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
-                0L, false, cacheEnabled, updateInterval);
+                0L, false, cacheEnabled, updateInterval, false);
+    }
+
+    /** Delegating overload kept for the pre-budget call sites: budget off. */
+    Decision evaluate(ShaderFrameState state,
+                      String packIdentity,
+                      String dimensionName,
+                      long resizeGeneration,
+                      PackTerrainDriver terrainDriver,
+                      long casterFingerprint,
+                      boolean terrainSnapshotAvailable,
+                      boolean cacheEnabled,
+                      int updateInterval) {
+        return evaluate(state, packIdentity, dimensionName, resizeGeneration, terrainDriver,
+                casterFingerprint, terrainSnapshotAvailable, cacheEnabled, updateInterval, false);
     }
 
     /** Complete package-private overload for deterministic unit testing of all paths. */
@@ -534,7 +638,18 @@ final class ShadowMapReuseController {
                       long casterFingerprint,
                       boolean terrainSnapshotAvailable,
                       boolean cacheEnabled,
-                      int updateInterval) {
+                      int updateInterval,
+                      boolean rebuildBudgetEnabled) {
+        // Harvest B3: the budget window counts shadow frames here, once per evaluate,
+        // and only while the budget is on - while off nothing below consults it. The
+        // pending account is per-decision: a decision whose render never followed
+        // (a diagnostic stage skip) must not settle against a later frame's render.
+        this.pendingBudgetedRebuild = false;
+        this.pendingForcedRebuild = false;
+        this.pendingRebuildNanos = 0L;
+        if (rebuildBudgetEnabled) {
+            this.rebuildBudget.beginFrame(++this.budgetFrameCounter);
+        }
         if (!cacheEnabled) {
             return miss(InvalidationReason.DISABLED_BY_PROPERTY);
         }
@@ -650,6 +765,28 @@ final class ShadowMapReuseController {
             }
             if (currentTerrainGen != cachedTerrainGeneration) {
                 if (!flying) {
+                    // Harvest B3: a terrain-residency rebuild is the budgetable kind - the
+                    // chunk-supply spike item 328 measured. While the budget is on and its
+                    // allowance for this window is spent, the rebuild is deferred and the
+                    // last rendered shadow map is reused for this frame (the stage-level
+                    // form of 0.3's last-good stored batch); the deferred terrain change
+                    // stays pending because the cached generation is not advanced, so a
+                    // later window's allowance renders it. Fly mode's near-dirty case
+                    // below stays a hard invalidation: near-camera casters are a
+                    // presentation exposure, not a spike to smooth.
+                    if (rebuildBudgetEnabled) {
+                        if (this.rebuildBudget.rebuildAllowed()) {
+                            this.pendingBudgetedRebuild = true;
+                            return miss(InvalidationReason.BLOCK_CHANGE);
+                        }
+                        this.rebuildBudget.noteDeferredReuse();
+                        this.budgetDeferredRebuilds++;
+                        this.toleratedChanges++;
+                        this.framesSinceRender = nextFramesSinceRender;
+                        this.reuseHits++;
+                        this.lastInvalidationReason = InvalidationReason.BLOCK_CHANGE;
+                        return new Decision(Action.FULL_REUSE, InvalidationReason.BLOCK_CHANGE);
+                    }
                     return miss(InvalidationReason.BLOCK_CHANGE);
                 }
                 // In fly mode, only near-camera section mutations invalidate immediately;
@@ -748,6 +885,12 @@ final class ShadowMapReuseController {
     private Decision miss(InvalidationReason reason) {
         reuseMisses++;
         lastInvalidationReason = reason;
+        // Harvest B3: a miss that is not the budgeted BLOCK_CHANGE path is a forced
+        // rebuild while the budget is on (first builds included): it always proceeds
+        // and its measured time feeds the budget's adaptation at record time.
+        if (this.budgetFrameCounter > 0L && !this.pendingBudgetedRebuild) {
+            this.pendingForcedRebuild = true;
+        }
         return Decision.miss(reason);
     }
 
@@ -770,6 +913,15 @@ final class ShadowMapReuseController {
                               long resizeGeneration,
                               long terrainGeneration,
                               long casterFingerprint) {
+        // Harvest B3: settle the budget account for the render this record arms.
+        if (this.pendingBudgetedRebuild) {
+            this.rebuildBudget.noteRebuild(this.pendingRebuildNanos);
+        } else if (this.pendingForcedRebuild) {
+            this.rebuildBudget.noteForcedRebuild(this.pendingRebuildNanos);
+        }
+        this.pendingBudgetedRebuild = false;
+        this.pendingForcedRebuild = false;
+        this.pendingRebuildNanos = 0L;
         this.cachedPackIdentity = packIdentity;
         this.cachedDimensionName = dimensionName;
         this.cachedDimensionId = state.dimensionId;
@@ -815,6 +967,22 @@ final class ShadowMapReuseController {
      */
     void recordDynamicOverlayRendered(long casterFingerprint) {
         this.cachedCasterFingerprint = casterFingerprint;
+    }
+
+    /**
+     * Records the measured CPU record time of the shadow stage render that follows
+     * a budget-relevant decision (harvest B3): the adaptation signal the budget
+     * consumes at {@code recordShadowRendered}. Supplied by the executor, which
+     * brackets {@code runShadowStage}; without a supply the render counts as 0 ns.
+     */
+    void noteShadowStageCpuNanos(long nanos) {
+        if (nanos >= 0L) {
+            this.pendingRebuildNanos = nanos;
+        }
+    }
+
+    long budgetDeferredRebuilds() {
+        return budgetDeferredRebuilds;
     }
 
     /** Records a harvested shadow stage GPU duration (including 0 ns on reuse frames). */
@@ -959,6 +1127,8 @@ final class ShadowMapReuseController {
                 + " fullRenders=" + fullRenders
                 + " misses=" + reuseMisses
                 + " tolerated=" + toleratedChanges
+                + " budgetDeferred=" + budgetDeferredRebuilds
+                + " budget=[" + rebuildBudget.diagnosticsSummary() + "]"
                 + " avgShadowUs=" + avgShadowGpuMicros()
                 + " lastReason=" + lastInvalidationReason;
     }

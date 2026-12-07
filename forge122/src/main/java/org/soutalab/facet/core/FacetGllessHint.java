@@ -571,6 +571,32 @@ public final class FacetGllessHint {
         }
     }
 
+    /**
+     * The EXT direct-state-access image form ({@code glTextureImage2DEXT}): the whole image, filed under the
+     * named texture the same way the bound {@link #glTexImage2D} files it under the bound one. The extra
+     * {@code target} slot is the texture's own target, which the store only needs for its proxy check.
+     */
+    public static void glTexImageNamed(int texture, int target, int level, int internal, int width, int height, int border,
+            int format, int type, long pixels) {
+        if (texture > 0) {
+            org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().texImageForName(
+                    org.soutalab.facet.vulkan.CaptureUploadContext.current(), texture, target, level, internal, width,
+                    height, border, format, type, pixels);
+        }
+    }
+
+    /**
+     * Raw {@code glCompressedTexImage2D}: the capture store records the level's extent and counts the payload
+     * as unconverted (it does not decode BC blocks - the converter's BC image is the GLSM frontend's side).
+     * Without this route the call fell to the counted fallback and not even the extent was recorded.
+     */
+    public static void glCompressedTexImage2D(int target, int level, int internal, int width, int height, int border,
+            int imageSize, long data) {
+        org.soutalab.facet.vulkan.VulkanTextureRegistry.captureStore().compressedTexImage(
+                org.soutalab.facet.vulkan.CaptureUploadContext.current(), target, level, internal, width, height,
+                border, imageSize, data);
+    }
+
     /** The DSA immutable-storage form: the texture is named instead of bound. */
     public static void glTexStorageNamed(int texture, int levels, int internalFormat, int width, int height) {
         if (texture > 0 && levels > 0 && width > 0 && height > 0) {

@@ -28,6 +28,7 @@ import org.soutalab.facet.glcompat.recording.commands.DisplayListCommand;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatch;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawBatchBuilder;
 import org.soutalab.facet.glcompat.recording.commands.IndexedDrawCapture;
+import org.soutalab.facet.vulkan.GlsmImmediateState;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import org.joml.Matrix4f;
@@ -905,6 +906,14 @@ public final class DisplayListManager {
         // A name of zero is not a list (GL_INVALID_VALUE) and is never registered.
         if (list > 0) {
             publishCompilingListId(list);
+            // Snapshot the caller's current colour: a GL_COMPILE list records its colour
+            // commands instead of executing them, so the colour current when glEndList
+            // returns must still be the caller's, not the list's last recorded one
+            // (harvested from 0.3, commit c08d23f5e). This manager is the one seat every
+            // compile entry converges on - the GLSM path (GLSMDraws), the transformer
+            // hint and FacetModelCapture all open and close through here - and the
+            // state's own guard drops a second snapshot for the same compile.
+            GlsmImmediateState.current().saveForCompile();
         }
     }
 
@@ -921,10 +930,22 @@ public final class DisplayListManager {
         if (glListMode == 0) {
             throw new RuntimeException("glEndList called outside of a display list!");
         }
+        // The mode of the list being closed, read before the body restores the parent
+        // context: only GL_COMPILE owes the caller its pre-compile colour back.
+        // GL_COMPILE_AND_EXECUTE recorded and executed, so its colour legitimately
+        // stays current (the exception the spec names; 0.3, commit c08d23f5e).
+        final int endingMode = glListMode;
         endListRestored = false;
         try {
             glEndListBody();
         } finally {
+            if (endingMode == GL11.GL_COMPILE) {
+                GlsmImmediateState.current().restoreFromCompile();
+            } else {
+                // The snapshot is consumed either way, so a COMPILE_AND_EXECUTE compile
+                // cannot leave a stale one blocking the next compile's save.
+                GlsmImmediateState.current().discardCompileSave();
+            }
             if (endListRestored) {
                 publishCompilingListId(glListMode == 0 ? 0 : glListId);
             } else {

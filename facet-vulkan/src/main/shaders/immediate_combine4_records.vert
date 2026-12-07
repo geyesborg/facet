@@ -46,6 +46,9 @@ layout(location = 5) flat out vec4 v_AlphaColour;  // x alpha reference, yzw the
 layout(location = 6) flat out float v_Combine;     // 0: unit 0 MODULATE only; 1: the three-unit light combine
 layout(location = 7) flat out vec4 v_FogColour;
 layout(location = 8) flat out vec4 v_FogParams;
+// The alpha reference a combine marker in u_AlphaColour.x displaced: record offset 104 (u_TexPad.z), the slot the
+// writer fills next to the marker.
+layout(location = 9) flat out float v_CombineAlphaRef;
 
 /** The fog coordinate in eye space, the same computation the push-block variant performs. */
 float facetFogDistance(in DrawRecord record, vec3 position) {
@@ -74,6 +77,7 @@ void main() {
     v_Color = record.u_AlphaColour.x < 0.0 ? vec4(1.0)
             : vec4(record.u_AlphaColour.yzw, record.u_TexPad.x);
     v_AlphaColour = record.u_AlphaColour;
+    v_CombineAlphaRef = record.u_TexPad.z;
     v_Combine = record.u_TexB.w;
     v_FogColour = record.u_FogColor;
     v_FogParams = record.u_FogParams;
