@@ -498,16 +498,66 @@ public final class ShaderPackAccess {
         if (rt.willReuseShadowThisFrame()) {
             return null;
         }
-        for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
-                : pack.executionPlan().passes()) {
-            if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
-                    && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
-                var state = pack.frameState();
-                return ShadowFrustumCamera.of(state, shadow.entityCullDistance(state.shadowDistance));
+        // D-1 (PERF-SCOUT5): the plan scan below is resolved through a per-mode
+        // cache. Every gate above still runs on every call, in the original
+        // order; only the scan is keyed. The camera itself is a fresh wrapper
+        // per call (its setPosition state is the caller's own), built over the
+        // feeder's cached frustum/pose.
+        // Equivalence with the original per-call scan: a compiled pack's
+        // execution plan is immutable for the pack instance's lifetime (every
+        // OrderedPass is a record with copied lists and final flags, and
+        // ShadowPass.entityCullDistance is a pure function of the pass'
+        // multiplier and the frame state's shadowDistance), so the first
+        // matching ShadowPass - and therefore the supply distance, or its
+        // absence - is a function of exactly (pack instance, entitiesOnly,
+        // state.shadowDistance). That is the whole key; a recompiled pack is a
+        // new instance and misses. Multiple ShadowPasses are handled exactly
+        // as the scan handled them: the cached value is the FIRST match's,
+        // stored per mode, never a merged or last-wins value.
+        float shadowDistance = pack.frameState().shadowDistance;
+        if (pack != cachedSupplyPack
+                || Float.compare(shadowDistance, cachedSupplyShadowDistance) != 0) {
+            cachedSupplyPack = pack;
+            cachedSupplyShadowDistance = shadowDistance;
+            cachedSupplyBeResolved = false;
+            cachedSupplyEntityResolved = false;
+        }
+        Float supplyDistance;
+        if (entitiesOnly ? cachedSupplyEntityResolved : cachedSupplyBeResolved) {
+            supplyDistance = entitiesOnly ? cachedSupplyEntityDistance : cachedSupplyBeDistance;
+        } else {
+            supplyDistance = null;
+            for (org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass ordered
+                    : pack.executionPlan().passes()) {
+                if (ordered instanceof org.soutalab.facet.core.shader.PackExecutionPlan.OrderedPass.ShadowPass shadow
+                        && (entitiesOnly ? shadow.renderEntities() : shadow.renderBlockEntities())) {
+                    var state = pack.frameState();
+                    supplyDistance = shadow.entityCullDistance(state.shadowDistance);
+                    break;
+                }
+            }
+            if (entitiesOnly) {
+                cachedSupplyEntityResolved = true;
+                cachedSupplyEntityDistance = supplyDistance;
+            } else {
+                cachedSupplyBeResolved = true;
+                cachedSupplyBeDistance = supplyDistance;
             }
         }
-        return null;
+        if (supplyDistance == null) {
+            return null;
+        }
+        var state = pack.frameState();
+        return ShadowFrustumCamera.of(state, supplyDistance);
     }
+
+    // D-1 selection cache fields (see the gate above for the equivalence note).
+    private static org.soutalab.facet.shader.compiler.CompiledShaderPack cachedSupplyPack;
+    private static float cachedSupplyShadowDistance = Float.NaN;
+    private static boolean cachedSupplyBeResolved;
+    private static Float cachedSupplyBeDistance;
+    private static boolean cachedSupplyEntityResolved;
+    private static Float cachedSupplyEntityDistance;
 
     /**
      * The fog setup's return (hunt H1-09): the camera-setup feed above ran
