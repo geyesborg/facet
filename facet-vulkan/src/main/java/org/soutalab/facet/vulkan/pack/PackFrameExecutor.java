@@ -395,6 +395,10 @@ public final class PackFrameExecutor implements AutoCloseable {
     private int setupExtentWidth = -1;
     private int setupExtentHeight = -1;
     private final boolean hasPlannedShadowPass;
+    /** All ShadowPasses of the (immutable) plan, in plan order (D-5, q-facet-v040-0530). */
+    private final java.util.List<PackExecutionPlan.OrderedPass.ShadowPass> shadowPasses;
+    /** The last ShadowPass of the plan, or null: the frame directives use last-wins semantics. */
+    private final PackExecutionPlan.OrderedPass.ShadowPass lastShadowPass;
     private final boolean needsShadowUniformSlice;
     private final boolean usesCenterDepthSmooth;
     /**
@@ -442,6 +446,18 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.pendingSpanCounts = new int[this.framesInFlight];
 
         PackExecutionPlan plan = pack.executionPlan();
+        // D-5: the plan is immutable for this executor's lifetime, so resolve its
+        // ShadowPasses once here instead of scanning passes() twice per frame.
+        java.util.List<PackExecutionPlan.OrderedPass.ShadowPass> resolvedShadowPasses =
+                new java.util.ArrayList<>();
+        for (PackExecutionPlan.OrderedPass ordered : plan.passes()) {
+            if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
+                resolvedShadowPasses.add(shadowPass);
+            }
+        }
+        this.shadowPasses = java.util.List.copyOf(resolvedShadowPasses);
+        this.lastShadowPass = resolvedShadowPasses.isEmpty()
+                ? null : resolvedShadowPasses.get(resolvedShadowPasses.size() - 1);
         this.shadowReuse = new ShadowMapReuseController(plan);
         this.hasPlannedShadowPass = hasPlannedShadowPass(plan);
         this.needsShadowUniformSlice = needsShadowUniformSlice(plan);
@@ -1283,17 +1299,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             float shadowEntityCullDistance = -1.0f;
             boolean shadowPlayer = false;
 
-            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
-                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
-                    shadowEntities = shadowPass.renderEntities();
-                    shadowBlockEntities = shadowPass.renderBlockEntities();
-                    // The entity shadow distance (issue #442): the plan's
-                    // multiplier resolved against the frame's base shadow
-                    // distance; negative leaves every caster ungated.
-                    shadowEntityCullDistance =
-                            shadowPass.entityCullDistance(env.shadowDistance());
-                    shadowPlayer = shadowPass.renderPlayer();
-                }
+            // D-5: last-wins over the plan's ShadowPasses, resolved at construction.
+            if (lastShadowPass != null) {
+                shadowEntities = lastShadowPass.renderEntities();
+                shadowBlockEntities = lastShadowPass.renderBlockEntities();
+                // The entity shadow distance (issue #442): the plan's
+                // multiplier resolved against the frame's base shadow
+                // distance; negative leaves every caster ungated.
+                shadowEntityCullDistance =
+                        lastShadowPass.entityCullDistance(env.shadowDistance());
+                shadowPlayer = lastShadowPass.renderPlayer();
             }
             // The main-window directives (clouds, particles.ordering) are cached
             // at executor construction from PackDirectives; bind the full window
@@ -1368,12 +1383,11 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (hasShadow && shadowAction == ShadowMapReuseController.Action.FULL_RENDER) {
             terrainDriver.prepareShadowView(env.shadowCamera(), env.shadowFrustum(),
                     env.shadowDistance(), ctx.frameId());
-            for (PackExecutionPlan.OrderedPass ordered : pack.executionPlan().passes()) {
-                if (ordered instanceof PackExecutionPlan.OrderedPass.ShadowPass shadowPass) {
-                    terrainDriver.prepareShadowDistanceGate(
-                            shadowPass.terrainCullDistance(env.shadowDistance()));
-                    terrainDriver.prepareShadowCulling(shadowPass.culling());
-                }
+            // D-5: every ShadowPass prepares, in plan order (resolved at construction).
+            for (PackExecutionPlan.OrderedPass.ShadowPass shadowPass : shadowPasses) {
+                terrainDriver.prepareShadowDistanceGate(
+                        shadowPass.terrainCullDistance(env.shadowDistance()));
+                terrainDriver.prepareShadowCulling(shadowPass.culling());
             }
             terrainDriver.recordDualCullDispatch(cmd.address(), slot);
         } else {

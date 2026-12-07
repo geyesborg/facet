@@ -1127,6 +1127,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
     // This frontend owns one device. Keep only the last generic stream handle.
     private VkCommandBuffer foreignCommandBuffer;
+    // D-6: same last-handle cache pattern for raw command-buffer handles.
+    private VkCommandBuffer rawCommandBuffer;
+
+    private VkCommandBuffer wrapRawCommandBuffer(long handle) {
+        VkCommandBuffer cached = rawCommandBuffer;
+        if (cached != null && cached.address() == handle) {
+            return cached;
+        }
+        rawCommandBuffer = new VkCommandBuffer(handle, context.device());
+        return rawCommandBuffer;
+    }
 
     VkCommandBuffer commandBufferFor(VulkanCommandStream stream) {
         if (stream instanceof ShellStream shell) {
@@ -1439,13 +1450,44 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         }
     }
 
+    // D-4: per-thread cache of reinterpreted mapped segments, keyed by
+    // (address, bytes). The key must be the address, not the buffer object:
+    // VulkanHostBuffer.mappedAddress() is documented "valid until grown or
+    // deleted", so a grown buffer changes address under the same identity,
+    // while a segment is fully determined by its address and length.
+    private static final int MAPPED_CACHE_SLOTS = 16;
+    private static final ThreadLocal<long[]> MAPPED_CACHE_KEYS =
+            ThreadLocal.withInitial(() -> new long[MAPPED_CACHE_SLOTS * 2]);
+    private static final ThreadLocal<MemorySegment[]> MAPPED_CACHE_VALUES =
+            ThreadLocal.withInitial(() -> new MemorySegment[MAPPED_CACHE_SLOTS]);
+    private static final ThreadLocal<int[]> MAPPED_CACHE_CURSOR =
+            ThreadLocal.withInitial(() -> new int[1]);
+
+    private static MemorySegment mappedSegment(long address, long bytes) {
+        long[] keys = MAPPED_CACHE_KEYS.get();
+        MemorySegment[] values = MAPPED_CACHE_VALUES.get();
+        for (int i = 0; i < MAPPED_CACHE_SLOTS; i++) {
+            if (values[i] != null && keys[i * 2] == address && keys[i * 2 + 1] == bytes) {
+                return values[i];
+            }
+        }
+        MemorySegment segment = MemorySegment.ofAddress(address).reinterpret(bytes);
+        int[] cursor = MAPPED_CACHE_CURSOR.get();
+        int slot = cursor[0];
+        cursor[0] = (slot + 1) % MAPPED_CACHE_SLOTS;
+        keys[slot * 2] = address;
+        keys[slot * 2 + 1] = bytes;
+        values[slot] = segment;
+        return segment;
+    }
+
     private static MemorySegment mapped(VulkanHostBuffer buffer, long bytes) {
-        return MemorySegment.ofAddress(buffer.mappedAddress()).reinterpret(bytes);
+        return mappedSegment(buffer.mappedAddress(), bytes);
     }
 
     /** Callers must have checked {@code isHostMapped()} first (device-local buffers have no mapping). */
     private static MemorySegment mapped(GpuOrHostBuffer buffer, long bytes) {
-        return MemorySegment.ofAddress(buffer.mappedAddress()).reinterpret(bytes);
+        return mappedSegment(buffer.mappedAddress(), bytes);
     }
 
     /**
@@ -1820,7 +1862,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         this.frustum = mainFrustum;
         this.cameraSection = CameraSection.of(mainPose);
         this.frameId = mainFrame;
-        recordCullDispatch(new VkCommandBuffer(cmdHandle, context.device()), frameSlot);
+        recordCullDispatch(wrapRawCommandBuffer(cmdHandle), frameSlot);
     }
 
     /**
@@ -1886,7 +1928,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (cmdHandle == VK10.VK_NULL_HANDLE) {
             return;
         }
-        recordShadowCullDispatch(new VkCommandBuffer(cmdHandle, context.device()), frameSlot);
+        recordShadowCullDispatch(wrapRawCommandBuffer(cmdHandle), frameSlot);
     }
 
     public synchronized void recordShadowCullDispatch(VkCommandBuffer commandBuffer, int frameSlot) {
@@ -1973,7 +2015,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if (cmdHandle == VK10.VK_NULL_HANDLE) {
             return;
         }
-        VkCommandBuffer commandBuffer = new VkCommandBuffer(cmdHandle, context.device());
+        VkCommandBuffer commandBuffer = wrapRawCommandBuffer(cmdHandle);
         FrustumPlanes mainFrustum = world.mainFrustum();
         CameraPose mainPose = world.mainPose();
         FrustumPlanes shadowFrustum = world.shadowFrustum();
@@ -2467,7 +2509,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 || depthImage == VK10.VK_NULL_HANDLE || width <= 0 || height <= 0) {
             return false;
         }
-        recordHiZBuildCore(new VkCommandBuffer(cmdHandle, context.device()), null, depthImage,
+        recordHiZBuildCore(wrapRawCommandBuffer(cmdHandle), null, depthImage,
                 width, height, depthFormat, depthLayout, frameSlot, true, null);
         return true;
     }
