@@ -69,6 +69,23 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private long lastDrawnQuads;
     private int lastVisibleSections;
 
+    // q-facet-v040-0571 discriminator: LEG560 showed terrainRecord P50 climbing
+    // 1.4 -> 2.9 ms across the steady windows, fully accounted for by the
+    // tdsCacheBuild / tdsEmit / tdsSinkDraw trio, but the PASS_SPLIT line carries
+    // no per-window counts, so a growing resident/visible set (accumulation)
+    // could not be separated from a denser scene along the flight path. These
+    // accumulators sample the three set sizes every recordTerrainDrawsInScope
+    // call and print their window means/maxima beside the split, gated on the
+    // same passSplit switch, so the next leg can read the trend directly.
+    private long tdsCountCalls;
+    private long tdsCandidateSum;
+    private int tdsCandidateMax;
+    private long tdsVisibleSum;
+    private long tdsCommandSum;
+    private long tdsQuadSum;
+    private long tdsRebuilds;
+    private static final int TDS_COUNT_WINDOW_CALLS = 600;
+
     // The visible set and its layer ranges, computed once per (view, store generation):
     // the three main-layer passes of a frame share one frustum and one residency, and the
     // first version of this stage re-ran the full cull + a cloning range lookup for every
@@ -655,6 +672,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             Lane1SinkTrace.noteIndirectPass(activeFrameId, layerOf(kind));
             return;
         }
+        boolean cacheRebuilt = false;
         boolean translucent = isTranslucent(kind);
         // When opaque passes run via GPU indirect, only translucent falls back to the CPU
         // visible cache: scan only translucent-bearing sections instead of the whole store.
@@ -689,6 +707,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 || cachedShadowDistance != shadowDistance
                 || !java.util.Objects.equals(cachedMainFrustum, mainFrustum)
                 || !java.util.Objects.equals(mainPose, cachedMainPose)) {
+            cacheRebuilt = true;
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsCacheBuild");
             // Read directly from the store's persistent stable slot table (zero array allocation).
             // When GPU indirect handled opaque passes, a translucent-only pass iterates ONLY the
@@ -1030,10 +1049,59 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         }
         lastVisibleSections = cacheCount;
         lastDrawnQuads = quads;
+        noteTdsCounts(translucentOnly, cacheRebuilt, count, quads);
         Lane1SinkTrace.noteCpuPass(kind.isShadow() ? world.shadowFrameId() : world.mainFrameId(),
                 layer, count, quads);
         ShadowVertexCensus.noteStagePass(kind.isShadow(), count, quads);
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkDraw");
+    }
+
+    /**
+     * q-facet-v040-0571: samples the set sizes the tds trio's cost is a function
+     * of (candidate slots scanned by the cache build, visible sections walked
+     * by the emit, commands/quads handed to the sink) and, every
+     * {@link #TDS_COUNT_WINDOW_CALLS} calls, prints one FACET_TDS_COUNTS line
+     * with the window means and the candidate maximum. A rising candidate mean
+     * or maximum across windows is resident-set accumulation; a flat candidate
+     * mean with rising visible/commands is scene density along the path.
+     * Gated on the passSplit switch so paired-KPI runs without the split pay
+     * only three field adds per call.
+     */
+    private void noteTdsCounts(boolean translucentOnly, boolean cacheRebuilt,
+                               int commands, long quads) {
+        if (!org.soutalab.facet.vulkan.FramePassTimings.passSplitEnabled()) {
+            return;
+        }
+        TerrainSectionStore.SlotView view = world.store().slotView();
+        int candidate = translucentOnly ? view.translucentCount : view.activeCount;
+        tdsCountCalls++;
+        tdsCandidateSum += candidate;
+        if (candidate > tdsCandidateMax) {
+            tdsCandidateMax = candidate;
+        }
+        tdsVisibleSum += cacheCount;
+        tdsCommandSum += commands;
+        tdsQuadSum += quads;
+        if (cacheRebuilt) {
+            tdsRebuilds++;
+        }
+        if (tdsCountCalls >= TDS_COUNT_WINDOW_CALLS) {
+            System.out.println("[Facet] FACET_TDS_COUNTS calls=" + tdsCountCalls
+                    + " candidateMean=" + (tdsCandidateSum / tdsCountCalls)
+                    + " candidateMax=" + tdsCandidateMax
+                    + " slotHighWater=" + view.slotHighWater
+                    + " visibleMean=" + (tdsVisibleSum / tdsCountCalls)
+                    + " commandsMean=" + (tdsCommandSum / tdsCountCalls)
+                    + " quadsMean=" + (tdsQuadSum / tdsCountCalls)
+                    + " rebuilds=" + tdsRebuilds);
+            tdsCountCalls = 0L;
+            tdsCandidateSum = 0L;
+            tdsCandidateMax = 0;
+            tdsVisibleSum = 0L;
+            tdsCommandSum = 0L;
+            tdsQuadSum = 0L;
+            tdsRebuilds = 0L;
+        }
     }
 
     private void emit(int index, int quadCount, int firstQuad, int slot, int stream) {
