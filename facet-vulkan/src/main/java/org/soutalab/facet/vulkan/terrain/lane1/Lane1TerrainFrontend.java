@@ -450,6 +450,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     /** P1-1 / R-369 (§1 S5-A): shadow-view dual-cull indirect buffers, params UBO & descriptor state. */
     private final GpuOrHostBuffer[] shadowCullCommands = new GpuOrHostBuffer[FRAME_SLOTS];
     private final GpuOrHostBuffer[] shadowCullCounters = new GpuOrHostBuffer[FRAME_SLOTS];
+    /** S-1/S-2 permanent shadow-pass telemetry: host-visible readback for DEVICE_LOCAL shadowCullCounters. */
+    private final VulkanHostBuffer[] shadowCullCounterReadback = new VulkanHostBuffer[FRAME_SLOTS];
+    private final boolean[] shadowCullRecorded = new boolean[FRAME_SLOTS];
+    private final int[] shadowCullSubmittedSections = new int[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullParams = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] shadowCullVisMask = new VulkanHostBuffer[FRAME_SLOTS];
@@ -1738,6 +1742,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     boxCullKeys[slot], boxCullCounts[slot]);
             boxCullCounts[slot] = 0;
         }
+        drainCompletedShadowCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         // A-9: the main cull's run split reads the same per-section face counts
@@ -2018,6 +2023,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 && shadowIndirectCommandBuffer == commandBuffer.address()) {
             return;
         }
+        drainCompletedShadowCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureShadowCullResources(slot);
         syncFaceCounts(slot, shadowCullFaceCounts[slot], syncedShadowFaceSeq);
@@ -2063,15 +2069,24 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
             VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
 
+            boolean copyReadback = !shadowCullCounters[slot].isHostMapped()
+                    && shadowCullCounterReadback[slot] != null;
+            long counterDstStage = VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
+                    | (copyReadback ? VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT : 0L);
+            long counterDstAccess = VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
+                    | (copyReadback ? VK13.VK_ACCESS_2_TRANSFER_READ_BIT : 0L);
             VkBufferMemoryBarrier2.Buffer ready = VkBufferMemoryBarrier2.calloc(2, stack);
             bufferBarrier2(ready.get(0), commands, SHADOW_CULL_COMMAND_BYTES,
                     VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
                     VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
             bufferBarrier2(ready.get(1), counters, COUNTER_BYTES,
                     VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
-                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+                    counterDstStage, counterDstAccess);
             recordBufferBarriers2(commandBuffer, stack, ready);
+            copyShadowCullCountersToReadback(commandBuffer, slot, stack);
         }
+        shadowCullRecorded[slot] = true;
+        shadowCullSubmittedSections[slot] = descCount;
         shadowIndirectCommandBuffer = commandBuffer.address();
         shadowIndirectSlot = slot;
         drawStage.armShadowIndirect(shadowFrameId);
@@ -2165,6 +2180,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     boxCullKeys[slot], boxCullCounts[slot]);
             boxCullCounts[slot] = 0;
         }
+        drainCompletedShadowCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         ensureShadowCullResources(slot);
@@ -2367,6 +2383,12 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, shadowPush);
             VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
 
+            boolean copyReadback = !shadowCullCounters[slot].isHostMapped()
+                    && shadowCullCounterReadback[slot] != null;
+            long shadowCounterDstStage = VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT
+                    | (copyReadback ? VK13.VK_PIPELINE_STAGE_2_TRANSFER_BIT : 0L);
+            long shadowCounterDstAccess = VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT
+                    | (copyReadback ? VK13.VK_ACCESS_2_TRANSFER_READ_BIT : 0L);
             // 3) Single COMPUTE -> DRAW_INDIRECT barrier covering both main and shadow outputs
             VkBufferMemoryBarrier2.Buffer ready = VkBufferMemoryBarrier2.calloc(4, stack);
             bufferBarrier2(ready.get(0), mainCommands, CULL_COMMAND_BYTES,
@@ -2380,15 +2402,62 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
             bufferBarrier2(ready.get(3), shadowCounters, COUNTER_BYTES,
                     VK13.VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK13.VK_ACCESS_2_SHADER_WRITE_BIT,
-                    VK13.VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK13.VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+                    shadowCounterDstStage, shadowCounterDstAccess);
             recordBufferBarriers2(commandBuffer, stack, ready);
+            copyShadowCullCountersToReadback(commandBuffer, slot, stack);
         }
+        shadowCullRecorded[slot] = true;
+        shadowCullSubmittedSections[slot] = descCount;
         indirectCommandBuffer = cmdHandle;
         indirectSlot = slot;
         drawStage.armIndirect(frameId);
         shadowIndirectCommandBuffer = cmdHandle;
         shadowIndirectSlot = slot;
         drawStage.armShadowIndirect(shadowFrameId);
+    }
+
+    /**
+     * S-1/S-2 permanent shadow-pass telemetry: drains the completed GPU shadow-cull counter
+     * buffer for {@code slot} (already fence-awaited by the frame scheduler, zero stall) into
+     * {@link ShadowVertexCensus}. Works identically on UMA/iGPU (host-mapped {@code shadowCullCounters})
+     * and dGPU ({@code DEVICE_LOCAL} counters copied into {@code shadowCullCounterReadback}).
+     */
+    private void drainCompletedShadowCullCounters(int slot) {
+        if (!shadowCullRecorded[slot] || shadowCullCounters[slot] == null) {
+            return;
+        }
+        shadowCullRecorded[slot] = false;
+        MemorySegment counters = shadowCullCounters[slot].isHostMapped()
+                ? mapped(shadowCullCounters[slot], COUNTER_BYTES)
+                : (shadowCullCounterReadback[slot] != null
+                        ? mapped(shadowCullCounterReadback[slot], COUNTER_BYTES)
+                        : null);
+        if (counters == null) {
+            return;
+        }
+        long drawCommands = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 0L))
+                + Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, Integer.BYTES))
+                + Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 2L * Integer.BYTES))
+                + Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 3L * Integer.BYTES));
+        long survivingSections = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 6L * Integer.BYTES));
+        long emittedQuads = Integer.toUnsignedLong(counters.get(ValueLayout.JAVA_INT, 7L * Integer.BYTES));
+        ShadowVertexCensus.noteGpuShadowCullSample(
+                shadowCullSubmittedSections[slot], survivingSections, drawCommands, emittedQuads);
+    }
+
+    /**
+     * Copies the 32-byte {@code DEVICE_LOCAL} shadow cull counter buffer into the slot's
+     * host-visible readback buffer (no-op when {@code shadowCullCounters[slot]} is already
+     * host-mapped). Must be called after the COMPUTE -> DRAW_INDIRECT|TRANSFER barrier.
+     */
+    private void copyShadowCullCountersToReadback(VkCommandBuffer commandBuffer, int slot, MemoryStack stack) {
+        if (shadowCullCounters[slot].isHostMapped() || shadowCullCounterReadback[slot] == null) {
+            return;
+        }
+        org.lwjgl.vulkan.VkBufferCopy.Buffer copy = org.lwjgl.vulkan.VkBufferCopy.calloc(1, stack);
+        copy.get(0).srcOffset(0L).dstOffset(0L).size(COUNTER_BYTES);
+        VK10.vkCmdCopyBuffer(commandBuffer, shadowCullCounters[slot].buffer(),
+                shadowCullCounterReadback[slot].buffer(), copy);
     }
 
     /**
@@ -2906,8 +2975,13 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     deviceLocalShadowCull);
         }
         if (shadowCullCounters[slot] == null) {
-            shadowCullCounters[slot] = new GpuOrHostBuffer(context, COUNTER_BYTES, indirectStorage,
+            shadowCullCounters[slot] = new GpuOrHostBuffer(context, COUNTER_BYTES,
+                    indirectStorage | VK10.VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                     deviceLocalShadowCull);
+        }
+        if (!shadowCullCounters[slot].isHostMapped() && shadowCullCounterReadback[slot] == null) {
+            shadowCullCounterReadback[slot] = new VulkanHostBuffer(context, COUNTER_BYTES,
+                    VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT);
         }
         if (shadowCullFaceCounts[slot] == null) {
             shadowCullFaceCounts[slot] = new VulkanHostBuffer(context, FACE_COUNTS_BYTES,
@@ -4158,6 +4232,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             if (shadowCullCounters[slot] != null) {
                 shadowCullCounters[slot].delete();
             }
+            if (shadowCullCounterReadback[slot] != null) {
+                shadowCullCounterReadback[slot].delete();
+            }
+            shadowCullRecorded[slot] = false;
             if (shadowCullFaceCounts[slot] != null) {
                 shadowCullFaceCounts[slot].delete();
             }

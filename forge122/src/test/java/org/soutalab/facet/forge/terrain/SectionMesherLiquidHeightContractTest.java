@@ -392,4 +392,93 @@ class SectionMesherLiquidHeightContractTest {
         assertEquals(8.0f / 9.0f,
                 ForgeBlockFaceData.fluidHeightForFiniteLevel(7, 7), 1e-6f);
     }
+
+    @Test
+    void waterUpFaceCulledUnderContinuousOpaqueCeiling() {
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, WATER_0);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                set(snap, 8 + dx, 9, 8 + dz, STONE);
+            }
+        }
+
+        MeshBuffers out = mesh(snap, new FluidStub());
+        assertEquals(5, out.generalCount(TRANSLUCENT),
+                "3x3 opaque ceiling suppresses UP quad; 4 sides + DOWN remain");
+        assertTrue(findQuadByNormal(out, TRANSLUCENT, 0, 1, 0) == null,
+                "no UP quad emitted when BlockLiquid.shouldRenderSides(pos.up()) is false");
+    }
+
+    @Test
+    void waterUpFaceKeptUnderIsolatedOpaqueBlockOrCeilingHole() {
+        // Isolated opaque block directly above: surrounding 8 cells are air -> UP kept.
+        WorldSectionSnapshot isolated = snapshot();
+        set(isolated, 8, 8, 8, WATER_0);
+        set(isolated, 8, 9, 8, STONE);
+        MeshBuffers outIsolated = mesh(isolated, new FluidStub());
+        assertEquals(6, outIsolated.generalCount(TRANSLUCENT));
+        assertTrue(findQuadByNormal(outIsolated, TRANSLUCENT, 0, 1, 0) != null,
+                "single opaque block above water keeps UP quad");
+
+        // 3x3 opaque ceiling with one air hole at corner -> UP kept.
+        WorldSectionSnapshot holed = snapshot();
+        set(holed, 8, 8, 8, WATER_0);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == -1 && dz == -1) {
+                    continue;
+                }
+                set(holed, 8 + dx, 9, 8 + dz, STONE);
+            }
+        }
+        MeshBuffers outHoled = mesh(holed, new FluidStub());
+        assertEquals(6, outHoled.generalCount(TRANSLUCENT));
+        assertTrue(findQuadByNormal(outHoled, TRANSLUCENT, 0, 1, 0) != null,
+                "ceiling with non-full-cube hole in 3x3 keeps UP quad");
+
+        // 3x3 ceiling where one cell is glass-like (fullCube=true, occludes=false) -> UP kept.
+        FluidStub glassStub = new FluidStub();
+        int glass = 2;
+        glassStub.base.rows[glass].fullCube = true;
+        glassStub.base.rows[glass].occludes = false;
+        WorldSectionSnapshot withGlass = snapshot();
+        set(withGlass, 8, 8, 8, WATER_0);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                set(withGlass, 8 + dx, 9, 8 + dz, (dx == 1 && dz == 1) ? glass : STONE);
+            }
+        }
+        MeshBuffers outGlass = mesh(withGlass, glassStub);
+        assertEquals(6, outGlass.generalCount(TRANSLUCENT));
+        assertTrue(findQuadByNormal(outGlass, TRANSLUCENT, 0, 1, 0) != null,
+                "non-opaque fullCube (glass/leaves) in 3x3 keeps UP quad");
+    }
+
+    @Test
+    void waterUpFaceCulledWhenCeilingNeighborsAreOpaqueOrSameLiquid() {
+        WorldSectionSnapshot snap = snapshot();
+        set(snap, 8, 8, 8, WATER_0);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                set(snap, 8 + dx, 9, 8 + dz, (dx == 1 && dz == 0) ? WATER_0 : STONE);
+            }
+        }
+
+        MeshBuffers out = mesh(snap, new FluidStub());
+        // The neighbour WATER_0 at (9,9,8) emits its own UP quad at y > 9; the cell at (8,8,8)
+        // must not emit an UP quad (which would sit at y in [8, 9]).
+        boolean lowerCellHasUp = false;
+        for (int q = 0; q < out.generalCount(TRANSLUCENT); q++) {
+            GeneralQuad quad = out.generalQuad(TRANSLUCENT, q);
+            int nx = (byte) (quad.normalPacked() & 0xFF);
+            int ny = (byte) ((quad.normalPacked() >> 8) & 0xFF);
+            int nz = (byte) ((quad.normalPacked() >> 16) & 0xFF);
+            if (nx == 0 && ny > 0 && nz == 0 && quad.cornerY(0) <= 9.0f) {
+                lowerCellHasUp = true;
+            }
+        }
+        assertFalse(lowerCellHasUp,
+                "same-material liquid in 3x3 around opaque ceiling does not trigger underside");
+    }
 }
