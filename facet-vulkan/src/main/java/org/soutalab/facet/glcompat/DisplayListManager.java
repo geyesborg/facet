@@ -16,6 +16,7 @@ import org.soutalab.facet.glcompat.gtnh.client.renderer.TessellatorManager;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vbo.VBOManager;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vbo.VertexBuffer;
 import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.DefaultVertexFormat;
+import org.soutalab.facet.glcompat.gtnh.client.renderer.vertex.VertexFlags;
 import org.soutalab.facet.glcompat.recording.AccumulatedDraw;
 import org.soutalab.facet.glcompat.recording.ImmediateModeRecorder;
 import org.soutalab.facet.glcompat.recording.CommandBuffer;
@@ -118,6 +119,8 @@ public final class DisplayListManager {
     private static int dlrecBaselineAddress;
     private static int dlrecEmptyPrints;
     private static final int DLREC_EMPTY_PRINT_LIMIT = 16;
+    private static int dlrecFormatPrints;
+    private static final int DLREC_FORMAT_PRINT_LIMIT = 256;
 
     // Debug logging: track sources of MULT_MATRIX commands and draw origins; only populated when LOG_DISPLAY_LIST_COMPILATION is true
     private static List<String> pendingTransformOps = null;  // Ops accumulated since last flush
@@ -991,6 +994,27 @@ public final class DisplayListManager {
                 + " nullNoPosition=" + (ImmediateModeRecorder.dlrecNullNoPosition() - dlrecBaselineNoPosition)
                 + " nullEmpty=" + (ImmediateModeRecorder.dlrecNullEmpty() - dlrecBaselineEmpty)
                 + " addressAttribs=" + (ImmediateModeRecorder.dlrecAddressAttribsRead() - dlrecBaselineAddress));
+        }
+
+        // FACET_DLREC_FORMAT: the vertex-format flags of this list's recorded draws, read at
+        // glEndList. A recorded draw without BRIGHTNESS_BIT carries no per-vertex lightmap
+        // coordinate, so playback fills location 3 from the residual global lastBrightness
+        // (GLSMConfig.packedLastBrightness) instead of the drawn entity's own brightness.
+        // This one reading separates that playback-supply seat (play-report item 30, branch
+        // B-a) from brightness baked in at record time (B-b: BRIGHTNESS_BIT present).
+        if (hasDraws && dlrecFormatPrints < DLREC_FORMAT_PRINT_LIMIT) {
+            dlrecFormatPrints++;
+            int tex = 0, color = 0, normal = 0, bright = 0;
+            for (AccumulatedDraw draw : accumulatedDraws) {
+                final int flags = draw.format.getVertexFlags();
+                if ((flags & VertexFlags.TEXTURE_BIT) != 0) tex++;
+                if ((flags & VertexFlags.COLOR_BIT) != 0) color++;
+                if ((flags & VertexFlags.NORMAL_BIT) != 0) normal++;
+                if ((flags & VertexFlags.BRIGHTNESS_BIT) != 0) bright++;
+            }
+            System.out.println("[Facet] FACET_DLREC_FORMAT list=" + glListId
+                + " draws=" + accumulatedDraws.size()
+                + " tex=" + tex + " color=" + color + " normal=" + normal + " bright=" + bright);
         }
 
         if (hasCommands || hasDraws) {
