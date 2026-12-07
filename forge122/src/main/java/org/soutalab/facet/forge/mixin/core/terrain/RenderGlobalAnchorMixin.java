@@ -283,10 +283,10 @@ public abstract class RenderGlobalAnchorMixin {
                 if (facet$isItemFrame) {
                     org.soutalab.facet.vulkan.UpstreamArrivalCensus.noteDispatch();
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.begin("entDraw");
+                org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("entDraw");
                 this.renderManager.renderEntityStatic(entity, partialTicks, false);
                 renderer.noteMainPassEntityDriven(entity);
-                org.soutalab.facet.vulkan.FramePassTimings.end("entDraw");
+                org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("entDraw");
 
                 if (this.isOutlineActive(entity, renderViewEntity, camera))
                 {

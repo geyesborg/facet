@@ -112,19 +112,44 @@ final class PackRepackCache implements AutoCloseable {
      * never alias different vertex streams.
      */
     static final class CacheKey {
-        final int fastHash;
-        final int byteLength;
-        final int formatId;
-        final int drawMode;
-        final int entityId;
-        final int attrHash;
-        final List<PackVertexRepack.Attribute> attributes;
-        final float[] constColor;
-        final float[] constTex;
-        final float[] constLightmap;
-        final byte[] sourceBytes;
+        int fastHash;
+        int byteLength;
+        int formatId;
+        int drawMode;
+        int entityId;
+        int attrHash;
+        List<PackVertexRepack.Attribute> attributes;
+        float[] constColor;
+        float[] constTex;
+        float[] constLightmap;
+        byte[] sourceBytes;
+
+        CacheKey() {
+        }
 
         CacheKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
+                 PackVertexRepack.DrawConstants constants,
+                 List<PackVertexRepack.Attribute> attributes, int attrHash) {
+            set(sourceBytes, formatId, drawMode, entityId, constants, attributes, attrHash);
+        }
+
+        CacheKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
+                 float[] constColor, float[] constTex, float[] constLightmap,
+                 List<PackVertexRepack.Attribute> attributes, int attrHash, int fastHash) {
+            this.sourceBytes = sourceBytes;
+            this.byteLength = sourceBytes.length;
+            this.formatId = formatId;
+            this.drawMode = drawMode;
+            this.entityId = entityId;
+            this.attrHash = attrHash;
+            this.attributes = attributes;
+            this.constColor = constColor;
+            this.constTex = constTex;
+            this.constLightmap = constLightmap;
+            this.fastHash = fastHash;
+        }
+
+        void set(byte[] sourceBytes, int formatId, int drawMode, int entityId,
                  PackVertexRepack.DrawConstants constants,
                  List<PackVertexRepack.Attribute> attributes, int attrHash) {
             this.sourceBytes = sourceBytes;
@@ -139,6 +164,11 @@ final class PackRepackCache implements AutoCloseable {
             this.constLightmap = constants != null ? constants.lightmap() : null;
             this.fastHash = computeFastHash(sourceBytes, formatId, drawMode, entityId,
                     this.constColor, this.constTex, this.constLightmap, attrHash);
+        }
+
+        CacheKey snapshot() {
+            return new CacheKey(sourceBytes, formatId, drawMode, entityId,
+                    constColor, constTex, constLightmap, attributes, attrHash, fastHash);
         }
 
         private CacheKey copyForPersistence() {
@@ -221,6 +251,8 @@ final class PackRepackCache implements AutoCloseable {
     private final Set<CacheKey> pendingUploadKeys = new HashSet<>();
     private final Map<List<PackVertexRepack.Attribute>, Integer> attrHashCache =
             new java.util.IdentityHashMap<>();
+    /** Reusable mutable probe key for zero-allocation steady-state cache hits. */
+    private final CacheKey probeKey = new CacheKey();
     // Two-hit cross-frame admission filter: only hashes observed on the immediately preceding
     // frame are promoted to persistent GPU buffers, preventing per-frame allocations on
     // dynamic streams (such as moving clouds).
@@ -280,18 +312,53 @@ final class PackRepackCache implements AutoCloseable {
         });
     }
 
+    private int resolveAttrHash(List<PackVertexRepack.Attribute> attributes) {
+        Integer cachedHash = attrHashCache.get(attributes);
+        if (cachedHash != null) {
+            return cachedHash;
+        }
+        int attrHash = attributes.hashCode();
+        attrHashCache.put(attributes, attrHash);
+        return attrHash;
+    }
+
     CacheKey buildKey(byte[] sourceBytes, int formatId, int drawMode, int entityId,
                       PackVertexRepack.DrawConstants constants,
                       List<PackVertexRepack.Attribute> attributes) {
-        Integer cachedHash = attrHashCache.get(attributes);
-        int attrHash;
-        if (cachedHash != null) {
-            attrHash = cachedHash;
-        } else {
-            attrHash = attributes.hashCode();
-            attrHashCache.put(attributes, attrHash);
+        return new CacheKey(sourceBytes, formatId, drawMode, entityId, constants, attributes,
+                resolveAttrHash(attributes));
+    }
+
+    /**
+     * Zero-allocation lookup using the cache's reusable probe key. On a cache miss,
+     * callers that subsequently insert into the cache must materialize an owned key
+     * via {@link #materializeProbeKey()}.
+     */
+    Hit lookupProbe(byte[] sourceBytes, int formatId, int drawMode, int entityId,
+                    PackVertexRepack.DrawConstants constants,
+                    List<PackVertexRepack.Attribute> attributes) {
+        probeKey.set(sourceBytes, formatId, drawMode, entityId, constants, attributes,
+                resolveAttrHash(attributes));
+        Hit intra = intraFrame.get(probeKey);
+        if (intra != null) {
+            intraFrameHits++;
+            return intra;
         }
-        return new CacheKey(sourceBytes, formatId, drawMode, entityId, constants, attributes, attrHash);
+        if (persistentMode != PersistentMode.DISABLED) {
+            PersistentEntry entry = persistent.get(probeKey);
+            if (entry != null) {
+                persistentHits++;
+                Hit hit = new Hit(entry.buffer.bufferHandle(), 0L, entry.vertexCount, true);
+                intraFrame.put(probeKey.snapshot(), hit);
+                return hit;
+            }
+        }
+        misses++;
+        return null;
+    }
+
+    CacheKey materializeProbeKey() {
+        return probeKey.snapshot();
     }
 
     Hit lookup(CacheKey key) {
