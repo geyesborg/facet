@@ -3711,14 +3711,14 @@ hand item root per-model logging in FirstPersonCapture+JavaEntities.
 
 Matthew's report: black screen for the whole load; the main menu shows a stale
 world snapshot instead of the panorama. Root cause of the black load found:
- in javagpu mode calls  — the
+RustWindowBridge.install in javagpu mode calls suppressRustWindow() — the
 winit window never appears, Java owns the SDL game window through
-. Therefore the native  splash (741 lines,
+JavaGpuProbe.wrap. Therefore the native loading.rs splash (741 lines,
 still intact) is architecturally dead in javagpu mode: it renders into a
 window that is never shown. The splash must be reimplemented in Java.
 
 Design constraints discovered:
--  already has all bar state (push/step/pop via mixins on
+- LoadingScreen.java already has all bar state (push/step/pop via mixins on
   ProgressManager), splash.properties parsing, the confirm prompt, and the
   window-pump experiment (committed in db0dcfa — no longer uncommitted).
 - Threading shortcut available: bars update ON the loading thread, so splash
@@ -3727,13 +3727,13 @@ Design constraints discovered:
   game loop because it has not started yet. wgpu device/queue are internally
   synchronized. Vanilla's rotating-logo animation would need a timer-driven
   redraw too (memory bar already wants 1Hz).
--  is the reference layout: background color, forge.png logo
+- loading.rs is the reference layout: background color, forge.png logo
   rotated over time, progress bars with border fill, memory bar, prompt text.
   Textures come from the asset files (forge.png / mojang.png) — the Java port
   can load them directly from the jar/resource packs instead of the texture
   capture machinery since nothing GL-ish exists during loading.
 - Lifecycle: the splash can only render once the probe's surface exists
-  (game window created, ); before that the black window
+  (game window created, JavaGpuProbe.wrap); before that the black window
   is unavoidable (short). Ends when the game loop's first real frame presents
   (WorldFeed/LoadingScreen.finish already exists as the signal).
 - The splash rendering must NOT use the entity/GUI capture pipelines (nothing
