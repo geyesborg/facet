@@ -259,6 +259,27 @@ Mods that draw through Minecraft's own entry points - `Tessellator`, `BufferBuil
 | Validation fixture (`org.soutalab.facet.validation`) | Forge render event drawing `POSITION_COLOR` quads with `Tessellator`/`BufferBuilder`/`GlStateManager` | **Corrected:** it is the primary instrument now, not "not yet usable". Its batches are accepted and counted per format, and its presented-frame dumps are the picture evidence for every GL-less acceptance | `docs/plan.md` §0.114-§0.147; `facet offer decisions: offers=5000 accepted=4892 glBodyCompleted=154` in a 2026-10-11 GL-less run |
 | ITEM-format callers (`RenderItem` path) | 28-byte `POSITION_TEX_COLOR` batches | **Corrected:** the layout is mapped to id 4 and accepted (`id4=3752/3752` in a 2026-10-11 GL-less run); a sprite-scale difference against the reference is open and is **not** the GUI model-view - all 1344 measured groups carry model-view scale `(16,-16,16)` | run `gs-item2`, jar `c42e3eebe6d0858f`; reported to the pipelines/texture owners |
 
+### The entry-point inventory (what the swap can and cannot see)
+
+Grounded in the real 1.12.2 sources (SRG names are what mods link against). Restored from the pre-0.3
+`docs/forge-api-vulkan-inventory.md`; the bridge-era translation design in that document is superseded, the
+inventory and the boundary are not.
+
+- **The single immediate-mode draw entry** is `WorldVertexBufferUploader.func_181679_a(BufferBuilder)`.
+  `Tessellator.func_78381_a()` ends there, and so does every `BufferBuilder`-based renderer (entities, TESRs,
+  items, particles, GUI, sky, clouds, weather). Intercepting it covers the whole immediate path.
+- **Vertex transformers and model data are not entry points — do not touch them.**
+  `IVertexConsumer` / `VertexBufferConsumer` / `LightMap` / `QuadGatheringTransformer` write into a
+  `BufferBuilder`, so their output is already covered by the uploader interception; `BakedQuad`, `IModel`,
+  `IModelState`, `TRSRTransformation` are pure data and transforms.
+- **Event dispatch is not rerouted.** `RenderWorldLastEvent`, `RenderGameOverlayEvent`,
+  `DrawBlockHighlightEvent` and their kin keep their order and signatures exactly; the mod then draws through
+  the covered entry points, or through raw GL (below).
+- **What the entry points cannot capture:** mods that call LWJGL directly (`GL11`, `GL20`,
+  `GL.createCapabilities`), compile their own GLSL, or use GL-only features (raw-GL FBOs, `glReadPixels`,
+  display lists through `GL11.glNewList`) bypass the classes above. Those need GL-entry interception or
+  per-mod work; per-mod results are the "Investigated individually" section below.
+
 ## Investigated individually: direct GL, GLSL and native-GL mods
 
 These call LWJGL themselves or ship shaders that they bind through GL. The Forge entry points never see those calls, so the
@@ -273,9 +294,16 @@ draws, and the outcome is recorded per mod rather than promised in advance.
 
 ## Not supported, and why
 
+One boundary first: **"a Forge API swap makes every mod work" is not claimed anywhere, and it will not be.**
+What is supported is the entry-point surface below, measured per mod.
+
 | Item | Reason |
 |---|---|
-| Normal Forge (Java 8 / LWJGL 2) and Forge + lwjgl3ify / RFB configurations | Cleanroom is the only supported runtime; their startup paths are out of scope |
+| Normal Forge (Java 8 / LWJGL 2) and Forge + lwjgl3ify / RFB configurations | Cleanroom is the only supported runtime; their startup paths are out of scope. This is a decision, not a limitation discovered later |
+| Direct LWJGL / GLSL mods, emulated call-by-call | Not emulated. The project does not translate GL call by call and will not; such mods are investigated individually and their drawing sites either get a specific equivalent or are listed as unsupported |
+| Zink (Mesa's GL-on-Vulkan translation driver) | Not adopted: Facet is a native renderer, not a translation layer. If Zink is ever tried for a specific environment, that environment is verified first and only then added to the compatibility tables |
+| Kirino as a co-owner of terrain | Never two terrain owners: Kirino's own terrain drawing and Facet's terrain path do not run as simultaneous owners of the same terrain |
+| Mesh shaders as a requirement | Never required, by policy (the reference-implementation decision is recorded in [rejected-approaches.md](<rejected-approaches.md>)) |
 | Windows, macOS, NVIDIA, and any GPU not yet run here | Untested. The renderer is capability-checked rather than name-checked, but untested is untested |
 | Framebuffers other than the verified RGBA8 + D24 contract (MSAA, other formats, custom blit chains) | The hybrid copies through a fixed contract; a mod using something else needs explicit support or a real fallback (audit S14) |
 | Shader packs, OptiFine-style pipelines, and mods that bind their own GL programs | They replace the GL pipeline the swap sits in; no support is planned without a per-mod answer |
@@ -363,6 +391,20 @@ Their core features are integrated natively instead:
 
 This abolition applies **only** to the Celeritas addon surface; normal Forge/Minecraft content mods (TESR, baked models,
 standard rendering entry points) remain supported as documented above.
+
+**The general rule that survives the abolition (former Ledger II).** One part of Ledger II was never
+Celeritas-specific, and it remains a standing rule for Facet's own mixin seats because it protects ordinary
+Forge content mods, not addons: **never place a Facet fast path in front of a vanilla instruction point that
+other mods inject on.** A HEAD cancel or a call-site wrap at such a point makes the other mod's injection
+apply cleanly and then never run — nothing logs, nothing crashes, the feature is simply absent, which is the
+worst failure shape there is. Two rules follow. **R2:** where a Facet mechanism would have to sit on such a
+point, it descends to the inner query instead; the worked example is the light cache, which moved from the
+caller-side entry points (entity / particle / block-entity dispatcher) into the body of
+`World.getCombinedLight` itself, so injections on that method — at its head, on its returns, on its call
+sites in other methods — apply as written. **R1:** an injection Facet does land on such a point declares its
+`require` explicitly, so a renamed target is a deliberate decision rather than a default's silent no-op or
+startup crash. The machine check that used to pin this (the former `scripts/check_addon_surface.py`) is
+being restored separately; until it lands, R1/R2 are a review point for every new mixin seat.
 
 ## What is measured, and how
 

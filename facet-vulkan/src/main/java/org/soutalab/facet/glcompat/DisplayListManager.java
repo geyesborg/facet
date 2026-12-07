@@ -109,6 +109,15 @@ public final class DisplayListManager {
     private static int stateGeneration = 0;  // Increments at draw barriers (state commands); used for draw merging
     private static StackTraceElement[] compilationStackTrace = null;  // For logging: captured at glNewList()
 
+    // FACET_DLREC_EMPTY baselines: ImmediateModeRecorder dlrec counter values at the current
+    // list's glNewList, so glEndList can attribute conversions to the list that was compiling.
+    private static int dlrecBaselineCalls;
+    private static int dlrecBaselineNoPosition;
+    private static int dlrecBaselineEmpty;
+    private static int dlrecBaselineAddress;
+    private static int dlrecEmptyPrints;
+    private static final int DLREC_EMPTY_PRINT_LIMIT = 16;
+
     // Debug logging: track sources of MULT_MATRIX commands and draw origins; only populated when LOG_DISPLAY_LIST_COMPILATION is true
     private static List<String> pendingTransformOps = null;  // Ops accumulated since last flush
     private static List<List<String>> multMatrixSources = null;  // Source ops for each MULT_MATRIX in raw buffer
@@ -133,6 +142,12 @@ public final class DisplayListManager {
         StackTraceElement[] stackTrace,
         int recordedStatePushes,
         long compilationId,
+
+        // Recorder-loss census baselines (ImmediateModeRecorder dlrec counters at glNewList)
+        int dlrecCalls,
+        int dlrecNoPosition,
+        int dlrecEmpty,
+        int dlrecAddress,
 
         // Debug logging fields (only used when LOG_DISPLAY_LIST_COMPILATION)
         List<String> pendingOps,
@@ -845,10 +860,17 @@ public final class DisplayListManager {
             // Nested display list compilation violates OpenGL spec, but some of our optimizations require it
             final CompilationContext parentContext = new CompilationContext(
                 glListId, glListMode, currentRecorder, accumulatedDraws, relativeTransform,
-                compilationStackTrace, recordedStatePushes, compilationId, pendingTransformOps, multMatrixSources, drawRangeSources
+                compilationStackTrace, recordedStatePushes, compilationId,
+                dlrecBaselineCalls, dlrecBaselineNoPosition, dlrecBaselineEmpty, dlrecBaselineAddress,
+                pendingTransformOps, multMatrixSources, drawRangeSources
             );
             compilationStack.push(parentContext);
         }
+
+        dlrecBaselineCalls = ImmediateModeRecorder.dlrecProcessCalls();
+        dlrecBaselineNoPosition = ImmediateModeRecorder.dlrecNullNoPosition();
+        dlrecBaselineEmpty = ImmediateModeRecorder.dlrecNullEmpty();
+        dlrecBaselineAddress = ImmediateModeRecorder.dlrecAddressAttribsRead();
 
         glListId = list;
         glListMode = mode;
@@ -933,6 +955,23 @@ public final class DisplayListManager {
         final boolean hasCommands = !rawCommandBuffer.isEmpty();
         final boolean hasDraws = accumulatedDraws != null && !accumulatedDraws.isEmpty();
 
+        // FACET_DLREC_EMPTY: client-array draws were handed to the recorder while this list
+        // compiled, yet the list stored no draw at all - the silent shape shared by the 0.3
+        // line's two losses of this family (14c9ee397: list registration and the uploader
+        // hook) and by the address-form recorder gap. Name it as it happens, with the
+        // recorder's own account of why the conversions came back empty, so a leg separates
+        // "never recorded" from "recorded but not drawn" without reading pixels.
+        final int dlrecCalls = ImmediateModeRecorder.dlrecProcessCalls() - dlrecBaselineCalls;
+        if (dlrecCalls > 0 && !hasDraws && currentRecorder.getIndexedDraws().isEmpty()
+                && dlrecEmptyPrints < DLREC_EMPTY_PRINT_LIMIT) {
+            dlrecEmptyPrints++;
+            System.out.println("[Facet] FACET_DLREC_EMPTY list=" + glListId
+                + " drawCalls=" + dlrecCalls
+                + " nullNoPosition=" + (ImmediateModeRecorder.dlrecNullNoPosition() - dlrecBaselineNoPosition)
+                + " nullEmpty=" + (ImmediateModeRecorder.dlrecNullEmpty() - dlrecBaselineEmpty)
+                + " addressAttribs=" + (ImmediateModeRecorder.dlrecAddressAttribsRead() - dlrecBaselineAddress));
+        }
+
         if (hasCommands || hasDraws) {
             // Build the baked VBOs for the accumulated draws. This generates buffers and
             // uploads their contents, so pause recording to keep the GL setup out of the
@@ -1003,6 +1042,10 @@ public final class DisplayListManager {
             compilationStackTrace = parentContext.stackTrace;
             recordedStatePushes = parentContext.recordedStatePushes;
             compilationId = parentContext.compilationId;
+            dlrecBaselineCalls = parentContext.dlrecCalls;
+            dlrecBaselineNoPosition = parentContext.dlrecNoPosition;
+            dlrecBaselineEmpty = parentContext.dlrecEmpty;
+            dlrecBaselineAddress = parentContext.dlrecAddress;
             pendingTransformOps = parentContext.pendingOps;
             multMatrixSources = parentContext.matrixSources;
             drawRangeSources = parentContext.drawSources;

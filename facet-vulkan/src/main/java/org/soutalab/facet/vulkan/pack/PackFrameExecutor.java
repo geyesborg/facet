@@ -763,9 +763,9 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.translucentGbufferActiveColors = gbufferActive.translucent();
         this.handActiveColors = gbufferActive.hand();
         this.mainSolidDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
-                pack.terrainPrograms().programFor(TerrainPassKind.MAIN_SOLID).orElse(null));
+                pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_SOLID));
         this.mainCutoutDepthPrepass = shouldUseOpaqueTerrainDepthPrepass(
-                pack.terrainPrograms().programFor(TerrainPassKind.MAIN_CUTOUT).orElse(null));
+                pack.terrainPrograms().programOrNull(TerrainPassKind.MAIN_CUTOUT));
     }
 
     /**
@@ -1526,8 +1526,16 @@ public final class PackFrameExecutor implements AutoCloseable {
                 } else {
                     boolean captureTerrainSnapshot = shadowReuse.isPackCompatible()
                             && shadowCacheEnabled;
+                    // Harvest B3: while the rebuild budget is on, the shadow stage's CPU
+                    // record time is the budget's adaptation signal (the 0.3 budget read
+                    // its rebuilds the same way, off the record call itself).
+                    long shadowStageStarted = ShadowMapReuseController.isRebuildBudgetEnabled()
+                            ? System.nanoTime() : 0L;
                     runShadowStage(cmd, shadow, slot, env, seatFrameId, seatFrameSlot,
                             captureTerrainSnapshot, activeShadowCasters);
+                    if (shadowStageStarted != 0L) {
+                        shadowReuse.noteShadowStageCpuNanos(System.nanoTime() - shadowStageStarted);
+                    }
                     shadowReuse.recordShadowRendered(pack.frameState(), activePackIdentity,
                             pack.dimensionName(), currentResizeGen, terrainGenAtShadowDecision,
                             shadowCasterFingerprint);
@@ -1857,7 +1865,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the 2nd rendering scope, and alias shadowtex1 reads to shadowtex0.
         boolean hasTranslucentTerrainKind =
                 pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
-                        && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
+                        && pack.terrainPrograms().programOrNull(TerrainPassKind.SHADOW_TRANSLUCENT) != null;
         boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
                 || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
                 || env.lane2().hasTranslucentShadowDraws();
@@ -1874,9 +1882,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (kind == TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                var program = pack.terrainPrograms().programOrNull(kind);
+                if (program != null) {
+                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                 }
             }
             if (splitForTerrainSnapshot) {
@@ -1904,9 +1912,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
                     continue;
                 }
-                var program = pack.terrainPrograms().programFor(kind);
-                if (program.isPresent()) {
-                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                var program = pack.terrainPrograms().programOrNull(kind);
+                if (program != null) {
+                    terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                 }
             }
         } finally {
@@ -1945,7 +1953,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                 seatFrameId, seatFrameSlot, PackStageSlice.SHADOW, load.width(), load.height());
         boolean hasTranslucentTerrainKind =
                 pass.terrainKinds().contains(TerrainPassKind.SHADOW_TRANSLUCENT)
-                        && pack.terrainPrograms().programFor(TerrainPassKind.SHADOW_TRANSLUCENT).isPresent();
+                        && pack.terrainPrograms().programOrNull(TerrainPassKind.SHADOW_TRANSLUCENT) != null;
         boolean hasTranslucentShadowWork = !shadowZeroTranslucentSkipEnabled
                 || (hasTranslucentTerrainKind && terrainDriver.hasShadowTranslucentSections())
                 || env.lane2().hasTranslucentShadowDraws();
@@ -1971,9 +1979,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                     if (kind != TerrainPassKind.SHADOW_TRANSLUCENT) {
                         continue;
                     }
-                    var program = pack.terrainPrograms().programFor(kind);
-                    if (program.isPresent()) {
-                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    var program = pack.terrainPrograms().programOrNull(kind);
+                    if (program != null) {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                     }
                 }
             } else {
@@ -2240,29 +2248,29 @@ public final class PackFrameExecutor implements AutoCloseable {
                         if (!prepassKind) {
                             continue;
                         }
-                        var program = pack.terrainPrograms().programFor(kind);
-                        if (program.isPresent()) {
-                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                        var program = pack.terrainPrograms().programOrNull(kind);
+                        if (program != null) {
+                            terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                         }
                     }
                     for (TerrainPassKind kind : pass.terrainKinds()) {
-                        var program = pack.terrainPrograms().programFor(kind);
-                        if (program.isEmpty()) {
+                        var program = pack.terrainPrograms().programOrNull(kind);
+                        if (program == null) {
                             continue;
                         }
                         boolean prepassKind = (kind == TerrainPassKind.MAIN_SOLID && mainSolidDepthPrepass)
                                 || (kind == TerrainPassKind.MAIN_CUTOUT && mainCutoutDepthPrepass);
                         terrainBindMode = prepassKind ? TerrainBindMode.EQUAL_COLOR : TerrainBindMode.NORMAL;
-                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                     }
                 } finally {
                     terrainBindMode = TerrainBindMode.NORMAL;
                 }
             } else {
                 for (TerrainPassKind kind : pass.terrainKinds()) {
-                    var program = pack.terrainPrograms().programFor(kind);
-                    if (program.isPresent()) {
-                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program.get());
+                    var program = pack.terrainPrograms().programOrNull(kind);
+                    if (program != null) {
+                        terrainDriver.recordTerrainDrawsInScope(stream, kind, program);
                     }
                 }
             }
@@ -4717,13 +4725,16 @@ public final class PackFrameExecutor implements AutoCloseable {
             return slot.setCombinedImage(binding.binding(),
                     attachments.readView(name), sampler, layout);
         }
-        if (name != null && customImages.has(name)) {
-            long sampler = textures.sampler(
-                    !PackCustomImages.isIntegerFormat(customImages.formatOf(name)),
-                    true,
-                    shadowSampler, false);
-            return slot.setCombinedImageGeneral(binding.binding(),
-                    customImages.view(name), sampler);
+        if (name != null) {
+            PackCustomImages.ResolvedImage custom = customImages.resolved(name);
+            if (custom != null) {
+                long sampler = textures.sampler(
+                        !PackCustomImages.isIntegerFormat(custom.format()),
+                        true,
+                        shadowSampler, false);
+                return slot.setCombinedImageGeneral(binding.binding(),
+                        custom.view(), sampler);
+            }
         }
         if (name != null) {
             var resolved = env.texture(name);
@@ -4745,7 +4756,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         noteImageFallback(name, false);
         PackTextures.TextureImage fallback = textures.fallback(declaredType);
         long fallbackSampler = shadowSampler
-                ? textures.sampler(new org.soutalab.facet.shader.shaderpack.texture.TextureFilteringData(false, true), true, false)
+                ? textures.sampler(false, true, true, false)
                 : fallback.sampler();
         return slot.setCombinedImage(binding.binding(),
                 fallback.imageView(), fallbackSampler);
