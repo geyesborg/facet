@@ -82,8 +82,12 @@ class DisplayListCompileContractTest {
         try {
             base = GLStateManager.glGenLists(4);
             assertTrue(base > 0, "glGenLists returns a name to the caller that asked for it, now");
-            assertEquals(base + 4, GLStateManager.glGenLists(4),
-                    "the first range was really allocated, not deferred into the list");
+            int second = GLStateManager.glGenLists(4);
+            assertTrue(second > 0 && (second >= base + 4 || second + 4 <= base),
+                    "the first range was really allocated, not deferred into the list: "
+                            + "a second allocation answers at once with a disjoint range "
+                            + "(adjacency is not part of the contract - the shared allocator "
+                            + "may hold reserved names, e.g. the list being compiled, in between)");
         } finally {
             DisplayListManager.glEndList();
             GLStateManager.glDeleteLists(base, 8);
