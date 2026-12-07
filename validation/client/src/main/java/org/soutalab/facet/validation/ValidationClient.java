@@ -13912,7 +13912,7 @@ public final class ValidationClient {
             facet$residentSessionId = "harness-" + System.currentTimeMillis();
         }
         facet$residentSpeedForm = !HarnessConfig.bool("vulkanValidation", true)
-                && !HarnessConfig.bool("presentReadback", true);
+                && !HarnessConfig.bool("presentReadback", false);
         facet$residentSessionPack = facet$residentReadPackSelection(mc);
         facet$residentCurrentPack = facet$residentSessionPack;
         facet$residentTakeGoldenCopies(mc);

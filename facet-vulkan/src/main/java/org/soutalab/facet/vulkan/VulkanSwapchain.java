@@ -503,8 +503,13 @@ public final class VulkanSwapchain {
     /** Direct presents whose diagnostics stage threw and was stepped over so the present could still run. */
     private long presentDiagnosticsFailures;
     private float lastPresentedMean = -1.0f;
-    /** The harness's {@code presentReadback} reads the presented image back and records its mean. */
-    private static final boolean PRESENT_READBACK = HarnessConfig.bool("presentReadback", true);
+    /**
+     * The harness's {@code presentReadback} reads the presented image back and records its mean.
+     * Opt-in only (q-facet-v040-0535): the readback costs a buffer, two barriers and a submit/wait on
+     * every present, so a default of true taxed every harness leg's measurement. A leg that wants the
+     * mean sets {@code presentReadback=true} in the harness file or via {@code -Dfacet.vulkan.presentReadback=true}.
+     */
+    private static final boolean PRESENT_READBACK = HarnessConfig.bool("presentReadback", false);
     /** {@code -Dfacet.debug.flickerSample=true}: compare two consecutive presented frames for temporal flicker. */
     private static final boolean FLICKER_SAMPLE = DebugProps.bool("facet.debug.flickerSample");
     private int[] flickerPrevious;

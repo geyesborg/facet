@@ -1413,7 +1413,7 @@ public final class FramePassTimings {
                 // frame - rounds 42-46 read one as the KPI's shape and spent five rounds on the bracket it inflated.
                 .append(" conditions[validation=")
                 .append(HarnessConfig.bool("vulkanValidation", true) ? "on" : "off")
-                .append(" readback=").append(HarnessConfig.bool("presentReadback", true) ? "on" : "off")
+                .append(" readback=").append(HarnessConfig.bool("presentReadback", false) ? "on" : "off")
                 .append(']');
         text.append(" frame[p50=").append(ms(percentile(frameTotals, n, 0.50)))
                 .append(" p95=").append(ms(percentile(frameTotals, n, 0.95)))
