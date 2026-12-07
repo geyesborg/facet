@@ -1828,7 +1828,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             attachments.transitionWriteToAttachment(cmd, output);
         }
         ActiveRenderTargets clear = attachments.activeTargets(pass.outputTargets(), true);
-        ActiveRenderTargets load = attachments.activeTargets(pass.outputTargets(), false);
+        // P-1 (PRODPACK-2026-12-07): the load variant is derived from the clear
+        // variant instead of a second activeTargets build. The clear=false build
+        // differs only in that every view's loadOp is LOAD: it consumes no
+        // clearArmed (consumption is gated on clear=true) and its only other
+        // side effect is the idempotent mipDirty re-mark, so deriving by
+        // rewriting loadOps is semantically identical and saves one targets-map
+        // walk plus one ActiveRenderTargets allocation per shadow stage.
+        ActiveRenderTargets load = PackAttachments.deriveLoadVariant(clear);
         if (shadowDeadMrtElisionEnabled && !unreadShadowColorTargets.isEmpty()) {
             clear = PackAttachments.discardUnusedColorAttachments(
                     clear, pass.outputTargets(), unreadShadowColorTargets);
