@@ -307,6 +307,21 @@ public final class FramePassTimings {
             // translucent order), and the sink's Vulkan draw issue (tdsSinkDraw).
             // Inclusive, report-only, members of no split.
             "tdsCacheBuild", "tdsEmit", "tdsSinkDraw",
+            // q-facet-v040-0546 (PROD-EMIT-2026-12-07): the inside of tdsEmit and
+            // tdsSinkDraw, split at their real seams so the next agera leg can name
+            // which sub-bracket owns sinkDraw's P95 tail (2.7 ms at tip a0d4cc671)
+            // instead of the two inclusive parents alone. Emit side: tdsEmitWalk is
+            // the section emission loop, tdsEmitPlanCopy the translucent plan
+            // arraycopy plus its command-count scan, tdsEmitCompact the general
+            // stream's compression arraycopy. Sink side: tdsSinkBind is the per-run
+            // program bind plus Lane1QuadIndices ensureCapacity/bind, tdsSinkStage
+            // the packed-to-indirect conversion loop and MemorySegment.copy,
+            // tdsSinkIssue the vkCmdDrawIndexedIndirect batches and the direct
+            // vkCmdDrawIndexed fallback. All inclusive INSIDE names, report-only,
+            // members of no split - the same rule as their parents. The per-frame
+            // indirect/direct/run counts ride the existing Lane1SinkTrace notes.
+            "tdsEmitWalk", "tdsEmitPlanCopy", "tdsEmitCompact",
+            "tdsSinkStage", "tdsSinkBind", "tdsSinkIssue",
             // The gbuffers stage's own seams (same decomposition): the terrain
             // record above measured ~0 while the stage itself held the pack
             // frame's largest span, so the stage's remaining blocks are priced
