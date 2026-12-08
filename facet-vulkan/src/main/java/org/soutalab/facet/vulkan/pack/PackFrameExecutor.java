@@ -1231,6 +1231,12 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     public boolean executeFrame(VkCommandBuffer cmd, FrameContext ctx, PackFrameEnvironment env,
                                 long seatFrameId, int seatFrameSlot) {
+        // The packExec interior brackets (FramePassTimings' INSIDE table has carried the
+        // names since the attribution table was built; the call sites land here): the
+        // executor's own spans inside the runtime's packExec bracket, so a packRecord
+        // reading can be split into head / uniforms / view-prepare / per-kind pass /
+        // hiz / tail instead of standing as one unattributed block.
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHead");
         lastFinalCompleted = false;
         currentFrameId = ctx.frameId();
         cachedEnvTextureOwner = null;
@@ -1260,6 +1266,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             // before any pass can read them.
             recordArenaZeroFills(cmd);
         } else if (!sized) {
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecHead");
             return false; // no extent known yet: nothing can be recorded honestly
         }
         long currentResizeGen = attachments.resizeGeneration();
@@ -1385,6 +1392,8 @@ public final class PackFrameExecutor implements AutoCloseable {
         // One write per stage slice: the matrix aliases are stage-relative (diagnosis
         // T0-4b), so the shadow and fullscreen stages bind their own slices, written here
         // before any pass records.
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecHead");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packUniforms");
         if (rebaseShadowMatricesThisFrame) {
             var frameState = pack.frameState();
             savedShadowModelView.set(frameState.shadowModelView);
@@ -1422,6 +1431,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
         }
 
+        org.soutalab.facet.vulkan.FramePassTimings.end("packUniforms");
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packPrepView");
         terrainDriver.prepareMainView(env.mainCamera(), env.mainFrustum(), ctx.frameId());
         VK_Z_REMAP.mul(pack.frameState().gbufferProjection, packViewProjScratch)
                 .mul(pack.frameState().gbufferModelView)
@@ -1461,6 +1472,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             terrainDriver.recordMainCullDispatch(cmd.address(), slot);
         }
+        org.soutalab.facet.vulkan.FramePassTimings.end("packPrepView");
         // GPU compute vertex repack for large Lane 2 draws (outside any render pass):
         // stages unique raw captured buffers and dispatches pack_vertex_repack.comp
         // once per frame with a single COMPUTE -> VERTEX_INPUT barrier.
@@ -1532,7 +1544,9 @@ public final class PackFrameExecutor implements AutoCloseable {
                             || pass instanceof PackExecutionPlan.OrderedPass.FinalPass)))) {
                 lodComposedThisFrame = true;
                 int lodStart = writeTimestamp(cmd, slot);
+                org.soutalab.facet.vulkan.FramePassTimings.begin("packExecLod");
                 runLodTier1Compose(cmd, activeLod, seatFrameSlot, seatFrameId);
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExecLod");
                 int lodEnd = writeTimestamp(cmd, slot);
                 recordStageSpan("lodCompose", lodStart, lodEnd);
             }
@@ -1552,6 +1566,8 @@ public final class PackFrameExecutor implements AutoCloseable {
             }
             stagesRan.add(stage);
             int stageStartQuery = writeTimestamp(cmd, slot);
+            String packExecKind = packExecKindBracket(pass);
+            org.soutalab.facet.vulkan.FramePassTimings.begin(packExecKind);
             if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass compute) {
                 runComputePass(cmd, compute.name(), compute.barrier(),
                         compute.inputTargets(), compute.outputTargets(),
@@ -1683,6 +1699,7 @@ public final class PackFrameExecutor implements AutoCloseable {
                     skippedFinalPasses++;
                 }
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end(packExecKind);
             int stageEndQuery = writeTimestamp(cmd, slot);
             if (stageStartQuery >= 0 && stageEndQuery >= 0) {
                 recordStageSpan(label != null ? label : timingLabel(pass), stageStartQuery, stageEndQuery);
@@ -1692,6 +1709,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // the Lane 2 tail below record their own commands, and a barrier
         // left accumulated would land in the NEXT frame's command buffer,
         // ahead of uses it was never ordered against.
+        org.soutalab.facet.vulkan.FramePassTimings.begin("packExecTail");
         attachments.flushBarriers(cmd);
         if (setupRanThisFrame) {
             // The frame recorded through its setup passes: setup is done at
@@ -1706,6 +1724,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // eliminating the Graphics->Transfer->Compute->Graphics stall ahead of
         // composite0 while keeping the `hiz` timestamp span isolated.
         if (diagnosticSkipStages.isEmpty() || !shouldSkipStage(diagnosticSkipStages, "hiz", "hiz", "hiz")) {
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packExecHiz");
             int hizStartQuery = writeTimestamp(cmd, slot);
             if (usesCenterDepthSmooth) {
                 centerDepthSampler.recordSample(cmd, attachments, slot);
@@ -1716,6 +1735,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             if (hizStartQuery >= 0 && hizEndQuery >= 0) {
                 recordStageSpan("hiz", hizStartQuery, hizEndQuery);
             }
+            org.soutalab.facet.vulkan.FramePassTimings.end("packExecHiz");
         }
         if (!attachmentReadbackRecorded && attachmentReadback != null) {
             // The probe's fallback seat, mirroring the centre-depth one: a
@@ -1747,6 +1767,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // target and a missing final program all leave this false.
         lastFinalCompleted = finalDrawn;
         maybeLogU2StampSummary();
+        org.soutalab.facet.vulkan.FramePassTimings.end("packExecTail");
         return true;
     }
 
@@ -1819,6 +1840,31 @@ public final class PackFrameExecutor implements AutoCloseable {
      */
     public boolean lastFrameFinalCompleted() {
         return lastFinalCompleted;
+    }
+
+    /**
+     * The packExec per-kind bracket for one pass of the frame loop: fullscreen-shaped
+     * passes (begin / prepare / shadowcomp / deferred / composite / final) share
+     * {@code packExecFullscreen}; the terrain and compute kinds keep their own names.
+     * The returned names are string literals so the timings' identity cache hits.
+     */
+    private static String packExecKindBracket(PackExecutionPlan.OrderedPass pass) {
+        if (pass instanceof PackExecutionPlan.OrderedPass.ComputePass) {
+            return "packExecCompute";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
+            return "packExecShadow";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.GBufferPass) {
+            return "packExecGbuffers";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.DepthCopyPass) {
+            return "packExecCopy";
+        }
+        if (pass instanceof PackExecutionPlan.OrderedPass.HandPass) {
+            return "packExecHand";
+        }
+        return "packExecFullscreen";
     }
 
     private static String stageNameOf(PackExecutionPlan.OrderedPass pass) {
