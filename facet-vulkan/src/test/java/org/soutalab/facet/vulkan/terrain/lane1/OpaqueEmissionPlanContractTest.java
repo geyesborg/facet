@@ -27,7 +27,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * tables are capacity buffers reused across rebuilds (no shared scratch,
  * no per-rebuild copy), and (6) plan uses and flag-mismatch fallbacks are
  * counted on the FACET_TDS_COUNTS line, so a plan that never lands is
- * visible in a leg.
+ * visible in a leg. prodwave30 (q-facet-v040-0834) changes the hand-off
+ * only: the plan array itself is passed to the sink instead of being
+ * copied into the shared packed buffer first - the sink's read is
+ * synchronous and non-retaining, the same contract the packed buffer
+ * already relies on, so the issued command stream is unchanged.
  */
 class OpaqueEmissionPlanContractTest {
 
@@ -109,8 +113,10 @@ class OpaqueEmissionPlanContractTest {
         int use = s.indexOf("int planCommands = opaquePlanCommands[layer];");
         int walk = s.indexOf("} else {", use);
         String body = s.substring(use, walk);
-        assertTrue(body.contains("System.arraycopy(opaquePlan[layer], 0, packed, 0, planCommands * 4);"),
-                "plan path must copy the plan into the packed stream");
+        assertTrue(body.contains("drawPacked = opaquePlan[layer];"),
+                "plan path must hand the plan array straight to the sink");
+        assertTrue(!body.contains("System.arraycopy(opaquePlan[layer]"),
+                "plan path must not copy the plan into the packed stream");
         assertTrue(body.contains("opaquePlanEntryAxisStart[layer]"),
                 "census replay must walk the per-entry axis ranges");
         assertTrue(body.contains("opaquePlanEntryGeneral[layer]"),
