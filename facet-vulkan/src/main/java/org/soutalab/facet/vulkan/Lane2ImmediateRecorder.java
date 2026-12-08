@@ -6465,7 +6465,24 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.mainClearRefusedNoTarget - noTargetBefore,
                 this.mainClearRefusedRawWrites - rawWritesBefore,
                 this.mainClearRefusedNoGroup - noGroupBefore);
-        if (!facet$clearNeedsOrderingFlush()) {
+        // Item 29 (a) (leg leg773): a depth-only main clear to a nonzero depth that the queue
+        // could not carry must not take the silent latch route. The latch applies the pending
+        // clear at the next pass begin, but the draws the guest issues after this clear in the
+        // same frame are recorded before that pass begin - the first-person hand is the case in
+        // point: vanilla issues its depth clear in renderWorldPass immediately before
+        // renderHand, so the hand and the held item depth-test against the world depth the
+        // clear was issued to erase, and at a 0.45 m wall they lose and sink into the block.
+        // The ordering flush is the route that preserves the clear's position: it closes the
+        // current window here, so the pending clear is consumed at the next window's pass
+        // begin, ahead of the draws that follow it. The queue is empty at this seat by
+        // construction (a non-empty queue is what clearNeedsOrderingFlush reports), so the
+        // window this submits is small; the 0.0 plane clear is exempt because its consumers
+        // are the mask draws of the same bracket, whose route the depth-plane machinery owns.
+        boolean forceDepthClearFlush = facet$depthClearForcesOrderingFlush(
+                facet$isDepthOnlyClear(FramebufferClearState.effectiveClearMask(mask))
+                        && FramebufferBindings.current().drawIsMain(),
+                FramebufferClearState.current().depth());
+        if (!forceDepthClearFlush && !facet$clearNeedsOrderingFlush()) {
             this.clearOrderSkipped++;
             if (handBracket) {
                 facet$noteHandBracketClear(mask, "latch", refusal);
@@ -6777,6 +6794,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (noTargetDelta > 0) return "noTarget";
         if (rawWritesDelta > 0) return "rawWrites";
         return "none";
+    }
+
+    /**
+     * {@return whether an uncarried depth-only main clear must take the ordering-flush route
+     * instead of the latch}.
+     * <p>
+     * The latch defers the clear to the next pass begin, which silently reorders it behind
+     * every draw recorded in between; a nonzero-depth reset exists precisely to order the
+     * draws after it (the first-person hand's depth clear, item 29 (a)), so it keeps its
+     * position. The 0.0 plane clear is exempt: it opens a mask bracket whose consumers are
+     * recorded under the depth-plane machinery's own ordering, not the guest's.
+     */
+    static boolean facet$depthClearForcesOrderingFlush(boolean depthOnlyMain, double depth) {
+        return depthOnlyMain && depth != 0.0D;
     }
 
     /** Records one hand-bracket clear's route, printing the first few individually. */

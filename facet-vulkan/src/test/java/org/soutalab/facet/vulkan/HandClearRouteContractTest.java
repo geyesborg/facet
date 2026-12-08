@@ -3,6 +3,8 @@ package org.soutalab.facet.vulkan;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * The refusal-reason classification behind the hand-bracket clear census (q-facet-v040-0773).
@@ -37,5 +39,27 @@ class HandClearRouteContractTest {
     @Test
     void allZeroDeltasAreTheFallThrough() {
         assertEquals("none", Lane2ImmediateRecorder.facet$handClearRefusalReason(0, 0, 0, 0, 0, 0, 0));
+    }
+
+    /*
+     * Item 29 (a): an uncarried depth-only main clear to a nonzero depth (the first-person
+     * hand's depth reset) must keep its position via the ordering flush - the latch would
+     * apply it at the next pass begin, behind the hand draws it was issued to protect, and
+     * the hand sinks into a close wall (leg leg773). The 0.0 plane clear stays on the latch:
+     * its consumers are the mask bracket's own draws, ordered by the depth-plane machinery.
+     */
+    @Test
+    void nonzeroDepthOnlyMainClearForcesOrderingFlush() {
+        assertTrue(Lane2ImmediateRecorder.facet$depthClearForcesOrderingFlush(true, 1.0D));
+    }
+
+    @Test
+    void zeroDepthPlaneClearKeepsTheLatch() {
+        assertFalse(Lane2ImmediateRecorder.facet$depthClearForcesOrderingFlush(true, 0.0D));
+    }
+
+    @Test
+    void nonMainOrNonDepthClearKeepsTheLatch() {
+        assertFalse(Lane2ImmediateRecorder.facet$depthClearForcesOrderingFlush(false, 1.0D));
     }
 }
