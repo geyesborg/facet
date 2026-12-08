@@ -529,14 +529,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /**
      * The vanilla linear ring's switch (final-form Step 4,
-     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}, default on since final-form Step 1):
-     * while on, every batch the accept path takes appends its command - state
-     * key, linear stream span, format, draw mode, vertex count - to
-     * {@link #linearRing}'s SoA stream, and the ring's two window marks are
-     * taken at the world pass' end and the frame boundary. Off, the ring is
-     * never touched and the accept path is exactly as before.
+     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}): while on, every
+     * batch the accept path takes appends its command - state key, linear stream
+     * span, format, draw mode, vertex count - to {@link #linearRing}'s SoA
+     * stream, and the ring's two window marks are taken at the world pass' end
+     * and the frame boundary. Off, the ring is never touched and the accept path
+     * is exactly as before.
+     * <p>
+     * Default off again since the ddd22d0 audit: the ring still has no drawing
+     * consumer (only the diagnostics readout reads it), so the Step 1 promotion
+     * to default-on bought a per-batch append on the vanilla path and nothing
+     * else. The switch returns to default-on when the ring-driven record path
+     * lands and the appends have a reader.
      */
-    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing", true);
+    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing", false);
 
     /**
      * The linear ring's stream for this backend (Step 4); written only under
