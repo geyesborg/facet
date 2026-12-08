@@ -6465,24 +6465,33 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.mainClearRefusedNoTarget - noTargetBefore,
                 this.mainClearRefusedRawWrites - rawWritesBefore,
                 this.mainClearRefusedNoGroup - noGroupBefore);
-        // Item 29 (a) (leg leg773): a depth-only main clear to a nonzero depth that the queue
-        // could not carry must not take the silent latch route. The latch applies the pending
-        // clear at the next pass begin, but the draws the guest issues after this clear in the
-        // same frame are recorded before that pass begin - the first-person hand is the case in
-        // point: vanilla issues its depth clear in renderWorldPass immediately before
-        // renderHand, so the hand and the held item depth-test against the world depth the
-        // clear was issued to erase, and at a 0.45 m wall they lose and sink into the block.
-        // The ordering flush is the route that preserves the clear's position: it closes the
-        // current window here, so the pending clear is consumed at the next window's pass
-        // begin, ahead of the draws that follow it. The queue is empty at this seat by
-        // construction (a non-empty queue is what clearNeedsOrderingFlush reports), so the
-        // window this submits is small; the 0.0 plane clear is exempt because its consumers
+        // Item 29 (a) (legs leg773 + leg773-acc-a): a depth-only main clear to a nonzero depth
+        // that the queue could not carry must keep its position in the frame. The latch
+        // applies it at the next pass begin and the ordering flush only closes the current
+        // window - both leave it behind the draws the guest issues after it in the same
+        // frame, which is the first-person hand: vanilla issues its depth clear in
+        // renderWorldPass immediately before renderHand, the world queue is already flushed
+        // at that point (which is why the carry found no group), and the hand and the held
+        // item depth-test against the world depth the clear was issued to erase - at a
+        // 0.45 m wall they lose and sink into the block. The ordering-flush form of this
+        // fix was measured insufficient on leg773-acc-a (clearOrderSkipped halved, the hand
+        // still absent): a window boundary is not a position inside the pass. So the clear
+        // is deferred instead: it rides the NEXT main group as a pre-clear, recorded in-pass
+        // immediately before that group's draws - the mirror of the post-clear carry, on
+        // the other side of the group. The 0.0 plane clear is exempt because its consumers
         // are the mask draws of the same bracket, whose route the depth-plane machinery owns.
-        boolean forceDepthClearFlush = facet$depthClearForcesOrderingFlush(
+        if (facet$depthClearForcesOrderingFlush(
                 facet$isDepthOnlyClear(FramebufferClearState.effectiveClearMask(mask))
                         && FramebufferBindings.current().drawIsMain(),
-                FramebufferClearState.current().depth());
-        if (!forceDepthClearFlush && !facet$clearNeedsOrderingFlush()) {
+                FramebufferClearState.current().depth())) {
+            facet$deferDepthOnlyMainClear(mask);
+            if (handBracket) {
+                facet$noteHandBracketClear(mask, "deferred", refusal);
+            }
+            this.immediateStatistics.noteClearOrderFlushes();
+            return;
+        }
+        if (!facet$clearNeedsOrderingFlush()) {
             this.clearOrderSkipped++;
             if (handBracket) {
                 facet$noteHandBracketClear(mask, "latch", refusal);
@@ -6695,6 +6704,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Carried depth-only main clears actually recorded in a pass, split by value. */
     long depthOnlyMainClearsAppliedInPassZero;
     long depthOnlyMainClearsAppliedInPassNonZero;
+    /** Depth-only main clears deferred onto the next main group as a pre-clear (item 29 (a)). */
+    long depthOnlyMainClearsDeferredZero;
+    long depthOnlyMainClearsDeferredNonZero;
     /** Individual depth-clear route lines already printed; the census above is the unbounded record. */
     long depthClearRoutePrints;
 
@@ -6729,6 +6741,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             case "queued-applied" -> {
                 if (zero) this.depthOnlyMainClearsAppliedInPassZero++; else this.depthOnlyMainClearsAppliedInPassNonZero++;
             }
+            case "deferred" -> {
+                if (zero) this.depthOnlyMainClearsDeferredZero++; else this.depthOnlyMainClearsDeferredNonZero++;
+            }
             default -> {
                 return;
             }
@@ -6761,6 +6776,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long handClearsLatch;
     /** Hand-bracket clears not carried and ordered by a window of their own. */
     long handClearsOrderingFlush;
+    /** Hand-bracket clears not carried and deferred onto the next main group (item 29 (a)). */
+    long handClearsDeferred;
     /** Hand-bracket clears refused because a window was being recorded. */
     long handClearsBusy;
     /** Hand-bracket clears naming neither colour nor depth. */
@@ -6797,8 +6814,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     /**
-     * {@return whether an uncarried depth-only main clear must take the ordering-flush route
-     * instead of the latch}.
+     * {@return whether an uncarried depth-only main clear must keep its position in the
+     * frame (the deferral onto the next main group) instead of taking the latch}.
      * <p>
      * The latch defers the clear to the next pass begin, which silently reorders it behind
      * every draw recorded in between; a nonzero-depth reset exists precisely to order the
@@ -6808,6 +6825,37 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     static boolean facet$depthClearForcesOrderingFlush(boolean depthOnlyMain, double depth) {
         return depthOnlyMain && depth != 0.0D;
+    }
+
+    /** The depth-only main clear deferred onto the next main group (item 29 (a)), or null. */
+    QueuedClear deferredMainPreClear;
+
+    /**
+     * Defers a depth-only main clear the queue could not carry onto the next main group, as
+     * that group's pre-clear (see {@code ImmediateGroup.preClears}).
+     * <p>
+     * The values are read live, on the carry's own reasoning: this hook runs synchronously
+     * inside the guest's {@code glClear}, so the live colour, depth and channel mask are
+     * this clear's own. The reservation is the carry's: it tells the stub's recording that
+     * the queue took this clear, so the pending mask is consumed at record time and neither
+     * the latch nor the window acquire applies it a second time. A second qualifying clear
+     * before any group arrives replaces the first - with no draws between them, GL's own
+     * order leaves only the later one's effect.
+     */
+    void facet$deferDepthOnlyMainClear(int mask) {
+        int effective = FramebufferClearState.effectiveClearMask(mask);
+        float[] rgba = this.mainClearCarriedRgba;
+        FramebufferClearState.current().clearColor(rgba);
+        double depth = FramebufferClearState.current().depth();
+        int channelMask = NativeRasterState.current().colorMask();
+        long main = this.targetRegistry.mainIdentity();
+        int drawFbo = FramebufferBindings.current().drawFramebuffer();
+        this.deferredMainPreClear = new QueuedClear(effective, rgba.clone(), depth, channelMask);
+        this.glsmFrameState.clearState().reserveCarried(effective, rgba, depth,
+                drawFbo, main, channelMask);
+        this.glsmFrameState.clearState().noteQueuedCarried();
+        this.mainClearsQueued++;
+        facet$noteDepthOnlyMainClear("deferred", depth);
     }
 
     /** Records one hand-bracket clear's route, printing the first few individually. */
@@ -6821,13 +6869,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
             case "latch" -> this.handClearsLatch++;
             case "ordering-flush" -> this.handClearsOrderingFlush++;
+            case "deferred" -> this.handClearsDeferred++;
             case "busy" -> this.handClearsBusy++;
             case "no-owned-attachment" -> this.handClearsNoOwnedAttachment++;
             default -> {
                 return;
             }
         }
-        if ("latch".equals(route) || "ordering-flush".equals(route)) {
+        if ("latch".equals(route) || "ordering-flush".equals(route) || "deferred".equals(route)) {
             switch (refusalReason) {
                 case "noGroup" -> this.handClearsRefusedNoGroup++;
                 case "foreign" -> this.handClearsRefusedForeign++;
@@ -6856,6 +6905,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " carriedDup=" + this.handClearsCarriedDup
                 + " latch=" + this.handClearsLatch
                 + " orderingFlush=" + this.handClearsOrderingFlush
+                + " deferred=" + this.handClearsDeferred
                 + " busy=" + this.handClearsBusy
                 + " noOwned=" + this.handClearsNoOwnedAttachment
                 + " refusedNoGroup=" + this.handClearsRefusedNoGroup
@@ -7086,7 +7136,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " refusedOther0=" + this.depthOnlyMainClearsRefusedOtherZero
                 + " refusedOtherNon0=" + this.depthOnlyMainClearsRefusedOtherNonZero
                 + " appliedInPass0=" + this.depthOnlyMainClearsAppliedInPassZero
-                + " appliedInPassNon0=" + this.depthOnlyMainClearsAppliedInPassNonZero;
+                + " appliedInPassNon0=" + this.depthOnlyMainClearsAppliedInPassNonZero
+                + " deferred0=" + this.depthOnlyMainClearsDeferredZero
+                + " deferredNon0=" + this.depthOnlyMainClearsDeferredNonZero;
     }
 
 
@@ -7295,6 +7347,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * and re-pending one of those as a main clear would erase the wrong image.
      */
     void facet$rescueCarriedMainClearsFromDrop() {
+        if (this.deferredMainPreClear != null) {
+            // Item 29 (a): a deferred clear no group arrived to carry folds back into the
+            // pending table like a carried one, so the latch applies it at the next pass
+            // begin rather than the frame losing it with the discarded queue.
+            QueuedClear clear = this.deferredMainPreClear;
+            this.deferredMainPreClear = null;
+            this.glsmFrameState.clearState().rescueCarriedToPending(this.targetRegistry.mainIdentity(),
+                    clear.mask, clear.rgba, clear.depth, clear.channelMask);
+            this.mainClearsRescued++;
+        }
         long main = this.targetRegistry.mainIdentity();
         for (ImmediateGroup group : this.immediateGroups) {
             if ((group.target != main && group.target != 0L) || group.postClears == null) {
@@ -16842,6 +16904,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * answered with a 0 that no longer described the queue.
      */
     void facet$queueImmediateGroup(ImmediateGroup group) {
+        if (this.deferredMainPreClear != null
+                && (group.target == this.targetRegistry.mainIdentity() || group.target == 0L)) {
+            // Item 29 (a): the deferred depth clear takes its GL position in front of the
+            // first main group queued after it (see facet$deferDepthOnlyMainClear).
+            if (group.preClears == null) {
+                group.preClears = new java.util.ArrayList<QueuedClear>(1);
+            }
+            group.preClears.add(this.deferredMainPreClear);
+            this.deferredMainPreClear = null;
+        }
         this.immediateGroups.add(group);
         this.groupQueueMutation++;
         if (org.soutalab.facet.vulkan.CrashBreadcrumbs.enabled()) {
@@ -22816,6 +22888,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     this.keptImmediateGroups.add(group);
                     this.immediateStatistics.noteImmediateGroupsKeptForOtherTargets();
                     continue;
+                }
+                if (group.preClears != null) {
+                    // Item 29 (a): the deferred clear records here, in front of this group's
+                    // draws, whichever path below draws or retires the group - the same
+                    // segment-first order the carried clears observe, mirrored to the front.
+                    facet$flushBatchSegment();
+                    facet$recordQueuedClearsInPass(group.preClears, group.target);
+                    this.frame.gpuMark("pass-clear");
+                    group.preClears = null;
                 }
                 if (groupBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("rcResolve");
                 if (SELF_COMPOSITE_SKIP && (facet$isSelfCompositeGroup(group)

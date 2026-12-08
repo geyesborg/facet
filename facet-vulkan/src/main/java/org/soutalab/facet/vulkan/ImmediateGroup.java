@@ -272,6 +272,14 @@ public final class ImmediateGroup {
      */
     public java.util.List<QueuedClear> postClears;
     /**
+     * Clears to record inside the pass immediately BEFORE this group's draws (item 29 (a)):
+     * a depth-only main clear the queue could not carry because no main group was queued yet
+     * (the first-person hand's depth reset, issued after the world queue had flushed) is
+     * deferred onto the next main group, so it lands at its GL position - after everything
+     * drawn before it, before this group's draws - instead of at the next pass begin.
+     */
+    public java.util.List<QueuedClear> preClears;
+    /**
      * The submission sequence that must be confirmed before this group's mesh may be freed: tagged when the group is
      * retired with the highest submission that could still name its arena bytes. 0 means nothing in flight reads
      * them (the group never reached a submission) and the mesh may go immediately.

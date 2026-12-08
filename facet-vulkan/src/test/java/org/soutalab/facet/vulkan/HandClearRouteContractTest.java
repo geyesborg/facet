@@ -43,10 +43,12 @@ class HandClearRouteContractTest {
 
     /*
      * Item 29 (a): an uncarried depth-only main clear to a nonzero depth (the first-person
-     * hand's depth reset) must keep its position via the ordering flush - the latch would
-     * apply it at the next pass begin, behind the hand draws it was issued to protect, and
-     * the hand sinks into a close wall (leg leg773). The 0.0 plane clear stays on the latch:
-     * its consumers are the mask bracket's own draws, ordered by the depth-plane machinery.
+     * hand's depth reset) must keep its position via the deferral onto the next main group -
+     * the latch would apply it at the next pass begin, behind the hand draws it was issued
+     * to protect, and the hand sinks into a close wall (leg leg773; the ordering-flush form
+     * was measured insufficient on leg773-acc-a, a window boundary is not a position inside
+     * the pass). The 0.0 plane clear stays on the latch: its consumers are the mask
+     * bracket's own draws, ordered by the depth-plane machinery.
      */
     @Test
     void nonzeroDepthOnlyMainClearForcesOrderingFlush() {
