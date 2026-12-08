@@ -1063,6 +1063,10 @@ final class BackendDiagnostics {
                 + " itemLitGuiGroups=" + funnel.immediateStatistics.itemLitGuiGroups()
                 + " itemUnlitGroups=" + funnel.immediateStatistics.itemUnlitGroups()
                 + " itemUnlitGuiGroups=" + funnel.immediateStatistics.itemUnlitGuiGroups()
+                // Item 29 (b): the unlit groups among these that take the lightmap-only
+                // variant - offered inside a light-map-enabled bracket, so the light map
+                // modulates them without a diffuse eval.
+                + " itemLightmapOnlyGroups=" + funnel.immediateStatistics.itemLightmapOnlyGroups()
                 // The strip separators, in the census as well as in the font summary. The summary is printed by a
                 // shutdown hook, and a leg whose fixture exits early loses it - measured: the font-strip2 leg has no
                 // FACET_FONT_GLYPH_SUMMARY line at all, so the counter that says the degenerate vertices were

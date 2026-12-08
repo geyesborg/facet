@@ -102,13 +102,14 @@ class ImmediatePointsContractTest {
     /**
      * The standard (fallback) key is an instance method over live recorder state, so its
      * bit-carrying is pinned at the source: the standard template's hash (which never sets a
-     * topology bit) OR-ed with the offered key's topology bits, nothing else.
+     * flag bit) OR-ed with the offered key's flag bits ({@code KEY_FLAG_BITS}: the topology
+     * pair and the ITEM lightmap bit), nothing else.
      */
     @Test
     void theStandardKeyCarriesTheTopologyBits() throws IOException {
         String backend = read(BACKEND);
-        assertTrue(backend.contains("return standard | (key & TOPOLOGY_KEY_BITS);"),
-                "the standard key keeps the offered key's topology bits, so a point batch's "
+        assertTrue(backend.contains("return standard | (key & KEY_FLAG_BITS);"),
+                "the standard key keeps the offered key's flag bits, so a point batch's "
                         + "fallback pipeline is the point-list form too");
     }
 

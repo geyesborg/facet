@@ -284,7 +284,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * <p>
      * The default class (ordinal 0) is the identity - the key's value does not change, so every cache that
      * compares keys (the pipeline caches, {@code prepareCache}'s entry key) hits exactly as before (rule R6).
-     * A non-default class folds below {@link #TOPOLOGY_KEY_BITS}: the bits are saved, the fold runs with them clear,
+     * A non-default class folds below {@link #KEY_FLAG_BITS}: the bits are saved, the fold runs with them clear,
      * and they are restored afterwards, so the fold can neither set a topology flag on a batch that lacks it nor
      * clear one a batch carries - the measured failure the line bit exists to prevent.
      */
@@ -292,8 +292,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (classOrdinal == 0) {
             return stateKey;
         }
-        long flag = stateKey & TOPOLOGY_KEY_BITS;
-        long mixed = ((stateKey & ~TOPOLOGY_KEY_BITS) * 31L + classOrdinal) & ~TOPOLOGY_KEY_BITS;
+        long flag = stateKey & KEY_FLAG_BITS;
+        long mixed = ((stateKey & ~KEY_FLAG_BITS) * 31L + classOrdinal) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -312,8 +312,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (colorCount <= 1) {
             return pipelineKey;
         }
-        long flag = pipelineKey & TOPOLOGY_KEY_BITS;
-        long mixed = ((pipelineKey & ~TOPOLOGY_KEY_BITS) * 31L + colorCount) & ~TOPOLOGY_KEY_BITS;
+        long flag = pipelineKey & KEY_FLAG_BITS;
+        long mixed = ((pipelineKey & ~KEY_FLAG_BITS) * 31L + colorCount) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -11302,6 +11302,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // pipeline from it, and the hash never sets it (facet$stateKey masks both).
                 stateKey |= POINT_KEY_BIT;
             }
+            if (formatId == VulkanImmediateFormats.ITEM && state.length > 8 && state[8] == 0
+                    && this.lightmapUnitEnabled && this.owner.facet$lightmapForCapture() != null) {
+                // Item 29 (b): an unlit ITEM batch inside a light-map-enabled bracket (the
+                // first-person hand) is modulated by the light map in real GL even though
+                // lighting is off, so it takes the lightmap-only variant. The flag rides the
+                // key because the unit's enable state is a Facet hook's, not part of the
+                // captured state the hash folds. facet$lightmapForCapture is the census-free
+                // read: this seat runs per batch, and the group seat notes the decision.
+                stateKey |= ITEM_LIGHTMAP_KEY_BIT;
+            }
             // A batch drawn by a shader cannot be reproduced by this renderer's immediate pipeline, and taking it was
             // expensive in a way the frame showed: Minecraft's post-process chain (ShaderGroup) draws several
             // full-screen passes with real programs, each of which mirrored its source texture - measured at 898
@@ -14187,12 +14197,37 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The key bits the accept path stamps and the prepare path reads - the topology flags, as
-     * one mask. Every fold of the key (the state hash itself, the pipeline key, the colour-count
-     * key, the branch key) clears these bits before it runs and restores them after, so a fold
-     * can neither set a topology flag on a batch that lacks it nor clear one a batch carries.
+     * The bit of an ITEM batch's state key that marks the lightmap-only variant (item 29 (b)).
+     * <p>
+     * Stamped by the accept path on an unlit ITEM batch (lighting off, {@code state[8] == 0})
+     * offered while the light-map unit is enabled and a coordinate has been captured - the
+     * first-person hand bracket is the case in point - and read by the prepare path and the
+     * pipeline factory to pick the variant that samples the light map without the diffuse
+     * eval. Like the topology bits it is not part of {@link #facet$stateKey}'s hash: the
+     * unit's enable state is a Facet hook's, not a captured GL state's, so two batches the
+     * hash calls identical can still differ in it, and the flag is what keeps them apart.
+     */
+    static final long ITEM_LIGHTMAP_KEY_BIT = 1L << 59;
+
+
+    /**
+     * The topology bits the accept path stamps and the prepare path reads, as one mask. Every
+     * fold of the key (the state hash itself, the pipeline key, the colour-count key, the
+     * branch key) clears the flag bits ({@link #KEY_FLAG_BITS}) before it runs and restores
+     * them after, so a fold can neither set a topology flag on a batch that lacks it nor
+     * clear one a batch carries.
      */
     static final long TOPOLOGY_KEY_BITS = LINE_KEY_BIT | POINT_KEY_BIT;
+
+
+    /**
+     * Every accept-path flag bit, as one mask: the topology bits and the ITEM lightmap bit.
+     * The key folds (the state hash, the class fold, the pipeline key, the branch key) clear
+     * these bits before they run and restore them after, so a fold can neither set a flag on
+     * a batch that lacks it nor clear one a batch carries. {@link #TOPOLOGY_KEY_BITS} stays
+     * the topology pair alone: the topology readers mean exactly those two.
+     */
+    static final long KEY_FLAG_BITS = TOPOLOGY_KEY_BITS | ITEM_LIGHTMAP_KEY_BIT;
 
 
     /**
@@ -14216,7 +14251,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         for (int value : state) {
             key = (key * 31) + value;
         }
-        return key & ~TOPOLOGY_KEY_BITS;
+        return key & ~KEY_FLAG_BITS;
     }
 
 
@@ -14423,8 +14458,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long branch = format == VulkanImmediateFormats.PARTICLE
                 ? key * 31L + (((long) VK_BLEND_FACTOR_SRC_ALPHA) << 20) + VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                 : key;
-        long flag = branch & TOPOLOGY_KEY_BITS;
-        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~TOPOLOGY_KEY_BITS;
+        long flag = branch & KEY_FLAG_BITS;
+        long mixed = ((branch & ~KEY_FLAG_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -14547,7 +14582,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long facet$immediateStandardKey(int format, long key, int[] state) {
         boolean lit = VulkanImmediateFormats.carriesNormal(format) && state.length > 8 && state[8] != 0;
         long standard = facet$stateKey(format, facet$immediateStandardState(1, true, false, false, lit));
-        return standard | (key & TOPOLOGY_KEY_BITS);
+        return standard | (key & KEY_FLAG_BITS);
     }
 
 
@@ -16534,13 +16569,20 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             } else {
                 this.immediateStatistics.noteItemUnlitGroups();
                 if (!this.worldPassActive) this.immediateStatistics.noteItemUnlitGuiGroups();
+                // Item 29 (b): the unlit groups among these that were offered inside a
+                // light-map-enabled bracket take the lightmap-only variant; the flag is the
+                // key bit the accept path stamped, and the census names the share.
+                if ((key & ITEM_LIGHTMAP_KEY_BIT) != 0) {
+                    this.immediateStatistics.noteItemLightmapOnlyGroups();
+                }
             }
             VulkanImmediateItemRecordsPipeline value = (VulkanImmediateItemRecordsPipeline)
                     facet$resolveImmediatePipeline(format, key, state, targetKey);
             // The lit variant samples the light map on a second binding; the unlit one has only the model texture, so
             // the set is built for the layout this variant declares. A lit batch with no mirrored light map gets
             // descriptor 0 and is refused by name rather than drawn with a zero view (see the pipeline's guard).
-            descriptor = facet$descriptorSet(value.lit()
+            // The lightmap-only variant declares the same pair as the lit one.
+            descriptor = facet$descriptorSet(value.lit() || value.lightmapOnly()
                     ? value.descriptorSetFor(texture, this.lightmapTexture)
                     : value.descriptorSetFor(texture), "prepare");
             pipeline = value;
@@ -18178,6 +18220,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // is flushed by endWorldPass after that method has already cleared worldPassActive, so the live value here
             // would say "GUI stage" about the hand and the entities. See currentGroupLightmapCoords.
             group.lightmapCoords = this.currentGroupLightmapCoords;
+            // Item 29 (b): the variant flag the accept path stamped on this group's key.
+            group.lightmapOnly = (this.currentGroupStateKey & ITEM_LIGHTMAP_KEY_BIT) != 0;
             // The state captured when the group was opened, not the live state: see currentGroupFog.
             group.fog = this.currentGroupFog;
             group.unit1Tint = this.currentGroupUnit1Tint;
@@ -21894,11 +21938,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         } else if (twin instanceof VulkanImmediateItemRecordsPipeline itemTwin
                 && itemTwin.facet$bindlessArrayEligible()) {
             int resolved = facet$bindlessIndex(this.owner.facet$registry().get(textureSlot), textureSlot);
-            int resolvedLightmap = itemTwin.lit()
+            int resolvedLightmap = itemTwin.lit() || itemTwin.lightmapOnly()
                     ? (this.lightmapTexture == null ? -1
                             : facet$bindlessIndex(this.lightmapTexture, this.lightmapSourceGlId))
                     : -1;
-            if (resolved >= 0 && (!itemTwin.lit() || resolvedLightmap >= 0)) {
+            if (resolved >= 0 && (!(itemTwin.lit() || itemTwin.lightmapOnly()) || resolvedLightmap >= 0)) {
                 org.soutalab.facet.vulkan.bindless.BindlessTextureBinding binding =
                         this.context.bindlessBinding();
                 VulkanImmediateItemRecordsPipeline arrayTwin = binding == null ? null
@@ -23281,6 +23325,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // the shaders' fog branch is a no-op there.
                 if (light == null) {
                     facet$writeFogPush(group, push);
+                    if (group.lightmapOnly && group.lightmapCoords != null) {
+                        // Item 29 (b): the lightmap-only ITEM variant reads its light-map
+                        // coordinate pair at 208, the slot the point size otherwise takes.
+                        // No ITEM batch is a point list, so nothing here reads a point size;
+                        // the pair is this group's own captured coordinate, written for the
+                        // same shared-buffer reason as everything else in this block.
+                        push.putFloat(208, group.lightmapCoords[0]);
+                        push.putFloat(212, group.lightmapCoords[1]);
+                        this.immediateStatistics.noteLightmapCoordGroups();
+                    } else {
                     // The point size, in the record pad's x (offset 208): the colour family's point-list
                     // variant reads it as gl_PointSize, and every other unlit family declares the slot as
                     // padding it never reads. Written for every unlit group because the push buffer is
@@ -23289,6 +23343,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                     // group's raw size is clamped here, at the supply seat, to the device's effective
                     // range - the same clamp the direct route applies to its push constant.
                     push.putFloat(208, facet$recordPointSize(group));
+                    }
                     // Unit-1 1x1 texture tint (offset 224..239 = u_RecordPad2, flag at 240 = u_RecordPad3.x):
                     // zero-safe (0.0 leaves a_Color unchanged), populated for unlit POSITION_TEX_COLOR draws when
                     // GL_TEXTURE1 is enabled and bound to a 1x1 tint texture (e.g., Forge CloudRenderer.COLOR_TEX).

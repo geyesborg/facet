@@ -87,6 +87,8 @@ public final class ImmediateStatistics {
     private long itemLitGuiGroups;
     private long itemUnlitGroups;
     private long itemUnlitGuiGroups;
+    /** Unlit ITEM groups that take the lightmap-only variant (item 29 (b)): a subset of itemUnlitGroups. */
+    private long itemLightmapOnlyGroups;
     /** Groups closed because a light's direction or colour changed without the lighting enable moving. */
     private long lightParamBoundarySplits;
     /** How many captures arrived and how many groups carried one into the push block, for the night measurement. */
@@ -736,6 +738,21 @@ public final class ImmediateStatistics {
     /** {@return itemLitGuiGroups}. */
     long itemLitGuiGroups() {
         return this.itemLitGuiGroups;
+    }
+
+    /** Records one itemLightmapOnlyGroups. */
+    void noteItemLightmapOnlyGroups() {
+        this.itemLightmapOnlyGroups++;
+    }
+
+    /** Sets itemLightmapOnlyGroups. */
+    void setItemLightmapOnlyGroups(long value) {
+        this.itemLightmapOnlyGroups = value;
+    }
+
+    /** {@return itemLightmapOnlyGroups}. */
+    long itemLightmapOnlyGroups() {
+        return this.itemLightmapOnlyGroups;
     }
 
     /** Records one itemUnlitGroups. */
