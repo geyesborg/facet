@@ -15083,6 +15083,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * into.
      */
     void facet$preflushBeforeTerrain() {
+        // prodwave31: the terrain entry calls this once per layer (three layers
+        // a frame), but only the first call in a frame can drain anything: the
+        // sky, the void plane and the sun are queued ahead of the first layer,
+        // and nothing queues immediate work between the layer entries. When
+        // this frame already ran the flush and the queue is still in the exact
+        // state flushPendingBeforeGlDraw's own early-out treats as no work
+        // (no groups, no open mesh or geometry lease, no pending font work,
+        // no window in flight), the repeat call is pure overhead - the timing
+        // bracket, the HUD census note and the flush counters - so it returns
+        // here. Any work queued after the first flush (including the deferred
+        // preflush on a pass' early return) fails the check and takes the full
+        // path below, unchanged.
+        if (this.preflushFrameId == this.frame.frameId && this.preflushFrameDone
+                && !this.immediateWindowBusy
+                && this.immediateGroups.isEmpty()
+                && this.currentImmediateMesh == null
+                && this.currentGeometryLease == null
+                && (this.fontBatch == null || !this.fontBatch.facet$hasPendingWork())) {
+            this.preflushCoalesced++;
+            return;
+        }
         org.soutalab.facet.vulkan.FramePassTimings.begin("terrainPreflush");
         try {
             this.preflushGroupsDrained += this.immediateGroups.size() + (this.currentImmediateMesh == null ? 0 : 1);
@@ -15091,6 +15112,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_ORDER;
             flushPendingBeforeGlDraw();
             this.preflushFrames++;
+            this.preflushFrameId = this.frame.frameId;
+            this.preflushFrameDone = true;
         } finally {
             org.soutalab.facet.vulkan.FramePassTimings.end("terrainPreflush");
         }
@@ -21287,6 +21310,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long preflushGroupsDrained;
 
     long preflushFrames;
+
+    /** Frame the last full pre-terrain flush ran in, and how many repeat
+     * calls the prodwave31 coalescing returned early (see
+     * facet$preflushBeforeTerrain). */
+    long preflushFrameId;
+
+    boolean preflushFrameDone;
+
+    long preflushCoalesced;
 
     long lastTerrainIndirectCalls;
 
