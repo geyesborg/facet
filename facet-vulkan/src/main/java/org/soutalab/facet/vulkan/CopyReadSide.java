@@ -739,6 +739,16 @@ final class CopyReadSide {
                 VulkanDepthFormat.chosen(), path);
     }
 
+    /** The JM tile-texture dump's extent probe: a GL name's held mirror extent, never creating one. */
+    int[] facet$textureExtent(int textureName) {
+        return this.textureCopyService.facet$textureExtent(textureName);
+    }
+
+    /** The JM tile-texture dump's write: a GL name's held mirror as a PNG (q-facet-v040-0858). */
+    boolean facet$dumpTexturePng(int textureName, java.nio.file.Path path) {
+        return this.textureCopyService.facet$dumpTexturePng(textureName, path);
+    }
+
     /** {@return whether a requested presented-image dump has been written}. */
     public boolean facet$presentedImageDumpWritten() {
         return funnel.presentedImageDumpRequested && funnel.swapchain != null && funnel.swapchain.lastDumpWritten();

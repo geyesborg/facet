@@ -90,6 +90,22 @@ public final class FacetTerrainDriver {
     private static final long SNAPSHOT_BUDGET_NANOS =
             org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetUs", 400L) * 1_000L;
     /**
+     * Wall budget for one frame's snapshot fills while the world is still loading
+     * in (few residents, q-facet-v040-0842). The flight budget above used to be
+     * checked only once {@code resident >= 256}, so the load-in phase ran the full
+     * count cap of 12 fills per frame with no wall bound at all - in exactly the
+     * phase where a fill is most expensive (cold palette identity cache, first
+     * {@code idOfState} resolutions, JIT), which is what let one join frame spend
+     * 1713 ms inside stAsync in the item-21 leg. The load-in budget is larger
+     * than the flight one so the initial fill still streams (at the steady
+     * 0.3-0.5 ms per fill it admits 4-6 fills a frame and fills the pending cap
+     * in ~20 frames), but a frame whose fills run cold stops after the first
+     * issued build instead of paying all twelve. Overridable for validation
+     * only, via {@code facet.lane1.snapshotBudgetLoadUs}.
+     */
+    private static final long SNAPSHOT_BUDGET_LOAD_NANOS =
+            org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.lane1.snapshotBudgetLoadUs", 2000L) * 1_000L;
+    /**
      * Finished builds uploaded per frame at most. This must stay below
      * {@link #MAX_PENDING_BUILDS}: the drain can only ever see the pending map's
      * contents, so the old value of 160 could never bind and a cold-load backlog
@@ -2683,12 +2699,12 @@ public final class FacetTerrainDriver {
             pending.put(k, future);
             pendingSinceMillis.put(k, System.currentTimeMillis());
             pendingBuildGenerations.put(k, faceDataGeneration);
-            if (resident.size() >= 256
-                    && (System.nanoTime() - budgetStart) >= SNAPSHOT_BUDGET_NANOS) {
-                // The frame's snapshot wall budget is spent (warmrise W1-4): the
-                // remaining picks stay in dirty for the next frame. The check runs
-                // only after an issue, so the first pick of a frame always lands
-                // and the queue can never starve outright.
+            if ((System.nanoTime() - budgetStart) >= snapshotBudgetNanos(resident.size())) {
+                // The frame's snapshot wall budget is spent (warmrise W1-4, extended
+                // to the load-in phase by q-facet-v040-0842): the remaining picks stay
+                // in dirty for the next frame. The check runs only after an issue, so
+                // the first pick of a frame always lands and the queue can never
+                // starve outright.
                 break;
             }
         }
@@ -2705,6 +2721,19 @@ public final class FacetTerrainDriver {
         return residentCount < 256
                 ? MAX_SNAPSHOTS_PER_FRAME
                 : MAX_SNAPSHOTS_PER_FRAME_FLIGHT;
+    }
+
+    /**
+     * The per-frame snapshot wall budget by load state (q-facet-v040-0842): the
+     * load-in budget while the world is still loading in (same 256-resident
+     * boundary as {@link #snapshotFrameCap}), the flight budget once loaded.
+     * Before this split the budget was not checked at all during load-in, so a
+     * join frame could pay the full count cap of cold fills unbounded.
+     */
+    static long snapshotBudgetNanos(int residentCount) {
+        return residentCount < 256
+                ? SNAPSHOT_BUDGET_LOAD_NANOS
+                : SNAPSHOT_BUDGET_NANOS;
     }
 
     /**
