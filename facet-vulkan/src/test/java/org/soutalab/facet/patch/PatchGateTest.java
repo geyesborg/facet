@@ -37,7 +37,7 @@ class PatchGateTest {
 
         assertEquals(snapshot, registered);
         assertEquals(snapshot, discovered, "the input list is not modified");
-        assertEquals(95, registered.size());
+        assertEquals(96, registered.size());
     }
 
     @Test
