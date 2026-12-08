@@ -49,6 +49,18 @@ final class RawSectionNeighborhood {
 
     final ClonedBlockAccess blockAccess = new ClonedBlockAccess();
 
+    /**
+     * The shared-cache holds this neighbourhood was assembled from (redesign PR-2,
+     * probe {@code facet.terrain.sharedSectionCache}): when the capture ran against
+     * {@link RawSectionCache}, the leaf arrays above point into these slices instead
+     * of the neighbourhood's own pools, and the holds keep the slices out of eviction
+     * until the build completes and {@link RawSectionCache#releaseAll} returns them.
+     * Null on the uncached path, where the capture fills the neighbourhood's own
+     * arrays exactly as before.
+     */
+    ClonedSectionSlice[] heldSlices;
+    ClonedColumnSlice[] heldColumns;
+
     long[] ensureBacking(int cx, int cz, int sy, int len) {
         long[] buf = backingLongs[cx][cz][sy];
         if (buf == null || buf.length < len) {

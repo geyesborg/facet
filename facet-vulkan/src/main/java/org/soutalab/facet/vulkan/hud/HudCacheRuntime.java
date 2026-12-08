@@ -183,6 +183,26 @@ public final class HudCacheRuntime {
 
     private static long groupsClassified;
     private static long groupsCacheable;
+    private static long postAllSkipped;
+    private static long postAllCaptured;
+
+    /** The forge controller's feed: one HIT frame skipped the Post(ALL) bus post (item 18 instrument). */
+    public static synchronized void notePostAllSkipped() {
+        postAllSkipped++;
+    }
+
+    /** The forge controller's feed: one MISS frame captured Post(ALL) into the back face. */
+    public static synchronized void notePostAllCaptured() {
+        postAllCaptured++;
+    }
+
+    public static synchronized long postAllSkipped() {
+        return postAllSkipped;
+    }
+
+    public static synchronized long postAllCaptured() {
+        return postAllCaptured;
+    }
 
     /** The recorder's per-group feed: the classification gate's verdict for one gui group. */
     public static synchronized void noteGuiGroupClass(HudGroupClass.Category category) {
@@ -449,6 +469,8 @@ public final class HudCacheRuntime {
                 + " passes=" + s.passesCompleted()
                 + " groupsClassified=" + groupsClassified
                 + " groupsCacheable=" + groupsCacheable
+                + " postAllSkipped=" + postAllSkipped
+                + " postAllCaptured=" + postAllCaptured
                 + " framesHeaded=" + s.framesHeaded()
                 + " composites=" + compositesRecorded
                 + " presentable=" + presentable()
@@ -473,6 +495,8 @@ public final class HudCacheRuntime {
         redirectTransitions = 0L;
         groupsClassified = 0L;
         groupsCacheable = 0L;
+        postAllSkipped = 0L;
+        postAllCaptured = 0L;
         INVALIDATIONS.clear();
     }
 }
