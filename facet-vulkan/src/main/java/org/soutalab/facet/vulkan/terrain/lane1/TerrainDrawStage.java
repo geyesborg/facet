@@ -147,7 +147,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     // writes), already in final stream order - axis commands in emission
     // order first, then the general commands in emission order, exactly the
     // stream the old walk plus its compaction produced. An opaque pass then
-    // copies its layer's plan into the packed array instead of walking. The
+    // hands its layer's plan array straight to the sink instead of walking
+    // (the sink's synchronous, non-retaining read is the same contract the
+    // shared packed buffer already relies on). The
     // walk itself is lazy per layer (q-facet-v040-0712): a cache build only
     // arms the plans, and a layer's walk runs on the first opaque pass that
     // emits that layer against the cache, so a frame that draws one layer
@@ -1155,12 +1157,20 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 tdsPlanFallbacks++;
             }
         }
+        // The array the sink reads this pass: the shared packed buffer on the
+        // walk paths, the layer's plan array itself on the plan path. The plan
+        // already sits in final stream order (the header comment on the plan
+        // fields), the compaction below has nothing to move on that path
+        // (generalCount stays 0), and the sink consumes its range
+        // synchronously without retaining or mutating it - the same contract
+        // the walk path's packed buffer already relies on, since the next
+        // pass overwrites it. Handing the plan over directly drops the
+        // per-pass whole-plan copy into packed (NEON-VANILLA-SEAT regression
+        // 1, second half).
+        int[] drawPacked = packed;
         if (useOpaquePlan) {
             int planCommands = opaquePlanCommands[layer];
-            if (packed.length < planCommands * 4) {
-                packed = Arrays.copyOf(packed, planCommands * 4);
-            }
-            System.arraycopy(opaquePlan[layer], 0, packed, 0, planCommands * 4);
+            drawPacked = opaquePlan[layer];
             count = planCommands;
             quads = opaquePlanQuads[layer];
             if (anyWatched) {
@@ -1301,7 +1311,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitWalk");
         if (generalCount > 0) {
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsEmitCompact");
-            System.arraycopy(packed, generalBase * 4, packed, count * 4, generalCount * 4);
+            System.arraycopy(drawPacked, generalBase * 4, drawPacked, count * 4, generalCount * 4);
             org.soutalab.facet.vulkan.FramePassTimings.end("tdsEmitCompact");
             count += generalCount;
         }
@@ -1316,7 +1326,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // non-empty draw.
             if (count > 0) {
                 cmd.bindTerrainProgram(program);
-                drawSink.draw(cmd, kind, packed, 0, count);
+                drawSink.draw(cmd, kind, drawPacked, 0, count);
             }
         } else {
             // Method A (diagnosis T0-2): the axis and general streams unpack
@@ -1327,13 +1337,13 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             org.soutalab.facet.vulkan.FramePassTimings.begin("tdsSinkGroupDispatch");
             int start = 0;
             while (start < count) {
-                boolean general = packed[start * 4 + 3] != 0;
+                boolean general = drawPacked[start * 4 + 3] != 0;
                 int end = start + 1;
-                while (end < count && (packed[end * 4 + 3] != 0) == general) {
+                while (end < count && (drawPacked[end * 4 + 3] != 0) == general) {
                     end++;
                 }
                 cmd.bindTerrainProgram(general ? generalVariant : program);
-                drawSink.draw(cmd, kind, packed, start, end - start);
+                drawSink.draw(cmd, kind, drawPacked, start, end - start);
                 start = end;
             }
             org.soutalab.facet.vulkan.FramePassTimings.end("tdsSinkGroupDispatch");
