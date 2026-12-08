@@ -268,7 +268,7 @@ class PackDualCullContractTest {
                 null, 64, 64);
     }
 
-    /** Two one-quad sections: slot 0 at section (0,4,0), slot 1 at section (10,4,0). */
+    /** Two one-quad sections: one at section (0,4,0), one at section (10,4,0). */
     private static TerrainWorld worldWithTwoSections() {
         TerrainSectionStore store = new TerrainSectionStore(new HostSlabSpace(1 << 20),
                 new HostSlabSpace(1 << 20), new HostSlabSpace(1 << 16));
@@ -284,10 +284,16 @@ class PackDualCullContractTest {
     @Test
     void mainAndShadowPassesCullWithTheirOwnFrustum() {
         TerrainWorld world = worldWithTwoSections();
+        // The two sections' persistent slots, read back from the store: flat order
+        // before PR-4, region-block order since logical regions became the default
+        // in final-form Step 1 - the frustum separation below is what is on trial,
+        // not the numbering.
+        int mainSlot = slotOf(world.store(), 0, 4, 0);
+        int shadowSlot = slotOf(world.store(), 10, 4, 0);
         List<Integer> drawn = new ArrayList<>();
         TerrainDrawStage stage = stage(world, drawn);
-        // Main view sees only section slot 0 (blocks x 0..16); shadow view only slot 1
-        // (blocks x 160..176). Both sections sit at y 64..80, z 0..16.
+        // Main view sees only the (0,4,0) section (blocks x 0..16); shadow view only
+        // the (10,4,0) section (blocks x 160..176). Both sections sit at y 64..80, z 0..16.
         // Frustum boxes are camera-relative: the production cull contract subtracts the
         // CameraPose from section AABBs, so each box below is the world box minus its pose.
         stage.prepareMainView(new CameraPose(8, 70, 8, 0, 0),
@@ -301,7 +307,7 @@ class PackDualCullContractTest {
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID,
                 program(TerrainPassKind.MAIN_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(0, drawn.get(0).intValue(), "the main pass draws the main frustum's section");
+        assertEquals(mainSlot, drawn.get(0).intValue(), "the main pass draws the main frustum's section");
 
         drawn.clear();
         // The shadow pose sits above the sections with the light travelling
@@ -309,23 +315,36 @@ class PackDualCullContractTest {
         // the light: shadow SOLID face-bucket culling keeps only faces opposing
         // the light direction, and this test judges frustum separation, not
         // face culling. The -x travel also matters under the unified shadow
-        // culling (q-facet-v040-0119): slot 1's shadow is swept along the light
+        // culling (q-facet-v040-0119): the far section's shadow is swept along the light
         // direction by the shadow distance, and only a light with an -x
         // component lets it reach the main view at x 0..16 - a straight-down
-        // light would (correctly) sweep-cull slot 1 from the shadow pass.
+        // light would (correctly) sweep-cull it from the shadow pass.
         stage.prepareShadowView(new CameraPose(168, 230, 8, 90, 20),
                 boxFrustum(-16, -174, -16, 16, -142, 16), 160.0f, 1L);
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.SHADOW_SOLID,
                 program(TerrainPassKind.SHADOW_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(1, drawn.get(0).intValue(), "the shadow pass draws the shadow frustum's section");
+        assertEquals(shadowSlot, drawn.get(0).intValue(), "the shadow pass draws the shadow frustum's section");
 
         drawn.clear();
         stage.recordTerrainPass(new FakeStream(), TerrainPassKind.MAIN_SOLID,
                 program(TerrainPassKind.MAIN_SOLID), targets());
         assertEquals(1, drawn.size());
-        assertEquals(0, drawn.get(0).intValue(),
+        assertEquals(mainSlot, drawn.get(0).intValue(),
                 "preparing the shadow view must not move the main pass onto the shadow frustum");
+    }
+
+    /** The persistent slot a section occupies, read back from the store's slot table. */
+    private static int slotOf(TerrainSectionStore store, int sx, int sy, int sz) {
+        TerrainSectionStore.SlotView view = store.slotView();
+        for (int slot = 0; slot < view.descs.length; slot++) {
+            org.soutalab.facet.core.geometry.SectionDesc desc = view.descs[slot];
+            if (desc != null && desc.sectionX() == sx && desc.sectionY() == sy
+                    && desc.sectionZ() == sz) {
+                return slot;
+            }
+        }
+        throw new AssertionError("no slot for section (" + sx + ", " + sy + ", " + sz + ")");
     }
 
     // -- (i) orthographic extraction judges AABBs as the clip reference does -----

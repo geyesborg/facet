@@ -94,8 +94,8 @@ class TransferPreludeOrderingTest {
     @Test
     void flushIsProbeGatedAndSettleForcesTheStandaloneSubmit() throws IOException {
         String source = read(CONTEXT);
-        assertTrue(source.contains("probeBool(\"facet.vulkan.unifiedTransferPrelude\")"),
-                "the prelude is gated by its own probe");
+        assertTrue(source.contains("probeBool(\"facet.vulkan.unifiedTransferPrelude\", true)"),
+                "the prelude is gated by its own probe, default on since final-form Step 1");
         String flush = methodBody(source, "public void flushUploads()", "private void facet$flushUploads");
         assertTrue(flush.contains("facet$flushUploads(true);"),
                 "the public flush allows the prelude");
@@ -145,8 +145,8 @@ class TransferPreludeOrderingTest {
     @Test
     void dirtyLightmapGateAnswersFromTheFiledHashBeforeTheRead() throws IOException {
         String texture = read(GL_TEXTURE);
-        assertTrue(texture.contains("probeBool(\"facet.vulkan.dirtyLightmapGate\")"),
-                "the light map gate is gated by its own probe");
+        assertTrue(texture.contains("probeBool(\"facet.vulkan.dirtyLightmapGate\", true)"),
+                "the light map gate is gated by its own probe, default on since final-form Step 1");
         String upload = methodBody(texture, "boolean uploadFromGlTexture(int glTextureId, int glTextureTarget, boolean budgeted)",
                 "public boolean hasFullContent()");
         int gate = upload.indexOf("textureFiledContentHash(glTextureId, 0)");

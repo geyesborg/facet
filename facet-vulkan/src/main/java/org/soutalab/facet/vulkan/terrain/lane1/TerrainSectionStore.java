@@ -1061,15 +1061,17 @@ public final class TerrainSectionStore {
         resident.lightBytes = lightBytes;
         resident.midBytes = midBytes;
         resident.midBlockBytes = midBlockBytes;
-        // Final-form Step 1: the aux columns are retained by reference, not cloned.
-        // Every upload path transfers ownership of a fresh array to this call - the
-        // SectionGeometry record cloned them at construction and its instance is
-        // dropped by the caller after upload, the raw path's concatenations and the
-        // staged path's column builds allocate per upload - so the resident can hold
-        // the arrays directly for a later materialize (G-5/Q8) with no second copy.
-        resident.mcEntityIds = mcEntityIds;
-        resident.midTexCoords = midTexCoords;
-        resident.midBlock = midBlock;
+        // The aux columns are cloned on retention: bucketAxisQuadsByFace permutes
+        // the resident's arrays in place (in lockstep with the slab's axis words)
+        // further down this method, and the upload's callers own the arrays they
+        // hand in - the raw-upload parity contract derives a second upload from
+        // the same geometry after this call and reads the unpermuted column.
+        // Final-form Step 1's clone removal was tried at integration and reverted
+        // on exactly this evidence: ownership of the handed arrays does not
+        // transfer, they are the upload's working storage.
+        resident.mcEntityIds = mcEntityIds == null ? null : mcEntityIds.clone();
+        resident.midTexCoords = midTexCoords == null ? null : midTexCoords.clone();
+        resident.midBlock = midBlock == null ? null : midBlock.clone();
 
         io.beginGeometry(axisOffset, axisBytes, generalOffset, generalBytes);
         int axisCursor = 0;

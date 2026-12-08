@@ -538,9 +538,25 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing", true);
 
-    /** The linear ring's stream for this backend (Step 4); written only under {@link #LINEAR_RING}. */
-    final org.soutalab.facet.vulkan.lane2.FrameLinearRing linearRing =
+    /**
+     * The linear ring's stream for this backend (Step 4); written only under
+     * {@link #LINEAR_RING}. Not final: {@link #facet$linearRing()} re-creates it
+     * for instances allocated without a constructor (the test harness's
+     * TestInstances form), which the probe's promotion to default-on in
+     * final-form Step 1 made reachable at the window seats.
+     */
+    org.soutalab.facet.vulkan.lane2.FrameLinearRing linearRing =
             new org.soutalab.facet.vulkan.lane2.FrameLinearRing();
+
+    /** The ring, created on first use when this instance never ran a constructor. */
+    org.soutalab.facet.vulkan.lane2.FrameLinearRing facet$linearRing() {
+        org.soutalab.facet.vulkan.lane2.FrameLinearRing ring = this.linearRing;
+        if (ring == null) {
+            ring = new org.soutalab.facet.vulkan.lane2.FrameLinearRing();
+            this.linearRing = ring;
+        }
+        return ring;
+    }
 
     /**
      * {@code -Dfacet.vulkan.skyPoison=true}: draws the sky plane's group in magenta.
@@ -9610,8 +9626,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // the coordinator's frame id advances mid-frame at the world
             // snapshot, but the GUI stage the second window belongs to ends
             // here, with the frame.
-            this.linearRing.markGuiEnd();
-            this.linearRing.beginFrame(this.frame.frameId);
+            this.facet$linearRing().markGuiEnd();
+            this.facet$linearRing().beginFrame(this.frame.frameId);
         }
         this.worldPassActive = false;
         this.derivedProjectionPending = false;
@@ -9723,7 +9739,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // is its reading in the ring's two-window model - every command the
             // world pass took is in the stream, and what is appended from here
             // belongs to the GUI window.
-            this.linearRing.markWorldEnd();
+            this.facet$linearRing().markWorldEnd();
         }
         if (this.nativeSolidStageFrame != this.frame.frameId) {
             this.nativeSolidStageFrame = this.frame.frameId;
@@ -12296,7 +12312,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 long ringStateKey = org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE
                         ? org.soutalab.facet.vulkan.lane2.RenderStateTable.current().stateHash()
                         : stateKey;
-                this.linearRing.append(ringStateKey, formatId, drawMode, vertexCount, vertexStride);
+                this.facet$linearRing().append(ringStateKey, formatId, drawMode, vertexCount, vertexStride);
             }
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();

@@ -3,6 +3,7 @@ package org.soutalab.facet.vulkan.lane2;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -63,6 +64,37 @@ class RenderStateTableInteropTest {
         this.table.setFlushOnChange(true);
         this.exec = DirectGlExecutor.EXECUTOR;
         StateParityAudit.reset();
+    }
+
+    /**
+     * The immediate state's matrix stacks are the production singleton's own deques,
+     * which no reset in the household restores: a test here that translates or pushes
+     * a stack would otherwise hand the residue to whichever test runs next in the
+     * JVM (MatrixModeOwnershipTest's pristine-stack premise is the standing victim).
+     * Pop every stack back to its base and identity it, whatever the test left.
+     */
+    @AfterEach
+    void restoreImmediateMatrixStacks() {
+        Lane2ImmediateState immediate = this.mirror.immediate();
+        // The texture stacks are per-unit: identity both units the household uses.
+        for (int unit : new int[]{0, 1}) {
+            immediate.activeTextureUnit(unit);
+            immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+            for (int i = 0; i < 64; i++) {
+                immediate.popMatrix();
+            }
+            immediate.loadIdentity();
+        }
+        immediate.activeTextureUnit(0);
+        for (int glMode : new int[]{RenderStateTable.GL_PROJECTION,
+                RenderStateTable.GL_MODELVIEW}) {
+            immediate.matrixModeGl(glMode);
+            for (int i = 0; i < 64; i++) {
+                immediate.popMatrix();
+            }
+            immediate.loadIdentity();
+        }
+        immediate.matrixModeGl(RenderStateTable.GL_MODELVIEW);
     }
 
     @Test

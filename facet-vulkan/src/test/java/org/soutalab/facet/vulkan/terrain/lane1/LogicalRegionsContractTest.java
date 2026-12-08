@@ -74,7 +74,7 @@ final class LogicalRegionsContractTest {
     @Test
     void storeSeatsTheProbePreCheckAndReadings() throws IOException {
         String store = read(STORE);
-        assertTrue(store.contains("probeBool(\"facet.terrain.logicalRegions\")"));
+        assertTrue(store.contains("probeBool(\"facet.terrain.logicalRegions\", true)"));
         // The cannot-fit refusal happens before any slab range is taken.
         assertTrue(store.contains("!regionSlots.canAccommodate(sectionX, sectionY, sectionZ)"));
         assertTrue(store.contains("slot = regionSlots.acquire("));

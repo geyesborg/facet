@@ -44,7 +44,9 @@ class PackExclusiveCaptureDegradationContractTest {
     }
 
     private void probeOff() {
-        System.clearProperty(FacetDebugFlags.PROBES_PROPERTY);
+        // Explicit off: the probe's default is on since final-form Step 1, so
+        // clearing the property no longer turns it off.
+        System.setProperty(FacetDebugFlags.PROBES_PROPERTY, "facet.pack.exclusiveCaptureRing=false");
     }
 
     @Test
@@ -54,7 +56,7 @@ class PackExclusiveCaptureDegradationContractTest {
         coordinator.frameId = 1L;
         var session = coordinator.beginCapture(1L);
         assertNotNull(session);
-        assertFalse(session.exclusiveCapture(), "the default keeps every frame on the legacy capture");
+        assertFalse(session.exclusiveCapture(), "probe off keeps every frame on the legacy capture");
         assertEquals(0L, coordinator.exclusiveCapturesOpened());
         coordinator.settleCapture(1L, true);
         assertFalse(coordinator.exclusiveCaptureDegraded());

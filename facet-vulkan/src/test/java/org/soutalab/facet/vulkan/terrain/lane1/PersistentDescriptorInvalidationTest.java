@@ -84,12 +84,12 @@ class PersistentDescriptorInvalidationTest {
     }
 
     @Test
-    void wiringKeepsTheProbeDefaultOffAndTheLegacyGateIntact() throws IOException {
+    void wiringKeepsTheProbeDefaultOnAndTheLegacyGateIntact() throws IOException {
         String source = read(FRONTEND);
-        assertTrue(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\")"),
-                "the persistent table is gated by its own probe token");
-        assertFalse(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\", true)"),
-                "the probe must default off");
+        assertTrue(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\", true)"),
+                "the persistent table is gated by its own probe token, default on since Step 1");
+        assertFalse(source.contains("probeBool(\"facet.vulkan.persistentDescriptors\")"),
+                "the probe's default is the explicit on form, not the bare opt-in form");
         assertTrue(source.contains("imageDescriptorRewriteNeeded(imageTupleWritten[slot]"),
                 "recordPass consults the tuple predicate under the probe");
         assertTrue(source.contains(

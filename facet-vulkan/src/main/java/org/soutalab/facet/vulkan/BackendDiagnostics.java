@@ -328,9 +328,9 @@ final class BackendDiagnostics {
                 // command count, byte total and closed windows, read from the
                 // boundary snapshot. All zero while the probe is off - the ring
                 // is never written then, which is itself the off-state's proof.
-                + " linearRing=[lastCmds=" + funnel.linearRing.lastFrameSize()
-                + ",lastBytes=" + funnel.linearRing.lastFrameByteSize()
-                + ",lastWindows=" + funnel.linearRing.lastFrameClosedWindows() + "]"
+                + " linearRing=[lastCmds=" + funnel.facet$linearRing().lastFrameSize()
+                + ",lastBytes=" + funnel.facet$linearRing().lastFrameByteSize()
+                + ",lastWindows=" + funnel.facet$linearRing().lastFrameClosedWindows() + "]"
                 + " orderPreservingFlushes=" + funnel.immediateStatistics.orderPreservingFlushes()
                 + " actualFlushes=" + funnel.immediateStatistics.actualFlushes()
                 + " actualFlushMillis=" + (funnel.immediateStatistics.actualFlushNanos() / 1000000L)

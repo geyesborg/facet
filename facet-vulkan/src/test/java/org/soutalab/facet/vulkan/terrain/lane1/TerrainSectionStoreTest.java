@@ -855,7 +855,11 @@ class TerrainSectionStoreTest {
         store.upload(2, 0, 0, geometry(3, new short[0]), 1L);
 
         TerrainSectionStore.SlotView view = store.slotView();
-        assertEquals(3, view.slotHighWater);
+        // Logical regions are the default since final-form Step 1: the three sections
+        // share one region, so they take the block's local slots 0, 1, 2 exactly as the
+        // flat ledger handed them out - but the high water is the block's watermark
+        // (256 slots), not the section count.
+        assertEquals(256, view.slotHighWater);
         assertEquals(3, view.activeCount);
         assertEquals(1, view.translucentCount);
         assertEquals(1, view.translucentSlots[0], "section (0,0,0) occupies persistent slot 1");
@@ -878,7 +882,7 @@ class TerrainSectionStoreTest {
         assertEquals(1, store.collectDirtySlots(seq, dirty));
         assertEquals(0, dirty[0], "new upload reused free slot 0");
         assertEquals(5, store.slotView().descs[0].sectionX());
-        assertEquals(3, store.slotView().slotHighWater, "highWater did not grow");
+        assertEquals(256, store.slotView().slotHighWater, "highWater did not grow");
 
         // In-place re-upload of slot 1 without translucent removes it from translucentSlots.
         seq = store.slotMutationSeq();
