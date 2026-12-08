@@ -1079,7 +1079,7 @@ public final class TerrainSectionStore {
         // the legacy path, the staging chunk on the staged path. The chunk is the bytes
         // the recorded copies will move, so the reading describes exactly what the draw
         // will sample - and it is never a slab read-back (contract TP-2).
-        MemorySegment axisReadback = io.axisReadbackSegment();
+        MemorySegment axisSegment = io.axisReadbackSegment();
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
             // (cellU, cellV, texture). Reading the stored words - not the upload's inputs -
@@ -1087,9 +1087,9 @@ public final class TerrainSectionStore {
             // whichever upload form (object or raw) wrote it.
             java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
             java.util.Map<Long, Integer> shapeAggregation = new java.util.HashMap<>();
-            if (axisReadback != null) {
+            if (axisSegment != null) {
                 for (int i = 0; i < axisCount; i++) {
-                    PackedAxisQuad quad = PackedAxisQuad.readFrom(axisReadback,
+                    PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
                             (long) i * PackedAxisQuad.BYTE_SIZE);
                     aggregation.merge(SectionQuadCensus.aggKey(
                             quad.textureIndex(), quad.cellU(), quad.cellV()), 1, Integer::sum);
