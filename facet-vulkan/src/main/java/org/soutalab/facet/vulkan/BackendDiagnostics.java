@@ -49,8 +49,18 @@ final class BackendDiagnostics {
         return this.lines;
     }
 
+    /** The most recorded lines retained between diagnostics() rebuilds (prodwave26 candidate 8). */
+    private static final int MAX_RETAINED_LINES = 8192;
+
     /** Appends one recorded line (the backend's record() seat). */
     void addLine(String diagnostic) {
+        // Bounded (prodwave26 candidate 8): record() is called per frame by seats like
+        // the lightmap mirror, and lines was only cleared by a diagnostics() rebuild,
+        // so a run that never asked for diagnostics grew it without bound (~1 line per
+        // frame). Dropping the oldest keeps the recent failures this list exists for.
+        if (this.lines.size() >= MAX_RETAINED_LINES) {
+            this.lines.remove(0);
+        }
         this.lines.add(diagnostic);
     }
 

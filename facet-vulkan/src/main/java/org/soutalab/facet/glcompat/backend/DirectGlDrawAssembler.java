@@ -1504,7 +1504,35 @@ final class DirectGlDrawAssembler {
         submit(program, topologyOf(mode), span, indexSpan, command);
     }
 
+    /**
+     * The guest texture name bound to each sampler, in sampler order (0 for none),
+     * looked up under the feedback loop's target rule: the sampler's own target, or
+     * GL_TEXTURE_2D when it declares none. {@link #resolveSamplerTextures} under a
+     * sampler's own non-zero target reads exactly this name, so one lookup serves
+     * both seats of a draw (prodwave26 candidate 7a).
+     */
+    private int[] samplerGuestNames(DirectGlRecords.Program program) {
+        int count = program.samplerUnits.length;
+        int[] names = program.samplerGuestNamesScratch;
+        if (names == null || names.length != count) {
+            names = new int[count];
+            program.samplerGuestNamesScratch = names;
+        }
+        for (int i = 0; i < count; i++) {
+            int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
+                    ? program.samplerTargets[i] : GL_TEXTURE_2D;
+            Integer name = this.shell.resourceStore.boundTextures.get(
+                    DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
+            names[i] = name == null ? 0 : name;
+        }
+        return names;
+    }
+
     private long[] resolveSamplerTextures(DirectGlRecords.Program program) {
+        return resolveSamplerTextures(program, samplerGuestNames(program));
+    }
+
+    private long[] resolveSamplerTextures(DirectGlRecords.Program program, int[] guestNames) {
         int count = program.samplerUnits.length;
         long[] samplerTextures = program.samplerTexturesScratch;
         if (samplerTextures == null || samplerTextures.length != count) {
@@ -1514,13 +1542,9 @@ final class DirectGlDrawAssembler {
         for (int i = 0; i < count; i++) {
             long resolved = 0L;
             int target = i < program.samplerTargets.length ? program.samplerTargets[i] : 0;
-            if (target != 0) {
-                Integer name = this.shell.resourceStore.boundTextures.get(
-                        DirectGlStateTracker.textureKey(program.samplerUnits[i], target));
-                if (name != null) {
-                    long texture = this.shell.framebufferController.sinkTextureId(name);
-                    resolved = texture == 0 ? name : texture;
-                }
+            if (target != 0 && guestNames[i] != 0) {
+                long texture = this.shell.framebufferController.sinkTextureId(guestNames[i]);
+                resolved = texture == 0 ? guestNames[i] : texture;
             }
             samplerTextures[i] = resolved;
         }
@@ -1531,15 +1555,15 @@ final class DirectGlDrawAssembler {
                         VertexBindingSpan span, IndexSpan indexSpan, DrawCommand command) {
         int fboId = this.shell.framebufferController.boundFramebufferId(GL_DRAW_FRAMEBUFFER);
         int renderTargetId = 0;
+        // One guest-name lookup per sampler serves both the feedback check below and
+        // the sampler-texture resolution after it (prodwave26 candidate 7a).
+        int[] guestNames = program.samplerUnits.length > 0 ? samplerGuestNames(program) : null;
         if (fboId != 0) {
             DirectGlRecords.Framebuffer fbo = this.shell.framebufferController.framebuffers.get(fboId);
             if (fbo != null) {
                 for (int i = 0; i < program.samplerUnits.length; i++) {
-                    int unit = program.samplerUnits[i];
-                    int target = i < program.samplerTargets.length && program.samplerTargets[i] != 0
-                            ? program.samplerTargets[i] : GL_TEXTURE_2D;
-                    Integer texture = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(unit, target));
-                    if (texture != null && texture != 0 && fbo.textureAttachments.containsValue(texture)) {
+                    int texture = guestNames[i];
+                    if (texture != 0 && fbo.textureAttachments.containsValue(texture)) {
                         noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
                         return;
@@ -1572,7 +1596,7 @@ final class DirectGlDrawAssembler {
         }
         if (program.samplerUnits.length > 0) {
             this.shell.sink().shaderOps().setProgramSamplerTextures(activeSinkHandle,
-                    resolveSamplerTextures(program));
+                    resolveSamplerTextures(program, guestNames));
         }
         if (program.compiled != null && !program.compiled.blocks().isEmpty()) {
             // The block seat beside the sampler push: the guest buffers feeding the
