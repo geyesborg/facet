@@ -7017,6 +7017,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long jmEffDepthMismatches;
     /** Bracket-frame depth dumps written at frame boundaries (bounded by {@link #JM_DEPTH_DUMP_LIMIT}). */
     long jmDepthDumps;
+    /** Bracket frames whose JM tile textures were dumped (bounded by {@link #JM_TILE_DUMP_LIMIT}). */
+    long jmTileDumpFrames;
+    /** Individual JM tile-texture PNGs written by {@link #facet$jmDumpTiles()}. */
+    long jmTileDumps;
+    /** How many bracket frames get a tile-texture dump before only the census remains. */
+    static final int JM_TILE_DUMP_LIMIT = 2;
+    /**
+     * The JourneyMap tile textures the colour-defect bisection reads (q-facet-v040-0858):
+     * the GL names the bracket censuses attribute the minimap tile draws to. The dump is
+     * opt-in ({@code -Dfacet.debug.probes=facet.jm.tileDump}) and off by default, so the
+     * production path is untouched.
+     */
+    static final int[] JM_TILE_TEXTURE_NAMES = {286, 287, 288, 289};
+    /** Whether the JM tile-texture dump instrument is armed for this run. */
+    static final boolean JM_TILE_DUMP =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.jm.tileDump");
     /** Window sequence and depth image of the most recent window a bracket group drew into. */
     long jmBracketDrawWinSeq = -1L;
     long jmBracketDrawDepthImage;
@@ -7112,6 +7128,34 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " atZero=" + atZero + " atOne=" + atOne
                 + " samples=" + (depth == null ? 0 : depth.length)
                 + " png=" + written + " file=" + depthPath.getFileName());
+    }
+
+    /**
+     * Dumps the JourneyMap tile textures ({@link #JM_TILE_TEXTURE_NAMES}) as PNGs beside the
+     * frame dumps, one {@code FACET_JM_TILE} line per name (q-facet-v040-0858). Called at the
+     * boundary of a frame in which a bracket group drew - the bracket's end, when the tile
+     * textures hold the content the bracket presented. The (A)/(B)/(C) bisection of the item-20
+     * colour defect needs the tile textures themselves: whether the washed-out colour is
+     * already in the texture (upload seat), written by the bracket draws (draw seat), or only
+     * appears at presentation (present seat). Resolution goes through the copy service's
+     * non-creating registry lookup, so a name with no mirror reports {@code extent=none}
+     * instead of fabricating one.
+     */
+    void facet$jmDumpTiles() {
+        this.jmTileDumpFrames++;
+        for (int textureName : JM_TILE_TEXTURE_NAMES) {
+            int[] extent = this.owner.facet$textureExtent(textureName);
+            java.nio.file.Path tilePath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                    "jm-tile-tex" + textureName + "-frame-" + this.frame.frameId + ".png");
+            boolean written = extent != null && this.owner.facet$dumpTexturePng(textureName, tilePath);
+            if (written) {
+                this.jmTileDumps++;
+            }
+            System.out.println("[Facet] FACET_JM_TILE frame=" + this.frame.frameId
+                    + " tex=" + textureName
+                    + " extent=" + (extent == null ? "none" : extent[0] + "x" + extent[1])
+                    + " png=" + written + " file=" + tilePath.getFileName());
+        }
     }
 
     /** Notes one window beginning: its sequence, depth image and whether its depth load resets the plane. */
@@ -7222,7 +7266,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " windows=" + this.jmBracketWindows
                 + " windowsDepthReset=" + this.jmBracketWindowsDepthReset
                 + " effDepthMismatch=" + this.jmEffDepthMismatches
-                + " depthDumps=" + this.jmDepthDumps;
+                + " depthDumps=" + this.jmDepthDumps
+                + " tileDumpFrames=" + this.jmTileDumpFrames
+                + " tileDumps=" + this.jmTileDumps;
     }
 
 
@@ -9772,6 +9818,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 && this.jmBracketDrewThisFrame && this.jmBracketDrawDepthImage != 0L
                 && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
             facet$jmDumpDepth(this.jmBracketDrawDepthImage, this.jmBracketDrawWinSeq);
+        }
+        // The JM tile-texture dump (q-facet-v040-0858) rides the same bracket-end boundary:
+        // the frame that just ended is the one whose bracket draws wrote the tiles.
+        if (JM_TILE_DUMP && FRAME_DUMP_DIR != null && this.jmTileDumpFrames < JM_TILE_DUMP_LIMIT
+                && this.jmBracketDrewThisFrame && this.owner != null) {
+            facet$jmDumpTiles();
         }
         this.jmBracketDrewThisFrame = false;
         // The counter's one advance, owned by the coordinator: the snapshot
