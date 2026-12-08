@@ -316,6 +316,9 @@ public final class PackFrameExecutor implements AutoCloseable {
     // stage-target binder copies the handle map, descriptor writes are applied
     // by writeSet on the spot), so no scratch content ever escapes its seat.
     private static final int SLICE_COUNT = PackStageSlice.values().length;
+    // prodwave18b (PRODWAVE17 C5): values() clones the enum array on every call; the
+    // per-frame uniform loop iterates this cached copy instead (enum order is fixed).
+    private static final PackStageSlice[] SLICES = PackStageSlice.values();
     private final List<String> stagesRanScratch = new ArrayList<>();
     private final List<String> alternateOutputsScratch = new ArrayList<>();
     private final List<PackFrameEnvironment.ShadowBlockEntity> shadowGatherScratch =
@@ -1399,7 +1402,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             pack.terrainPrograms().updateFrameUniforms(gbufferSegment, ctx, PackStageSlice.GBUFFER);
             PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferSegment,
                     env.weather());
-            for (PackStageSlice slice : PackStageSlice.values()) {
+            for (PackStageSlice slice : SLICES) {
                 if (slice == PackStageSlice.GBUFFER) {
                     continue;
                 }

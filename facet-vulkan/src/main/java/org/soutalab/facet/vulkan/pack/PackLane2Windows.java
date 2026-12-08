@@ -104,6 +104,12 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
     private final float[] scratchWorldMatrix = new float[16];
     private final float[] scratchInvViewMatrix = new float[16];
     private int lastActiveShadowCasterCount;
+    // prodwave18b (PRODWAVE17 C2): one-entry memo for executor.windowAttributes - the
+    // attribute list is a pure function of programName (cached permanently by the
+    // executor after compile), and the same program usually repeats across consecutive
+    // window draws, so the HashMap lookup is skipped on an identity hit.
+    private String lastAttrProgram;
+    private List<PackVertexRepack.Attribute> lastAttrList;
     /** The bound frame's composed shadow rebase (see {@link #shadowRebase}). */
     private final float[] shadowRebaseMatrix = new float[16];
     private int shadowRebaseState = SHADOW_REBASE_PENDING;
@@ -1100,7 +1106,14 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
             return Lane2CaptureLedger.SkipReason.NO_PROGRAM;
         }
         Lane2CaptureSession.Payload payload = session.payload(input.id());
-        List<PackVertexRepack.Attribute> attributes = executor.windowAttributes(programName);
+        List<PackVertexRepack.Attribute> attributes;
+        if (programName == lastAttrProgram) {
+            attributes = lastAttrList;
+        } else {
+            attributes = executor.windowAttributes(programName);
+            lastAttrProgram = programName;
+            lastAttrList = attributes;
+        }
         if (payload == null || attributes == null) {
             return Lane2CaptureLedger.SkipReason.ABI_UNSUPPORTED;
         }
