@@ -585,6 +585,17 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         return authority != null && authority.frameBufferOpen;
     }
 
+    /**
+     * The unified frame buffer while it is open and recording, for the Transfer Prelude (final-form
+     * Step 3): the context's flush records pending copies into it through the supplier the backend
+     * installed. Null on every other seat - before begin, after the buffer is ended, on a stalled frame
+     * whose buffer was never begun - which is what keeps those flushes on the standalone submit.
+     */
+    VkCommandBuffer facet$openFrameCommandBuffer() {
+        return this.frameBufferOpen && !this.gpuStalled && this.commandState != null
+                && this.commandState.recording() ? this.commandBuffer : null;
+    }
+
     public static boolean captureActiveAny() {
         FrameCoordinator authority = packWindowAuthority;
         return authority != null && authority.captureActive();
@@ -1027,6 +1038,15 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             // command buffer destroyed under it). Set here, at the one place the frame's unified buffer begins; the
             // coordinator clears it at submit and on every fallback path.
             this.frameBufferOpen = true;
+            if (VulkanContext.UNIFIED_TRANSFER_PRELUDE) {
+                // Final-form Step 3 (Transfer Prelude): copies still pending from before this frame - the
+                // previous frame's tail production and anything filed between frames - are recorded at the
+                // head of this buffer, ahead of every draw, under the flush's own barrier2 pair.
+                // flushUploads finds this buffer through the context's open-frame supplier and records into
+                // it instead of submitting a buffer of its own; with the probe off this seat does not exist
+                // and the frame's first flush submits exactly as it always did.
+                this.context.flushUploads();
+            }
             // S3-b D7: the native pack frame seat opens with the frame's unified buffer -
             // the one point where the context, the begun buffer and the frame id are all
             // live. The terrain driver resolves lazily through the factory (the frontend
