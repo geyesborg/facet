@@ -22861,6 +22861,22 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 || this.fontBatch.facet$hasPendingWork()) {
             closeCurrentImmediateGroup();
         }
+        if (this.deferredMainPreClear != null
+                && (target == this.targetRegistry.mainIdentity() || target == 0L)) {
+            // Item 29 (a), window-head form: a deferred depth clear no group has taken yet
+            // records at the head of the first main window that opens after it. The group
+            // attach (facet$queueImmediateGroup) alone was measured insufficient on
+            // leg773-acc-a2 - deferredNon0=3205 and the clears recorded in-pass, but the
+            // hand still lost to the wall: the hand's groups had already been flushed into
+            // an earlier window by the time the next group was queued, so the clear landed
+            // in a later window than the draws it orders. At the window head the position
+            // is the frame's own: after every earlier window, before this one's groups.
+            java.util.List<QueuedClear> deferred = new java.util.ArrayList<QueuedClear>(1);
+            deferred.add(this.deferredMainPreClear);
+            this.deferredMainPreClear = null;
+            facet$recordQueuedClearsInPass(deferred, target);
+            this.frame.gpuMark("pass-clear");
+        }
         try (MemoryStack stack = MemoryStack.stackPush()) {
             // 256, not 208: the lit ITEM pipeline's block is five lighting vec4 (128..207), the light-map coordinate
             // pair at 208..215 and the fog block at 224..255, and every other pipeline clamps to its own declared range
