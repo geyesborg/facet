@@ -1591,6 +1591,36 @@ public final class TextureCopyService {
         }
     }
 
+    /**
+     * {@return the level-0 extent of the mirror already held for a GL texture name} as
+     * {@code {width, height}}, or {@code null} when no mirror exists. Never creates a mirror:
+     * a diagnostic dump must not change the state it measures.
+     */
+    public int[] facet$textureExtent(int textureName) {
+        VulkanGlTexture texture = this.host.registry().existing(textureName);
+        if (texture == null || texture.image() == 0L || texture.width() <= 0 || texture.height() <= 0) {
+            return null;
+        }
+        return new int[] {texture.width(), texture.height()};
+    }
+
+    /**
+     * Writes the mirror already held for a GL texture name to a PNG, for the JM tile-texture
+     * dump (q-facet-v040-0858): the colour defect lives in what the tile textures actually
+     * hold, which no frame-side readback can show. Diagnostic only, behind the caller's
+     * debug gate; resolves through {@link #facet$textureExtent}'s non-creating lookup and
+     * the same host-idle dump the depth instrument uses.
+     *
+     * @return whether the file was written
+     */
+    public boolean facet$dumpTexturePng(int textureName, java.nio.file.Path path) {
+        VulkanGlTexture texture = this.host.registry().existing(textureName);
+        if (texture == null || texture.image() == 0L) {
+            return false;
+        }
+        return facet$dumpImage(texture.image(), texture.width(), texture.height(), path);
+    }
+
     /** Bounded refusals for {@link #facet$readPixels} and the serve count for the run report. */
     private int readPixelsRefusals;
     /** Reads of the window that the routing rule could not place and the frame image answered. */
