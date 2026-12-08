@@ -452,6 +452,27 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession captureSession;
     private org.soutalab.facet.vulkan.pack.Lane2CaptureSession reusableCaptureSession;
 
+    /**
+     * The off-heap ring of the exclusive capture (final-form Step 4): one per
+     * coordinator, created on the first exclusive frame and reused for every
+     * capture after; the session it backs resets it at each arm.
+     */
+    private org.soutalab.facet.vulkan.pack.PackCaptureRing exclusiveCaptureRing;
+    /**
+     * The PC-2 degradation latch: set when an exclusive capture settles failed
+     * (its Lane 2 inputs were never queued, so there is nothing to replay -
+     * the frame's pack draws are lost, by the exclusive mode's contract), and
+     * cleared when a legacy (non-exclusive) capture settles successfully. While
+     * it stands, every capture opens legacy, so a persistently failing pack
+     * degrades to the held-and-replayed path permanently and a transient
+     * failure costs exactly one legacy frame before exclusivity resumes.
+     */
+    private boolean exclusiveCaptureDegraded;
+    /** Captures opened exclusive (the ring-armed frames). */
+    private long exclusiveCapturesOpened;
+    /** Exclusive captures settled failed (each one raises the degradation latch). */
+    private long exclusiveCaptureSettleFailures;
+
     /** The ordered hold queue of the open capture (clears, Lane 1, Lane 2 markers, Lane 3). */
     private List<HeldEntry> heldEntries = new ArrayList<>();
 
@@ -552,6 +573,20 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         this.captureSession = this.reusableCaptureSession;
         this.lane2CapturesOpened++;
+        // The exclusive-capture decision (final-form Step 4, contract PC-2): made
+        // here, at the frame head, from the probe and the degradation latch -
+        // never mid-frame. An exclusive frame's Lane 2 inputs go to the ring and
+        // are never queued on the fixed path, so its settle has no Lane 2 work to
+        // replay; the latch (see settleCapture) is what keeps a failing pack from
+        // losing every frame's Lane 2 draws to that shape.
+        if (org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.exclusiveCaptureRing")
+                && !this.exclusiveCaptureDegraded) {
+            if (this.exclusiveCaptureRing == null) {
+                this.exclusiveCaptureRing = new org.soutalab.facet.vulkan.pack.PackCaptureRing();
+            }
+            this.captureSession.armExclusive(this.exclusiveCaptureRing);
+            this.exclusiveCapturesOpened++;
+        }
         return this.captureSession;
     }
 
@@ -641,6 +676,12 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
      * fixed path - the Lane 2 markers flush the queued main groups up to their
      * watermark, so the frame is drawn exactly as if no capture had opened.
      * <p>
+     * An exclusive session (final-form Step 4) holds no Lane 2 markers - its inputs
+     * were never queued - so a failed exclusive settle replays only the other
+     * kinds and the frame's Lane 2 draws are lost; the degradation latch it raises
+     * (cleared by the next legacy success) is the contract that bounds that loss
+     * to the failing frame (PC-2).
+     * <p>
      * Each entry's callback is isolated (BH1-1): the callbacks are real drawing (a
      * Lane 3 emit, a Lane 2 flush, a Lane 1 layer draw, a held clear's replay), and
      * the queue is cleared before the loop, so one throwing entry must not take the
@@ -656,6 +697,7 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lane2CaptureSettleMismatch++;
             return;
         }
+        boolean exclusiveSettle = session.exclusiveCapture();
         session.seal();
         // Swap the live queue for the spare instead of copying it: entries a settle
         // callback adds land in the (empty) spare-turned-live queue, exactly as they
@@ -717,12 +759,30 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
             this.lastSucceededCaptureShadowBeGathered = this.lastCaptureShadowBeGathered;
             this.lastSucceededCaptureShadowBeDrawn = this.lastCaptureShadowBeDrawn;
         }
+        // The exclusive degradation latch (final-form Step 4, contract PC-2): an
+        // exclusive frame that settles failed has no Lane 2 replay - its inputs
+        // were never queued - so the next captures open legacy until one of them
+        // settles successfully, which is the proof the pack executes again. A
+        // legacy failure changes nothing here: the latch, once raised, is only
+        // ever cleared by a legacy success.
+        if (exclusiveSettle && !packSucceeded) {
+            this.exclusiveCaptureDegraded = true;
+            this.exclusiveCaptureSettleFailures++;
+        } else if (!exclusiveSettle && packSucceeded) {
+            this.exclusiveCaptureDegraded = false;
+        }
         entries.clear();
         session.close();
         this.captureSession = null;
     }
 
     long lane2CapturesOpened() { return this.lane2CapturesOpened; }
+
+    long exclusiveCapturesOpened() { return this.exclusiveCapturesOpened; }
+
+    long exclusiveCaptureSettleFailures() { return this.exclusiveCaptureSettleFailures; }
+
+    boolean exclusiveCaptureDegraded() { return this.exclusiveCaptureDegraded; }
 
     long lane2CapturesSettledSuccess() { return this.lane2CapturesSettledSuccess; }
 

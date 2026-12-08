@@ -27,6 +27,16 @@ import java.util.List;
  * fixed path's own queued groups rely on), the entity id for {@code mc_Entity}, and
  * the draw's constant attribute values for the layouts that carry an element outside
  * the vertex buffer.
+ *
+ * <p>Exclusive capture (final-form Step 4, {@link #armExclusive(PackCaptureRing)}):
+ * a session the coordinator armed at the frame's head takes its inputs through
+ * {@link #captureExclusive} instead - the vertex bytes land in the off-heap
+ * {@link PackCaptureRing} and no payload is built at capture time. The payload
+ * list keeps one null slot per ring entry so ids address both stores the same
+ * way, and {@link #payload(long)} materializes a ring entry's payload on first
+ * access and memoizes it. The mode is fixed for the session's whole frame (the
+ * PC-2 contract: the fallback decision is made at the frame head, never
+ * mid-frame), so the two stores never interleave within one session.
  */
 public final class Lane2CaptureSession {
 
@@ -69,6 +79,8 @@ public final class Lane2CaptureSession {
     private long frameId;
     private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
     private final List<Payload> payloads = new ArrayList<>(256);
+    private PackCaptureRing captureRing;
+    private boolean exclusiveCapture;
     private long shadowGatheredBlockEntities;
     private long shadowBlockEntityCastersDrawn;
     private long shadowSweepFrustumHits;
@@ -109,6 +121,13 @@ public final class Lane2CaptureSession {
         this.frameId = frameId;
         this.ledger.reset();
         this.payloads.clear();
+        // The exclusive mode is a per-frame decision the coordinator re-makes at
+        // every capture open (PC-2): a reset session starts unarmed, and the
+        // coordinator arms it again only when this frame is an exclusive frame.
+        // The ring itself is the coordinator's; it is reset by the arm, not here,
+        // so a session reset without a re-arm can never write into it.
+        this.exclusiveCapture = false;
+        this.captureRing = null;
         this.shadowGatheredBlockEntities = 0L;
         this.shadowBlockEntityCastersDrawn = 0L;
         this.shadowSweepFrustumHits = 0L;
@@ -173,10 +192,103 @@ public final class Lane2CaptureSession {
         return id;
     }
 
-    /** The payload of one captured input, or null for an id this session never issued. */
+    /**
+     * Arms this session for exclusive capture on the given ring (final-form
+     * Step 4): the coordinator calls this at the capture's open, before any
+     * input is registered, when the frame head decided this frame captures
+     * exclusive (the PC-2 frame-head decision). The ring is reset here, so its
+     * entries align with this session's ids from the first input on. Arming a
+     * session that already holds inputs is a programming error the caller
+     * cannot make - the open is the only arm seat.
+     */
+    public void armExclusive(PackCaptureRing ring) {
+        this.captureRing = ring;
+        ring.reset();
+        this.exclusiveCapture = true;
+    }
+
+    /** Whether this session captures exclusive (its inputs live in the ring). */
+    public boolean exclusiveCapture() {
+        return this.exclusiveCapture;
+    }
+
+    /**
+     * Registers one captured input into the ring, the exclusive form of
+     * {@link #capture}: the ledger registration is the legacy one's, argument
+     * for argument (the shadow supply sweep flag passes through unchanged, so a
+     * sweep input registers shadow-only exactly as before - PC-3), and the
+     * payload facts go to the ring instead of a heap payload: {@code byteLength}
+     * bytes are copied out of {@code vertexAddress} natively, the matrices are
+     * copied into the ring's SoA arrays, and the payload slot for the id stays
+     * null until {@link #payload(long)} materializes it. No {@code byte[]} is
+     * allocated here.
+     *
+     * @return the input's sequential id, or -1 when the session is no longer
+     *         open (the ledger counts the late capture; nothing is stored), or
+     *         when the session is not armed exclusive (nothing is registered:
+     *         the seats branch on {@link #exclusiveCapture()} first, so an
+     *         unarmed call is a seat bug, not a capture)
+     */
+    public long captureExclusive(Lane2CaptureLedger.InputKind kind, boolean translucent,
+                                 boolean samplesTexture, int boundTextureName,
+                                 boolean texture2dEnabled,
+                                 Lane2CaptureLedger.SkySubStage skySubStage,
+                                 long vertexAddress, int byteLength, int formatId, int drawMode,
+                                 float[] modelView, float[] projection,
+                                 long textureView, long textureSampler, int entityId,
+                                 PackVertexRepack.DrawConstants constants,
+                                 boolean player, int renderedItemId) {
+        if (!this.exclusiveCapture || this.captureRing == null) {
+            return -1L;
+        }
+        var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
+        int stride = layout != null ? layout.strideBytes() : 0;
+        int vertexCount = stride > 0 ? byteLength / stride : 0;
+        long id = ledger.capture(kind, translucent, samplesTexture,
+                formatId, vertexCount, drawMode,
+                boundTextureName, texture2dEnabled, skySubStage, shadowSupplySweepActive);
+        if (id < 0L) {
+            return -1L;
+        }
+        // Ring entries append in capture order beside the payload slots, so the
+        // entry of id n sits at index n - 1 in both stores.
+        this.captureRing.appendEntry(vertexAddress, byteLength, formatId, drawMode,
+                modelView, projection, textureView, textureSampler, entityId,
+                constants, player, renderedItemId);
+        payloads.add(null);
+        return id;
+    }
+
+    /**
+     * The payload of one captured input, or null for an id this session never issued.
+     * A ring entry's payload is materialized on first access - its bytes copied
+     * out of the ring, its matrices out of the SoA arrays - and memoized in the
+     * payload slot, so every later read returns the same instance a legacy
+     * capture would have stored.
+     */
     public Payload payload(long id) {
         int index = (int) (id - 1L);
-        return index >= 0 && index < payloads.size() ? payloads.get(index) : null;
+        if (index < 0 || index >= payloads.size()) {
+            return null;
+        }
+        Payload payload = payloads.get(index);
+        if (payload == null && this.captureRing != null
+                && index < this.captureRing.entryCount()) {
+            payload = new Payload(
+                    this.captureRing.copyEntryBytes(index),
+                    this.captureRing.entryFormatId(index),
+                    this.captureRing.entryDrawMode(index),
+                    this.captureRing.copyEntryModelView(index),
+                    this.captureRing.copyEntryProjection(index),
+                    this.captureRing.entryTextureView(index),
+                    this.captureRing.entryTextureSampler(index),
+                    this.captureRing.entryEntityId(index),
+                    this.captureRing.entryConstants(index),
+                    this.captureRing.entryPlayer(index),
+                    this.captureRing.entryRenderedItemId(index));
+            payloads.set(index, payload);
+        }
+        return payload;
     }
 
     /** The executor-gathered shadow block entities of the shadow window (census only). */
