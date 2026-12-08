@@ -1050,10 +1050,8 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         if ((lights == null || lights.isEmpty()) && lightGridZeroed) {
             result = LightGridBuilder.emptyResult(camX, camY, camZ);
         } else {
-            MemorySegment lightSegment = MemorySegment.ofAddress(lightBuffer.mappedAddress())
-                    .reinterpret(LightGridBuilder.UBO_BYTES);
-            MemorySegment maskSegment = MemorySegment.ofAddress(maskBuffer.mappedAddress())
-                    .reinterpret(LightGridBuilder.CLUSTER_MASK_BYTES);
+            MemorySegment lightSegment = mapped(lightBuffer, LightGridBuilder.UBO_BYTES);
+            MemorySegment maskSegment = mapped(maskBuffer, LightGridBuilder.CLUSTER_MASK_BYTES);
             result = LightGridBuilder.build(lights == null ? List.of() : lights, camX, camY, camZ,
                     lightSegment, maskSegment);
             lightGridZeroed = (result.lightCount() == 0);
@@ -1068,8 +1066,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         org.soutalab.facet.vulkan.ImmediateFogState.current().noteApplied(
                 fogMode, fogStart, fogEnd, fogDensity, fogColorRgba[0], fogColorRgba[1], fogColorRgba[2]);
         for (int kind = 0; kind < KIND_COUNT; kind++) {
-            MemorySegment fog = MemorySegment.ofAddress(fogBuffers[kind].mappedAddress())
-                    .reinterpret(FOG_BYTES);
+            MemorySegment fog = mapped(fogBuffers[kind], FOG_BYTES);
             fog.set(ValueLayout.JAVA_FLOAT, 0L, fogColorRgba[0]);
             fog.set(ValueLayout.JAVA_FLOAT, 4L, fogColorRgba[1]);
             fog.set(ValueLayout.JAVA_FLOAT, 8L, fogColorRgba[2]);

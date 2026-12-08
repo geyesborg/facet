@@ -1,0 +1,80 @@
+/*
+ * Built-in shader pack engine for Facet (LGPL-3.0).
+ */
+package org.soutalab.facet.vulkan;
+
+import org.junit.jupiter.api.Test;
+import org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * Equivalence contracts for the prodwave21 allocation levers (q-facet-v040-0780,
+ * DS-PRODWAVE19-OUT candidates 5/6/7): the pooled PointLight carrier keeps the
+ * record's value semantics, the lane-1 frontend routes its per-frame segments
+ * through the cached mapped() helper, and the backend adapter caches the
+ * per-pass ActiveRenderTargets record keyed on its six defining values.
+ */
+class ProdWave21AllocContractTest {
+
+    @Test
+    void pointLightSetRewritesAllFieldsAndKeepsValueEquality() {
+        LightGridBuilder.PointLight light =
+                new LightGridBuilder.PointLight(1, 2, 3, 4f, 0.1f, 0.2f, 0.3f, 0.4f);
+        light.set(8, 64, 8, 12f, 1f, 0.5f, 0.25f, 2f);
+        assertEquals(8.0, light.x());
+        assertEquals(64.0, light.y());
+        assertEquals(8.0, light.z());
+        assertEquals(12f, light.radius());
+        assertEquals(1f, light.red());
+        assertEquals(0.5f, light.green());
+        assertEquals(0.25f, light.blue());
+        assertEquals(2f, light.intensity());
+        LightGridBuilder.PointLight same =
+                new LightGridBuilder.PointLight(8, 64, 8, 12f, 1f, 0.5f, 0.25f, 2f);
+        assertEquals(same, light);
+        assertEquals(same.hashCode(), light.hashCode());
+    }
+
+    @Test
+    void frontendRoutesPerFrameSegmentsThroughMappedCache() throws IOException {
+        String source = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java"));
+        assertTrue(source.contains("mapped(lightBuffer, LightGridBuilder.UBO_BYTES)"),
+                "light segment goes through the cached mapped() helper");
+        assertTrue(source.contains("mapped(maskBuffer, LightGridBuilder.CLUSTER_MASK_BYTES)"),
+                "mask segment goes through the cached mapped() helper");
+        assertTrue(source.contains("mapped(fogBuffers[kind], FOG_BYTES)"),
+                "fog segments go through the cached mapped() helper");
+    }
+
+    @Test
+    void adapterCachesRenderTargetsAndPoolsLights() throws IOException {
+        String source = Files.readString(findRepoFile(
+                "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java"));
+        assertTrue(source.contains("this.cachedColorView != colorView"),
+                "the render-target cache is keyed on the color view");
+        assertTrue(source.contains("lights.get(slot).set(x, y, z, radius, red, green, blue, intensity)"),
+                "pooled lights are rewritten in place");
+        assertTrue(source.contains("while (lights.size() > lightSlot)"),
+                "the pooled list is truncated to the frame's light count");
+    }
+
+    private static Path findRepoFile(String repoRelative) {
+        Path direct = Paths.get(repoRelative);
+        if (Files.exists(direct)) {
+            return direct;
+        }
+        Path fromModule = Paths.get("..").resolve(repoRelative);
+        if (Files.exists(fromModule)) {
+            return fromModule;
+        }
+        throw new IllegalStateException("cannot locate " + repoRelative + " from " + Paths.get("").toAbsolutePath());
+    }
+}
