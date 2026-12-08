@@ -241,16 +241,33 @@ final class DirectGlFramebufferController {
         }
     }
 
+    /**
+     * Drops {@code id} from a framebuffer's attached-id set when no attachment point
+     * maps to it any more. The membership scan runs only on attachment mutations
+     * (rare, guest-driven), never on the per-draw membership tests the set serves.
+     */
+    private static void dropDetachedId(Set<Integer> attachedIds, Map<Integer, Integer> attachments, Integer id) {
+        if (id != null && !attachments.containsValue(id)) {
+            attachedIds.remove(id);
+        }
+    }
+
     private void attachTexture(int fboId, int attachment, int texture, int level) {
         DirectGlRecords.Framebuffer rec = this.framebuffers.get(fboId);
         if (rec == null) {
             return;
         }
-        rec.renderbufferAttachments.remove(attachment);
+        Integer replacedRenderbuffer = rec.renderbufferAttachments.remove(attachment);
+        dropDetachedId(rec.attachedRenderbufferIds, rec.renderbufferAttachments, replacedRenderbuffer);
+        Integer replacedTexture;
         if (texture == 0) {
-            rec.textureAttachments.remove(attachment);
+            replacedTexture = rec.textureAttachments.remove(attachment);
         } else {
-            rec.textureAttachments.put(attachment, texture);
+            replacedTexture = rec.textureAttachments.put(attachment, texture);
+            rec.attachedTextureIds.add(texture);
+        }
+        if (replacedTexture != null && replacedTexture != texture) {
+            dropDetachedId(rec.attachedTextureIds, rec.textureAttachments, replacedTexture);
         }
         invalidateFramebuffer(rec);
     }
@@ -260,11 +277,17 @@ final class DirectGlFramebufferController {
         if (rec == null) {
             return;
         }
-        rec.textureAttachments.remove(attachment);
+        Integer replacedTexture = rec.textureAttachments.remove(attachment);
+        dropDetachedId(rec.attachedTextureIds, rec.textureAttachments, replacedTexture);
+        Integer replacedRenderbuffer;
         if (renderbuffer == 0) {
-            rec.renderbufferAttachments.remove(attachment);
+            replacedRenderbuffer = rec.renderbufferAttachments.remove(attachment);
         } else {
-            rec.renderbufferAttachments.put(attachment, renderbuffer);
+            replacedRenderbuffer = rec.renderbufferAttachments.put(attachment, renderbuffer);
+            rec.attachedRenderbufferIds.add(renderbuffer);
+        }
+        if (replacedRenderbuffer != null && replacedRenderbuffer != renderbuffer) {
+            dropDetachedId(rec.attachedRenderbufferIds, rec.renderbufferAttachments, replacedRenderbuffer);
         }
         invalidateFramebuffer(rec);
     }
@@ -285,7 +308,7 @@ final class DirectGlFramebufferController {
      */
     void invalidateFramebuffersAttachingTexture(int textureId) {
         for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
-            if (fbo.textureAttachments.containsValue(textureId)) {
+            if (fbo.attachedTextureIds.contains(textureId)) {
                 invalidateFramebuffer(fbo);
             }
         }
@@ -299,6 +322,7 @@ final class DirectGlFramebufferController {
     void detachTextureFromFramebuffers(int textureId) {
         for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
             if (fbo.textureAttachments.values().removeIf(id -> id == textureId)) {
+                fbo.attachedTextureIds.remove(textureId);
                 invalidateFramebuffer(fbo);
             }
         }
@@ -577,6 +601,7 @@ final class DirectGlFramebufferController {
         if (rec != null) {
             for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
                 if (fbo.renderbufferAttachments.values().removeIf(id -> id == renderbuffer)) {
+                    fbo.attachedRenderbufferIds.remove(renderbuffer);
                     invalidateFramebuffer(fbo);
                 }
             }
@@ -615,7 +640,7 @@ final class DirectGlFramebufferController {
         rec.height = height;
         rec.samples = samples;
         for (DirectGlRecords.Framebuffer fbo : this.framebuffers.values()) {
-            if (fbo.renderbufferAttachments.containsValue(this.boundRenderbuffer)) {
+            if (fbo.attachedRenderbufferIds.contains(this.boundRenderbuffer)) {
                 invalidateFramebuffer(fbo);
             }
         }
