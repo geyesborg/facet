@@ -82,9 +82,18 @@ class FacetFontGlyphCaptureTextureKeyTest {
         FacetBackends.install(null);
     }
 
-    /** Publishes a bind the way the bind hooks do: the mirror register is the witness every reader shares. */
+    /**
+     * Publishes a bind the way the bind hooks do. The witness every reader shares is mode-shaped, exactly as in
+     * {@code GlStateManagerMixin.facet$bindTexture}: in single-table mode the hooks publish only to
+     * {@code RenderStateTable} (the mirror register is written from the table at adoption time, never by a bind),
+     * while in legacy mode they publish to the mirror register.
+     */
     private static void bind(int texture) {
-        Lane2StateMirror.current().bindTexture(texture);
+        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.SINGLE_TABLE) {
+            org.soutalab.facet.vulkan.lane2.RenderStateTable.current().bindTexture(texture);
+        } else {
+            Lane2StateMirror.current().bindTexture(texture);
+        }
     }
 
     @Test
