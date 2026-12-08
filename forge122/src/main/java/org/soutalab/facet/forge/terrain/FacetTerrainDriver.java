@@ -446,10 +446,12 @@ public final class FacetTerrainDriver {
      * diff path's 3218 in the same scene, recovering to 3302 with this probe off -
      * which is why the ffresidency-1208 containment reverted the default to opt-in
      * until the seat was reworked (FFRESIDENCY-2026-12-08,
-     * FFRESIDENCY-FIX-2026-12-08).
+     * FFRESIDENCY-FIX-2026-12-08). The reworked seat was verified by the
+     * ffresidency-verify-1208 leg (parity drift 0, present count back at the
+     * diff path's level, presented image normal), so the default is on again.
      */
     public static final boolean EVENT_RESIDENCY =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency");
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency", true);
     /** The parity audit's probe; only meaningful while {@link #EVENT_RESIDENCY} is on. */
     private static final boolean EVENT_RESIDENCY_PARITY =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidencyParity");
