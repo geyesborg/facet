@@ -629,6 +629,7 @@ final class BackendDiagnostics {
                 + " mainClearsRescued=" + funnel.mainClearsRescuedCount()
                 + " mainClearRefusals=[" + funnel.mainClearRefusalSummary() + "]"
                 + " depthOnlyMainClears=[" + funnel.depthOnlyMainClearSummary() + "]"
+                + " jmBracket=[" + funnel.jmBracketSummary() + "]"
                 + " handBracketClears=[" + funnel.handClearSummary() + "]"
                 + " depthOnlyPendingClears=[" + (funnel.offTargetTarget() == null ? "none"
                         : funnel.offTargetTarget().depthOnlyPendingClearSummary()) + "]"

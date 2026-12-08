@@ -70,6 +70,13 @@ public final class ImmediateGroup {
 
     /** Index of {@link #textureImage} in the shared texture array, or -1 when the group has none (section 11.8). */
     public int textureArrayIndex;
+    /**
+     * Sequence of this group inside a depth-plane bracket (q-facet-v040-0777): stamped at close by
+     * {@code Lane2ImmediateRecorder.facet$noteJmBracketGroup} when the group closed in the frame a
+     * depth-only 0.0 main clear was issued in, 0 when the group is outside every bracket. The draw
+     * seat reads it to print which window and depth image the bracket's groups actually drew into.
+     */
+    public int jmSeq;
     /** The pipeline-state key the group was accepted under. */
     public long stateKey;
     /** The decoded GL state (blend, depth, cull and friends) used to build the push block. */
