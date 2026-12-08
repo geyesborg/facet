@@ -555,6 +555,18 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     }
 
     @Override
+    public boolean facet$lane1UploadSectionStaged(int x, int y, int z,
+            org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload staged) {
+        return facet$lane1().uploadSectionStaged(x, y, z, staged,
+                this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.submitSequence());
+    }
+
+    @Override
+    public org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool facet$lane1StagingPool() {
+        return this.lane1 == null ? null : this.lane1.stagingPool();
+    }
+
+    @Override
     public void facet$lane1SetVertexRequirements(
             org.soutalab.facet.core.shader.TerrainVertexRequirements requirements) {
         facet$lane1().setVertexRequirements(requirements,

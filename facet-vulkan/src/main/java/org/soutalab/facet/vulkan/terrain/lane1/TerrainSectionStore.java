@@ -6,6 +6,7 @@ import org.soutalab.facet.core.geometry.SectionDesc;
 import org.soutalab.facet.core.shader.TerrainVertexRequirements;
 import org.soutalab.facet.vulkan.FramePassTimings;
 import org.soutalab.facet.vulkan.SectionQuadCensus;
+import org.soutalab.facet.vulkan.VulkanContext;
 
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
@@ -373,7 +374,7 @@ public final class TerrainSectionStore {
         int[] cornerLight = geometry.cornerLight();
         return doUpload(sectionX, sectionY, sectionZ, 0, axisCounts, generalCounts,
                 geometry.mcEntityIds(), geometry.midTexCoords(),
-                geometry.midBlock(), null, new LightWriter() {
+                geometry.midBlock(), null, new LegacyUploadIO(new LightWriter() {
                     @Override
                     public void writeLight(MemorySegment segment) {
                         if (cornerLight.length > 0) {
@@ -406,7 +407,7 @@ public final class TerrainSectionStore {
                                 geometry.axisLayer(LAYER_TRANSLUCENT),
                                 geometry.generalLayer(LAYER_TRANSLUCENT));
                     }
-                }, timelineValue);
+                }), timelineValue);
     }
 
     /**
@@ -453,7 +454,7 @@ public final class TerrainSectionStore {
         }
         return doUpload(sectionX, sectionY, sectionZ, raw.sectionFlags(), raw.axisCounts(), raw.generalCounts(),
                 raw.concatenatedAux(), raw.midTexCoords(),
-                raw.midBlockColumn(), raw.preparedFaceCounts(), lightWriter, new LayerWriter() {
+                raw.midBlockColumn(), raw.preparedFaceCounts(), new LegacyUploadIO(lightWriter, new LayerWriter() {
                     @Override
                     public void writeAxis(MemorySegment segment, int layer, int quadCursor, int count) {
                         if (count == 0) {
@@ -495,7 +496,7 @@ public final class TerrainSectionStore {
                                 raw.generalPositions()[LAYER_TRANSLUCENT],
                                 raw.generalCounts()[LAYER_TRANSLUCENT]);
                     }
-                }, timelineValue);
+                }), timelineValue);
     }
 
     /** {@link #uploadCapped} outcome: the section was uploaded. */
@@ -546,6 +547,64 @@ public final class TerrainSectionStore {
         }
     }
 
+    /**
+     * The staged upload (final-form Step 5): the same residency change as
+     * {@link #uploadRaw}, but the payload already sits in a worker-filled
+     * {@link StagingChunk}; the store allocates the same slab ranges and records
+     * the column runs as buffer-to-buffer copies into them. No CPU copy of the
+     * payload happens on this thread. The chunk's retirement is the caller's
+     * business (the frontend retires it under {@code timelineValue}).
+     * <p>
+     * Requires every slab space to be a {@link DeviceLocalSlabSpace} (the staged
+     * path exists to feed device-local slabs; zero-copy UMA slabs already write
+     * their final memory directly) and the payload to carry worker-prepared face
+     * counts - the face-bucketing fallback permutes slab bytes, which a chunk
+     * cannot do after the fact, so it is refused up front rather than mid-upload.
+     *
+     * @throws IllegalStateException when the spaces are not device-local, the face
+     *                               counts are missing, or a region cannot fit the
+     *                               geometry - the previous residency is left
+     *                               untouched in every case
+     */
+    public synchronized SectionDesc uploadStaged(int sectionX, int sectionY, int sectionZ,
+                                                 StagedSectionUpload staged, long timelineValue) {
+        if (!(axisSpace instanceof DeviceLocalSlabSpace)
+                || !(generalSpace instanceof DeviceLocalSlabSpace)
+                || !(auxSpace instanceof DeviceLocalSlabSpace)) {
+            throw new IllegalStateException("staged uploads require device-local slab spaces");
+        }
+        if (staged.faceCounts() == null || staged.faceCounts().length < LAYER_COUNT * 4) {
+            throw new IllegalStateException(
+                    "staged upload without worker-prepared face counts for section "
+                            + sectionX + "," + sectionY + "," + sectionZ);
+        }
+        DeviceLocalSlabSpace axisDevice = (DeviceLocalSlabSpace) axisSpace;
+        DeviceLocalSlabSpace generalDevice = (DeviceLocalSlabSpace) generalSpace;
+        DeviceLocalSlabSpace auxDevice = (DeviceLocalSlabSpace) auxSpace;
+        return doUpload(sectionX, sectionY, sectionZ, staged.sectionFlags(),
+                staged.axisCounts(), staged.generalCounts(),
+                staged.mcEntityIds(), staged.midTexCoords(), staged.midBlock(),
+                staged.faceCounts(),
+                new StagedUploadIO(axisDevice.context(), staged, axisDevice, generalDevice, auxDevice),
+                timelineValue);
+    }
+
+    /** The staged counterpart of {@link #uploadCapped}. */
+    public synchronized int uploadStagedCapped(int sectionX, int sectionY, int sectionZ,
+                                               StagedSectionUpload staged, long timelineValue,
+                                               int maxSections) {
+        if (sections.size() >= maxSections
+                && !sections.containsKey(sectionKey(sectionX, sectionY, sectionZ))) {
+            return UPLOAD_REFUSED_CAP;
+        }
+        try {
+            uploadStaged(sectionX, sectionY, sectionZ, staged, timelineValue);
+            return UPLOAD_OK;
+        } catch (IllegalStateException cannotFit) {
+            return UPLOAD_REFUSED_FIT;
+        }
+    }
+
     /** How one upload writes its quads into the slab segments, per layer. */
     private interface LayerWriter {
         void writeAxis(MemorySegment segment, int layer, int quadCursor, int count);
@@ -565,10 +624,310 @@ public final class TerrainSectionStore {
         void writeLight(MemorySegment segment);
     }
 
+    /**
+     * The write seats of one upload, abstracted so {@link #doUpload}'s residency
+     * bookkeeping (allocation, refusal, descriptor, slot table, deferred release)
+     * is shared verbatim by the two byte paths:
+     * <ul>
+     *   <li>the legacy path ({@link LegacyUploadIO}): the producer's arrays are
+     *   copied into the slab spaces' segments and published by
+     *   {@code flushRange};</li>
+     *   <li>the staged path ({@link StagedUploadIO}, final-form Step 5): the bytes
+     *   already sit in a {@link StagingChunk} the worker filled, so the write seats
+     *   are no-ops and each flush seat instead records one {@code vkCmdCopyBuffer}
+     *   run per column out of the chunk - the render thread copies nothing.</li>
+     * </ul>
+     * Flush seats keep the legacy path's exact call points (general after the layer
+     * writes, axis and light after the face-bucketing decision), so a staged copy is
+     * recorded only once the upload can no longer need the slab bytes permuted: the
+     * staged path always arrives with worker-prepared face counts, and its bucketing
+     * seats are {@code null} so the fallback can never run against a chunk.
+     */
+    private interface UploadIO {
+        /** Acquires the geometry write targets (legacy: the axis/general slab segments). */
+        void beginGeometry(long axisOffset, long axisBytes, long generalOffset, long generalBytes);
+
+        void writeAxis(int layer, int quadCursor, int count);
+
+        void writeGeneral(int layer, int quadCursor, int count);
+
+        void flushGeneral(long offset, long bytes);
+
+        /** The upload's translucent ordering data, reduced from its own CPU-side data (never the slab). */
+        TranslucentMeta translucentMeta();
+
+        /** The segment the watched-section census reads axis words back from; null when no axis column. */
+        MemorySegment axisReadbackSegment();
+
+        /** Acquires the light write target (legacy: the aux space's light segment). */
+        void beginLight(long lightOffset, long lightBytes);
+
+        void writeLight();
+
+        /** The segment the face-bucketing fallback permutes; null when this upload cannot bucket. */
+        MemorySegment bucketAxisSegment();
+
+        /** The light segment the face-bucketing fallback keeps in lockstep; may be null. */
+        MemorySegment bucketLightSegment();
+
+        void flushAxis(long offset, long bytes);
+
+        void flushLight(long offset, long bytes);
+
+        /** Writes the retained auxiliary column into its slab range and publishes it. */
+        void writeAuxColumn(short[] ids, long auxOffset, long auxAllocBytes);
+
+        /** Writes the retained mid-texcoord column into its slab range and publishes it. */
+        void writeMidColumn(float[] values, long midOffset, long midBytes);
+
+        /** Writes the retained mid-block column into its slab range and publishes it. */
+        void writeMidBlockColumn(int[] values, long midBlockOffset, long midBlockBytes);
+    }
+
+    /** The legacy byte path: segment writes through the slab spaces, as before Step 5. */
+    private final class LegacyUploadIO implements UploadIO {
+        private final LightWriter lightWriter;
+        private final LayerWriter writer;
+        private MemorySegment axisSegment;
+        private MemorySegment generalSegment;
+        private MemorySegment lightSegment;
+
+        LegacyUploadIO(LightWriter lightWriter, LayerWriter writer) {
+            this.lightWriter = lightWriter;
+            this.writer = writer;
+        }
+
+        @Override
+        public void beginGeometry(long axisOffset, long axisBytes, long generalOffset, long generalBytes) {
+            axisSegment = axisBytes == 0L ? null : axisSpace.segment(axisOffset, axisBytes);
+            generalSegment = generalBytes == 0L ? null : generalSpace.segment(generalOffset, generalBytes);
+        }
+
+        @Override
+        public void writeAxis(int layer, int quadCursor, int count) {
+            writer.writeAxis(axisSegment, layer, quadCursor, count);
+        }
+
+        @Override
+        public void writeGeneral(int layer, int quadCursor, int count) {
+            writer.writeGeneral(generalSegment, layer, quadCursor, count);
+        }
+
+        @Override
+        public void flushGeneral(long offset, long bytes) {
+            if (bytes > 0L) {
+                generalSpace.flushRange(offset, bytes);
+            }
+        }
+
+        @Override
+        public TranslucentMeta translucentMeta() {
+            return writer.translucentMeta();
+        }
+
+        @Override
+        public MemorySegment axisReadbackSegment() {
+            return axisSegment;
+        }
+
+        @Override
+        public void beginLight(long lightOffset, long lightBytes) {
+            lightSegment = lightBytes == 0L ? null : auxSpace.segment(lightOffset, lightBytes);
+        }
+
+        @Override
+        public void writeLight() {
+            lightWriter.writeLight(lightSegment);
+        }
+
+        @Override
+        public MemorySegment bucketAxisSegment() {
+            return axisSegment;
+        }
+
+        @Override
+        public MemorySegment bucketLightSegment() {
+            return lightSegment;
+        }
+
+        @Override
+        public void flushAxis(long offset, long bytes) {
+            axisSpace.flushRange(offset, bytes);
+        }
+
+        @Override
+        public void flushLight(long offset, long bytes) {
+            auxSpace.flushRange(offset, bytes);
+        }
+
+        @Override
+        public void writeAuxColumn(short[] ids, long auxOffset, long auxAllocBytes) {
+            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
+            MemorySegment.copy(ids, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L, ids.length);
+            auxSpace.flushRange(auxOffset, auxAllocBytes);
+        }
+
+        @Override
+        public void writeMidColumn(float[] values, long midOffset, long midBytes) {
+            MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
+            MemorySegment.copy(values, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L, values.length);
+            auxSpace.flushRange(midOffset, midBytes);
+        }
+
+        @Override
+        public void writeMidBlockColumn(int[] values, long midBlockOffset, long midBlockBytes) {
+            MemorySegment midBlockSegment = auxSpace.segment(midBlockOffset, midBlockBytes);
+            MemorySegment.copy(values, 0, midBlockSegment, ValueLayout.JAVA_INT, 0L, values.length);
+            auxSpace.flushRange(midBlockOffset, midBlockBytes);
+        }
+    }
+
+    /**
+     * The staged byte path (final-form Step 5): the worker already wrote the slab
+     * payload into a {@link StagingChunk}; the write seats are no-ops and the flush
+     * seats record the column runs as buffer-to-buffer copies in the frame's upload
+     * batch. The copies land in the same slab ranges {@link #doUpload} allocated,
+     * in the same per-destination order the segment writes would have produced
+     * (contract UO-1), and the chunk is retired by the frontend under the frame's
+     * submit sequence once this upload returns (contract UO-2).
+     */
+    private final class StagedUploadIO implements UploadIO {
+        private final VulkanContext context;
+        private final StagedSectionUpload staged;
+        private final DeviceLocalSlabSpace axisDeviceSpace;
+        private final DeviceLocalSlabSpace generalDeviceSpace;
+        private final DeviceLocalSlabSpace auxDeviceSpace;
+        private long axisOffset;
+        private long generalOffset;
+        private long lightOffset;
+
+        StagedUploadIO(VulkanContext context, StagedSectionUpload staged,
+                       DeviceLocalSlabSpace axisDeviceSpace, DeviceLocalSlabSpace generalDeviceSpace,
+                       DeviceLocalSlabSpace auxDeviceSpace) {
+            this.context = context;
+            this.staged = staged;
+            this.axisDeviceSpace = axisDeviceSpace;
+            this.generalDeviceSpace = generalDeviceSpace;
+            this.auxDeviceSpace = auxDeviceSpace;
+        }
+
+        @Override
+        public void beginGeometry(long axisOffset, long axisBytes, long generalOffset, long generalBytes) {
+            this.axisOffset = axisOffset;
+            this.generalOffset = generalOffset;
+        }
+
+        @Override
+        public void writeAxis(int layer, int quadCursor, int count) {
+            // The bytes are already in the chunk; the copy is recorded at flushAxis.
+        }
+
+        @Override
+        public void writeGeneral(int layer, int quadCursor, int count) {
+            // The bytes are already in the chunk; the copy is recorded at flushGeneral.
+        }
+
+        @Override
+        public void flushGeneral(long offset, long bytes) {
+            int cursor = 0;
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                int count = staged.generalCounts()[layer];
+                if (count > 0) {
+                    context.uploadFromBuffer(generalDeviceSpace.deviceBuffer(),
+                            generalOffset + (long) cursor * GeneralQuad.BYTE_SIZE,
+                            staged.chunk().bufferHandle(), staged.generalRunOffset(layer),
+                            (long) count * GeneralQuad.BYTE_SIZE, 0);
+                }
+                cursor += count;
+            }
+        }
+
+        @Override
+        public TranslucentMeta translucentMeta() {
+            return staged.translucentMeta();
+        }
+
+        @Override
+        public MemorySegment axisReadbackSegment() {
+            return staged.axisReadbackSegment();
+        }
+
+        @Override
+        public void beginLight(long lightOffset, long lightBytes) {
+            this.lightOffset = lightOffset;
+        }
+
+        @Override
+        public void writeLight() {
+            // The bytes are already in the chunk; the copies are recorded at flushLight.
+        }
+
+        @Override
+        public MemorySegment bucketAxisSegment() {
+            return null;
+        }
+
+        @Override
+        public MemorySegment bucketLightSegment() {
+            return null;
+        }
+
+        @Override
+        public void flushAxis(long offset, long bytes) {
+            int cursor = 0;
+            for (int layer = 0; layer < LAYER_COUNT; layer++) {
+                int count = staged.axisCounts()[layer];
+                if (count > 0) {
+                    context.uploadFromBuffer(axisDeviceSpace.deviceBuffer(),
+                            axisOffset + (long) cursor * PackedAxisQuad.BYTE_SIZE,
+                            staged.chunk().bufferHandle(), staged.axisRunOffset(layer),
+                            (long) count * PackedAxisQuad.BYTE_SIZE, 0);
+                }
+                cursor += count;
+            }
+        }
+
+        @Override
+        public void flushLight(long offset, long bytes) {
+            int cursor = 0;
+            for (int run = 0; run < LAYER_COUNT * 2; run++) {
+                int count = run < LAYER_COUNT
+                        ? staged.axisCounts()[run]
+                        : staged.generalCounts()[run - LAYER_COUNT];
+                if (count > 0) {
+                    context.uploadFromBuffer(auxDeviceSpace.deviceBuffer(),
+                            lightOffset + (long) cursor * LIGHT_BYTES_PER_QUAD,
+                            staged.chunk().bufferHandle(), staged.lightRunOffset(run),
+                            (long) count * LIGHT_BYTES_PER_QUAD, 0);
+                }
+                cursor += count;
+            }
+        }
+
+        @Override
+        public void writeAuxColumn(short[] ids, long auxOffset, long auxAllocBytes) {
+            context.uploadFromBuffer(auxDeviceSpace.deviceBuffer(), auxOffset,
+                    staged.chunk().bufferHandle(), staged.auxRunOffset(),
+                    staged.auxRunPaddedLength(), 0);
+        }
+
+        @Override
+        public void writeMidColumn(float[] values, long midOffset, long midBytes) {
+            context.uploadFromBuffer(auxDeviceSpace.deviceBuffer(), midOffset,
+                    staged.chunk().bufferHandle(), staged.midRunOffset(), midBytes, 0);
+        }
+
+        @Override
+        public void writeMidBlockColumn(int[] values, long midBlockOffset, long midBlockBytes) {
+            context.uploadFromBuffer(auxDeviceSpace.deviceBuffer(), midBlockOffset,
+                    staged.chunk().bufferHandle(), staged.midBlockRunOffset(), midBlockBytes, 0);
+        }
+    }
+
     private SectionDesc doUpload(int sectionX, int sectionY, int sectionZ, int sectionFlags,
                                  int[] axisCounts, int[] generalCounts, short[] mcEntityIds,
                                  float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
-                                 LightWriter lightWriter, LayerWriter writer, long timelineValue) {
+                                 UploadIO io, long timelineValue) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
         int axisCount = axisCounts[0] + axisCounts[1] + axisCounts[2];
         int generalCount = generalCounts[0] + generalCounts[1] + generalCounts[2];
@@ -667,9 +1026,7 @@ public final class TerrainSectionStore {
         resident.midTexCoords = midTexCoords == null ? null : midTexCoords.clone();
         resident.midBlock = midBlock == null ? null : midBlock.clone();
 
-        MemorySegment axisSegment = axisBytes == 0L ? null : axisSpace.segment(axisOffset, axisBytes);
-        MemorySegment generalSegment = generalBytes == 0L ? null
-                : generalSpace.segment(generalOffset, generalBytes);
+        io.beginGeometry(axisOffset, axisBytes, generalOffset, generalBytes);
         int axisCursor = 0;
         int generalCursor = 0;
         FramePassTimings.begin("stSlabWrite");
@@ -677,14 +1034,12 @@ public final class TerrainSectionStore {
             for (int layer = 0; layer < LAYER_COUNT; layer++) {
                 resident.layers[layer] = new LayerRange(axisCursor, axisCounts[layer],
                         generalCursor, generalCounts[layer]);
-                writer.writeAxis(axisSegment, layer, axisCursor, axisCounts[layer]);
-                writer.writeGeneral(generalSegment, layer, generalCursor, generalCounts[layer]);
+                io.writeAxis(layer, axisCursor, axisCounts[layer]);
+                io.writeGeneral(layer, generalCursor, generalCounts[layer]);
                 axisCursor += axisCounts[layer];
                 generalCursor += generalCounts[layer];
             }
-            if (generalBytes > 0L) {
-                generalSpace.flushRange(generalOffset, generalBytes);
-            }
+            io.flushGeneral(generalOffset, generalBytes);
         } finally {
             FramePassTimings.end("stSlabWrite");
         }
@@ -695,9 +1050,14 @@ public final class TerrainSectionStore {
         // write-combining host slabs every read-back quad was an uncached round trip
         // (warmrise seat 2). The watched census below still reads the slab - it is an
         // instrument over watched sections only, not the per-upload path.
-        TranslucentMeta translucentMeta = writer.translucentMeta();
+        TranslucentMeta translucentMeta = io.translucentMeta();
         resident.translucentCentroids = translucentMeta.centroids();
         resident.translucentCoplanar = translucentMeta.coplanar();
+        // The census reads the upload's own just-written axis words: the slab segment on
+        // the legacy path, the staging chunk on the staged path. The chunk is the bytes
+        // the recorded copies will move, so the reading describes exactly what the draw
+        // will sample - and it is never a slab read-back (contract TP-2).
+        MemorySegment axisReadback = io.axisReadbackSegment();
         if (SectionQuadCensus.isWatched(sectionX, sectionY, sectionZ)) {
             // R-125 instrument 2: read the just-written axis slab back and aggregate it by
             // (cellU, cellV, texture). Reading the stored words - not the upload's inputs -
@@ -705,9 +1065,9 @@ public final class TerrainSectionStore {
             // whichever upload form (object or raw) wrote it.
             java.util.Map<Long, Integer> aggregation = new java.util.HashMap<>();
             java.util.Map<Long, Integer> shapeAggregation = new java.util.HashMap<>();
-            if (axisSegment != null) {
+            if (axisReadback != null) {
                 for (int i = 0; i < axisCount; i++) {
-                    PackedAxisQuad quad = PackedAxisQuad.readFrom(axisSegment,
+                    PackedAxisQuad quad = PackedAxisQuad.readFrom(axisReadback,
                             (long) i * PackedAxisQuad.BYTE_SIZE);
                     aggregation.merge(SectionQuadCensus.aggKey(
                             quad.textureIndex(), quad.cellU(), quad.cellV()), 1, Integer::sum);
@@ -721,58 +1081,55 @@ public final class TerrainSectionStore {
         }
         FramePassTimings.begin("stSlabWrite");
         int lightDataBase = 0;
-        MemorySegment lightSegment = null;
         if (lightBytes > 0L) {
-            lightSegment = auxSpace.segment(lightOffset, lightBytes);
-            lightWriter.writeLight(lightSegment);
+            io.beginLight(lightOffset, lightBytes);
+            io.writeLight();
             lightDataBase = (int) (lightOffset / 4L);
         }
         // 6-direction face bucketing for SOLID & CUTOUT axis quads (coarse backface culling):
         // when the mesh worker already bucketed the arrays (preparedFaceCounts != null), skip
         // render-thread bucketing and WC slab readbacks completely.
-        if (axisSegment != null) {
+        if (axisBytes > 0L) {
             if (preparedFaceCounts != null && preparedFaceCounts.length >= 12) {
                 System.arraycopy(preparedFaceCounts, 0, resident.axisFaceCounts, 0, 12);
             } else {
+                MemorySegment bucketAxis = io.bucketAxisSegment();
+                if (bucketAxis == null) {
+                    // The staged path cannot permute slab bytes after the fact; its entry
+                    // point already refused uploads without prepared counts, so this is
+                    // unreachable defense, not a fallback.
+                    throw new IllegalStateException(
+                            "upload without prepared face counts cannot bucket on this path");
+                }
+                MemorySegment bucketLight = io.bucketLightSegment();
                 for (int layer = 0; layer < LAYER_TRANSLUCENT; layer++) {
                     LayerRange lr = resident.layers[layer];
                     if (lr != null && lr.axisQuadCount() > 0) {
-                        bucketAxisQuadsByFace(axisSegment, lightSegment, lr.axisQuadOffset(),
+                        bucketAxisQuadsByFace(bucketAxis, bucketLight, lr.axisQuadOffset(),
                                 lr.axisQuadCount(), layer, resident.axisFaceCounts,
                                 resident.mcEntityIds, resident.midTexCoords, resident.midBlock);
                     }
                 }
             }
-            if (axisBytes > 0L) {
-                axisSpace.flushRange(axisOffset, axisBytes);
-            }
+            io.flushAxis(axisOffset, axisBytes);
         }
-        if (lightSegment != null) {
-            auxSpace.flushRange(lightOffset, lightBytes);
+        if (lightBytes > 0L) {
+            io.flushLight(lightOffset, lightBytes);
         }
         int mcEntityBase = SectionDesc.NO_AUXILIARY;
         if (auxOffset >= 0L) {
-            MemorySegment auxSegment = auxSpace.segment(auxOffset, auxAllocBytes);
-            MemorySegment.copy(resident.mcEntityIds, 0, auxSegment, ValueLayout.JAVA_SHORT, 0L,
-                    resident.mcEntityIds.length);
-            auxSpace.flushRange(auxOffset, auxAllocBytes);
+            io.writeAuxColumn(resident.mcEntityIds, auxOffset, auxAllocBytes);
             mcEntityBase = (int) (auxOffset / 2L);
         }
 
         int midTexCoordBase = SectionDesc.NO_MID_TEXCOORD;
         if (midOffset >= 0L) {
-            MemorySegment midSegment = auxSpace.segment(midOffset, midBytes);
-            MemorySegment.copy(resident.midTexCoords, 0, midSegment, ValueLayout.JAVA_FLOAT, 0L,
-                    resident.midTexCoords.length);
-            auxSpace.flushRange(midOffset, midBytes);
+            io.writeMidColumn(resident.midTexCoords, midOffset, midBytes);
             midTexCoordBase = (int) (midOffset / 8L);
         }
         int midBlockBase = SectionDesc.NO_MID_BLOCK;
         if (midBlockOffset >= 0L) {
-            MemorySegment midBlockSegment = auxSpace.segment(midBlockOffset, midBlockBytes);
-            MemorySegment.copy(resident.midBlock, 0, midBlockSegment, ValueLayout.JAVA_INT, 0L,
-                    resident.midBlock.length);
-            auxSpace.flushRange(midBlockOffset, midBlockBytes);
+            io.writeMidBlockColumn(resident.midBlock, midBlockOffset, midBlockBytes);
             midBlockBase = (int) (midBlockOffset / 4L);
         }
         FramePassTimings.end("stSlabWrite");

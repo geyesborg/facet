@@ -65,6 +65,29 @@ public interface FacetBackend {
         return true;
     }
 
+    /**
+     * The staged counterpart (final-form Step 5): the payload already sits in a
+     * worker-filled staging chunk and the store records it as buffer-to-buffer
+     * copies. The default has no staging path: it discards the payload (returning
+     * its chunk to the pool) and reports refusal, so the caller falls back to the
+     * raw path for this build.
+     */
+    default boolean facet$lane1UploadSectionStaged(int x, int y, int z,
+            org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload staged) {
+        if (staged != null) {
+            staged.discard();
+        }
+        return false;
+    }
+
+    /**
+     * {@return the zero-copy staging chunk pool (final-form Step 5), or null when
+     * the staged upload path is unavailable on this backend}
+     */
+    default org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool facet$lane1StagingPool() {
+        return null;
+    }
+
     /** Removes one section from the Lane 1 resident store. */
     default void facet$lane1RemoveSection(int x, int y, int z) {
     }

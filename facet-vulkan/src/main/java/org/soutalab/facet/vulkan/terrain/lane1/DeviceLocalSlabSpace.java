@@ -144,6 +144,21 @@ public final class DeviceLocalSlabSpace implements SlabSpace, AutoCloseable {
         return deviceBuffer.buffer();
     }
 
+    /**
+     * The backing buffer object itself, for producers that record copies into this
+     * space through {@link VulkanContext#uploadFromBuffer} (the zero-copy staging
+     * path, final-form Step 5): the context resolves the handle at flush time, like
+     * every other batched upload destination.
+     */
+    public VulkanBuffer deviceBuffer() {
+        return deviceBuffer;
+    }
+
+    /** The context this space uploads through (the staged path records its copies there). */
+    public VulkanContext context() {
+        return context;
+    }
+
     @Override
     public long bufferBaseOffset() {
         return 0L;

@@ -466,6 +466,19 @@ public final class FacetTerrainDriver {
      */
     public static final boolean SHARED_SECTION_CACHE =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.sharedSectionCache");
+    /**
+     * Zero-copy staging (final-form Step 5, probe {@code facet.terrain.zeroCopyStaging},
+     * default off): mesh workers write finished builds straight into chunks of the
+     * backend's persistently mapped staging pool, and the drain hands the store a
+     * descriptor the store records as buffer-to-buffer copies - the drain-side
+     * {@link #toRaw} assembly and the slab spaces' transient staging copies are
+     * skipped for those builds. Read once at class load like the other terrain
+     * probes. Off, no stager is installed and every build takes the raw path
+     * exactly as before; on, a build the pool cannot take (exhausted, oversized)
+     * still takes the raw path - staging never refuses a build.
+     */
+    public static final boolean ZERO_COPY_STAGING =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging");
     private final RawSectionCache sharedRawCache = new RawSectionCache();
     /** Whether the event-maintained sets hold their seeded state yet (event mode). */
     private boolean eventResidencySynced;
@@ -1287,6 +1300,25 @@ public final class FacetTerrainDriver {
                     ? new TerrainBuildScheduler(resolvedMeshThreads())
                     : new TerrainBuildScheduler();
             fluids = FluidloggedProbe.resolve();
+            if (ZERO_COPY_STAGING) {
+                // Final-form Step 5: stage each finished build into the backend's
+                // chunk pool on the mesh worker itself. The pool is asked per build
+                // (the backend seat may not exist yet when the first builds run);
+                // no pool, no staging - the build travels the raw path.
+                scheduler.setBuildStager(buffers -> {
+                    if (LittleTilesTerrainAdapter.present()) {
+                        // The drain appends LittleTiles geometry after staging
+                        // would have frozen the bytes; those builds stay raw.
+                        return;
+                    }
+                    FacetBackend backend = FacetBackends.current();
+                    org.soutalab.facet.vulkan.terrain.lane1.StagingChunkPool pool =
+                            backend == null ? null : backend.facet$lane1StagingPool();
+                    if (pool != null) {
+                        ZeroCopyStaging.tryStage(buffers, pool);
+                    }
+                });
+            }
         }
         if (faceData != null && faceDataPackSettings != configuredPackBlockSettings) {
             // The pack changed under a built table (diagnosis T1-2f): the mc_Entity
@@ -2948,17 +2980,35 @@ public final class FacetTerrainDriver {
             }
             try {
                 if (present.contains(k)) {
-                    if (LittleTilesTerrainAdapter.present() && spriteIndex != null) {
+                    boolean littleTilesAppend = LittleTilesTerrainAdapter.present() && spriteIndex != null;
+                    if (littleTilesAppend) {
                         littleTiles.appendTo(buffers, world, keyX(k), keyY(k), keyZ(k), spriteIndex);
                     }
-                    SectionGeometryRaw raw;
-                    org.soutalab.facet.vulkan.FramePassTimings.begin("stToRaw");
-                    try {
-                        raw = toRaw(buffers);
-                    } finally {
-                        org.soutalab.facet.vulkan.FramePassTimings.end("stToRaw");
+                    // Final-form Step 5: a build the worker staged travels as chunk
+                    // copies - unless the LittleTiles append above rewrote the
+                    // buffers after the chunk was filled (the chunk holds the
+                    // pre-append bytes), in which case the staged form is dropped
+                    // here and the raw path below carries the final buffers, as it
+                    // does for every unstaged build. A staged upload the backend
+                    // refuses lands in the same refusal tail as a raw one.
+                    org.soutalab.facet.vulkan.terrain.lane1.StagedSectionUpload staged =
+                            littleTilesAppend ? null : buffers.takeStagedUpload();
+                    if (littleTilesAppend) {
+                        buffers.discardStagedUpload();
                     }
-                    boolean uploaded = backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
+                    boolean uploaded;
+                    if (staged != null) {
+                        uploaded = backend.facet$lane1UploadSectionStaged(keyX(k), keyY(k), keyZ(k), staged);
+                    } else {
+                        SectionGeometryRaw raw;
+                        org.soutalab.facet.vulkan.FramePassTimings.begin("stToRaw");
+                        try {
+                            raw = toRaw(buffers);
+                        } finally {
+                            org.soutalab.facet.vulkan.FramePassTimings.end("stToRaw");
+                        }
+                        uploaded = backend.facet$lane1UploadSectionRaw(keyX(k), keyY(k), keyZ(k), raw);
+                    }
                     if (uploaded && backend.facet$lane1HasSection(keyX(k), keyY(k), keyZ(k))) {
                         boolean newlyResident = resident.add(k);
                         noteSectionAnimatedTextures(k, buffers);

@@ -538,12 +538,20 @@ public final class VulkanContext {
         private long destinationOffset;
         private long stagingOffset;
         private long size;
+        /**
+         * The {@code VkBuffer} the copy reads from, or {@code VK_NULL_HANDLE} for the
+         * upload ring (whose bytes were memCopied into {@link #stagingOffset} at record
+         * time). A named source (the terrain staging chunk pool, final-form Step 5) is
+         * read by the GPU directly: no ring slot is consumed and no CPU copy happens.
+         */
+        private long sourceBuffer;
 
         private PendingUpload(VulkanBuffer target, long destinationOffset, long stagingOffset, long size) {
             this.target = target;
             this.destinationOffset = destinationOffset;
             this.stagingOffset = stagingOffset;
             this.size = size;
+            this.sourceBuffer = VK_NULL_HANDLE;
         }
 
         private void set(VulkanBuffer target, long destinationOffset, long stagingOffset, long size) {
@@ -551,6 +559,7 @@ public final class VulkanContext {
             this.destinationOffset = destinationOffset;
             this.stagingOffset = stagingOffset;
             this.size = size;
+            this.sourceBuffer = VK_NULL_HANDLE;
         }
     }
 
@@ -561,6 +570,13 @@ public final class VulkanContext {
             return new PendingUpload(target, destinationOffset, stagingOffset, size);
         }
         entry.set(target, destinationOffset, stagingOffset, size);
+        return entry;
+    }
+
+    private PendingUpload obtainPendingUpload(VulkanBuffer target, long destinationOffset,
+            long sourceBuffer, long sourceOffset, long size) {
+        PendingUpload entry = obtainPendingUpload(target, destinationOffset, sourceOffset, size);
+        entry.sourceBuffer = sourceBuffer;
         return entry;
     }
 
@@ -3484,6 +3500,49 @@ public final class VulkanContext {
         this.uploadCopyNanos += System.nanoTime() - copyStarted;
         this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, stagingOffset, paddedLength));
         this.uploadCopiesBatched++;
+    }
+
+    /**
+     * Records a buffer-to-buffer copy into this frame's upload batch, resolved and
+     * submitted by {@link #flushUploads()} exactly like a ring-staged
+     * {@link #uploadToBuffer(VulkanBuffer, long, long, long)} - except the bytes are
+     * already in a device-visible buffer (the terrain staging chunk pool, final-form
+     * Step 5), so nothing is memCopied and no ring slot is consumed: the GPU reads
+     * {@code [sourceOffset, sourceOffset + length)} of {@code sourceBuffer} directly.
+     * <p>
+     * The destination is named by the {@link VulkanBuffer} object, so a growth
+     * between record and flush is transparent, exactly as on the ring path; a
+     * destination released before the flush is skipped and counted. The caller owns
+     * the source range's lifetime: it must not be overwritten until the batch has
+     * completed (the chunk pool's timeline retirement is that contract's home).
+     * {@code sourceOffset} and {@code length} must be multiples of 4 - the producer
+     * pads its runs, so no tail handling exists here.
+     * <p>
+     * Render thread only.
+     */
+    public void uploadFromBuffer(VulkanBuffer target, long destinationOffset, long sourceBuffer,
+            long sourceOffset, long length, int kind) {
+        if (target == null) {
+            throw new IllegalArgumentException("target must not be null");
+        }
+        if (sourceBuffer == VK_NULL_HANDLE) {
+            throw new IllegalArgumentException("sourceBuffer must not be VK_NULL_HANDLE");
+        }
+        requireUploadArguments(target.buffer(), destinationOffset, length);
+        if (length == 0L) {
+            return;
+        }
+        if ((sourceOffset & 3L) != 0L || (length & 3L) != 0L) {
+            throw new IllegalArgumentException("buffer-to-buffer copies need 4-byte aligned"
+                    + " sourceOffset and length: " + sourceOffset + ", " + length);
+        }
+        this.pendingUploads.add(obtainPendingUpload(target, destinationOffset, sourceBuffer, sourceOffset, length));
+        this.uploadCopiesBatched++;
+        this.uploadCopyBytes += length;
+        if (kind >= 0 && kind < this.uploadCopiesByKind.length) {
+            this.uploadCopiesByKind[kind]++;
+            this.uploadBytesByKind[kind] += length;
+        }
     }
 
     /**
@@ -6719,6 +6778,7 @@ public final class VulkanContext {
                 // destinations are visited in first-appearance order.
                 int pendingCount = this.pendingUploads.size();
                 long[] destinations = new long[pendingCount];
+                long[] sources = new long[pendingCount];
                 for (int i = 0; i < pendingCount; i++) {
                     // Resolved here, not at record time: a growth between the two replaced the handle, and the offset
                     // stayed valid, so the copy belongs in the buffer the object has now. A destination that is gone
@@ -6728,6 +6788,16 @@ public final class VulkanContext {
                     if (destinations[i] == VK_NULL_HANDLE) {
                         this.uploadSkippedDeletedDestinations++;
                     }
+                    // The copy's source: the upload ring for staged copies, or the producer's own
+                    // buffer for buffer-to-buffer copies (final-form Step 5's staging chunks). A
+                    // vkCmdCopyBuffer names exactly one source, so the destination grouping below
+                    // is refined by source within each destination - never across destinations,
+                    // and a destination's copies keep their record order within each source
+                    // group. Ring copies and chunk copies into one destination always write
+                    // disjoint ranges (an upload travels one path or the other), so the
+                    // refinement cannot reorder overlapping writes (contract UO-1).
+                    long namedSource = this.pendingUploads.get(i).sourceBuffer;
+                    sources[i] = namedSource != VK_NULL_HANDLE ? namedSource : this.uploadRingBuffer;
                 }
                 long[] distinctDestinations = new long[pendingCount];
                 int distinctCount = 0;
@@ -6747,31 +6817,56 @@ public final class VulkanContext {
                         distinctDestinations[distinctCount++] = destination;
                     }
                 }
+                long[] distinctSources = new long[pendingCount];
                 for (int d = 0; d < distinctCount; d++) {
                     long batchDestination = distinctDestinations[d];
-                    int batchCount = 0;
+                    int sourceCount = 0;
                     for (int i = 0; i < pendingCount; i++) {
                         if (destinations[i] != batchDestination) {
                             continue;
                         }
-                        PendingUpload pending = this.pendingUploads.get(i);
-                        if (batchCount == maxBatchRegions) {
-                            copyRegions.position(0).limit(batchCount);
-                            vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
-                            batchCount = 0;
+                        long source = sources[i];
+                        boolean seen = false;
+                        for (int j = 0; j < sourceCount; j++) {
+                            if (distinctSources[j] == source) {
+                                seen = true;
+                                break;
+                            }
                         }
-                        copyRegions.limit(maxBatchRegions);
-                        copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
-                                .dstOffset(pending.destinationOffset)
-                                .size(pending.size);
-                        batchCount++;
-                        copies++;
-                        recordedBytes += pending.size;
-                        uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                        if (!seen) {
+                            distinctSources[sourceCount++] = source;
+                        }
                     }
-                    if (batchCount > 0) {
-                        copyRegions.position(0).limit(batchCount);
-                        vkCmdCopyBuffer(commandBuffer, this.uploadRingBuffer, batchDestination, copyRegions);
+                    for (int s = 0; s < sourceCount; s++) {
+                        long batchSource = distinctSources[s];
+                        int batchCount = 0;
+                        for (int i = 0; i < pendingCount; i++) {
+                            if (destinations[i] != batchDestination || sources[i] != batchSource) {
+                                continue;
+                            }
+                            PendingUpload pending = this.pendingUploads.get(i);
+                            if (batchCount == maxBatchRegions) {
+                                copyRegions.position(0).limit(batchCount);
+                                vkCmdCopyBuffer(commandBuffer, batchSource, batchDestination, copyRegions);
+                                batchCount = 0;
+                            }
+                            copyRegions.limit(maxBatchRegions);
+                            copyRegions.get(batchCount).srcOffset(pending.stagingOffset)
+                                    .dstOffset(pending.destinationOffset)
+                                    .size(pending.size);
+                            batchCount++;
+                            copies++;
+                            recordedBytes += pending.size;
+                            if (batchSource == this.uploadRingBuffer) {
+                                // Only ring copies own a ring slot; a chunk copy's source
+                                // range is the chunk pool's business, retired by timeline.
+                                uploadSlotMask |= 1L << (int) (pending.stagingOffset / UPLOAD_SLOT_BYTES);
+                            }
+                        }
+                        if (batchCount > 0) {
+                            copyRegions.position(0).limit(batchCount);
+                            vkCmdCopyBuffer(commandBuffer, batchSource, batchDestination, copyRegions);
+                        }
                     }
                 }
                 // The copies are transfer writes; making them available to every later stage here means the caller's
