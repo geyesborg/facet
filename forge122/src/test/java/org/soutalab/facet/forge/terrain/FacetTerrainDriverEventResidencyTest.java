@@ -176,6 +176,12 @@ class FacetTerrainDriverEventResidencyTest {
                 "the light sweep's kill switch is a probe, not a deletion");
         assertTrue(driver.contains("tickEventResidency();"),
                 "the tick routes to the event bookkeeping while the probe is on");
+        assertTrue(driver.contains("void reconcileArrivedColumn(int cx, int cz)"),
+                "the arrived-column reconcile exists (the post-fill seat)");
+        assertTrue(driver.contains("reconcileArrivedColumn(colX, colZ);"),
+                "the full-column arrival mark drives the arrived-column reconcile");
+        assertTrue(driver.contains("reconcileArrivedColumn(x, z);"),
+                "the section reconcile routes an unregistered column through the arrival reconcile");
     }
 
     // ------------------------------------------------------------------

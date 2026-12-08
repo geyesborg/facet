@@ -424,24 +424,29 @@ public final class FacetTerrainDriver {
     private final LongOpenHashSet ingestedLodChunks = new LongOpenHashSet();
 
     /**
-     * Event-driven residency (redesign PR-1, probe {@code facet.terrain.eventResidency},
-     * default on since final-form Step 1, reverted to opt-in by the ffresidency-1208
-     * containment): the ChunkProviderClient load/unload seats maintain {@link #present},
-     * {@link #loadedChunkColumns} and {@link #populatedChunks} incrementally through
-     * {@link #onChunkLoaded} / {@link #onChunkUnloaded}, and the per-tick
+     * Event-driven residency (redesign PR-1, probe {@code facet.terrain.eventResidency}):
+     * the ChunkProviderClient load/unload seats and the chunk-arrival render mark
+     * maintain {@link #present}, {@link #loadedChunkColumns} and
+     * {@link #populatedChunks} incrementally through {@link #onChunkLoaded} /
+     * {@link #onChunkUnloaded} / {@link #reconcileArrivedColumn}, and the per-tick
      * {@link #diffLoadedSections} walk runs only once per world, to seed them.
      * Read once at class load like the terrain census switch - the probe is a launch
      * argument, not a runtime toggle. Off, the event entry points return at their head
      * and every set is diff-maintained exactly as before (the diff survives as the seed
      * and as {@link #tickEventResidency}'s probe-off arm).
      * <p>
-     * The default was reverted because the event-maintained sets starve in practice:
-     * the discrimination leg (FFBLACK-DISCRIM-2026-12-08) measured present sections
-     * at 170 against the diff path's 3218 in the same scene, recovering to 3302 with
-     * this probe off - the load seat reads the chunk's storages at loadChunk return,
-     * before the chunk-data packet fills them, so most sections never register and
-     * no later event re-adds them (FFRESIDENCY-2026-12-08). The event path stays
-     * available as an opt-in probe until that seat is reworked.
+     * The seat division is load-bearing: the load seat fires at {@code loadChunk}
+     * return, when the chunk is freshly created and the chunk-data packet has not
+     * filled it yet, so it owns the lifecycle bookkeeping (the block-entity index)
+     * and registers only content that is already readable; an arrival's sections
+     * register at the packet's own render mark, the first seat that runs after
+     * {@code fillChunk}. The first form of this path read the storages at the load
+     * seat only and starved in practice - the discrimination leg
+     * (FFBLACK-DISCRIM-2026-12-08) measured present sections at 170 against the
+     * diff path's 3218 in the same scene, recovering to 3302 with this probe off -
+     * which is why the ffresidency-1208 containment reverted the default to opt-in
+     * until the seat was reworked (FFRESIDENCY-2026-12-08,
+     * FFRESIDENCY-FIX-2026-12-08).
      */
     public static final boolean EVENT_RESIDENCY =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.eventResidency");
@@ -998,29 +1003,34 @@ public final class FacetTerrainDriver {
                 && (minX & 15) == 15 && (maxX & 15) == 0
                 && (minZ & 15) == 15 && (maxZ & 15) == 0;
         if (unexpandedFullColumn || expandedFullColumn) {
+            int colX = expandedFullColumn ? x0 + 1 : x0;
+            int colZ = expandedFullColumn ? z0 + 1 : z0;
             if (EVENT_RESIDENCY) {
-                // Event mode owns column residency: a full-column box is the chunk
-                // arrival/unload notification, and doPreChunk runs the provider's
-                // load/unload (and with it the residency event) before the
-                // render-update mark that produced this box, so by the time the box
-                // arrives the residency is already applied. Running the box would
-                // only re-queue the neighbour columns - the fan-out the W1-1
-                // suppression exists to skip, which the diff-era test below can no
-                // longer see because the column is already known by then.
+                // Event mode owns column residency, but the two notifications
+                // this box carries reach it in different states. The unload half
+                // ran its provider call (and with it the residency event) before
+                // the mark, so its residency is already applied. The arrival half
+                // is the chunk-data packet's own mark, which fires after
+                // fillChunk has written the block data the loadChunk seat read
+                // too early - this box is the first seat that can read the
+                // arrived column truthfully. Reconciling the one column against
+                // its chunk as it now stands registers an arrival's sections; a
+                // column the provider no longer holds reconciles to nothing, so
+                // the neighbour fan-out the W1-1 suppression exists to skip
+                // stays skipped either way.
+                reconcileArrivedColumn(colX, colZ);
                 if (stats) {
                     setupStats.noteMarkAreaSuppressed();
                 }
                 return;
             }
-            int colX = expandedFullColumn ? x0 + 1 : x0;
-            int colZ = expandedFullColumn ? z0 + 1 : z0;
             // Diff mode has no chunk events: this notification (the arrival,
             // unload or re-send of the column, per the shape analysis above) is
             // the seat that learns the column's content may have been replaced,
             // so the cache drops the column here - before either early return
             // below, and before the fall-through re-queue assembles any
-            // neighbourhood from it. In event mode the residency events have
-            // already applied the same invalidation; detach is idempotent.
+            // neighbourhood from it. (With the probe on, the event arm above
+            // owns this box and this arm is never reached.)
             sharedRawCache.invalidateColumn(
                     net.minecraft.util.math.ChunkPos.asLong(colX, colZ), colX, colZ);
             boolean unknownColumn = !loadedChunkColumns.contains(
@@ -1751,8 +1761,13 @@ public final class FacetTerrainDriver {
 
     /**
      * A chunk finished loading (the ChunkProviderClient {@code loadChunk} seat; at the
-     * seat's return the chunk is in the provider's map and marked loaded): registers
-     * the column and every non-empty section it carries, mirroring one pass of
+     * seat's return the chunk is in the provider's map and marked loaded): indexes
+     * the chunk's block entities and registers whatever content is already
+     * readable. A freshly created chunk carries no block data yet - the chunk-data
+     * packet fills it after this seat - so for the common arrival the registration
+     * below lands nothing and the column's sections register at the packet's
+     * render mark instead ({@link #reconcileArrivedColumn}); a chunk that arrives
+     * pre-filled registers here in full, mirroring one pass of
      * {@link #diffLoadedSections} over that single chunk. Inert unless the
      * event-residency probe is on.
      */
@@ -1904,6 +1919,54 @@ public final class FacetTerrainDriver {
     }
 
     /**
+     * Reconciles one column's residency with its chunk's content as it stands now
+     * (event mode): the arrival half of the full-column notification in
+     * {@link #scheduleRebuildForBlockArea} is the chunk-data packet's own render
+     * mark, which fires after {@code fillChunk} has written the block data into
+     * the chunk the {@code loadChunk} seat returned empty - so this seat, not the
+     * load seat, is where an arrival's sections can first be read truthfully.
+     * Mirrors one pass of {@link #diffLoadedSections} over the single chunk: a
+     * filled column registers with its non-empty sections (a section a re-send
+     * emptied vanishes, a filled one appears), a column a re-send emptied
+     * wholesale vanishes like an unload, and a column the provider no longer
+     * holds - the unload half of the notification pair, whose residency the
+     * unload event already applied - is left alone.
+     */
+    void reconcileArrivedColumn(int cx, int cz) {
+        if (world == null) {
+            return;
+        }
+        Chunk chunk = world.getChunkProvider().getLoadedChunk(cx, cz);
+        if (chunk == null) {
+            return;
+        }
+        long colKey = net.minecraft.util.math.ChunkPos.asLong(cx, cz);
+        if (chunk.isEmpty()) {
+            // A re-send can empty a column the events registered while it was
+            // full; the diff would drop it from every set on its next pass.
+            if (loadedChunkColumns.contains(colKey)) {
+                applyColumnUnloaded(cx, cz);
+            }
+            return;
+        }
+        applyColumnLoaded(colKey, chunk.isLightPopulated());
+        ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
+        int added = 0;
+        for (int y = 0; y < storages.length; y++) {
+            ExtendedBlockStorage storage = storages[y];
+            if (applySectionEmptiness(key(cx, y, cz), storage != null && !storage.isEmpty())) {
+                added++;
+            }
+        }
+        if (statsActive) {
+            if (added > 0) {
+                setupStats.noteDirtyAddedByDiff(added);
+            }
+            setupStats.noteDiffSets(present.size(), loadedChunkColumns.size());
+        }
+    }
+
+    /**
      * Reconciles one section's residency with its chunk's actual storage (event mode):
      * block edits inside a loaded column change a section's emptiness without any
      * chunk event, and the diff used to re-derive it on the next tick - a section that
@@ -1915,13 +1978,25 @@ public final class FacetTerrainDriver {
      * @return true when the section was newly queued by the reconciliation
      */
     boolean reconcileSectionEmptiness(int x, int y, int z) {
-        if (world == null
-                || !loadedChunkColumns.contains(net.minecraft.util.math.ChunkPos.asLong(x, z))) {
+        if (world == null) {
             return false;
         }
         Chunk chunk = world.getChunkProvider().getLoadedChunk(x, z);
         if (chunk == null) {
             return false;
+        }
+        long colKey = net.minecraft.util.math.ChunkPos.asLong(x, z);
+        if (!loadedChunkColumns.contains(colKey) || chunk.isEmpty()) {
+            // The column's registration does not match its content: either the
+            // events never registered it (a column that filled without an
+            // arrival the seats caught - the emptiness test below would refuse
+            // it forever, the starvation shape) or its content is gone while
+            // the registration stands. Reconcile the whole column from its
+            // chunk first, then read the section's state as reconciled.
+            reconcileArrivedColumn(x, z);
+            if (!loadedChunkColumns.contains(colKey)) {
+                return false;
+            }
         }
         ExtendedBlockStorage[] storages = chunk.getBlockStorageArray();
         if (y < 0 || y >= storages.length) {

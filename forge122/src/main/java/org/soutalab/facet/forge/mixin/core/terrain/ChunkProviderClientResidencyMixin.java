@@ -18,10 +18,16 @@ import org.soutalab.facet.forge.terrain.FacetTerrainDriver;
  * 1.12.2 {@code loadChunk} has put the new chunk into the map and marked it loaded by
  * then, and {@code unloadChunk} has already removed the chunk from the map (the
  * removal is synchronous in this version - there is no unload queue or tick drain to
- * wait for), so the driver's event-maintained sets read exactly what the diff would
- * have read from the map. {@code WorldClient.doPreChunk} runs the provider call
- * before its render-update mark, which is what lets the driver's full-column rebuild
- * boxes treat the residency as already applied.
+ * wait for). The unload hook therefore reads exactly the transition the diff would
+ * have read from the map. The load hook does not: it fires before the chunk-data
+ * packet fills the chunk, so the chunk it returns is still empty and carries no
+ * sections to register - the driver takes the lifecycle bookkeeping (the
+ * block-entity index) here and registers an arrival's sections at the packet's own
+ * render-update mark instead, the first seat after {@code fillChunk}
+ * ({@code FacetTerrainDriver.reconcileArrivedColumn}, driven from the full-column
+ * rebuild box). {@code WorldClient.doPreChunk} runs the provider call before its
+ * render-update mark, which is what orders the unload event ahead of the mark that
+ * reports it.
  * <p>
  * {@code require = 0} and a probe check at the head of each hook, the tick
  * instruments' rule: with the probe off (the default) the hooks are two comparisons
