@@ -846,13 +846,6 @@ public final class FacetTerrainDriver {
         pendingBuildGenerations.clear();
         littleTiles.reset();
         ingestedLodChunks.clear();
-        // The event path re-seeds from a fresh diff in the new world (its sets were
-        // just cleared with everything else), and no ingest queued against the old
-        // world may drain into the new one.
-        eventResidencySynced = false;
-        eventSweepTicks = 0;
-        pendingLodIngest.clear();
-        tileEntityPopulationByColumn.clear();
         if (lodDriver != null) {
             lodDriver.onWorldUnload(backend);
         }
@@ -864,6 +857,13 @@ public final class FacetTerrainDriver {
         org.soutalab.facet.forge.terrain.StaticBeBaker.STORE.clear();
         org.soutalab.facet.impl.render.entity.EntityBearingChunks.clear(this.world);
         this.world = world;
+        // The event path re-seeds from a fresh diff in the new world (its sets were
+        // just cleared with everything else), and no ingest queued against the old
+        // world may drain into the new one.
+        eventResidencySynced = false;
+        eventSweepTicks = 0;
+        pendingLodIngest.clear();
+        tileEntityPopulationByColumn.clear();
     }
 
     /** Retires the build scheduler when the configured mesh thread count has moved. */
