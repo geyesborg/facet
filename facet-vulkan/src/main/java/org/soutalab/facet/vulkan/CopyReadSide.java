@@ -53,6 +53,11 @@ final class CopyReadSide {
     /** How many chain-time image dumps have been written (bounded; see {@code facet$dumpImagesAtChainTime}). */
     int chainFrameDumps;
 
+    /** The lightmap identity (glId + size) the per-frame size line last recorded, so it records on change only. */
+    private int lastLightmapRecordedId = -1;
+    private int lastLightmapRecordedW = -1;
+    private int lastLightmapRecordedH = -1;
+
     /**
      * The texture-copy path, extracted (task-63 / R1a). Every counter the summary reads lives in the service and is
      * read back through its accessors, so the summary's strings are unchanged while the state has one owner.
@@ -1640,7 +1645,17 @@ final class CopyReadSide {
                 funnel.facet$establishAtlasImage(lightmapId, funnel.lightmapTexture, "lightmap");
                 funnel.lightmapSourceGlId = lightmapId;
                 int[] lightmapSize = textureSize(lightmapId);
-                frame.reports.record("lightmap: gl texture " + lightmapId + " " + lightmapSize[0] + "x" + lightmapSize[1]);
+                // Record on identity/size change only (prodwave26 candidate 8): this
+                // branch runs every frame and the identical line each frame only grew
+                // BackendDiagnostics.lines; the printed copy was already de-duplicated
+                // by printedRecords, so no log output is lost.
+                if (lightmapId != lastLightmapRecordedId || lightmapSize[0] != lastLightmapRecordedW
+                        || lightmapSize[1] != lastLightmapRecordedH) {
+                    lastLightmapRecordedId = lightmapId;
+                    lastLightmapRecordedW = lightmapSize[0];
+                    lastLightmapRecordedH = lightmapSize[1];
+                    frame.reports.record("lightmap: gl texture " + lightmapId + " " + lightmapSize[0] + "x" + lightmapSize[1]);
+                }
                 funnel.lightmapGlId = lightmapId;
                 funnel.lightmapRefreshCountdown = 1;
             } else {

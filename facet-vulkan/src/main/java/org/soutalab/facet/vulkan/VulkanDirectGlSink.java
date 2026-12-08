@@ -623,7 +623,16 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
             refuseDraw(SAMPLER_UNBOUND, "sampler bindings are missing or exceed the available layout");
             return null;
         }
-        ResolvedSampler[] resolved = new ResolvedSampler[program.samplerCount];
+        // Reuse the program's scratch (prodwave26 candidate 6): both call sites consume
+        // the result synchronously through allocateSamplerSet, whose frame cache copies
+        // the values into its key (SamplerSetKey.copyOf) and never retains the array,
+        // and no nested resolveSamplers call intervenes. A refusal returns null with the
+        // scratch partially filled; the next call refills every seat before any use.
+        ResolvedSampler[] resolved = program.resolvedSamplersScratch;
+        if (resolved == null || resolved.length != program.samplerCount) {
+            resolved = new ResolvedSampler[program.samplerCount];
+            program.resolvedSamplersScratch = resolved;
+        }
         var main = DirectGlFrameBridge.mainImages();
         for (int i = 0; i < resolved.length; i++) {
             long id = program.samplerTextures[i];
@@ -3996,6 +4005,8 @@ public final class VulkanDirectGlSink implements DirectGlVulkanSink {
         DirectGlBlockPlan.Plan blockPlan = DirectGlBlockPlan.plan(null);
         /** The executor's per-draw resolved block buffers, in {@link #blocks} order. */
         BlockBufferDesc[] blockBuffers;
+        /** Reusable per-draw resolved sampler scratch, sized to {@link #samplerCount} (prodwave26 candidate 6). */
+        ResolvedSampler[] resolvedSamplersScratch;
         /** The program's own pipeline layout when it has blocks; the shared one otherwise. */
         long programLayout = VK_NULL_HANDLE;
     }

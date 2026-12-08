@@ -39,7 +39,16 @@ final class DirectGlBlockBuffers {
      */
     static BlockBufferDesc[] resolve(DirectGlRecords.Program program, DirectGlResourceStore store) {
         var blocks = program.compiled.blocks();
-        BlockBufferDesc[] out = new BlockBufferDesc[blocks.size()];
+        // Reuse the program's scratch array (prodwave26 candidate 5): the only sink
+        // implementation, VulkanDirectGlSink.setProgramBlockBuffers, clones the array
+        // before retaining it (BlockBufferDesc is an immutable record), and every call
+        // site passes the result to that sink synchronously with no nested resolve in
+        // between, so refilling the scratch cannot disturb a retained copy.
+        BlockBufferDesc[] out = program.blockBuffersScratch;
+        if (out == null || out.length != blocks.size()) {
+            out = new BlockBufferDesc[blocks.size()];
+            program.blockBuffersScratch = out;
+        }
         int uniformIndex = 0;
         for (int i = 0; i < blocks.size(); i++) {
             BlockBinding block = blocks.get(i);
