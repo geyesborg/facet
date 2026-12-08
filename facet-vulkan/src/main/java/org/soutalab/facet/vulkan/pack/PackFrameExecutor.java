@@ -93,6 +93,15 @@ public final class PackFrameExecutor implements AutoCloseable {
          */
         long[] resolvedStampBySlotSlice;
         /**
+         * The pre-bound flip-state variants of this program's seats
+         * (final-form Step 7, probe only): per (slot, slice) a small table
+         * of {@link CompiledPackGraph.Variant}, one per distinct U-2 stamp
+         * the seat has observed under the live retire generation. Null
+         * unless the compiled-graph probe is on.
+         */
+        CompiledPackGraph.Variant[][] graphVariantsBySlotSlice;
+        int[] graphVariantCountsBySlotSlice;
+        /**
          * The fallback-census notes the snapshot's resolution recorded, per
          * (slot, slice) (K-13): a U-2 cache hit skips the resolution, so it
          * replays these notes instead - the census counts one fall per bind
@@ -324,6 +333,24 @@ public final class PackFrameExecutor implements AutoCloseable {
     // stage-target binder copies the handle map, descriptor writes are applied
     // by writeSet on the spot), so no scratch content ever escapes its seat.
     private static final int SLICE_COUNT = PackStageSlice.values().length;
+    /**
+     * Final-form Step 7 probe ({@code -Dfacet.debug.probes=facet.pack.compiledGraph=true},
+     * default off): set-0 binds are served by {@link CompiledPackGraph}'s
+     * pre-bound flip-state variants and program-input transitions by its
+     * precomputed plans. Off, both seats run the legacy per-frame derivation
+     * (U-2 stamp cache, per-call transition walk) unchanged.
+     */
+    private static final boolean COMPILED_PACK_GRAPH =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.pack.compiledGraph");
+    /**
+     * The context image-view retire generation the live graph variants were
+     * built under: a move retires the whole variant pool (UO-2), because a
+     * variant may name a view or sampler the move retired.
+     */
+    private long graphRetireGeneration = -1L;
+    /** Precomputed input-transition plans by program key (probe only, built lazily). */
+    private final Map<String, List<CompiledPackGraph.TransitionOp>> graphTransitionPlans =
+            new HashMap<>();
     // prodwave18b (PRODWAVE17 C5): values() clones the enum array on every call; the
     // per-frame uniform loop iterates this cached copy instead (enum order is fixed).
     private static final PackStageSlice[] SLICES = PackStageSlice.values();
@@ -628,6 +655,20 @@ public final class PackFrameExecutor implements AutoCloseable {
                 java.util.Arrays.fill(info.writtenResizeGenBySlotSlice, -1L);
                 info.lastWritesBySlotSlice = new PackDescriptorManager.Write[count][];
                 info.resolvedStampBySlotSlice = new long[count];
+                if (COMPILED_PACK_GRAPH) {
+                    info.graphVariantsBySlotSlice =
+                            new CompiledPackGraph.Variant[count][];
+                    for (int seat = 0; seat < count; seat++) {
+                        CompiledPackGraph.Variant[] variants =
+                                new CompiledPackGraph.Variant[
+                                        CompiledPackGraph.MAX_VARIANTS_PER_SEAT];
+                        for (int v = 0; v < variants.length; v++) {
+                            variants[v] = new CompiledPackGraph.Variant();
+                        }
+                        info.graphVariantsBySlotSlice[seat] = variants;
+                    }
+                    info.graphVariantCountsBySlotSlice = new int[count];
+                }
                 info.fallbackNotesBySlotSlice = new java.util.List[count];
                 for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
                     if (binding.kind() == DescriptorBindingPlan.Kind.STORAGE_BUFFER
@@ -4254,6 +4295,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         if (info == null) {
             return;
         }
+        if (COMPILED_PACK_GRAPH) {
+            transitionProgramInputsCompiled(cmd, programKey, info, readOnlyDepthTarget);
+            return;
+        }
         for (PackDescriptorManager.LayoutBinding binding : info.layoutBindings) {
             String name = info.nameByBinding.get(binding.binding());
             if (name == null || !attachments.has(name)) {
@@ -4269,6 +4314,41 @@ public final class PackFrameExecutor implements AutoCloseable {
                                 PackAttachments.pipelineStageMaskForShaderStages(binding.stageMask());
                         attachments.transitionReadToSampled(cmd, name,
                                 mipRequested(programKey, name), consumerStages);
+                    }
+                }
+                default -> {
+                }
+            }
+        }
+    }
+
+    /**
+     * The compiled-graph form of {@link #transitionProgramInputs}
+     * (final-form Step 7, probe only): the walk's per-binding derivation -
+     * the name lookup, the attachment existence check, the consumer stage
+     * mask, the mip answer - was flattened into {@link CompiledPackGraph}'s
+     * op list from registration data that cannot change for this executor's
+     * lifetime, so this loop only replays it, in the walk's order. The one
+     * per-call input, the early-Z read-only depth target, is still compared
+     * against each op's name at the call.
+     */
+    private void transitionProgramInputsCompiled(VkCommandBuffer cmd, String programKey,
+                                                 ProgramInfo info, String readOnlyDepthTarget) {
+        List<CompiledPackGraph.TransitionOp> ops = graphTransitionPlans.get(programKey);
+        if (ops == null) {
+            ops = CompiledPackGraph.buildTransitionOps(info.layoutBindings, info.nameByBinding,
+                    attachments::has, programKey, mipmappedInputsByProgram);
+            graphTransitionPlans.put(programKey, ops);
+        }
+        for (CompiledPackGraph.TransitionOp op : ops) {
+            switch (op.kind()) {
+                case STORAGE_IMAGE -> attachments.transitionReadToGeneral(cmd, op.name());
+                case SAMPLED_IMAGE, COMBINED_IMAGE_SAMPLER -> {
+                    if (readOnlyDepthTarget != null && readOnlyDepthTarget.equals(op.name())) {
+                        attachments.transitionReadToDepthReadOnly(cmd, op.name());
+                    } else {
+                        attachments.transitionReadToSampled(cmd, op.name(),
+                                op.mipNeeded(), op.consumerStages());
                     }
                 }
                 default -> {
@@ -4383,6 +4463,10 @@ public final class PackFrameExecutor implements AutoCloseable {
         ProgramInfo info = programs.get(programKey);
         boolean cacheable = info != null && slot >= 0 && slot < framesInFlight;
         int flag = cacheable ? slot * SLICE_COUNT + slice.ordinal() : -1;
+        if (COMPILED_PACK_GRAPH && cacheable
+                && tryGraphBind(cmd, bindPoint, programKey, info, flag, slot, env, slice)) {
+            return;
+        }
         long stamp = 0L;
         if (cacheable) {
             // U-2: while every input resolution reads is unchanged since the
@@ -4479,6 +4563,91 @@ public final class PackFrameExecutor implements AutoCloseable {
             nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
                     0, 1, descriptorSetBind1Addr, 0, 0L);
         }
+    }
+
+    /**
+     * Serves one set-0 bind from the compiled graph's pre-bound variants
+     * (final-form Step 7, probe only). Returns false when the seat cannot be
+     * served - the variant budget is spent or the variant pool is exhausted -
+     * and the caller falls back to the legacy shared-set path, whose snapshot
+     * bookkeeping this method never touches: the two mechanisms own disjoint
+     * sets, so a fallback bind and a variant bind of one seat cannot
+     * contaminate each other's contents.
+     *
+     * <p>The variant key is the U-2 resolution stamp itself, so a variant hit
+     * carries exactly the writes the legacy stamp hit would have kept: the
+     * stamp's soundness contract (an equal stamp means resolution would
+     * reproduce the snapshot) is the equivalence proof. What the graph adds
+     * over the stamp cache is that a stamp the seat has seen before - the
+     * ping-pong flip returning to its other side - is served by the set
+     * pre-bound for it, with no resolution and no descriptor update at all.
+     */
+    private boolean tryGraphBind(VkCommandBuffer cmd, int bindPoint, String programKey,
+                                 ProgramInfo info, int flag, int slot,
+                                 PackFrameEnvironment env, PackStageSlice slice) {
+        if (info.graphVariantsBySlotSlice == null) {
+            return false;
+        }
+        long retireGeneration = context.imageViewRetireGeneration();
+        if (retireGeneration != graphRetireGeneration) {
+            // UO-2: any live variant may name a view or sampler the move
+            // retired. Drop the whole table and retire its pool through the
+            // retire queue; binds already recorded keep their sets alive
+            // until the GPU timeline passes them.
+            graphRetireGeneration = retireGeneration;
+            descriptors.retireGraphPool();
+            for (ProgramInfo program : programs.values()) {
+                if (program.graphVariantCountsBySlotSlice != null) {
+                    java.util.Arrays.fill(program.graphVariantCountsBySlotSlice, 0);
+                }
+            }
+        }
+        long stamp = resolutionStamp(info, slot, env);
+        CompiledPackGraph.Variant[] variants = info.graphVariantsBySlotSlice[flag];
+        int count = info.graphVariantCountsBySlotSlice[flag];
+        int index = CompiledPackGraph.indexOfStamp(variants, count, stamp);
+        if (index >= 0) {
+            CompiledPackGraph.Variant variant = variants[index];
+            // K-13, as on a U-2 stamp hit: replay the resolution's fallback
+            // notes so the census keeps its per-resolution counting.
+            if (variant.fallbackNotes != null) {
+                for (PackTextures.FallbackReason reason : variant.fallbackNotes) {
+                    PackTextures.noteFallback(reason, currentFrameId);
+                }
+            }
+            lastPreparedSet0 = variant.set;
+            if (cmd != null) {
+                descriptorSetBind1.put(0, variant.set);
+                nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                        0, 1, descriptorSetBind1Addr, 0, 0L);
+            }
+            return true;
+        }
+        if (!CompiledPackGraph.admitsVariant(count)) {
+            return false;
+        }
+        long graphSet = descriptors.graphSet(programKey);
+        if (graphSet == 0L) {
+            return false;
+        }
+        List<PackDescriptorManager.Write> resolved = resolveWrites(programKey, slot, env, slice);
+        capturingFallbacks = false;
+        // K-13: keep the resolution's fallback notes beside its variant.
+        List<PackTextures.FallbackReason> notes = fallbackCaptureScratch.isEmpty()
+                ? null : new java.util.ArrayList<>(fallbackCaptureScratch);
+        descriptors.writeSet(graphSet, resolved);
+        CompiledPackGraph.Variant variant = variants[count];
+        variant.stamp = stamp;
+        variant.set = graphSet;
+        variant.fallbackNotes = notes;
+        info.graphVariantCountsBySlotSlice[flag] = count + 1;
+        lastPreparedSet0 = graphSet;
+        if (cmd != null) {
+            descriptorSetBind1.put(0, graphSet);
+            nvkCmdBindDescriptorSets(cmd, bindPoint, descriptors.pipelineLayout(programKey),
+                    0, 1, descriptorSetBind1Addr, 0, 0L);
+        }
+        return true;
     }
 
     /**

@@ -127,6 +127,18 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
     /**
+     * Final-form Step 7 probe ({@code -Dfacet.debug.probes=facet.vulkan.persistentDescriptors=true},
+     * default off): the terrain image descriptors are treated as a persistent
+     * per-slot table - a slot's sets are rewritten only when the full written
+     * tuple (atlas view, lightmap view, atlas sampler, lightmap sampler,
+     * capture family count) changes, not on the view pair alone. A sampler
+     * recreation (TP-5) moves the tuple's sampler handle, so it forces the
+     * rewrite through the same comparison rather than through the boundViews
+     * reset alone. Off, the gate is the legacy view-pair check, unchanged.
+     */
+    private static final boolean PERSISTENT_DESCRIPTORS =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.persistentDescriptors");
+    /**
      * PR-4 (redesign): the logical-region hierarchy's master switch, owned by the store
      * ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true}, default off). While
      * on, the cull programs are the region variants (one extra region-record binding) and
@@ -461,6 +473,32 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private static int atlasSamplerReports;
     private final long lightmapSampler;
     private final long[][] boundViews = new long[FRAME_SLOTS][2];
+    /**
+     * The written image-descriptor tuple per slot (persistent-descriptor
+     * probe only): {atlas view, lightmap view, atlas sampler, lightmap
+     * sampler, capture family count}, with {@link #imageTupleWritten}
+     * marking slots whose sets carry the tuple.
+     */
+    private final long[][] writtenImageTuples = new long[FRAME_SLOTS][5];
+    private final boolean[] imageTupleWritten = new boolean[FRAME_SLOTS];
+
+    /**
+     * Whether one slot's persistent image-descriptor table must be
+     * (re)written for the given live tuple: always when the slot was never
+     * written, otherwise exactly when one component moved - a view swap, a
+     * sampler recreation (TP-5), or the capture family count changing.
+     */
+    static boolean imageDescriptorRewriteNeeded(boolean written, long[] writtenTuple,
+                                                long atlasView, long lightmapView,
+                                                long atlasSampler, long lightmapSampler,
+                                                int families) {
+        return !written
+                || writtenTuple[0] != atlasView
+                || writtenTuple[1] != lightmapView
+                || writtenTuple[2] != atlasSampler
+                || writtenTuple[3] != lightmapSampler
+                || writtenTuple[4] != families;
+    }
 
     private final TerrainStageProgram[] axisPrograms = new TerrainStageProgram[KIND_COUNT];
     private final TerrainStageProgram[] generalPrograms = new TerrainStageProgram[KIND_COUNT];
@@ -1283,7 +1321,22 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         int kindOrdinal = kind.ordinal();
         int slot = Math.floorMod(frameSlot, FRAME_SLOTS);
         uploadFrameDescriptors(slot);
-        if (boundViews[slot][0] != atlasView || boundViews[slot][1] != lightmapView) {
+        if (PERSISTENT_DESCRIPTORS) {
+            int families = sampleCaptureArmed ? 2 : 1;
+            if (imageDescriptorRewriteNeeded(imageTupleWritten[slot], writtenImageTuples[slot],
+                    atlasView, lightmapView, atlasSampler, lightmapSampler, families)) {
+                writeImageDescriptors(slot, atlasView, lightmapView);
+                long[] tuple = writtenImageTuples[slot];
+                tuple[0] = atlasView;
+                tuple[1] = lightmapView;
+                tuple[2] = atlasSampler;
+                tuple[3] = lightmapSampler;
+                tuple[4] = families;
+                imageTupleWritten[slot] = true;
+            }
+            boundViews[slot][0] = atlasView;
+            boundViews[slot][1] = lightmapView;
+        } else if (boundViews[slot][0] != atlasView || boundViews[slot][1] != lightmapView) {
             writeImageDescriptors(slot, atlasView, lightmapView);
             boundViews[slot][0] = atlasView;
             boundViews[slot][1] = lightmapView;

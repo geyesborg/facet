@@ -260,6 +260,95 @@ final class PackDescriptorManager implements AutoCloseable {
     private final Map<String, ProgramDescriptors> programs = new LinkedHashMap<>();
     private long pool;
 
+    // -- compiled-graph variant sets (final-form Step 7) ---------------------------
+    // The pre-bound flip-state variants of CompiledPackGraph live in their own
+    // pool, separate from the shared per-slot sets above: a variant set is
+    // written once and only bound afterwards, and the whole generation is
+    // dropped when the context's image-view retire generation moves (a variant
+    // may name a retired view or sampler). Dropping is deferred through the
+    // retire queue (UO-2): the pool is destroyed only once the GPU timeline
+    // has passed every frame that recorded a bind of one of its sets.
+
+    /** Variant-pool set capacity; seats that cannot be served fall back to the shared sets. */
+    static final int GRAPH_POOL_MAX_SETS = 8192;
+    /** Variant-pool per-type descriptor budget. */
+    static final int GRAPH_POOL_DESCRIPTORS_PER_TYPE = 65536;
+
+    private long graphPool;
+
+    /**
+     * Allocates one pre-bound variant set for {@code programKey} from the
+     * graph pool, creating the pool on first use. Returns 0 when the program
+     * is unregistered or the pool is exhausted - the caller then serves the
+     * bind from the shared per-slot set instead of failing the frame.
+     */
+    long graphSet(String programKey) {
+        ProgramDescriptors program = programs.get(programKey);
+        if (program == null) {
+            return 0L;
+        }
+        ensureGraphPool();
+        VkDevice device = context.device();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            VkDescriptorSetAllocateInfo allocInfo = VkDescriptorSetAllocateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO)
+                    .descriptorPool(graphPool)
+                    .pSetLayouts(stack.longs(program.layout));
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkAllocateDescriptorSets(device, allocInfo, handle) != VK_SUCCESS) {
+                return 0L;
+            }
+            return handle.get(0);
+        }
+    }
+
+    private void ensureGraphPool() {
+        if (graphPool != 0L) {
+            return;
+        }
+        VkDevice device = context.device();
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            int[] types = {
+                    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                    VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    VK_DESCRIPTOR_TYPE_SAMPLER};
+            VkDescriptorPoolSize.Buffer sizes = VkDescriptorPoolSize.calloc(types.length, stack);
+            for (int i = 0; i < types.length; i++) {
+                sizes.get(i).type(types[i]).descriptorCount(GRAPH_POOL_DESCRIPTORS_PER_TYPE);
+            }
+            VkDescriptorPoolCreateInfo poolInfo = VkDescriptorPoolCreateInfo.calloc(stack)
+                    .sType(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO)
+                    .maxSets(GRAPH_POOL_MAX_SETS)
+                    .pPoolSizes(sizes);
+            LongBuffer handle = stack.mallocLong(1);
+            if (vkCreateDescriptorPool(device, poolInfo, null, handle) != VK_SUCCESS) {
+                throw new IllegalStateException("vkCreateDescriptorPool failed for pack graph descriptors");
+            }
+            graphPool = handle.get(0);
+        }
+    }
+
+    /**
+     * Drops the current variant pool generation: the pool handle is retired
+     * through the retire queue, so its destruction lands only after the GPU
+     * timeline passes the frames that recorded binds of its sets (UO-2). The
+     * next {@link #graphSet} call builds a fresh pool. A no-op when no
+     * variant was ever allocated.
+     */
+    void retireGraphPool() {
+        if (graphPool == 0L) {
+            return;
+        }
+        long retired = graphPool;
+        graphPool = 0L;
+        VkDevice device = context.device();
+        org.soutalab.facet.vulkan.VulkanRetireQueue.retire(device.address(),
+                () -> vkDestroyDescriptorPool(device, retired, null));
+    }
+
     // -- window material sets (Lane2Windows wiring) --------------------------------
     // A window draw's per-draw values ride the draw record (P0-4), not a set;
     // the one descriptor whose value is still per draw is its texture, and it
@@ -783,6 +872,10 @@ final class PackDescriptorManager implements AutoCloseable {
         if (pool != 0L) {
             vkDestroyDescriptorPool(device, pool, null);
             pool = 0L;
+        }
+        if (graphPool != 0L) {
+            vkDestroyDescriptorPool(device, graphPool, null);
+            graphPool = 0L;
         }
         for (int i = 0; i < windowPools.length; i++) {
             if (windowPools[i] != 0L) {
