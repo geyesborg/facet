@@ -334,7 +334,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final MemorySegment[] indirectSegments = new MemorySegment[FRAME_SLOTS];
     private final long[] indirectSegmentAddresses = new long[FRAME_SLOTS];
     private final int[] indirectCursor = new int[FRAME_SLOTS];
-    private int[] indirectStageScratch = new int[256 * 5];
     private long indirectFrame = -1L;
     /** The sink's own cursor-reset key: the frame id presented by the stream being consumed.
      *  recordPass's reset keys on the frontend's frameId field; in the shell flow both keys
@@ -1288,21 +1287,6 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     ? Math.min(end - index, MAX_INDIRECT_COMMANDS - base) : 0;
             if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkPrep");
             if (count > 0) {
-                int wordsNeeded = count * 5;
-                if (indirectStageScratch.length < wordsNeeded) {
-                    indirectStageScratch = new int[Math.max(wordsNeeded, indirectStageScratch.length * 2)];
-                }
-                int[] scratch = indirectStageScratch;
-                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
-                for (int i = 0; i < count; i++) {
-                    int command = (index + i) * 4;
-                    int dst = i * 5;
-                    scratch[dst] = packed[command];
-                    scratch[dst + 1] = 1;
-                    scratch[dst + 2] = 0;
-                    scratch[dst + 3] = packed[command + 1] * 4;
-                    scratch[dst + 4] = packed[command + 2];
-                }
                 long mappedAddr = indirectBuffers[slot].mappedAddress();
                 MemorySegment segment = indirectSegments[slot];
                 if (segment == null || indirectSegmentAddresses[slot] != mappedAddr) {
@@ -1310,8 +1294,23 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     indirectSegments[slot] = segment;
                     indirectSegmentAddresses[slot] = mappedAddr;
                 }
-                MemorySegment.copy(scratch, 0, segment, ValueLayout.JAVA_INT,
-                        (long) base * COMMAND_STRIDE, wordsNeeded);
+                if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.beginUnclassified("tdsSinkStage");
+                // The 5-int records are written straight into the mapped indirect
+                // buffer: the old path expanded them into a heap scratch array first
+                // and bulk-copied that into the same mapped range, so every staged
+                // command was written twice (scratch store, then the copy's store)
+                // and the scratch grew to the largest run ever staged. The transform
+                // itself is unchanged - same words, same order, same destination.
+                long dstBase = (long) base * 5L;
+                for (int i = 0; i < count; i++) {
+                    int command = (index + i) * 4;
+                    long dst = dstBase + i * 5L;
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst, packed[command]);
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 1L, 1);
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 2L, 0);
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 3L, packed[command + 1] * 4);
+                    segment.setAtIndex(ValueLayout.JAVA_INT, dst + 4L, packed[command + 2]);
+                }
                 if (sinkBrackets) org.soutalab.facet.vulkan.FramePassTimings.endUnclassified("tdsSinkStage");
                 if (sampleCaptureArmed) {
                     anyIndirect = true;
