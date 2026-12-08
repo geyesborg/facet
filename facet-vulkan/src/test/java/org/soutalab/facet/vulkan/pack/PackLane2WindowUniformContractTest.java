@@ -157,10 +157,16 @@ class PackLane2WindowUniformContractTest {
         String windows = source("org/soutalab/facet/vulkan/pack/PackLane2Windows.java");
         String patch = bodyBetween(windows,
                 "private void patchUniforms(", "private void writeNormalMatrix(");
+        // Zero-copy read migration (ffstep4-consumers-1208): the patch takes
+        // the draw's facts as parameters; the caller sources the rendered
+        // item id from the session's view (ring-backed) or the payload.
         assertTrue(patch.contains(
-                        "writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, payload.renderedItemId())"),
+                        "writeInt(record, OFF_CURRENT_RENDERED_ITEM_ID, renderedItemId)"),
                 "the window patch does not write the draw's captured rendered item id:"
                         + " the hand draws keep the frame block's -1");
+        assertTrue(windows.contains("drawRenderedItemId = session.inputRenderedItemId(input.id())")
+                        && windows.contains("drawRenderedItemId = payload.renderedItemId()"),
+                "the window draw does not source the rendered item id from the capture");
     }
 
     // ------------------------------------------------------- entity overlay
@@ -181,8 +187,14 @@ class PackLane2WindowUniformContractTest {
                 "private void patchUniforms(", "private void writeNormalMatrix(");
         assertTrue(patch.contains("writeVec4(record, OFF_ENTITY_COLOR,"),
                 "the window patch never lands the overlay in the entityColor seat");
-        assertTrue(patch.contains("payload.constants().overlay()"),
+        // Zero-copy read migration (ffstep4-consumers-1208): the patch reads
+        // the overlay off its constants parameter; the caller sources the
+        // constants from the session's view (ring-backed) or the payload.
+        assertTrue(patch.contains("constants.overlay()"),
                 "the window patch does not read the captured overlay");
+        assertTrue(windows.contains("drawConstants = session.inputConstants(input.id())")
+                        && windows.contains("drawConstants = payload.constants()"),
+                "the window draw does not source the draw constants from the capture");
         String model = source("org/soutalab/facet/vulkan/ModelReplay.java");
         assertTrue(model.contains("lightmap, overlay"),
                 "the model capture seat does not hand its combine over as the overlay");

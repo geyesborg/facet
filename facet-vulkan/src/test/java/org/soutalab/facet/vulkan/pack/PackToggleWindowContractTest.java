@@ -124,7 +124,10 @@ class PackToggleWindowContractTest {
         String windows = source(WINDOWS);
         assertTrue(windows.contains("if (!shadowRenderPlayer)"),
                 "the player caster is disabled unless the pack's shadowPlayer allows it");
-        assertTrue(windows.contains("payload != null && payload.player()"),
+        // Zero-copy read migration (ffstep4-consumers-1208): the gate reads
+        // the player stamp through the session's view, which answers from
+        // the capture ring or the payload without materializing either.
+        assertTrue(windows.contains("session.inputPlayer(input.id())"),
                 "the gate reads the capture's own player stamp");
     }
 
