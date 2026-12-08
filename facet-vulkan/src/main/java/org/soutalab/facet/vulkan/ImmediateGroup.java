@@ -140,6 +140,13 @@ public final class ImmediateGroup {
      */
     public float[] lightmapCoords;
     /**
+     * Whether this group takes the lightmap-only ITEM variant (item 29 (b)): an unlit batch
+     * offered inside a light-map-enabled bracket, stamped from the group's state key at
+     * close. The record writer spends the unlit record's point-size slot (208) on
+     * {@link #lightmapCoords} for such a group, because no ITEM batch reads a point size.
+     */
+    public boolean lightmapOnly;
+    /**
      * The fixed-function fog this batch was offered under: eight floats {@code {selector, density, start, end, r, g, b,
      * weight}} in the push block's own layout, or {@code null} when fog was off. Captured per group rather than read at
      * flush time because {@code RenderGlobal.renderSky} enables fog for the sky dome and disables it again for the sun

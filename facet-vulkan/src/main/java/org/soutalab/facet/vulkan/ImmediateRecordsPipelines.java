@@ -196,10 +196,15 @@ final class ImmediateRecordsPipelines {
             // The lit bit only: the per-group lit/unlit census stays at the prepare branch, which
             // runs per group, while this creation path runs per distinct state.
             boolean itemLit = state.length > 8 && state[8] != 0;
+            // Item 29 (b): the lightmap-only variant is not a state bit - it is the accept
+            // path's key flag, stamped on an unlit batch offered inside a light-map-enabled
+            // bracket, and it reaches this factory through the same key the cache folded.
+            boolean itemLightmapOnly = !itemLit
+                    && (key & Lane2ImmediateRecorder.ITEM_LIGHTMAP_KEY_BIT) != 0;
             return VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
                     state[3] != 0, state[4] != 0, state[5],
-                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), itemLit,
+                    Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), itemLit, itemLightmapOnly,
                     recordsLayout, targetColors);
         }
         if (format == VulkanImmediateFormats.BLOCK) {

@@ -182,6 +182,15 @@ public final class VulkanImmediateItemRecordsPipeline {
     private int colorAttachments = 1;
     /** When the vertex stage runs the fixed-function lighting eval and the normal attribute is real input. */
     private final boolean lit;
+    /**
+     * When the vertex stage applies the light map alone, with no lighting eval (item 29 (b)):
+     * an unlit batch offered inside a light-map-enabled bracket - the first-person hand - is
+     * modulated by the world light level in real GL, and the plain unlit form's missing
+     * sample presented it full-bright. The descriptor is the lit form's pair and the
+     * fragment is the lit family's; the vertex input stays the unlit three attributes,
+     * because there is no normal eval to feed.
+     */
+    private final boolean lightmapOnly;
 
     /**
      * Descriptor sets this family has allocated, process-wide.
@@ -260,7 +269,7 @@ public final class VulkanImmediateItemRecordsPipeline {
 
     private VulkanImmediateItemRecordsPipeline(VulkanContext context, int colorFormat, int depthFormat, VulkanColorBlendState colorBlend,
                                            boolean depthTest, boolean depthWrite, int cull,
-                                           int depthCompareOp, boolean lit, long recordsSetLayout) {
+                                           int depthCompareOp, boolean lit, boolean lightmapOnly, long recordsSetLayout) {
         this.context = context;
         this.colorFormat = colorFormat;
         this.depthFormat = depthFormat;
@@ -270,6 +279,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         this.cull = cull;
         this.depthCompareOp = depthCompareOp;
         this.lit = lit;
+        this.lightmapOnly = lightmapOnly;
         this.recordsLayout = recordsSetLayout;
     }
 
@@ -286,7 +296,7 @@ public final class VulkanImmediateItemRecordsPipeline {
      */
     public static VulkanImmediateItemRecordsPipeline create(VulkanContext context, int colorFormat, int depthFormat,
                             VulkanColorBlendState colorBlend, boolean depthTest, boolean depthWrite, int cull,
-                            int depthCompareOp, boolean lit, long recordsSetLayout, int colorAttachments) {
+                            int depthCompareOp, boolean lit, boolean lightmapOnly, long recordsSetLayout, int colorAttachments) {
         if (context == null || colorFormat == VK_FORMAT_UNDEFINED) {
             throw new IllegalArgumentException("context and color format must be set");
         }
@@ -297,7 +307,7 @@ public final class VulkanImmediateItemRecordsPipeline {
             throw new IllegalStateException("the records pipeline needs the records set layout");
         }
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(context, colorFormat, depthFormat,
-                colorBlend, depthTest, depthWrite, cull, depthCompareOp, lit, recordsSetLayout);
+                colorBlend, depthTest, depthWrite, cull, depthCompareOp, lit, lightmapOnly, recordsSetLayout);
         result.colorAttachments = Math.max(1, colorAttachments);
         // BH-20: same transaction as the textured family - a failure in the pipeline stage used to leave the
         // descriptor set layout and the pipeline layout behind, since the half-built object is never returned and
@@ -327,7 +337,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         }
         VulkanImmediateItemRecordsPipeline result = new VulkanImmediateItemRecordsPipeline(
                 like.context, like.colorFormat, like.depthFormat, like.colorBlend, like.depthTest, like.depthWrite,
-                like.cull, like.depthCompareOp, like.lit, like.recordsLayout);
+                like.cull, like.depthCompareOp, like.lit, like.lightmapOnly, like.recordsLayout);
         result.colorAttachments = like.colorAttachments;
         result.arrayRecords = true;
         result.arrayLayout = arraySetLayout;
@@ -350,6 +360,11 @@ public final class VulkanImmediateItemRecordsPipeline {
     /** {@return whether this variant samples the light map and carries the light-map term}. */
     public boolean lit() {
         return this.lit;
+    }
+
+    /** {@return whether this variant applies the light map alone, with no lighting eval (item 29 (b))}. */
+    public boolean lightmapOnly() {
+        return this.lightmapOnly;
     }
 
     /** {@return this pipeline's Vulkan handle, or 0 when it has none} (the batch draw sink binds it directly). */
@@ -414,7 +429,7 @@ public final class VulkanImmediateItemRecordsPipeline {
         if (this.context.facet$pushConstantFallback()) {
             return PUSH_CONSTANT_FALLBACK_BYTES;
         }
-        return this.lit ? PUSH_CONSTANT_BYTES_LIT : PUSH_CONSTANT_BYTES;
+        return this.lit || this.lightmapOnly ? PUSH_CONSTANT_BYTES_LIT : PUSH_CONSTANT_BYTES;
     }
 
     /**
@@ -520,7 +535,7 @@ public final class VulkanImmediateItemRecordsPipeline {
      * outcome while the wrapper has no view.
      */
     public long descriptorSetFor(VulkanGlTexture texture, VulkanGlTexture lightmap) {
-        if (!this.lit || lightmap == null || texture == null || this.descriptorPools.isEmpty()) {
+        if (!(this.lit || this.lightmapOnly) || lightmap == null || texture == null || this.descriptorPools.isEmpty()) {
             return 0L;
         }
         if (texture.view() == 0L) {
@@ -851,14 +866,14 @@ public final class VulkanImmediateItemRecordsPipeline {
                 // (see LightmapCoordsMixin). A binding the layout does not declare is a shader-interface error, and one it
                 // declares but the set does not fill is a descriptor error, so both variants get exactly theirs.
                 org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.Buffer binding =
-                        org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(this.lit ? 2 : 1, stack);
+                        org.lwjgl.vulkan.VkDescriptorSetLayoutBinding.calloc(this.lit || this.lightmapOnly ? 2 : 1, stack);
                 int slot = 0;
                 binding.get(slot++).binding(0)
                         .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                         .descriptorCount(1)
-                        .stageFlags(this.lit ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+                        .stageFlags(this.lit || this.lightmapOnly ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
                                 : VK_SHADER_STAGE_FRAGMENT_BIT);
-                if (this.lit) {
+                if (this.lit || this.lightmapOnly) {
                     binding.get(slot++).binding(1)
                             .descriptorType(VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
                             .descriptorCount(1)
@@ -926,19 +941,25 @@ public final class VulkanImmediateItemRecordsPipeline {
             ByteBuffer vertexCode = SpirvShaders.load(this.arrayRecords
                     ? (this.lit
                             ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_VERTEX
+                            : this.lightmapOnly
+                            ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIGHTMAP_ARRAY_VERTEX
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_VERTEX)
                     : (this.lit
                             ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_RECORDS_VERTEX
+                            : this.lightmapOnly
+                            ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIGHTMAP_RECORDS_VERTEX
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_VERTEX));
             // BH-30: the lit variant has its own fragment without the fog input/math - its push block spends 128..215
             // on the lighting payload, so the shared fragment's fog block cannot be declared there (and with the shared
             // fragment the pipeline failed to create at all: fragment input 2 with no matching vertex output, which
             // refused every lit ITEM/id9 batch, i.e. entities, the held item and TESR models).
+            // The lightmap-only variant shares the lit fragment: its vertex emits exactly that
+            // fragment's varyings, with the light-map sample in place of the lighting eval.
             ByteBuffer fragmentCode = SpirvShaders.load(this.arrayRecords
-                    ? (this.lit
+                    ? (this.lit || this.lightmapOnly
                             ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_ARRAY_FALLBACK_FRAGMENT)
-                    : (this.lit
+                    : (this.lit || this.lightmapOnly
                             ? SpirvShaders.IMMEDIATE_TEX_COLOR_LIT_FRAGMENT
                             : SpirvShaders.IMMEDIATE_TEX_COLOR_RECORDS_FRAGMENT));
             long vertexModule = VK_NULL_HANDLE;

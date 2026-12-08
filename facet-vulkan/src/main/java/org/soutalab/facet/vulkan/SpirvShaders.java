@@ -122,6 +122,16 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_TEX_COLOR_LIT_ARRAY_FRAGMENT = "immediate_tex_color_lit_array.frag";
 
     /**
+     * The lightmap-only form of {@link #IMMEDIATE_TEX_COLOR_RECORDS_VERTEX} (ITEM, item 29 (b)):
+     * an unlit batch offered inside a light-map-enabled bracket - the first-person hand - is
+     * modulated by the light map alone, with no fixed-function diffuse eval. Its fragment is
+     * the lit family's, whose varyings this vertex emits.
+     */
+    public static final String IMMEDIATE_TEX_COLOR_LIGHTMAP_RECORDS_VERTEX = "immediate_tex_color_lightmap_records.vert";
+    /** Bindless array form of {@link #IMMEDIATE_TEX_COLOR_LIGHTMAP_RECORDS_VERTEX} (ITEM lightmap-only). */
+    public static final String IMMEDIATE_TEX_COLOR_LIGHTMAP_ARRAY_VERTEX = "immediate_tex_color_lightmap_array.vert";
+
+    /**
      * The lit form of the {@code POSITION_TEX_COLOR_NORMAL} records vertex (BH-29): the family's own fragment
      * and varyings, with fixed-function lighting from the vertex normal read out of the lit record block.
      */
