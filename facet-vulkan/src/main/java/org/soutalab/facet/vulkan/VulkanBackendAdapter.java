@@ -350,6 +350,17 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     private final float[] prepareGathered = new float[4 * DynamicLightService.MAX_LIGHTS];
     private final java.util.ArrayList<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight>
             prepareLights = new java.util.ArrayList<>();
+    // facet$lane1DrawLayer target cache: the ActiveRenderTargets record is a pure
+    // function of these six values, so one instance is rebuilt only when one changes
+    // (List.copyOf on the List.of argument returns the same list, so the cached
+    // record is bit-identical to a fresh one).
+    private org.soutalab.facet.core.frame.ActiveRenderTargets cachedTargets;
+    private long cachedColorView;
+    private int cachedColorFormat;
+    private long cachedDepthView;
+    private int cachedDepthFormat;
+    private int cachedTargetWidth;
+    private int cachedTargetHeight;
 
     @Override
     public void facet$setTextureCellTable(int[] packedCells) {
@@ -798,17 +809,29 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             int depthFormat = VulkanDepthFormat.chosen();
             long colorView = this.funnel.frameTarget.colorView();
             long depthView = this.funnel.frameTarget.depthStencilView();
-            org.soutalab.facet.core.frame.ActiveRenderTargets targets =
-                    new org.soutalab.facet.core.frame.ActiveRenderTargets(
-                            java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                    colorView, colorFormat,
-                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
-                            new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
-                                    depthView, depthFormat,
-                                    org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
-                                    org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
-                            this.funnel.targetWidth, this.funnel.targetHeight);
+            org.soutalab.facet.core.frame.ActiveRenderTargets targets = this.cachedTargets;
+            if (targets == null || this.cachedColorView != colorView || this.cachedColorFormat != colorFormat
+                    || this.cachedDepthView != depthView || this.cachedDepthFormat != depthFormat
+                    || this.cachedTargetWidth != this.funnel.targetWidth
+                    || this.cachedTargetHeight != this.funnel.targetHeight) {
+                targets = new org.soutalab.facet.core.frame.ActiveRenderTargets(
+                        java.util.List.of(new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                colorView, colorFormat,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE)),
+                        new org.soutalab.facet.core.frame.ActiveRenderTargets.RenderTargetView(
+                                depthView, depthFormat,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.LoadOp.LOAD,
+                                org.soutalab.facet.core.frame.ActiveRenderTargets.StoreOp.STORE),
+                        this.funnel.targetWidth, this.funnel.targetHeight);
+                this.cachedTargets = targets;
+                this.cachedColorView = colorView;
+                this.cachedColorFormat = colorFormat;
+                this.cachedDepthView = depthView;
+                this.cachedDepthFormat = depthFormat;
+                this.cachedTargetWidth = this.funnel.targetWidth;
+                this.cachedTargetHeight = this.funnel.targetHeight;
+            }
             org.soutalab.facet.core.shader.TerrainPassKind kind =
                     TERRAIN_PASS_KINDS[layerOrdinal];
             int passSlot = this.funnel.facet$beginNamedPassTimestamp();
@@ -958,7 +981,7 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                                 .VULKAN_ZERO_TO_ONE);
         java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights =
                 this.prepareLights;
-        lights.clear();
+        int lightSlot = 0;
         DynamicLightService service = this.dynamicLightService;
         if (service != null) {
             float[] gathered = this.prepareGathered;
@@ -969,10 +992,10 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     continue;
                 }
                 float strength = level / 15.0f;
-                lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                lightSlot = appendPrepareLight(lights, lightSlot,
                         cameraX + gathered[i * 4], cameraY + gathered[i * 4 + 1],
                         cameraZ + gathered[i * 4 + 2], level + 2.0f,
-                        1.0f, 0.92f, 0.78f, strength * strength));
+                        1.0f, 0.92f, 0.78f, strength * strength);
             }
         }
         int fogMode = 0;
@@ -992,10 +1015,13 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                 if (radius <= 0.0f) {
                     continue;
                 }
-                lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                lightSlot = appendPrepareLight(lights, lightSlot,
                         colored[base], colored[base + 1], colored[base + 2], radius,
-                        colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]));
+                        colored[base + 4], colored[base + 5], colored[base + 6], colored[base + 7]);
             }
+        }
+        while (lights.size() > lightSlot) {
+            lights.remove(lights.size() - 1);
         }
         boolean fogEnabled = this.funnel.fog.enabled();
         // R-105 census: the value this latch read, once per prepared frame, beside the mixin's feed counts.
@@ -1009,6 +1035,25 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             this.lane4.collectCompleted(
                     this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
         }
+    }
+
+    /**
+     * Writes one light into the pooled {@code prepareLights} list at {@code slot},
+     * allocating only when the pool first grows to that size. The frontend's grid
+     * build reads the values synchronously inside the same prepareFrame call, so
+     * rewriting a pooled instance is indistinguishable from a fresh record.
+     */
+    private static int appendPrepareLight(
+            java.util.List<org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight> lights,
+            int slot, double x, double y, double z, float radius,
+            float red, float green, float blue, float intensity) {
+        if (slot < lights.size()) {
+            lights.get(slot).set(x, y, z, radius, red, green, blue, intensity);
+        } else {
+            lights.add(new org.soutalab.facet.vulkan.terrain.lane1.LightGridBuilder.PointLight(
+                    x, y, z, radius, red, green, blue, intensity));
+        }
+        return slot + 1;
     }
 
     private int terrainFogMode(boolean fogEnabled) {
