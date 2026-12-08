@@ -239,6 +239,48 @@ tasks.named('test') {
                 }
     }
     systemProperty 'org.lwjgl.librarypath', shadercNatives.get().asFile.absolutePath
+    // The dual-write parity contract (RenderStateTableDualWriteParityTest) presupposes two
+    // stores kept in step by dual writes; under the single-table default the funnel delegates
+    // and there is no second store, so the class is excluded here and staged by parityTest
+    // below in a JVM pinned to the parity configuration. Excluding it from this task is not
+    // retiring it: this task depends on parityTest, so the contract runs wherever the suite
+    // runs (CI invokes this task).
+    dependsOn 'parityTest'
+    filter {
+        excludeTestsMatching 'org.soutalab.facet.vulkan.lane2.RenderStateTableDualWriteParityTest'
+    }
+}
+
+// The pinned home of the dual-write parity contract: its own test JVM with the parity
+// configuration pinned through the consolidated probes switch - singleTable off, the
+// parity shadow on - the same pin the parity leg arms (-Dfacet.debug.probes=
+// facet.state.singleTable=false,facet.state.singleTableParity=true). Registered after the
+// test task because it mirrors that task's natives handling: the GL stub's initialisers
+// need the LWJGL libraries flattened into org.lwjgl.librarypath, exactly as above.
+def parityTest = tasks.register('parityTest', Test) {
+    useJUnitPlatform()
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    filter {
+        includeTestsMatching 'org.soutalab.facet.vulkan.lane2.RenderStateTableDualWriteParityTest'
+    }
+    systemProperty 'facet.debug.probes', 'facet.state.singleTable=false,facet.state.singleTableParity=true'
+    def shadercNatives = layout.buildDirectory.dir('lwjgl-natives')
+    doFirst {
+        def dir = shadercNatives.get().asFile
+        dir.mkdirs()
+        configurations.testRuntimeClasspath.resolve()
+                .findAll { it.name.startsWith('lwjgl') && it.name.contains('natives') }
+                .each { jar ->
+                    copy {
+                        from zipTree(jar).matching { include '**/*.so', '**/*.dylib', '**/*.dll' }
+                        into dir
+                        eachFile { it.path = it.name }
+                        includeEmptyDirs = false
+                    }
+                }
+    }
+    systemProperty 'org.lwjgl.librarypath', shadercNatives.get().asFile.absolutePath
 }
 
 // ------------------------------------------------------------------------------------------------
