@@ -6973,6 +6973,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Window sequence and depth image of the most recent window a bracket group drew into. */
     long jmBracketDrawWinSeq = -1L;
     long jmBracketDrawDepthImage;
+    /** A bracket group drew in the frame that is ending (reset at every frame boundary). */
+    boolean jmBracketDrewThisFrame;
     /** How many bracket depth dumps one run writes before only the census remains. */
     static final int JM_DEPTH_DUMP_LIMIT = 2;
     /** Windows begun since this recorder started; the window a JM draw line names. */
@@ -7067,21 +7069,6 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
     /** Notes one window beginning: its sequence, depth image and whether its depth load resets the plane. */
     void facet$noteJmWindow(boolean discardDepth, boolean clearTarget) {
-        // The window that just ended is the bracket window a bracket group drew into: its pass
-        // has detached and its depth image rests in GENERAL, which is exactly the state the
-        // copy service's depth read assumes. The frame-boundary seat this replaces read the
-        // image at the end of the bracket's opening frame - before the bracket groups, which
-        // flush in the following frame's windows, had drawn into it - and came back all-1.0
-        // (gen-5 leg run-jm0777c). Read it here instead, once per bracket window, bounded.
-        if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
-                && this.jmBracketDrawWinSeq >= 0L && this.jmBracketDrawWinSeq == this.jmWindowSeq
-                && this.jmBracketDrawDepthImage != 0L
-                && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
-            long winSeq = this.jmWindowSeq;
-            long depthImage = this.jmBracketDrawDepthImage;
-            this.jmBracketDrawWinSeq = -1L;
-            facet$jmDumpDepth(depthImage, winSeq);
-        }
         this.jmWindowSeq++;
         this.jmWindowDiscardDepth = discardDepth;
         this.jmWindowClearTarget = clearTarget;
@@ -7160,6 +7147,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (drew) {
             this.jmBracketDrawWinSeq = this.jmWindowSeq;
             this.jmBracketDrawDepthImage = this.passAttachedDepthImage;
+            this.jmBracketDrewThisFrame = true;
         }
         if (this.jmDrawPrints >= JM_DRAW_PRINT_LIMIT) {
             return;
@@ -9726,9 +9714,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         this.skyDrawsThisFrame = 0;
-        // The JM bracket's depth readback lives at the bracket window's end instead
-        // (facet$noteJmWindow / facet$jmDumpDepth): the frame-boundary seat read the image
-        // before the bracket groups had drawn into it and answered all-1.0 (gen-5 leg).
+        // The JM bracket's depth readback: at the boundary of a frame in which a bracket
+        // group actually drew, read the depth image the draw named - still this frame's
+        // physical image here, before the present rotates the frame-image pair. The two
+        // earlier seats each answered all-1.0 for a timing reason: the end of the bracket's
+        // opening frame is before the bracket groups flush (they draw in the opening and
+        // the following frame's windows), and the next window's begin is after the present
+        // has already rotated the pair (gen-5 legs run-jm0777b/c/d).
+        if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
+                && this.jmBracketDrewThisFrame && this.jmBracketDrawDepthImage != 0L
+                && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
+            facet$jmDumpDepth(this.jmBracketDrawDepthImage, this.jmBracketDrawWinSeq);
+        }
+        this.jmBracketDrewThisFrame = false;
         // The counter's one advance, owned by the coordinator: the snapshot
         // boundary falls inside the seated pack frame, and the advance
         // re-stamps the seat family to the id the pass' return will read.
