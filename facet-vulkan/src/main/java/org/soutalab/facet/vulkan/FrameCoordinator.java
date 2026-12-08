@@ -1445,7 +1445,11 @@ public final class FrameCoordinator implements org.soutalab.facet.vulkan.pack.Pa
         }
         markStage(Stage.UPLOAD);
         this.context.facet$supplyUploadBudgetFrameKey(this.frameId);
-        this.context.flushUploads();
+        // The boundary flush goes out standalone, ahead of this buffer's own submit: anything
+        // still pending here was filed after the frame's last in-frame flush point, and folding
+        // it into this buffer (the Transfer Prelude's seat) would record the copies after the
+        // draws that read them. The extra submission is paid only when copies actually remain.
+        this.context.flushUploadsStandalone();
         // S3 HiZBuild's seat: the fixed template's last stage records here, after the main
         // stage's depth exists and before the buffer ends. The host records the actual
         // MAX-reduction pyramid build into this bracket (D8-a).

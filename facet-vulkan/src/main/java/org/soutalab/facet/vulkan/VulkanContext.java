@@ -641,7 +641,7 @@ public final class VulkanContext {
      * {@link #framePreludeUploadSlotMask} into the entry, and the ordinary reclaim frees them when the frame
      * confirms - never earlier, which is the only direction that is safe.
      */
-    static final boolean UNIFIED_TRANSFER_PRELUDE =
+    public static final boolean UNIFIED_TRANSFER_PRELUDE =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.unifiedTransferPrelude", true);
     /** Ring slot mask accumulated by prelude flushes into the currently open frame buffer, drained by its submit. */
     private long framePreludeUploadSlotMask;
@@ -6752,6 +6752,18 @@ public final class VulkanContext {
      */
     public void flushUploads() {
         facet$flushUploads(true);
+    }
+
+    /**
+     * The frame boundary's flush (FrameCoordinator's {@code facet$finishFrameBuffer}): the copies
+     * still pending there go out as a standalone submission ahead of the frame buffer's own, never
+     * folded into it. A copy appended to the open frame buffer at this point would be recorded
+     * after the draws that read it - the frame is fully recorded by now - so the prelude seat must
+     * not take it; queue order ahead of the frame's submit is the ordering those copies need, and
+     * it costs an extra submission only in frames where copies actually remain at the boundary.
+     */
+    public void flushUploadsStandalone() {
+        facet$flushUploads(false);
     }
 
     /**

@@ -34,6 +34,8 @@ class TransferPreludeOrderingTest {
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanBackendAdapter.java";
     private static final String GL_TEXTURE =
             "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/VulkanGlTexture.java";
+    private static final String LANE1_FRONTEND =
+            "facet-vulkan/src/main/java/org/soutalab/facet/vulkan/terrain/lane1/Lane1TerrainFrontend.java";
 
     private static String read(String repoRelative) throws IOException {
         return Files.readString(findRepoFile(repoRelative)).replace("\r\n", "\n");
@@ -102,6 +104,29 @@ class TransferPreludeOrderingTest {
         String settle = methodBody(source, "public void settleUploads()", "/**\n     * The canonical reserve figure");
         assertTrue(settle.contains("facet$flushUploads(false);"),
                 "settleUploads must force the standalone submit: its wait only covers submitted work");
+    }
+
+    @Test
+    void boundaryFlushIsStandaloneAndLane1FlushesAheadOfItsDraws() throws IOException {
+        String context = read(CONTEXT);
+        String standalone = methodBody(context, "public void flushUploadsStandalone()",
+                "private void facet$flushUploads");
+        assertTrue(standalone.contains("facet$flushUploads(false);"),
+                "the boundary flush must force the standalone submit, never the prelude fold");
+        String coordinator = read(COORDINATOR);
+        int finish = coordinator.indexOf("void facet$finishFrameBuffer()");
+        assertTrue(finish >= 0, "the frame boundary seat must exist");
+        String boundary = coordinator.substring(finish, finish + 1600);
+        assertTrue(boundary.contains("this.context.flushUploadsStandalone();"),
+                "finishFrameBuffer flushes standalone, ahead of the frame buffer's own submit");
+        assertTrue(!boundary.contains("this.context.flushUploads();"),
+                "finishFrameBuffer must not take the prelude-eligible flush: folded into the "
+                        + "buffer here, the copies would record after the draws that read them");
+        String frontend = read(LANE1_FRONTEND);
+        assertTrue(frontend.contains(
+                "if (!FrameCoordinator.frameBufferOpenAny() || VulkanContext.UNIFIED_TRANSFER_PRELUDE) {"),
+                "Lane 1's descriptor seat flushes under the prelude, so the copies record into "
+                        + "the frame buffer ahead of the cull/draw commands that consume them");
     }
 
     @Test
