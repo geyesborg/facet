@@ -11348,6 +11348,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             if (BATCH_TIMINGS) facet$noteAcceptPart(PART_MATRIX, System.nanoTime() - matrixCaptureStart);
             int boundTexture = this.immediateState.boundTextureName();
             boolean usesWhiteTexture = !this.immediateState.texture2dEnabled() || facet$layoutHasNoTexture(formatId);
+            if (GuiTexTrace.ENABLED) {
+                // The GUI texture trace's accept seat: the name on entry, the substitution
+                // branch taken and the stand-in ids, inside the overlay window only.
+                GuiTexTrace.acceptRead(formatId, boundTexture, usesWhiteTexture,
+                        this.immediateState.texture2dEnabled(), this.whiteTextureGlId,
+                        this.blackTextureGlId);
+            }
             if (usesWhiteTexture) {
                 // Vanilla draws the sky with texturing switched off and the gradient in the vertex colours. Sampling
                 // the texture that happens to be bound then washes that out - measured as the sky going flat, 74.7% of

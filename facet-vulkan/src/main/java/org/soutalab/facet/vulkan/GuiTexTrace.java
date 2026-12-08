@@ -26,9 +26,13 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
  * Seats: the GlStateManager mixin's bind and unit-selection heads (the manager route, with
  * the pre-write store state and a short caller), the raw route's bind and unit crossings in
  * {@code DirectGlCaptureEntry}, the funnel's own bind and unit setters in
- * {@code Lane2ImmediateState}, and the two group-close seats the draw census uses (accept
+ * {@code Lane2ImmediateState}, the two group-close seats the draw census uses (accept
  * path and queueing path), which carry the group's resolved texture beside the funnel's
- * unit-0 and unit-1 names at close time.
+ * unit-0 and unit-1 names at close time, the accept path's own texture decision (the name
+ * on entry, the white-substitution branch and the stand-in ids), and the single table's
+ * texture-enabled flag changes. The first trace pair (section 12) showed the groups
+ * stamping a constant stand-in id while the funnel's bound name tracked the game's binds,
+ * which is what the accept and flag seats were added to name.
  * <p>
  * Switches are probes tokens inside {@code -Dfacet.debug.probes} (the direct-property
  * ceiling contract keeps new diagnostic flags on the probes channel):
@@ -119,7 +123,8 @@ public final class GuiTexTrace {
         StringBuilder line = new StringBuilder(192);
         try {
             RenderStateTable table = RenderStateTable.current();
-            line.append("tableUnit=").append(table.activeTextureUnit()).append(" tableSlots=[");
+            line.append("tableTex2d=").append(table.texture2dEnabled())
+                    .append(" tableUnit=").append(table.activeTextureUnit()).append(" tableSlots=[");
             for (int unit = 0; unit < 4; unit++) {
                 if (unit > 0) {
                     line.append(',');
@@ -241,6 +246,34 @@ public final class GuiTexTrace {
             return;
         }
         record("FUNNEL_UNIT unit=" + unit);
+    }
+
+    /**
+     * The accept path's texture decision for one offered batch, read at the point the
+     * recorder resolves the name it will stamp: the funnel's bound name on entry, whether
+     * the white-texture substitution branch was taken, the funnel's texture-enabled answer
+     * behind that branch, and the recorder's white/black stand-in ids (read from the
+     * fields, never created by asking).
+     */
+    public static void acceptRead(int formatId, int entryBoundTexture, boolean usesWhiteTexture,
+            boolean tex2dEnabled, int whiteTextureId, int blackTextureId) {
+        if (!inWindow) {
+            return;
+        }
+        record("ACCEPT fmt=" + formatId + " entryBound=" + entryBoundTexture
+                + " usesWhite=" + usesWhiteTexture + " tex2dEnabled=" + tex2dEnabled
+                + " whiteId=" + whiteTextureId + " blackId=" + blackTextureId);
+    }
+
+    /** A change of the single table's texture-enabled flag, with the caller above the setter. */
+    public static void tex2dSet(boolean enabled) {
+        if (!inWindow) {
+            return;
+        }
+        try {
+            record("TEX2D_SET enabled=" + enabled + " caller=" + caller());
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

@@ -518,6 +518,9 @@ public final class RenderStateTable {
         flushBeforeChange();
         this.texture2dEnabled = enabled;
         markDirty(DIRTY_TEXTURE);
+        if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
+            org.soutalab.facet.vulkan.GuiTexTrace.tex2dSet(enabled);
+        }
     }
 
     public boolean texture2dEnabled() {
