@@ -250,13 +250,19 @@ final class ImmediateRecordsPipelines {
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION
-                    ? VulkanImmediateTextureRecordsPipeline.createForPosition(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
+                    ? VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    false, true, false, 0, 0,
+                    state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
                     : format == VulkanImmediateFormats.POSITION_TEX
-                    ? VulkanImmediateTextureRecordsPipeline.createForPositionTex(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors)
-                    : VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
-                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors);
+                    ? VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    true, false, false, 0, 0,
+                    state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
+                    : VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
+                    false, false, false, 0, 0,
+                    state.length > 14 && (state[14] == 0 || state[14] == 0x0207));
         }
         boolean lineBatch = (key & Lane2ImmediateRecorder.LINE_KEY_BIT) != 0;
         boolean pointBatch = (key & Lane2ImmediateRecorder.POINT_KEY_BIT) != 0;
