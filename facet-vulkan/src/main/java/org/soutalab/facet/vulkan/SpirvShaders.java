@@ -56,12 +56,16 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_POSITION_TEX_RECORDS_VERTEX = "immediate_position_tex_records.vert";
     /** Record-reading fragment for the position-only variant, with the matte and fog taken from the record. */
     public static final String IMMEDIATE_POSITION_RECORDS_FRAGMENT = "immediate_position_records.frag";
+    /** Early-Z opaque form of {@link #IMMEDIATE_POSITION_RECORDS_FRAGMENT} (alpha test disabled). */
+    public static final String IMMEDIATE_POSITION_RECORDS_OPAQUE_FRAGMENT = "immediate_position_records_opaque.frag";
     /** Record-reading fragment for the position-plus-texture variant. */
     public static final String IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT = "immediate_position_tex_records.frag";
     /** Bindless array form of {@link #IMMEDIATE_POSITION_TEX_RECORDS_VERTEX}. */
     public static final String IMMEDIATE_POSITION_TEX_ARRAY_VERTEX = "immediate_position_tex_array.vert";
     /** Bindless array form of {@link #IMMEDIATE_POSITION_TEX_RECORDS_FRAGMENT}. */
     public static final String IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT = "immediate_position_tex_array.frag";
+    /** Early-Z opaque form of {@link #IMMEDIATE_POSITION_TEX_ARRAY_FRAGMENT} (alpha test disabled). */
+    public static final String IMMEDIATE_POSITION_TEX_ARRAY_OPAQUE_FRAGMENT = "immediate_position_tex_array_opaque.frag";
 
     /** Vertex module for the masked clear form: a fullscreen triangle from gl_VertexIndex alone. */
     public static final String CLEAR_MASK_VERTEX = "clear_mask.vert";
@@ -104,6 +108,8 @@ public final class SpirvShaders {
     public static final String IMMEDIATE_TEX_COLOR_ARRAY_VERTEX = "immediate_tex_color_array.vert";
     /** The bindless fragment: samples {@code u_Textures[v_TextureIndex]} instead of one bound texture. */
     public static final String IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT = "immediate_tex_color_array.frag";
+    /** Early-Z opaque form of {@link #IMMEDIATE_TEX_COLOR_ARRAY_FRAGMENT} (alpha test disabled). */
+    public static final String IMMEDIATE_TEX_COLOR_ARRAY_OPAQUE_FRAGMENT = "immediate_tex_color_array_opaque.frag";
 
     /**
      * The narrow-device form of {@link #IMMEDIATE_TEX_COLOR_ARRAY_VERTEX}: the same record reading, with the

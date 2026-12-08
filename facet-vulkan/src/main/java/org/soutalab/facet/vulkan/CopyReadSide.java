@@ -712,6 +712,28 @@ final class CopyReadSide {
         return this.textureCopyService.readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
+    /**
+     * {@return the depth rectangle of an image resting in GENERAL between frames}, or null.
+     * <p>
+     * The JM bracket depth dump (q-facet-v040-0777) reads the frame's depth image this way at a
+     * frame boundary: the copy service's depth read assumes the GENERAL resting layout, which is
+     * exactly where the frame depth image sits between frames.
+     */
+    float[] facet$readDepthRectangle(long image, int x, int y, int width, int height) {
+        return this.textureCopyService.readDepthRectangle(image, x, y, width, height,
+                VulkanDepthFormat.chosen());
+    }
+
+    /**
+     * Writes a depth image to a PNG through the copy service's diagnostic dump (which waits for
+     * the device first, so it is only called at frame boundaries). The JM bracket instrument is
+     * the first caller; the dump method itself predates it and had no caller.
+     */
+    boolean facet$dumpDepthPng(long image, int width, int height, java.nio.file.Path path) {
+        return this.textureCopyService.facet$dumpDepthPng(image, width, height,
+                VulkanDepthFormat.chosen(), path);
+    }
+
     /** {@return whether a requested presented-image dump has been written}. */
     public boolean facet$presentedImageDumpWritten() {
         return funnel.presentedImageDumpRequested && funnel.swapchain != null && funnel.swapchain.lastDumpWritten();

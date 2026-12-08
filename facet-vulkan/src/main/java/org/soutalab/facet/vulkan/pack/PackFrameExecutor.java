@@ -284,6 +284,8 @@ public final class PackFrameExecutor implements AutoCloseable {
     private PackStageSlice lane1BindSlice;
     private int lane1BindTargetWidth;
     private int lane1BindTargetHeight;
+    /** Whether front-face / viewport / scissor were already issued for the current Lane 1 stream (prodscan18). */
+    private boolean lane1DynamicStateSet;
     /** The single capture-free binder every lane-1 stream shares (C-6). */
     private final Consumer<TerrainStageProgram> lane1Binder = program ->
             bindTerrainProgram(lane1BindCmd, program, lane1BindSlot, lane1BindEnv,
@@ -314,6 +316,9 @@ public final class PackFrameExecutor implements AutoCloseable {
     // stage-target binder copies the handle map, descriptor writes are applied
     // by writeSet on the spot), so no scratch content ever escapes its seat.
     private static final int SLICE_COUNT = PackStageSlice.values().length;
+    // prodwave18b (PRODWAVE17 C5): values() clones the enum array on every call; the
+    // per-frame uniform loop iterates this cached copy instead (enum order is fixed).
+    private static final PackStageSlice[] SLICES = PackStageSlice.values();
     private final List<String> stagesRanScratch = new ArrayList<>();
     private final List<String> alternateOutputsScratch = new ArrayList<>();
     private final List<PackFrameEnvironment.ShadowBlockEntity> shadowGatherScratch =
@@ -1397,7 +1402,7 @@ public final class PackFrameExecutor implements AutoCloseable {
             pack.terrainPrograms().updateFrameUniforms(gbufferSegment, ctx, PackStageSlice.GBUFFER);
             PackWeatherFeed.writeInto(pack.executionPlan().uniformLayout(), gbufferSegment,
                     env.weather());
-            for (PackStageSlice slice : PackStageSlice.values()) {
+            for (PackStageSlice slice : SLICES) {
                 if (slice == PackStageSlice.GBUFFER) {
                     continue;
                 }
@@ -2631,6 +2636,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         lane1BindSlice = slice;
         lane1BindTargetWidth = targetWidth;
         lane1BindTargetHeight = targetHeight;
+        lane1DynamicStateSet = false;
         return new Lane1CommandStream(cmd, lane1Binder, clearColors, clearDepth, 0,
                 seatFrameId, seatFrameSlot);
     }
@@ -2811,22 +2817,29 @@ public final class PackFrameExecutor implements AutoCloseable {
         }
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         // The factory's pipelines declare VK_DYNAMIC_STATE_FRONT_FACE: issue the baked base
-        // at the bind, as bindGraphics does for the fullscreen seats. These passes render
-        // into owned attachments, so the base stands (no present flip reaches this seat);
-        // without the call the face is undefined and the draw is VUID-*-07841.
-        vkCmdSetFrontFace(cmd, PackPipelineFactory.FRONT_FACE);
+        // at the first bind of each Lane 1 stage stream (reset in newLane1Stream), as
+        // bindGraphics does for the fullscreen seats. These passes render into owned
+        // attachments, so the base stands (no present flip reaches this seat); without the
+        // call the face is undefined and the draw is VUID-*-07841. Subsequent binds in the
+        // same stream share cmd, constant FRONT_FACE, and target extent (prodscan18).
+        if (!lane1DynamicStateSet) {
+            vkCmdSetFrontFace(cmd, PackPipelineFactory.FRONT_FACE);
+        }
         bindSet(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, key, slot, env, slice);
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            org.lwjgl.vulkan.VkViewport.Buffer viewport =
-                    org.lwjgl.vulkan.VkViewport.calloc(1, stack);
-            viewport.get(0).x(0f).y(0f).width(targetWidth).height(targetHeight)
-                    .minDepth(0f).maxDepth(1f);
-            vkCmdSetViewport(cmd, 0, viewport);
-            org.lwjgl.vulkan.VkRect2D.Buffer scissor =
-                    org.lwjgl.vulkan.VkRect2D.calloc(1, stack);
-            scissor.get(0).offset().set(0, 0);
-            scissor.get(0).extent().set(targetWidth, targetHeight);
-            vkCmdSetScissor(cmd, 0, scissor);
+        if (!lane1DynamicStateSet) {
+            lane1DynamicStateSet = true;
+            try (MemoryStack stack = MemoryStack.stackPush()) {
+                org.lwjgl.vulkan.VkViewport.Buffer viewport =
+                        org.lwjgl.vulkan.VkViewport.malloc(1, stack);
+                viewport.get(0).x(0f).y(0f).width(targetWidth).height(targetHeight)
+                        .minDepth(0f).maxDepth(1f);
+                vkCmdSetViewport(cmd, 0, viewport);
+                org.lwjgl.vulkan.VkRect2D.Buffer scissor =
+                        org.lwjgl.vulkan.VkRect2D.malloc(1, stack);
+                scissor.get(0).offset().set(0, 0);
+                scissor.get(0).extent().set(targetWidth, targetHeight);
+                vkCmdSetScissor(cmd, 0, scissor);
+            }
         }
     }
 

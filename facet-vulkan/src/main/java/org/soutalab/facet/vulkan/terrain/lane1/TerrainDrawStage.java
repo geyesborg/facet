@@ -188,6 +188,12 @@ public final class TerrainDrawStage implements PackTerrainDriver {
     private double[] opaqueDistances = new double[0];
     private double[] opaqueDistanceScratch = new double[0];
     private boolean opaqueOrderValid;
+    private double opaqueSortOriginX;
+    private double opaqueSortOriginY;
+    private double opaqueSortOriginZ;
+    /** Reusable scratch for {@link TerrainCullStage#shadowPlaneSweep} (prodscan18, zero per-build alloc). */
+    private final double[] shadowPlaneSweepScratch =
+            new double[FrustumPlanes.PLANE_COUNT * TerrainCullStage.PLANE_SWEEP_STRIDE];
 
     // Translucent emission order (issue #429 section 3, BH-02): the cache indices of the
     // visible sections that carry translucent quads, sorted back-to-front - descending
@@ -327,6 +333,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         double[] opaqueDistances = new double[0];
         double[] opaqueDistanceScratch = new double[0];
         boolean opaqueOrderValid;
+        double opaqueSortOriginX;
+        double opaqueSortOriginY;
+        double opaqueSortOriginZ;
         int translucentVisibleCount;
         long translucentVisibleHash;
     }
@@ -370,6 +379,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         s.opaqueDistances = opaqueDistances;
         s.opaqueDistanceScratch = opaqueDistanceScratch;
         s.opaqueOrderValid = opaqueOrderValid;
+        s.opaqueSortOriginX = opaqueSortOriginX;
+        s.opaqueSortOriginY = opaqueSortOriginY;
+        s.opaqueSortOriginZ = opaqueSortOriginZ;
         s.translucentVisibleCount = translucentVisibleCount;
         s.translucentVisibleHash = translucentVisibleHash;
     }
@@ -408,6 +420,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         opaqueDistances = s.opaqueDistances;
         opaqueDistanceScratch = s.opaqueDistanceScratch;
         opaqueOrderValid = s.opaqueOrderValid;
+        opaqueSortOriginX = s.opaqueSortOriginX;
+        opaqueSortOriginY = s.opaqueSortOriginY;
+        opaqueSortOriginZ = s.opaqueSortOriginZ;
         translucentVisibleCount = s.translucentVisibleCount;
         translucentVisibleHash = s.translucentVisibleHash;
     }
@@ -718,6 +733,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
         double shadowLightDirX = -Math.sin(yaw) * cosPitch;
         double shadowLightDirY = -Math.sin(pitch);
         double shadowLightDirZ = Math.cos(yaw) * cosPitch;
+        double[] mainPlaneSweep = TerrainCullStage.shadowPlaneSweep(mainFrustum,
+                shadowLightDirX, shadowLightDirY, shadowLightDirZ, shadowDistance,
+                shadowPlaneSweepScratch);
         int[] visBits = visibilityGraph.computeShadowVisibility(view);
         int[] candidateSlots = view.translucentSlots;
         int candidateCount = view.translucentCount;
@@ -738,9 +756,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 continue;
             }
             if (TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
-                    mainFrustum, mainPose,
-                    shadowLightDirX, shadowLightDirY, shadowLightDirZ,
-                    shadowDistance, desc)) {
+                    mainPlaneSweep, mainPose, desc)) {
                 return true;
             }
         }
@@ -834,9 +850,26 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 shadowLightDirY = -Math.sin(pitch);
                 shadowLightDirZ = Math.cos(yaw) * cosPitch;
             }
+            double[] mainPlaneSweep = shadowPass
+                    ? TerrainCullStage.shadowPlaneSweep(mainFrustum,
+                            shadowLightDirX, shadowLightDirY, shadowLightDirZ, shadowDistance,
+                            shadowPlaneSweepScratch)
+                    : null;
             double poseX = pose.x();
             double poseY = pose.y();
             double poseZ = pose.z();
+            int prevCacheCount = cacheCount;
+            boolean slotsUnchanged = opaqueOrderValid && !translucentOnly && pose != null
+                    && prevCacheCount > 1 && cachedGeneration == generation
+                    && cachedShadow == shadowPass;
+            if (slotsUnchanged) {
+                double dx = poseX - opaqueSortOriginX;
+                double dy = poseY - opaqueSortOriginY;
+                double dz = poseZ - opaqueSortOriginZ;
+                if (dx * dx + dy * dy + dz * dz >= 1.0) {
+                    slotsUnchanged = false;
+                }
+            }
             int[] coords = view.sectionCoords;
             TerrainSectionStore.LayerRange[][] snapLayers = view.layers;
             int[][] snapFaceCounts = view.axisFaceCounts;
@@ -875,6 +908,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     cacheFaceCounts[count] = snapFaceCounts[slot];
                     cacheCentroids[count] = snapCentroids[slot];
                     cacheCoplanar[count] = snapCoplanar[slot];
+                    if (slotsUnchanged && (count >= prevCacheCount || cacheSlots[count] != slot)) {
+                        slotsUnchanged = false;
+                    }
                     cacheSlots[count] = slot;
                     TerrainSectionStore.LayerRange translucentRange =
                             cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
@@ -904,6 +940,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                     cacheFaceCounts[count] = snapFaceCounts[slot];
                     cacheCentroids[count] = snapCentroids[slot];
                     cacheCoplanar[count] = snapCoplanar[slot];
+                    if (slotsUnchanged && (count >= prevCacheCount || cacheSlots[count] != slot)) {
+                        slotsUnchanged = false;
+                    }
                     cacheSlots[count] = slot;
                     TerrainSectionStore.LayerRange translucentRange =
                             cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
@@ -921,9 +960,7 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 }
                 boolean visible = shadowPass
                         ? TerrainCullStage.shadowSectionVisible(culling, frustum, pose,
-                                mainFrustum, mainPose,
-                                shadowLightDirX, shadowLightDirY, shadowLightDirZ,
-                                shadowDistance, desc)
+                                mainPlaneSweep, mainPose, desc)
                         : TerrainCullStage.sectionVisible(frustum, pose, desc);
                 if (!visible) {
                     continue;
@@ -933,6 +970,9 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 cacheFaceCounts[count] = snapFaceCounts[slot];
                 cacheCentroids[count] = snapCentroids[slot];
                 cacheCoplanar[count] = snapCoplanar[slot];
+                if (slotsUnchanged && (count >= prevCacheCount || cacheSlots[count] != slot)) {
+                    slotsUnchanged = false;
+                }
                 cacheSlots[count] = slot;
                 TerrainSectionStore.LayerRange translucentRange =
                         cacheRanges[count][TerrainSectionStore.LAYER_TRANSLUCENT];
@@ -954,7 +994,16 @@ public final class TerrainDrawStage implements PackTerrainDriver {
                 // seat 3, shadow side): SHADOW_SOLID / SHADOW_CUTOUT are depth-only,
                 // so the gain is Early-Z depth-write/bandwidth rejection only, but
                 // the order is keyed to this scope's own pose like the main side.
-                buildOpaqueFrontToBackOrder(pose, count);
+                // prodscan18: when the visible slot sequence and store generation are
+                // unchanged and the camera moved <1 block from the last sort origin,
+                // reuse the existing front-to-back permutation (matching translucent
+                // sort hysteresis) instead of re-bucketing every section.
+                if (!(slotsUnchanged && count == prevCacheCount)) {
+                    buildOpaqueFrontToBackOrder(pose, count);
+                    opaqueSortOriginX = poseX;
+                    opaqueSortOriginY = poseY;
+                    opaqueSortOriginZ = poseZ;
+                }
                 opaqueOrderValid = true;
             } else {
                 opaqueOrderValid = false;
@@ -967,8 +1016,14 @@ public final class TerrainDrawStage implements PackTerrainDriver {
             // order (opaqueOrder when valid, cache order otherwise); an opaque
             // pass on a cache built translucent-only never happens (the key check
             // above rebuilds), so leaving the lists empty for such a build is safe.
-            for (int vi = 0; vi < count; vi++) {
-                cacheVisMask[vi] = (byte) faceVisMask(poseX, poseY, poseZ, cacheDescs[vi]);
+            // prodscan18: a shadow build never reads the mask - both emit consumers
+            // substitute the pose-wide shadowFaceKeepMask for shadow passes, and a
+            // shadow-built cache is only reused by shadow passes (cachedShadow is
+            // part of the key) - so the per-section dot products are skipped there.
+            if (!shadowPass) {
+                for (int vi = 0; vi < count; vi++) {
+                    cacheVisMask[vi] = (byte) faceVisMask(poseX, poseY, poseZ, cacheDescs[vi]);
+                }
             }
             cacheLayerEmissionCount[TerrainSectionStore.LAYER_SOLID] = 0;
             cacheLayerEmissionCount[TerrainSectionStore.LAYER_CUTOUT] = 0;
