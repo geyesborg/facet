@@ -1580,7 +1580,7 @@ final class DirectGlDrawAssembler {
             if (fbo != null) {
                 for (int i = 0; i < program.samplerUnits.length; i++) {
                     int texture = guestNames[i];
-                    if (texture != 0 && fbo.textureAttachments.containsValue(texture)) {
+                    if (texture != 0 && fbo.attachedTextureIds.contains(texture)) {
                         noteDrop(DirectGlDropCensus.Reason.FRAMEBUFFER_FEEDBACK);
                         DirectGlRefusalCensus.note(FEEDBACK, "draw samples its framebuffer attachment");
                         return;

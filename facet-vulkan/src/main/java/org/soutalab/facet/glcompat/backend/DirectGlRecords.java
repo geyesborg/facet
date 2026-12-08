@@ -3,8 +3,10 @@ package org.soutalab.facet.glcompat.backend;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlockBufferDesc;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.TextureDim;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
@@ -135,6 +137,17 @@ final class DirectGlRecords {
         final Map<Integer, Integer> textureAttachments = new HashMap<>();
         /** Attachment point -> renderbuffer id. */
         final Map<Integer, Integer> renderbufferAttachments = new HashMap<>();
+        /**
+         * The distinct values of {@link #textureAttachments}, kept in step by
+         * DirectGlFramebufferController at every attachment mutation: the draw path
+         * tests value membership once per sampler per draw, so it reads this set in
+         * O(1) instead of linearly scanning the map's values (prodwave27 candidate 7a).
+         * A texture attached at several points appears once; the controller only
+         * drops an id from the set when no point maps to it any more.
+         */
+        final Set<Integer> attachedTextureIds = new HashSet<>();
+        /** The distinct values of {@link #renderbufferAttachments}, kept in step like {@link #attachedTextureIds}. */
+        final Set<Integer> attachedRenderbufferIds = new HashSet<>();
         long sinkId;
         boolean sinkCreated;
         int width;
