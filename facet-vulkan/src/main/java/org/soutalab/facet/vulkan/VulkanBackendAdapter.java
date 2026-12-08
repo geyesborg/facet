@@ -1841,6 +1841,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         return this.copyReadSide.facet$dumpDepthPng(image, width, height, path);
     }
 
+    /** The JM tile-texture dump's extent probe: a GL name's held mirror extent, never creating one. */
+    int[] facet$textureExtent(int textureName) {
+        return this.copyReadSide.facet$textureExtent(textureName);
+    }
+
+    /** The JM tile-texture dump's write: a GL name's held mirror as a PNG (q-facet-v040-0858). */
+    boolean facet$dumpTexturePng(int textureName, java.nio.file.Path path) {
+        return this.copyReadSide.facet$dumpTexturePng(textureName, path);
+    }
+
     public boolean facet$presentedImageDumpWritten() {
         return this.copyReadSide.facet$presentedImageDumpWritten();
     }
