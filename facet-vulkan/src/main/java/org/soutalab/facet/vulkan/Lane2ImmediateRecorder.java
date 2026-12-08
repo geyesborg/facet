@@ -6970,6 +6970,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long jmEffDepthMismatches;
     /** Bracket-frame depth dumps written at frame boundaries (bounded by {@link #JM_DEPTH_DUMP_LIMIT}). */
     long jmDepthDumps;
+    /** Window sequence and depth image of the most recent window a bracket group drew into. */
+    long jmBracketDrawWinSeq = -1L;
+    long jmBracketDrawDepthImage;
     /** How many bracket depth dumps one run writes before only the census remains. */
     static final int JM_DEPTH_DUMP_LIMIT = 2;
     /** Windows begun since this recorder started; the window a JM draw line names. */
@@ -7020,8 +7023,65 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
+    /**
+     * Reads one bracket window's depth image back and writes it as a PNG beside the frame
+     * dumps, with the plane's statistics on a {@code FACET_JM_DEPTH} line. Called at the begin
+     * of the window after the bracket window, when the image rests in GENERAL between passes.
+     */
+    void facet$jmDumpDepth(long depthImage, long winSeq) {
+        this.jmDepthDumps++;
+        float[] depth = this.owner.facet$readDepthRectangle(depthImage, 0, 0,
+                this.targetWidth, this.targetHeight);
+        float min = Float.NaN;
+        float max = Float.NaN;
+        long atZero = -1L;
+        long atOne = -1L;
+        if (depth != null && depth.length > 0) {
+            min = Float.MAX_VALUE;
+            max = -Float.MAX_VALUE;
+            atZero = 0L;
+            atOne = 0L;
+            for (float value : depth) {
+                min = Math.min(min, value);
+                max = Math.max(max, value);
+                if (value <= 0.0005f) {
+                    atZero++;
+                }
+                if (value >= 0.9995f) {
+                    atOne++;
+                }
+            }
+        }
+        java.nio.file.Path depthPath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                "jm-depth-win-" + winSeq + ".png");
+        boolean written = this.owner.facet$dumpDepthPng(depthImage, this.targetWidth,
+                this.targetHeight, depthPath);
+        System.out.println("[Facet] FACET_JM_DEPTH frame=" + this.frame.frameId
+                + " win=" + winSeq
+                + " depthImg=0x" + Long.toHexString(depthImage)
+                + " min=" + min + " max=" + max
+                + " atZero=" + atZero + " atOne=" + atOne
+                + " samples=" + (depth == null ? 0 : depth.length)
+                + " png=" + written + " file=" + depthPath.getFileName());
+    }
+
     /** Notes one window beginning: its sequence, depth image and whether its depth load resets the plane. */
     void facet$noteJmWindow(boolean discardDepth, boolean clearTarget) {
+        // The window that just ended is the bracket window a bracket group drew into: its pass
+        // has detached and its depth image rests in GENERAL, which is exactly the state the
+        // copy service's depth read assumes. The frame-boundary seat this replaces read the
+        // image at the end of the bracket's opening frame - before the bracket groups, which
+        // flush in the following frame's windows, had drawn into it - and came back all-1.0
+        // (gen-5 leg run-jm0777c). Read it here instead, once per bracket window, bounded.
+        if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
+                && this.jmBracketDrawWinSeq >= 0L && this.jmBracketDrawWinSeq == this.jmWindowSeq
+                && this.jmBracketDrawDepthImage != 0L
+                && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
+            long winSeq = this.jmWindowSeq;
+            long depthImage = this.jmBracketDrawDepthImage;
+            this.jmBracketDrawWinSeq = -1L;
+            facet$jmDumpDepth(depthImage, winSeq);
+        }
         this.jmWindowSeq++;
         this.jmWindowDiscardDepth = discardDepth;
         this.jmWindowClearTarget = clearTarget;
@@ -7096,6 +7156,10 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         int[] effective = prepared == null ? null : facet$jmEffectiveDepth(prepared.pipeline);
         if (facet$jmDepthMismatch(group.state, effective)) {
             this.jmEffDepthMismatches++;
+        }
+        if (drew) {
+            this.jmBracketDrawWinSeq = this.jmWindowSeq;
+            this.jmBracketDrawDepthImage = this.passAttachedDepthImage;
         }
         if (this.jmDrawPrints >= JM_DRAW_PRINT_LIMIT) {
             return;
@@ -9662,60 +9726,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         this.skyDrawsThisFrame = 0;
-        // The JM bracket's depth readback (q-facet-v040-0777, the gen-4 bisection): the frame
-        // depth image as the frame that just ended left it, read at this same boundary the sky
-        // probe reads the colour image at - before the next frame's clear can touch it. The
-        // bracket leg (LEG0777) separated everything above the pipeline: the grid group records
-        // and effectively carries LEQUAL, the mask records an alpha discard, yet the grid draws
-        // outside the circle and the tiles confine to the mask's rectangle, not its circle. What
-        // remains is the plane itself: whether the mask's depth is in the image the grid tests
-        // against. Bounded to the first bracket frames and gated on the frame-dump directory
-        // like the rest of the dump family, so a normal run pays nothing.
-        if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
-                && this.jmBracketFrame >= 0L && this.frame.frameId >= this.jmBracketFrame
-                && this.passAttachedDepthImage != 0L
-                && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
-            this.jmDepthDumps++;
-            // The image the bracket groups drew into is the pass-attached depth image the
-            // FACET_JM_DRAW lines name, not the frame target's: the gen-5 leg's dump read the
-            // frame target (a different identity, all-1.0 at the boundary) and answered nothing
-            // about the mask. The pass field still holds the last window's attachment here,
-            // before the next frame's first window replaces it.
-            long depthImage = this.passAttachedDepthImage;
-            float[] depth = this.owner.facet$readDepthRectangle(depthImage, 0, 0,
-                    this.targetWidth, this.targetHeight);
-            float min = Float.NaN;
-            float max = Float.NaN;
-            long atZero = -1L;
-            long atOne = -1L;
-            if (depth != null && depth.length > 0) {
-                min = Float.MAX_VALUE;
-                max = -Float.MAX_VALUE;
-                atZero = 0L;
-                atOne = 0L;
-                for (float value : depth) {
-                    min = Math.min(min, value);
-                    max = Math.max(max, value);
-                    if (value <= 0.0005f) {
-                        atZero++;
-                    }
-                    if (value >= 0.9995f) {
-                        atOne++;
-                    }
-                }
-            }
-            java.nio.file.Path depthPath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
-                    "jm-depth-frame-" + this.frame.frameId + ".png");
-            boolean written = this.owner.facet$dumpDepthPng(depthImage, this.targetWidth,
-                    this.targetHeight, depthPath);
-            System.out.println("[Facet] FACET_JM_DEPTH frame=" + this.frame.frameId
-                    + " bracket=" + this.jmBracketFrame
-                    + " depthImg=0x" + Long.toHexString(depthImage)
-                    + " min=" + min + " max=" + max
-                    + " atZero=" + atZero + " atOne=" + atOne
-                    + " samples=" + (depth == null ? 0 : depth.length)
-                    + " png=" + written + " file=" + depthPath.getFileName());
-        }
+        // The JM bracket's depth readback lives at the bracket window's end instead
+        // (facet$noteJmWindow / facet$jmDumpDepth): the frame-boundary seat read the image
+        // before the bracket groups had drawn into it and answered all-1.0 (gen-5 leg).
         // The counter's one advance, owned by the coordinator: the snapshot
         // boundary falls inside the seated pack frame, and the advance
         // re-stamps the seat family to the id the pass' return will read.
