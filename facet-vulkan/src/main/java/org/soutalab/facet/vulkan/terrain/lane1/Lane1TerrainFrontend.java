@@ -126,6 +126,14 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      */
     private static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
             org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush");
+    /**
+     * PR-4 (redesign): the logical-region hierarchy's master switch, owned by the store
+     * ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true}, default off). While
+     * on, the cull programs are the region variants (one extra region-record binding) and
+     * the record table is synced per frame slot; while off, every path below is the
+     * historical one, untouched.
+     */
+    private static final boolean LOGICAL_REGIONS = TerrainSectionStore.LOGICAL_REGIONS;
     private static final int FACE_COUNTS_PER_SECTION = 12;
     private static final long FACE_COUNTS_BYTES = (long) MAX_SECTIONS * FACE_COUNTS_PER_SECTION * Integer.BYTES;
     /**
@@ -478,6 +486,15 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private final VulkanHostBuffer[] cullFaceCounts = new VulkanHostBuffer[FRAME_SLOTS];
     private final VulkanHostBuffer[] cullVisMask = new VulkanHostBuffer[FRAME_SLOTS];
     private final long[] syncedCullFaceSeq = new long[]{-1L, -1L, -1L};
+    /** PR-4: the region record table per frame slot, bound by both cull variants. */
+    private final VulkanHostBuffer[] cullRegionRecords = new VulkanHostBuffer[FRAME_SLOTS];
+    /** Last store generation synced into each frame slot's region table (-1 = never). */
+    private final long[] syncedRegionGen = new long[]{-1L, -1L, -1L};
+    /** PR-4 A/B readings: workgroup counts of the most recent cull dispatches, and their sums. */
+    private int lastMainCullGroups;
+    private int lastShadowCullGroups;
+    private long totalMainCullGroups;
+    private long totalShadowCullGroups;
     private final boolean[] shadowCullSetBound = new boolean[FRAME_SLOTS];
     private long shadowIndirectCommandBuffer;
     private int shadowIndirectSlot = -1;
@@ -717,6 +734,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         java.util.Arrays.fill(this.syncedDescSeq, -1L);
         java.util.Arrays.fill(this.syncedCullFaceSeq, -1L);
         java.util.Arrays.fill(this.syncedShadowFaceSeq, -1L);
+        java.util.Arrays.fill(this.syncedRegionGen, -1L);
     }
 
     /** Drops every resident section and rebuilds the store over the same slab spaces. */
@@ -1758,6 +1776,48 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
         }
         syncedDescSeq[slot] = currentSeq;
+        syncRegionRecords(slot);
+    }
+
+    /**
+     * PR-4: syncs one frame slot's region record table from the store's block
+     * directory, gated on the store generation (the currency the descriptor sync
+     * above uses). No-op while the probe is off or the slot's table is not created
+     * yet - a zeroed table reads as all-inert to the cull variants, so a dispatch
+     * recorded before the first sync simply runs without the pre-test.
+     */
+    private void syncRegionRecords(int slot) {
+        if (!LOGICAL_REGIONS || cullRegionRecords[slot] == null) {
+            return;
+        }
+        synchronized (store) {
+            long gen = store.generation();
+            if (syncedRegionGen[slot] == gen) {
+                return;
+            }
+            store.writeRegionRecords(mapped(cullRegionRecords[slot], RegionSlotAllocator.TABLE_BYTES));
+            syncedRegionGen[slot] = gen;
+        }
+    }
+
+    /** PR-4 A/B reading: workgroups of the most recent main cull dispatch. */
+    public int lastMainCullDispatchGroups() {
+        return lastMainCullGroups;
+    }
+
+    /** PR-4 A/B reading: workgroups of the most recent shadow cull dispatch. */
+    public int lastShadowCullDispatchGroups() {
+        return lastShadowCullGroups;
+    }
+
+    /** PR-4 A/B reading: cumulative main cull dispatch workgroups. */
+    public long totalMainCullDispatchGroups() {
+        return totalMainCullGroups;
+    }
+
+    /** PR-4 A/B reading: cumulative shadow cull dispatch workgroups. */
+    public long totalShadowCullDispatchGroups() {
+        return totalShadowCullGroups;
     }
 
     /** Lazily syncs only dirty slots' face counts into a GPU-cull face-count buffer (zero cost when GPU cull is off). */
@@ -1847,6 +1907,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         drainCompletedShadowCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
+        syncRegionRecords(slot);
         // A-9: the main cull's run split reads the same per-section face counts
         // the shadow cull uploads for itself; incrementally sync dirty slots only.
         syncFaceCounts(slot, cullFaceCounts[slot], syncedCullFaceSeq);
@@ -1944,7 +2005,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             source.toGeneral(commandBuffer, stack);
             if (cullImages[slot] != source) {
                 long set = cullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(9, stack);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 10 : 9, stack);
                 writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                 writes.put(1, bufferWrite(stack, set, 1, commands, CULL_COMMAND_BYTES));
                 writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
@@ -1955,6 +2016,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 writes.put(6, bufferWrite(stack, set, 6, visibleBits, SECTION_BITS_BYTES));
                 writes.put(7, bufferWrite(stack, set, 7, cullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
                 writes.put(8, bufferWrite(stack, set, 8, cullVisMask[slot].buffer(), SECTION_BITS_BYTES));
+                if (LOGICAL_REGIONS) {
+                    writes.put(9, bufferWrite(stack, set, 9, cullRegionRecords[slot].buffer(),
+                            RegionSlotAllocator.TABLE_BYTES));
+                }
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
                 source.retain();
                 if (cullImages[slot] != null) {
@@ -1973,7 +2038,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             push.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY()).putFloat(cameraSection.fracZ());
             push.putInt(MAX_SECTIONS).flip();
             VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
-            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            lastMainCullGroups = (descCount + 63) / 64;
+            totalMainCullGroups += lastMainCullGroups;
+            VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             cullRecorded[slot] = true;
 
             if (boxCount > 0) {
@@ -2128,6 +2195,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         drainCompletedShadowCullCounters(slot);
         uploadFrameDescriptors(slot);
         ensureShadowCullResources(slot);
+        syncRegionRecords(slot);
         syncFaceCounts(slot, shadowCullFaceCounts[slot], syncedShadowFaceSeq);
         uploadShadowVisMask(slot);
         ShadowCullGpuParams.Packed params = ShadowCullGpuParams.pack(
@@ -2152,7 +2220,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
             if (!shadowCullSetBound[slot]) {
                 long set = shadowCullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(7, stack);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 8 : 7, stack);
                 writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                 writes.put(1, bufferWrite(stack, set, 1, commands, SHADOW_CULL_COMMAND_BYTES));
                 writes.put(2, bufferWrite(stack, set, 2, counters, COUNTER_BYTES));
@@ -2161,6 +2229,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 writes.put(4, bufferWrite(stack, set, 4, frameRanges[slot].buffer(), RANGES_BYTES));
                 writes.put(5, bufferWrite(stack, set, 5, shadowCullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
                 writes.put(6, bufferWrite(stack, set, 6, shadowCullVisMask[slot].buffer(), SECTION_BITS_BYTES));
+                if (LOGICAL_REGIONS) {
+                    writes.put(7, bufferWrite(stack, set, 7, cullRegionRecords[slot].buffer(),
+                            RegionSlotAllocator.TABLE_BYTES));
+                }
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
                 shadowCullSetBound[slot] = true;
             }
@@ -2169,7 +2241,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     stack.malloc(ShadowCullGpuParams.PUSH_BYTES), descCount, MAX_SECTIONS);
             VK10.vkCmdPushConstants(commandBuffer, shadowCullProgram.layout,
                     VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, push);
-            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            lastShadowCullGroups = (descCount + 63) / 64;
+            totalShadowCullGroups += lastShadowCullGroups;
+            VK10.vkCmdDispatch(commandBuffer, lastShadowCullGroups, 1, 1);
 
             boolean copyReadback = !shadowCullCounters[slot].isHostMapped()
                     && shadowCullCounterReadback[slot] != null;
@@ -2286,6 +2360,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         uploadFrameDescriptors(slot);
         ensureCullResources(slot);
         ensureShadowCullResources(slot);
+        syncRegionRecords(slot);
         syncFaceCounts(slot, cullFaceCounts[slot], syncedCullFaceSeq);
         uploadMainVisMask(slot, world.mainPose(), frustum);
         syncFaceCounts(slot, shadowCullFaceCounts[slot], syncedShadowFaceSeq);
@@ -2403,7 +2478,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             source.toGeneral(commandBuffer, stack);
             if (cullImages[slot] != source) {
                 long set = cullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(9, stack);
+                VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 10 : 9, stack);
                 writes.put(0, bufferWrite(stack, set, 0, frameDescs[slot].buffer(), DESC_BYTES));
                 writes.put(1, bufferWrite(stack, set, 1, mainCommands, CULL_COMMAND_BYTES));
                 writes.put(2, bufferWrite(stack, set, 2, mainCounters, COUNTER_BYTES));
@@ -2414,6 +2489,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                 writes.put(6, bufferWrite(stack, set, 6, visibleBits, SECTION_BITS_BYTES));
                 writes.put(7, bufferWrite(stack, set, 7, cullFaceCounts[slot].buffer(), FACE_COUNTS_BYTES));
                 writes.put(8, bufferWrite(stack, set, 8, cullVisMask[slot].buffer(), SECTION_BITS_BYTES));
+                if (LOGICAL_REGIONS) {
+                    writes.put(9, bufferWrite(stack, set, 9, cullRegionRecords[slot].buffer(),
+                            RegionSlotAllocator.TABLE_BYTES));
+                }
                 VK10.vkUpdateDescriptorSets(context.device(), writes, null);
                 source.retain();
                 if (cullImages[slot] != null) {
@@ -2432,7 +2511,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             mainPush.putFloat(cameraSection.fracX()).putFloat(cameraSection.fracY()).putFloat(cameraSection.fracZ());
             mainPush.putInt(MAX_SECTIONS).flip();
             VK10.vkCmdPushConstants(commandBuffer, cullProgram.layout, VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, mainPush);
-            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            lastMainCullGroups = (descCount + 63) / 64;
+            totalMainCullGroups += lastMainCullGroups;
+            VK10.vkCmdDispatch(commandBuffer, lastMainCullGroups, 1, 1);
             cullRecorded[slot] = true;
 
             if (boxCount > 0) {
@@ -2464,7 +2545,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
 
             if (!shadowCullSetBound[slot]) {
                 long shadowSet = shadowCullProgram.sets[slot];
-                VkWriteDescriptorSet.Buffer shadowWrites = VkWriteDescriptorSet.calloc(7, stack);
+                VkWriteDescriptorSet.Buffer shadowWrites = VkWriteDescriptorSet.calloc(LOGICAL_REGIONS ? 8 : 7, stack);
                 shadowWrites.put(0, bufferWrite(stack, shadowSet, 0, frameDescs[slot].buffer(), DESC_BYTES));
                 shadowWrites.put(1, bufferWrite(stack, shadowSet, 1, shadowCommands, SHADOW_CULL_COMMAND_BYTES));
                 shadowWrites.put(2, bufferWrite(stack, shadowSet, 2, shadowCounters, COUNTER_BYTES));
@@ -2475,6 +2556,10 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         FACE_COUNTS_BYTES));
                 shadowWrites.put(6, bufferWrite(stack, shadowSet, 6, shadowCullVisMask[slot].buffer(),
                         SECTION_BITS_BYTES));
+                if (LOGICAL_REGIONS) {
+                    shadowWrites.put(7, bufferWrite(stack, shadowSet, 7, cullRegionRecords[slot].buffer(),
+                            RegionSlotAllocator.TABLE_BYTES));
+                }
                 VK10.vkUpdateDescriptorSets(context.device(), shadowWrites, null);
                 shadowCullSetBound[slot] = true;
             }
@@ -2483,7 +2568,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                     stack.malloc(ShadowCullGpuParams.PUSH_BYTES), descCount, MAX_SECTIONS);
             VK10.vkCmdPushConstants(commandBuffer, shadowCullProgram.layout,
                     VK10.VK_SHADER_STAGE_COMPUTE_BIT, 0, shadowPush);
-            VK10.vkCmdDispatch(commandBuffer, (descCount + 63) / 64, 1, 1);
+            lastShadowCullGroups = (descCount + 63) / 64;
+            totalShadowCullGroups += lastShadowCullGroups;
+            VK10.vkCmdDispatch(commandBuffer, lastShadowCullGroups, 1, 1);
 
             boolean copyReadback = !shadowCullCounters[slot].isHostMapped()
                     && shadowCullCounterReadback[slot] != null;
@@ -3014,8 +3101,17 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
                         VK10.VK_IMAGE_ASPECT_DEPTH_BIT, depthAspectMask(depthFormat),
                         VK10.VK_IMAGE_USAGE_SAMPLED_BIT | VK10.VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, false);
             }
-            cullProgram = new ComputeProgram(Lane1Shaders.CULL_COMPUTE, PUSH_BYTES, FRAME_SLOTS,
-                    storage, storage, storage, sampler, storage, ubo, storage, storage, storage);
+            if (LOGICAL_REGIONS) {
+                cullProgram = new ComputeProgram(Lane1Shaders.CULL_COMPUTE_REGIONS, PUSH_BYTES, FRAME_SLOTS,
+                        storage, storage, storage, sampler, storage, ubo, storage, storage, storage, storage);
+            } else {
+                cullProgram = new ComputeProgram(Lane1Shaders.CULL_COMPUTE, PUSH_BYTES, FRAME_SLOTS,
+                        storage, storage, storage, sampler, storage, ubo, storage, storage, storage);
+            }
+        }
+        if (LOGICAL_REGIONS && cullRegionRecords[slot] == null) {
+            cullRegionRecords[slot] = new VulkanHostBuffer(context, RegionSlotAllocator.TABLE_BYTES,
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         }
         if (boxCullProgram == null) {
             boxCullProgram = new ComputeProgram(Lane1Shaders.OCCLUSION_BOX_COMPUTE, Integer.BYTES, FRAME_SLOTS,
@@ -3065,9 +3161,20 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
     private void ensureShadowCullResources(int slot) {
         int storage = VK10.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         if (shadowCullProgram == null) {
-            shadowCullProgram = new ComputeProgram(Lane1Shaders.SHADOW_CULL_COMPUTE,
-                    ShadowCullGpuParams.PUSH_BYTES, FRAME_SLOTS,
-                    storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, storage, storage, storage);
+            if (LOGICAL_REGIONS) {
+                shadowCullProgram = new ComputeProgram(Lane1Shaders.SHADOW_CULL_COMPUTE_REGIONS,
+                        ShadowCullGpuParams.PUSH_BYTES, FRAME_SLOTS,
+                        storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+                        storage, storage, storage, storage);
+            } else {
+                shadowCullProgram = new ComputeProgram(Lane1Shaders.SHADOW_CULL_COMPUTE,
+                        ShadowCullGpuParams.PUSH_BYTES, FRAME_SLOTS,
+                        storage, storage, storage, VK10.VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, storage, storage, storage);
+            }
+        }
+        if (LOGICAL_REGIONS && cullRegionRecords[slot] == null) {
+            cullRegionRecords[slot] = new VulkanHostBuffer(context, RegionSlotAllocator.TABLE_BYTES,
+                    VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
         }
         int indirectStorage = VK10.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK10.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
                 | VK10.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -4349,6 +4456,9 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
             }
             if (cullVisMask[slot] != null) {
                 cullVisMask[slot].delete();
+            }
+            if (cullRegionRecords[slot] != null) {
+                cullRegionRecords[slot].delete();
             }
             if (shadowCullParams[slot] != null) {
                 shadowCullParams[slot].delete();
