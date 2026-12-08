@@ -1402,7 +1402,7 @@ public final class RenderStateTable {
         mirror.setColorMask((this.colorWriteMask & 1) != 0, (this.colorWriteMask & 2) != 0,
                 (this.colorWriteMask & 4) != 0, (this.colorWriteMask & 8) != 0);
         mirror.setColor(this.colorRed, this.colorGreen, this.colorBlue, this.colorAlpha);
-        mirror.setTexture2dEnabled(this.texture2dEnabled);
+        mirror.setTexture2dEnabled(this.texture2dEnabled());
         mirror.setActiveTextureUnit(this.activeTextureUnit);
         mirror.bindTexture(this.boundTextureIds[this.activeTextureUnit]);
         // The texture-name registry the native route answers from: in single-table mode
