@@ -308,8 +308,15 @@ public final class FrameBudgetTimings {
      * number it is trying to measure) turns this on with the harness's {@code presentInterval=true} and pays
      * nothing for the split.
      */
-    /** The harness's {@code loopSpan=true}: pair the present mark with the frame boundary (see the class comment). */
-    private static final boolean LOOP_SPAN = HarnessConfig.bool("loopSpan", false);
+    /**
+     * The harness's {@code loopSpan=true}: pair the present mark with the frame boundary (see the class comment).
+     * <p>
+     * q-facet-v040-0816 (HD Comp other attribution): the pairing is also on whenever the frame budget itself
+     * is on. The other-split's {@code outside} bucket is this span, and a frameBudget leg that did not also
+     * set loopSpan printed that bucket as -1.0 - the HD Comp decomposition leg (hdcomp-1208) measured
+     * {@code other} p50 24.4 ms with no split line at all. A run with neither switch still pays nothing.
+     */
+    private static final boolean LOOP_SPAN = HarnessConfig.bool("loopSpan", false) || ENABLED;
 
     /**
      * The harness's {@code otherSplit=true}: decompose {@code other} against {@link FramePassTimings}' brackets.
@@ -328,7 +335,13 @@ public final class FrameBudgetTimings {
      * the {@code record} span's own interval, inside {@code flush} - is netted in {@code flushNet} instead of
      * left to the bias.
      */
-    private static final boolean OTHER_SPLIT = HarnessConfig.bool("otherSplit", false);
+    /**
+     * q-facet-v040-0816: the split is a permanent companion of the frame budget, not a separate opt-in -
+     * it defaults on and a leg turns it off only by naming {@code otherSplit=false}. The HD Comp leg that
+     * priced {@code other} at 24.4 ms (hdcomp-1208) set frameBudget and passSplit but not this flag, so the
+     * decomposition never printed and the largest bucket of the frame stayed unattributed.
+     */
+    private static final boolean OTHER_SPLIT = HarnessConfig.bool("otherSplit", true);
 
     /** Bucket member names for {@link #otherSplit}, in the printed order after {@code outside}. */
     private static final String[][] OTHER_BUCKETS = {
@@ -344,6 +357,11 @@ public final class FrameBudgetTimings {
             {"clouds", "weather"},
             {"gui", "hand"},
             {"screen"},
+            // q-facet-v040-0816: the pass frame's head - the lightmap upload and the block-reach
+            // (mouseOver) pick run inside the pass frame before worldPass opens, so no bucket above
+            // ever named them; they were only printed as memo fields. They are disjoint from every
+            // bucket above (neither nests inside worldPass), so they join as their own bucket.
+            {"lightmap", "mouseOver"},
     };
 
     /** Bracket indices of {@link #OTHER_BUCKETS}' members, resolved lazily from the shared name table. */
@@ -705,6 +723,25 @@ public final class FrameBudgetTimings {
      */
     static long[] otherSplit(long otherMean, long outsideMean, long[] bracketMeans, long passResidualMean,
             int[][] bucketIndex, int worldPassIndex, int[] worldPassMembers, int flushIndex, long recordMean) {
+        return otherSplit(otherMean, outsideMean, bracketMeans, passResidualMean, bucketIndex, worldPassIndex,
+                worldPassMembers, flushIndex, recordMean, -1, -1, new int[0]);
+    }
+
+    /**
+     * The full split, additionally pricing {@code worldOuter}: what the {@code world} top-level bracket
+     * holds beyond {@code worldPass} and beyond {@code packFinish}. The pack finish runs at renderWorld's
+     * return, inside {@code world} but outside {@code worldPass}, and the budget already subtracts its
+     * record span as {@code packRecord} - so netting packFinish out here keeps worldOuter disjoint from
+     * both the budget's accounted sum and worldRest (q-facet-v040-0816). The {@code worldHeadMembers}
+     * (lightmap, mouseOver) are netted out for the same reason: they sit inside {@code world} but before
+     * {@code worldPass} opens, so leaving them in would count them twice - once in worldOuter and once
+     * in the passHead bucket that already names them. The return keeps the historical
+     * indices 0-11 and appends screen (bucket 7), passHead (bucket 8) and worldOuter at 12-14; screen and
+     * passHead were already summed into {@code explained} before, screen just never had a printed slot.
+     */
+    static long[] otherSplit(long otherMean, long outsideMean, long[] bracketMeans, long passResidualMean,
+            int[][] bucketIndex, int worldPassIndex, int[] worldPassMembers, int flushIndex, long recordMean,
+            int worldIndex, int packFinishIndex, int[] worldHeadMembers) {
         long[] buckets = new long[bucketIndex.length];
         for (int b = 0; b < bucketIndex.length; b++) {
             long sum = 0L;
@@ -729,12 +766,27 @@ public final class FrameBudgetTimings {
             }
             worldRest = Math.max(0L, rest);
         }
-        long explained = outsideMean + passResidualMean + worldRest + flushNet;
+        long worldOuter = 0L;
+        if (worldIndex >= 0 && worldIndex + 1 < bracketMeans.length
+                && worldPassIndex >= 0 && worldPassIndex + 1 < bracketMeans.length) {
+            long outer = bracketMeans[worldIndex + 1] - bracketMeans[worldPassIndex + 1];
+            if (packFinishIndex >= 0 && packFinishIndex + 1 < bracketMeans.length) {
+                outer -= bracketMeans[packFinishIndex + 1];
+            }
+            for (int member : worldHeadMembers) {
+                if (member >= 0 && member + 1 < bracketMeans.length) {
+                    outer -= bracketMeans[member + 1];
+                }
+            }
+            worldOuter = Math.max(0L, outer);
+        }
+        long explained = outsideMean + passResidualMean + worldRest + flushNet + worldOuter;
         for (long bucket : buckets) {
             explained += bucket;
         }
         return new long[] {outsideMean, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5],
-                buckets[6], flushNet, worldRest, passResidualMean, otherMean - explained};
+                buckets[6], flushNet, worldRest, passResidualMean, otherMean - explained,
+                buckets.length > 7 ? buckets[7] : 0L, buckets.length > 8 ? buckets[8] : 0L, worldOuter};
     }
 
     /** {@return the mean of a ring's window in nanoseconds}, read through the ring's own write cursor. */
@@ -771,11 +823,13 @@ public final class FrameBudgetTimings {
         long otherMean = ringMean(otherRing, written);
         long recordMean = ringMean(recordRing, written);
         int flush = FramePassTimings.indexOfName("flush");
-        long[] split = otherSplit(otherMean, Math.max(0L, outsideMean), means,
-                FramePassTimings.windowResidualMeanNanos(), otherBucketIndex(), worldPassIndex(),
-                worldPassMemberIndex(), flush, recordMean);
         int lightmap = FramePassTimings.indexOfName("lightmap");
         int mouseOver = FramePassTimings.indexOfName("mouseOver");
+        long[] split = otherSplit(otherMean, Math.max(0L, outsideMean), means,
+                FramePassTimings.windowResidualMeanNanos(), otherBucketIndex(), worldPassIndex(),
+                worldPassMemberIndex(), flush, recordMean,
+                FramePassTimings.indexOfName("world"), FramePassTimings.indexOfName("packFinish"),
+                new int[] {lightmap, mouseOver});
         int winRecord = FramePassTimings.indexOfName("winRecord");
         System.out.println("[Facet] FACET_OTHER_SPLIT frames=" + written
                 + " passFrames=" + FramePassTimings.windowFrameCount()
@@ -788,6 +842,9 @@ public final class FrameBudgetTimings {
                 + " sky=" + ms(split[5])
                 + " cloudsWeather=" + ms(split[6])
                 + " guiHand=" + ms(split[7])
+                + " screen=" + ms(split[12])
+                + " passHead=" + ms(split[13])
+                + " worldOuter=" + ms(split[14])
                 + " flushNet=" + ms(split[8])
                 + " worldRest=" + ms(split[9])
                 + " passResidual=" + ms(split[10])

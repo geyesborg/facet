@@ -241,6 +241,42 @@ class FrameBudgetTimingsTest {
     }
 
     @Test
+    void otherSplitWorldOuterIsWorldMinusWorldPassAndPackFinish() {
+        // Synthetic indices in the window layout: world is top-level 0, packFinish any INSIDE slot,
+        // and the production-shaped bucket table (screen 22, passHead = lightmap 23 + mouseOver 24).
+        int[][] buckets = {{TERRAIN}, {SETUP}, {ENTITIES}, {PARTICLES, PARTICLES_LIT}, {SKY},
+                {16, 17}, {18, 19}, {22}, {23, 24}};
+        long[] means = new long[40];
+        means[0 + 1] = 6_000_000L;
+        means[WORLD_PASS + 1] = 4_000_000L;
+        means[30 + 1] = 1_200_000L;
+        means[23 + 1] = 200_000L;
+        means[24 + 1] = 100_000L;
+        long[] split = FrameBudgetTimings.otherSplit(5_800_000L, 0L, means, 0L,
+                buckets, WORLD_PASS, WORLD_MEMBERS, FLUSH, 0L, 0, 30, new int[] {23, 24});
+        assertEquals(500_000L, split[14],
+                "worldOuter keeps only what world holds beyond worldPass, the pack finish and the pass head");
+        assertEquals(300_000L, split[13], "the pass head is named by its own bucket, not by worldOuter");
+        assertEquals(1_000_000L, split[11],
+                "unexplained leaves worldRest (the whole 4.0 worldPass, no named members set),"
+                        + " worldOuter and the pass head: 5.8 - 4.0 - 0.5 - 0.3");
+    }
+
+    @Test
+    void otherSplitPassHeadAndScreenGetTheirOwnSlots() {
+        int[][] buckets = {{TERRAIN}, {SETUP}, {ENTITIES}, {PARTICLES, PARTICLES_LIT}, {SKY},
+                {16, 17}, {18, 19}, {22}, {23, 24}};
+        long[] means = new long[40];
+        means[22 + 1] = 300_000L;
+        means[23 + 1] = 200_000L;
+        means[24 + 1] = 100_000L;
+        long[] split = FrameBudgetTimings.otherSplit(5_800_000L, 0L, means, 0L,
+                buckets, WORLD_PASS, WORLD_MEMBERS, FLUSH, 0L);
+        assertEquals(300_000L, split[12], "the screen bucket is printed, not silently lumped");
+        assertEquals(300_000L, split[13], "lightmap and mouseOver are one passHead bucket");
+    }
+
+    @Test
     void otherSplitWorldRestExcludesTheFlushToo() {
         long[] means = meansWith(WORLD_PASS, 4_000_000L);
         means[TERRAIN + 1] = 1_500_000L;
