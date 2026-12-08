@@ -313,6 +313,30 @@ public final class Lane2CaptureLedger {
         state = State.CLOSED;
     }
 
+    /**
+     * Resets this ledger to a fresh {@link State#OPEN} state so the owning frame coordinator
+     * can reuse its backing list and consumption mark arrays across frames without per-frame
+     * reallocation.
+     */
+    public void reset() {
+        int used = (int) Math.min(nextId - 1L, consumedMain.length);
+        if (used > 0) {
+            java.util.Arrays.fill(consumedMain, 0, used, false);
+            java.util.Arrays.fill(consumedShadow, 0, used, false);
+        }
+        inputs.clear();
+        state = State.OPEN;
+        nextId = 1L;
+        drawnMain = 0L;
+        drawnShadow = 0L;
+        java.util.Arrays.fill(skippedMain, 0L);
+        java.util.Arrays.fill(skippedShadow, 0L);
+        duplicateConsume = 0L;
+        consumeBeforeSeal = 0L;
+        unmatchedConsume = 0L;
+        captureAfterSeal = 0L;
+    }
+
     private boolean markConsumed(boolean[] marks, long id) {
         if (state == State.OPEN) {
             consumeBeforeSeal++;
