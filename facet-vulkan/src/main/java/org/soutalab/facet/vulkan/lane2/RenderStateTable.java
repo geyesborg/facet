@@ -1280,8 +1280,21 @@ public final class RenderStateTable {
         this.colorBlue = mirror.colorBlue();
         this.colorAlpha = mirror.colorAlpha();
         this.texture2dEnabled = mirror.texture2dEnabled();
-        this.activeTextureUnit = mirror.register().key().activeTextureUnit();
-        this.boundTextureIds[this.activeTextureUnit] = mirror.register().boundTextureId();
+        int registerTextureUnit = mirror.register().key().activeTextureUnit();
+        if (SINGLE_TABLE) {
+            // The active unit is game-owned state in single-table mode: the GlStateManager
+            // route and the raw route both write it here directly, and the game's next bind
+            // lands on it (TextureManager.bindTexture selects no unit of its own), while a
+            // draw reads the name bound on unit 0. The register key's unit is the converter's
+            // own tracking of the excursion, so adopting it would file the game's next
+            // texture binds on the converter's last unit - the GUI's icons and widgets binds
+            // went to a non-zero slot and the HUD drew the stale unit-0 name. The excursion's
+            // bound name still reaches the table, on the unit the excursion bound it.
+            this.boundTextureIds[registerTextureUnit] = mirror.register().boundTextureId();
+        } else {
+            this.activeTextureUnit = registerTextureUnit;
+            this.boundTextureIds[this.activeTextureUnit] = mirror.register().boundTextureId();
+        }
         this.shadeModel = glShadeModel(immediate.shadeModel());
         this.lightingEnabled = immediate.lightingEnabled();
         this.lightsEnabledMask = immediate.lightsEnabledMask();
