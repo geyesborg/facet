@@ -5173,6 +5173,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (pixels == null || glTextureId == 0 || width <= 0 || height <= 0 || pixels.length < width * height) {
             return;
         }
+        if (LightmapMirrorCensus.enabled() && glTextureId == LightmapIdSource.lightmapTextureId()) {
+            LightmapMirrorCensus.noteAnnounce(pixels);
+        }
         if (width == 1 && height == 1) {
             this.unit1SinglePixelTextures.put(glTextureId, pixels[0]);
         } else {
@@ -16233,6 +16236,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      */
     boolean facet$uploadLightmapOwnerPixels(org.soutalab.facet.vulkan.VulkanGlTexture image,
             int[] pixels, int side) {
+        LightmapMirrorCensus.noteOwnerSupply(pixels);
         boolean usable = image != null && side >= LightmapExtent.MINIMUM_SIDE
                 && image.width() == side && image.height() == side;
         if (usable) {

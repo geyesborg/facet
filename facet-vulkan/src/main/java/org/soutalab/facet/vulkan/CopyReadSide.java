@@ -1609,6 +1609,9 @@ final class CopyReadSide {
      */
     private void refreshLightmapMirror() {
         int lightmapId = LightmapIdSource.lightmapTextureId();
+        if (lightmapId > 0 && LightmapMirrorCensus.enabled()) {
+            LightmapMirrorCensus.noteOwnerCurrent(LightmapIdSource.lightmapPixels());
+        }
         if (lightmapId <= 0) {
             // No name to mirror: the source is not installed yet, or it answered its "cannot answer" -1. A negative id
             // used to reach imageFor() as an extent of 0x0, which threw IllegalArgumentException into the catch below on
