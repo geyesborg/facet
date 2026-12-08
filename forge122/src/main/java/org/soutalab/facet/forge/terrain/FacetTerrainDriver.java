@@ -3079,6 +3079,10 @@ public final class FacetTerrainDriver {
                     }
                     boolean uploaded;
                     if (staged != null) {
+                        // q-facet-v040-0884 discrimination instrument: the staged
+                        // path skips toRaw, so the corner-light census reads the
+                        // buffers here instead (same arrays, same values).
+                        CornerLightCensus.note(buffers);
                         uploaded = backend.facet$lane1UploadSectionStaged(keyX(k), keyY(k), keyZ(k), staged);
                     } else {
                         SectionGeometryRaw raw;
@@ -3216,6 +3220,8 @@ public final class FacetTerrainDriver {
      * column copy {@code MeshBuffers.cornerLightColumn()} built per upload is gone.
      */
     private static SectionGeometryRaw toRaw(MeshBuffers buffers) {
+        // q-facet-v040-0884 discrimination instrument (probe-gated, no-op off).
+        CornerLightCensus.note(buffers);
         if (!buffers.faceBucketsPrepared()) {
             buffers.prepareFaceBuckets();
         }
