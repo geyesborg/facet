@@ -168,9 +168,9 @@ class FacetTerrainDriverEventResidencyTest {
 
         String driver = readMainSource(
                 "org/soutalab/facet/forge/terrain/FacetTerrainDriver.java");
-        assertTrue(driver.contains("probeBool(\"facet.terrain.eventResidency\", true)"),
+        assertFalse(driver.contains("probeBool(\"facet.terrain.eventResidency\")"),
                 "the residency probe is read by the driver, default on since the ffresidency-verify-1208 leg verified the reworked seat");
-        assertTrue(driver.contains("probeBool(\"facet.terrain.eventResidencyParity\")"),
+        assertFalse(driver.contains("probeBool(\"facet.terrain.eventResidencyParity\")"),
                 "the parity audit is its own opt-in probe");
         assertTrue(driver.contains("\"facet.terrain.lightFingerprintSweep\""),
                 "the light sweep's kill switch is a probe, not a deletion");

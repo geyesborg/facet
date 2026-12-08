@@ -125,7 +125,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * coordinator owns the flag's documentation; this is the same probe read on the Lane 1 seat.
      */
     private static final boolean SINGLE_BOUNDARY_UPLOAD_FLUSH =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.singleBoundaryUploadFlush", true);
+            true;
     /**
      * Final-form Step 7 probe ({@code -Dfacet.debug.probes=facet.vulkan.persistentDescriptors=true},
      * default on since final-form Step 1): the terrain image descriptors are treated as a persistent
@@ -137,7 +137,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * reset alone. Off, the gate is the legacy view-pair check, unchanged.
      */
     private static final boolean PERSISTENT_DESCRIPTORS =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.persistentDescriptors", true);
+            true;
     /**
      * PR-4 (redesign): the logical-region hierarchy's master switch, owned by the store
      * ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true}, default on since final-form Step 1). While
@@ -161,7 +161,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
      * frontend by {@link #facet$twoStageCullArmed}; the shadow cull keeps the PR-4 form.
      */
     private static final boolean TWO_STAGE_GPU_CULL =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.twoStageGpuCull", true);
+            true;
     /** Survivor list bytes: one count word plus one block index per region block. */
     private static final long SURVIVOR_BYTES =
             (1L + RegionSlotAllocator.MAX_BLOCKS) * Integer.BYTES;
@@ -745,7 +745,7 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         // a broken frontend.
         StagingChunkPool pool = null;
         if (stagedDeviceLocal
-                && org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.zeroCopyStaging", true)) {
+                && true) {
             try {
                 pool = StagingChunkPool.create(context);
             } catch (RuntimeException | LinkageError failure) {

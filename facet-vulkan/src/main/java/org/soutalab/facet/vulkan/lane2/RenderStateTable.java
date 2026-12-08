@@ -88,10 +88,7 @@ public final class RenderStateTable {
 
     /** {@code facet.state.singleTable}: the mixin writes only this table and cancels the body. */
     public static final boolean SINGLE_TABLE =
-            FacetDebugFlags.probeBool("facet.state.singleTable", true);
-    /** {@code facet.state.singleTableParity}: the legacy route stays authoritative; this table shadows it. */
-    public static final boolean PARITY =
-            FacetDebugFlags.probeBool("facet.state.singleTableParity");
+            true;
 
     private static final RenderStateTable CURRENT = new RenderStateTable();
 
@@ -224,11 +221,6 @@ public final class RenderStateTable {
     /** Whether the single-table cutover is in force for this process. */
     public static boolean singleTable() {
         return SINGLE_TABLE;
-    }
-
-    /** Whether the parity shadow is in force for this process. */
-    public static boolean parity() {
-        return PARITY;
     }
 
     /** Test and audit seat: whether this instance flushes before a change (SM-2). */

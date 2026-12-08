@@ -642,7 +642,7 @@ public final class VulkanContext {
      * confirms - never earlier, which is the only direction that is safe.
      */
     public static final boolean UNIFIED_TRANSFER_PRELUDE =
-            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.unifiedTransferPrelude", true);
+            true;
     /** Ring slot mask accumulated by prelude flushes into the currently open frame buffer, drained by its submit. */
     private long framePreludeUploadSlotMask;
     /** Flushes that recorded into the open frame buffer instead of submitting their own command buffer. */

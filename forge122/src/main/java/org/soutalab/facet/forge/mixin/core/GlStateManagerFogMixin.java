@@ -32,10 +32,7 @@ public abstract class GlStateManagerFogMixin {
             table().setFogEnabled(true);
         } else {
             state.enabled(true);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-                table().setFogEnabled(true);
-            }
-        }
+                    }
         info.cancel();
     }
 
@@ -47,10 +44,7 @@ public abstract class GlStateManagerFogMixin {
             table().setFogEnabled(false);
         } else {
             state.enabled(false);
-            if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-                table().setFogEnabled(false);
-            }
-        }
+                    }
         info.cancel();
     }
 
@@ -92,10 +86,7 @@ public abstract class GlStateManagerFogMixin {
                 table().setFogColor(r, g, b, a);
             } else {
                 state().color(r, g, b, a);
-                if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-                    table().setFogColor(r, g, b, a);
-                }
-            }
+                            }
         } else parameter(pname, params.get(position));
         info.cancel();
     }
@@ -113,10 +104,7 @@ public abstract class GlStateManagerFogMixin {
             return;
         }
         state().parameter(pname, value);
-        if (org.soutalab.facet.vulkan.lane2.RenderStateTable.PARITY) {
-            table().setFogParameter(pname, value);
-        }
-    }
+            }
 
     private static org.soutalab.facet.vulkan.ImmediateFogState state() {
         return org.soutalab.facet.vulkan.ImmediateFogState.current();

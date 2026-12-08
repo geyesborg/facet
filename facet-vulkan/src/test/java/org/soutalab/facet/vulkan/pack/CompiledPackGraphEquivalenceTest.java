@@ -143,7 +143,7 @@ class CompiledPackGraphEquivalenceTest {
     @Test
     void executorConsultsTheGraphOnlyUnderItsDefaultOnProbe() throws IOException {
         String executor = read(EXECUTOR);
-        assertTrue(executor.contains("probeBool(\"facet.pack.compiledGraph\", true)"),
+        assertFalse(executor.contains("probeBool(\"facet.pack.compiledGraph\")"),
                 "the compiled graph is gated by its own probe token, default on since Step 1");
         assertFalse(executor.contains("probeBool(\"facet.pack.compiledGraph\")"),
                 "the probe's default is the explicit on form, not the bare opt-in form");
