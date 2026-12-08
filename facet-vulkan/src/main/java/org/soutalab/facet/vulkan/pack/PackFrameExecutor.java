@@ -374,6 +374,11 @@ public final class PackFrameExecutor implements AutoCloseable {
     private int stageQueryCursor;
     private int activeTimingSlot = -1;
     private final String[][] pendingSpanNames;
+    // C8 (prodwave29e): per-pass spans park the OrderedPass reference here instead
+    // of an eagerly concatenated timing label; timingLabel is resolved once at
+    // readBackTimings/mergeStageTiming time. Entries with a pass reference have a
+    // null pendingSpanNames entry; literal spans (lodCompose/hiz) keep name-only.
+    private final PackExecutionPlan.OrderedPass[][] pendingSpanPasses;
     private final int[][] pendingSpanStarts;
     private final int[][] pendingSpanEnds;
     private final int[] pendingSpanCounts;
@@ -489,6 +494,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         this.statsShadowRecorded = new boolean[this.framesInFlight];
         this.statsGbufRecorded = new boolean[this.framesInFlight];
         this.pendingSpanNames = new String[this.framesInFlight][MAX_STAGE_QUERIES];
+        this.pendingSpanPasses = new PackExecutionPlan.OrderedPass[this.framesInFlight][MAX_STAGE_QUERIES];
         this.pendingSpanStarts = new int[this.framesInFlight][MAX_STAGE_QUERIES];
         this.pendingSpanEnds = new int[this.framesInFlight][MAX_STAGE_QUERIES];
         this.pendingSpanCounts = new int[this.framesInFlight];
@@ -1562,9 +1568,9 @@ public final class PackFrameExecutor implements AutoCloseable {
             // The timing label is only consumed by the diagnostic skip check
             // above the steady state (and by recordStageSpan below, which
             // reuses this value): build it only when the skip set is armed,
-            // otherwise the plain stage name is what recordStageSpan needs
-            // for every stage except composite/deferred/gbuffers - those
-            // are resolved lazily at the span call site (prodscan4).
+            // otherwise recordStageSpan parks the pass reference and the
+            // label (incl. composite/deferred/gbuffers prefixes) is resolved
+            // once at readback (C8, prodwave29e).
             String label = diagnosticSkipStages.isEmpty() ? null : timingLabel(pass);
             if (label != null && shouldSkipStage(diagnosticSkipStages, stage, label, pass.name())) {
                 if (pass instanceof PackExecutionPlan.OrderedPass.ShadowPass) {
@@ -1710,7 +1716,14 @@ public final class PackFrameExecutor implements AutoCloseable {
             org.soutalab.facet.vulkan.FramePassTimings.end(packExecKind);
             int stageEndQuery = writeTimestamp(cmd, slot);
             if (stageStartQuery >= 0 && stageEndQuery >= 0) {
-                recordStageSpan(label != null ? label : timingLabel(pass), stageStartQuery, stageEndQuery);
+                if (label != null) {
+                    // Already built for the diagnostic skip check above; reuse it.
+                    recordStageSpan(label, stageStartQuery, stageEndQuery);
+                } else {
+                    // C8: park the pass reference; timingLabel(pass) is resolved
+                    // once at readback instead of concatenating per pass per frame.
+                    recordStageSpan(pass, stageStartQuery, stageEndQuery);
+                }
             }
         }
         // Nothing pending may outlive the pass list (P0-1): the probes and
@@ -5724,6 +5737,21 @@ public final class PackFrameExecutor implements AutoCloseable {
         int count = pendingSpanCounts[activeTimingSlot];
         if (count < MAX_STAGE_QUERIES) {
             pendingSpanNames[activeTimingSlot][count] = label;
+            pendingSpanPasses[activeTimingSlot][count] = null;
+            pendingSpanStarts[activeTimingSlot][count] = startQuery;
+            pendingSpanEnds[activeTimingSlot][count] = endQuery;
+            pendingSpanCounts[activeTimingSlot] = count + 1;
+        }
+    }
+
+    private void recordStageSpan(PackExecutionPlan.OrderedPass pass, int startQuery, int endQuery) {
+        if (activeTimingSlot < 0) {
+            return;
+        }
+        int count = pendingSpanCounts[activeTimingSlot];
+        if (count < MAX_STAGE_QUERIES) {
+            pendingSpanNames[activeTimingSlot][count] = null;
+            pendingSpanPasses[activeTimingSlot][count] = pass;
             pendingSpanStarts[activeTimingSlot][count] = startQuery;
             pendingSpanEnds[activeTimingSlot][count] = endQuery;
             pendingSpanCounts[activeTimingSlot] = count + 1;
@@ -5759,6 +5787,7 @@ public final class PackFrameExecutor implements AutoCloseable {
         // length is the largest span end the frame actually recorded, plus
         // one; every query below it was written by construction.
         String[] spanNames = pendingSpanNames[slot];
+        PackExecutionPlan.OrderedPass[] spanPasses = pendingSpanPasses[slot];
         int[] spanStarts = pendingSpanStarts[slot];
         int[] spanEnds = pendingSpanEnds[slot];
         int slotBase = slot * MAX_STAGE_QUERIES;
@@ -5799,7 +5828,13 @@ public final class PackFrameExecutor implements AutoCloseable {
                 if (ticks > 0L) {
                     long delta = (long) (ticks * timestampPeriodNanos);
                     if (delta > 0L) {
-                        mergeStageTiming(sums, spanNames[i], delta);
+                        // C8: pass-parked spans resolve their label here, once
+                        // per harvested span, producing the identical string
+                        // (and identical parent-key aggregation in
+                        // mergeStageTiming) as the old eager concatenation.
+                        String spanLabel = spanPasses[i] != null
+                                ? timingLabel(spanPasses[i]) : spanNames[i];
+                        mergeStageTiming(sums, spanLabel, delta);
                     }
                 }
             }
