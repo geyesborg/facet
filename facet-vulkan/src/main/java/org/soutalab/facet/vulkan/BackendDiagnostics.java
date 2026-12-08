@@ -324,6 +324,13 @@ final class BackendDiagnostics {
                 // the layout id, which is exactly the shape that misses on a format alternation. Printed here so the
                 // next leg answers it with a number instead of a reading of the code.
                 + " stateKeyCache=hit" + funnel.facet$stateKeyCacheSummary()
+                // The linear ring's last finished frame (final-form Step 4): its
+                // command count, byte total and closed windows, read from the
+                // boundary snapshot. All zero while the probe is off - the ring
+                // is never written then, which is itself the off-state's proof.
+                + " linearRing=[lastCmds=" + funnel.linearRing.lastFrameSize()
+                + ",lastBytes=" + funnel.linearRing.lastFrameByteSize()
+                + ",lastWindows=" + funnel.linearRing.lastFrameClosedWindows() + "]"
                 + " orderPreservingFlushes=" + funnel.immediateStatistics.orderPreservingFlushes()
                 + " actualFlushes=" + funnel.immediateStatistics.actualFlushes()
                 + " actualFlushMillis=" + (funnel.immediateStatistics.actualFlushNanos() / 1000000L)
@@ -696,6 +703,12 @@ final class BackendDiagnostics {
                 + ",backstop=" + frame.lane2CapturesSettledByBackstop()
                 + ",carriedOver=" + frame.lane2CaptureCarriedOver()
                 + ",settleMismatch=" + frame.lane2CaptureSettleMismatch() + "]"
+                // The exclusive capture's own census (final-form Step 4): frames
+                // opened ring-armed, exclusive settles that failed, and the PC-2
+                // degradation latch's current state.
+                + " lane2Exclusive=[opened=" + frame.exclusiveCapturesOpened()
+                + ",settleFailures=" + frame.exclusiveCaptureSettleFailures()
+                + ",degraded=" + frame.exclusiveCaptureDegraded() + "]"
                 + " lane2Held=[clearDropped=" + frame.heldClearsDropped()
                 + ",lane1Dropped=" + frame.heldLane1Dropped()
                 + ",lane2Dropped=" + frame.heldLane2Dropped()

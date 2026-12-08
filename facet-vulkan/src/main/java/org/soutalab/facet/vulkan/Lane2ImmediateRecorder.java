@@ -528,6 +528,21 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean SKY_CENSUS = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyCensus");
 
     /**
+     * The vanilla linear ring's switch (final-form Step 4,
+     * {@code -Dfacet.debug.probes=facet.lane2.linearRing=true}, default off):
+     * while on, every batch the accept path takes appends its command - state
+     * key, linear stream span, format, draw mode, vertex count - to
+     * {@link #linearRing}'s SoA stream, and the ring's two window marks are
+     * taken at the world pass' end and the frame boundary. Off, the ring is
+     * never touched and the accept path is exactly as before.
+     */
+    static final boolean LINEAR_RING = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.lane2.linearRing");
+
+    /** The linear ring's stream for this backend (Step 4); written only under {@link #LINEAR_RING}. */
+    final org.soutalab.facet.vulkan.lane2.FrameLinearRing linearRing =
+            new org.soutalab.facet.vulkan.lane2.FrameLinearRing();
+
+    /**
      * {@code -Dfacet.vulkan.skyPoison=true}: draws the sky plane's group in magenta.
      * <p>
      * The plane is offered, closed and drawn every frame with the same matrices, fog and colour, and the picture still
@@ -9543,6 +9558,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * is a no-op when the bracket was balanced.
      */
     public void facet$frameBoundary() {
+        if (LINEAR_RING) {
+            // The ring's GUI window closes and its frame turns over here
+            // (final-form Step 4): this boundary is the ring's frame hinge -
+            // the coordinator's frame id advances mid-frame at the world
+            // snapshot, but the GUI stage the second window belongs to ends
+            // here, with the frame.
+            this.linearRing.markGuiEnd();
+            this.linearRing.beginFrame(this.frame.frameId);
+        }
         this.worldPassActive = false;
         this.derivedProjectionPending = false;
         // Retained glyph runs must not survive into this frame: updateCameraAndRender runs in menus too, where
@@ -9646,6 +9670,14 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // the picture at the isolation leg's coordinates.
                 this.terrainStatistics.noteWorldPassBoundaryFlushes();
             }
+        }
+        if (LINEAR_RING) {
+            // The ring's world window closes at this same boundary (final-form
+            // Step 4): the flush above is the ordering act (SM-4) and the mark
+            // is its reading in the ring's two-window model - every command the
+            // world pass took is in the stream, and what is appended from here
+            // belongs to the GUI window.
+            this.linearRing.markWorldEnd();
         }
         if (this.nativeSolidStageFrame != this.frame.frameId) {
             this.nativeSolidStageFrame = this.frame.frameId;
@@ -10612,7 +10644,11 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // pass' return, and the queued group the fixed path builds is held by the
         // funnel instead of drawn. The registration copies the bytes out now: the
         // source memory is the game's and may be rewritten the moment this returns.
-        facet$captureLane2Input(formatId, vertexAddress, vertexCount, drawMode);
+        // An exclusive registration (final-form Step 4) is the one exception to
+        // "as usual": the batch lives in the capture's ring alone, the fixed path
+        // never prepares it and no group is ever held for it - the early return
+        // below, after the font flush whose ordering rule is this seat's own.
+        int captureForm = facet$captureLane2Input(formatId, vertexAddress, vertexCount, drawMode);
         if (facet$shadowSupplySweepActive()) {
             // The shadow supply sweep's own draw (R-176 ruling): the batch was
             // registered above as a shadow-only capture input, and the fixed path
@@ -10629,6 +10665,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // argument; without it a held quad would land after content that vanilla drew before it.
         if (this.fontBatch.facet$hasPendingWork()) {
             facet$flushPendingFontBatch("intervening");
+        }
+        if (captureForm == 2) {
+            // The exclusive capture's early return (final-form Step 4): the batch
+            // was registered into the ring above and the font run that preceded
+            // it has gone out; nothing else at this seat applies to it. It is
+            // not offered, not prepared, not appended and not held - the pack
+            // windows are its only consumer, and a settle failure degrades the
+            // next frames to the legacy path at the coordinator (PC-2) rather
+            // than replaying a fixed path this batch never entered. Accepted,
+            // on the shadow sweep's rule above: accounted for, in the ledger,
+            // and deliberately not drawn here.
+            return true;
         }
         int refusedFormat = REFUSE_IMMEDIATE_FORMAT;
         if (refusedFormat >= 0 && formatId == refusedFormat) {
@@ -12178,6 +12226,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 facet$flushBeforeRefusal();
                 return false;
             }
+            if (LINEAR_RING && retained == null) {
+                // The linear ring's command for this batch (final-form Step 4):
+                // appended to the SoA stream under the offer's own state key, in
+                // accept order - the stream the final form's recording reads.
+                // The append seat is the one place every taken transient batch
+                // passes exactly once. A retained draw is excluded: it appends
+                // no vertices here (its mesh is sealed as its own group), so
+                // its bytes are not part of the linear stream this ring lays
+                // end to end. The ring's frame is the frame boundary's interval
+                // (see facet$frameBoundary), so nothing opens or resets here.
+                this.linearRing.append(stateKey, formatId, drawMode, vertexCount, vertexStride);
+            }
             if (this.currentGroupPreTransformed) {
                 this.immediateStatistics.notePreTransformedBatches();
                 this.immediateStatistics.addPreTransformedVertices(vertexCount);
@@ -12521,28 +12581,27 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * Registers one offered batch into the open capture, when the batch is a
      * main-target draw of the world pass. The fixed path proceeds untouched either
      * way; this seat only observes and copies.
+     *
+     * @return 0 when nothing was registered, 1 for a legacy (heap payload)
+     *         registration, 2 for an exclusive (ring) registration - the caller's
+     *         signal that the fixed path must not run for this batch at all
+     *         (final-form Step 4)
      */
-    private void facet$captureLane2Input(int formatId, long vertexAddress,
+    private int facet$captureLane2Input(int formatId, long vertexAddress,
                                            int vertexCount, int drawMode) {
         if (!this.frame.captureActive() || !this.worldPassActive || vertexCount <= 0
                 || !this.targetRegistry.currentIsMain()) {
-            return;
+            return 0;
         }
         org.soutalab.facet.vulkan.pack.Lane2CaptureSession session = this.frame.captureSession();
         if (session == null) {
-            return;
+            return 0;
         }
         // The payload's matrices must be this draw's own: refresh them from GL
         // before the snapshot clones below (see facet$refreshMatricesIfDirty).
         facet$refreshMatricesIfDirty();
         var layout = org.soutalab.facet.core.shader.GlVertexLayout.layout(formatId);
         int stride = layout != null ? layout.strideBytes() : 0;
-        byte[] bytes = new byte[0];
-        if (stride > 0 && vertexAddress != 0L
-                && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
-            bytes = new byte[vertexCount * stride];
-            org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
-        }
         org.soutalab.facet.core.shader.Lane2CaptureLedger.InputKind kind;
         // The sky sub-stage (render-stage subdivision, EXE-08): read beside the
         // kind, from the sub-section open at this submit. Only a SKY input carries
@@ -12637,13 +12696,41 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // seat makes: the window seat patches it into the draw record's
                 // entityColor field. Null when no combine is in effect.
                 NativeTextureEnvironment.current().combinedColor());
-        session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
+        if (session.exclusiveCapture()) {
+            // The exclusive registration (final-form Step 4): the bytes go
+            // straight from the game's memory into the session's off-heap ring -
+            // no heap copy is made at this seat - and the matrices are handed
+            // over uncloned (the ring copies them into its SoA arrays). The
+            // byte-length cap is the legacy copy's own: an oversize or
+            // address-less batch registers with an empty span, exactly as it
+            // registered with an empty byte[] before.
+            int byteLength = 0;
+            if (stride > 0 && vertexAddress != 0L
+                    && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
+                byteLength = vertexCount * stride;
+            }
+            long ringId = session.captureExclusive(kind, this.rasterState.blendEnabled(), samplesTexture,
+                    boundTextureName, texture2dEnabled, skySubStage,
+                    byteLength > 0 ? vertexAddress : 0L, byteLength, formatId, drawMode,
+                    this.glModelView, this.glProjection,
+                    textureView, textureSampler, facet$currentEntityId(), constants,
+                    facet$currentEntityIsPlayer(), facet$currentRenderedItemId());
+            return ringId >= 0L ? 2 : 0;
+        }
+        byte[] bytes = new byte[0];
+        if (stride > 0 && vertexAddress != 0L
+                && (long) vertexCount * stride <= 64L * 1024L * 1024L) {
+            bytes = new byte[vertexCount * stride];
+            org.lwjgl.system.MemoryUtil.memByteBuffer(vertexAddress, bytes.length).get(bytes);
+        }
+        long id = session.capture(kind, this.rasterState.blendEnabled(), samplesTexture,
                 boundTextureName, texture2dEnabled, skySubStage,
                 new org.soutalab.facet.vulkan.pack.Lane2CaptureSession.Payload(
                         bytes, formatId, drawMode,
                         this.glModelView.clone(), this.glProjection.clone(),
                         textureView, textureSampler, facet$currentEntityId(), constants,
                         facet$currentEntityIsPlayer(), facet$currentRenderedItemId()));
+        return id >= 0L ? 1 : 0;
     }
 
     /**
