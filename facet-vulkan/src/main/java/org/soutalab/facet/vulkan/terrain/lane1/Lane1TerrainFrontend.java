@@ -897,44 +897,69 @@ public final class Lane1TerrainFrontend implements TerrainDrawStage.IndirectDraw
         return outcome == TerrainSectionStore.UPLOAD_OK;
     }
 
+    /** One staged chunk's retirement, stamped by the flush that carries its copies. */
+    private static final class ChunkRetirement implements VulkanContext.StagedRetirement {
+        private final StagingChunkPool pool;
+        private final StagingChunk chunk;
+
+        ChunkRetirement(StagingChunkPool pool, StagingChunk chunk) {
+            this.pool = pool;
+            this.chunk = chunk;
+        }
+
+        @Override
+        public void retireAt(long submitSequence) {
+            this.pool.retire(this.chunk, submitSequence);
+        }
+    }
+
     /**
      * The staged counterpart of {@link #uploadSectionRaw} (final-form Step 5): the
      * payload already sits in a worker-filled {@link StagingChunk}; the store
      * records its runs as buffer-to-buffer copies into the fresh slab ranges.
      * The chunk's disposition is settled here in every outcome (contract UO-2):
-     * uploaded sections retire it under this frame's submit sequence - it returns
-     * to the pool only once that submit has completed - and refused sections hand
-     * it straight back, because a refusal recorded no copy that reads it.
+     * uploaded sections retire it under the submit sequence of the submission
+     * that actually carries its copies - it returns to the pool only once that
+     * submit has completed - and refused sections hand it straight back, because
+     * a refusal recorded no copy that reads it.
      */
     public boolean uploadSectionStaged(int x, int y, int z, StagedSectionUpload staged, long timeline) {
         if (stagingPool == null) {
             staged.discard();
             return false;
         }
-        // The retirement stamp (contract UO-2): the drain-time sequence names the
-        // newest submission so far; this frame's copies travel in the upload
-        // submission flushUploads makes next - sequence timeline + 1 - ahead of the
-        // frame's draw submission (the OPT-07 ordering). The chunk may be handed
-        // to another build only once THAT submission has completed, because the
-        // next owner's writes are CPU host writes, which no queue order covers.
-        // (The store's own range releases can use the bare timeline: their reuse
-        // writes are GPU copies, ordered by the queue itself.)
-        long retireStamp = timeline + 1L;
+        // The retirement stamp (contract UO-2) is no longer named here. The
+        // drain-time sequence only names the newest submission so far, and which
+        // submission carries this frame's copies is decided later, by the flush
+        // that binds them: an early flush (ring pressure) can spend the next
+        // sequence on another batch and leave these copies to the frame's own
+        // submission one sequence later, so a stamp fixed at record time could
+        // free the chunk one submit before the GPU has read it - and the next
+        // owner's writes are CPU host writes, which no queue order covers.
+        // Instead the chunk's retirement is registered with the context BEFORE
+        // the store records any copy (recording itself never flushes, so the
+        // registration cannot miss its batch), and the flush stamps it with the
+        // carrying submission's sequence (see VulkanContext.StagedRetirement).
+        // (The store's own range releases can keep the bare timeline: their
+        // reuse writes are GPU copies, ordered by the queue itself.)
+        ChunkRetirement retirement = new ChunkRetirement(stagingPool, staged.chunk());
+        context.facet$registerStagedRetirement(retirement);
         int outcome;
         try {
             outcome = store.uploadStagedCapped(x, y, z, staged, timeline, MAX_SECTIONS);
         } catch (RuntimeException failure) {
             // The store refused by contract (IllegalStateException) or failed
             // midway; copies may already be recorded against the chunk, so the
-            // conservative disposition is retirement, never immediate reuse.
+            // conservative disposition stands: the registration retires it under
+            // the carrying submission, never for immediate reuse.
             staged.markConsumed();
-            stagingPool.retire(staged.chunk(), retireStamp);
             throw failure;
         }
         staged.markConsumed();
-        if (outcome == TerrainSectionStore.UPLOAD_OK) {
-            stagingPool.retire(staged.chunk(), retireStamp);
-        } else {
+        if (outcome != TerrainSectionStore.UPLOAD_OK) {
+            // A refusal recorded no copy that reads the chunk: cancel the
+            // registration and hand the chunk straight back.
+            context.facet$cancelStagedRetirement(retirement);
             stagingPool.releaseUnused(staged.chunk());
             if (outcome == TerrainSectionStore.UPLOAD_REFUSED_CAP) {
                 refusedUploads.incrementAndGet();

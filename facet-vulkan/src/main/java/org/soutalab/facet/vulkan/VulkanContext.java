@@ -6842,6 +6842,12 @@ public final class VulkanContext {
                         uploadSlotMask, enqueued);
             }
         }
+        // The batch is bound into a submission queue-ordered ahead of the next frame
+        // submission, so that submission's sequence covers the copies (contract UO-2,
+        // see StagedRetirement). A submit that threw never reaches this line: its
+        // registrations stay pending and the next flush stamps them, which is late,
+        // never early.
+        facet$stampStagedRetirements();
         this.uploadFlushes++;
         long millis = (System.nanoTime() - started) / 1_000_000L;
         this.uploadFlushMillis += millis;
@@ -6878,6 +6884,9 @@ public final class VulkanContext {
         recyclePendingUploads();
         facet$releaseUploadSlotsAfterFlush(this.uploadSlotFree, this.uploadSlotCursor, uploadSlotMask, true);
         this.framePreludeUploadSlotMask |= uploadSlotMask;
+        // The copies now ride this frame's own submission: stamp the staged chunks'
+        // retirements with its sequence (contract UO-2, see StagedRetirement).
+        facet$stampStagedRetirements();
         this.preludeFlushes++;
         this.preludeCopies += copies;
         this.uploadFlushes++;
@@ -7235,6 +7244,87 @@ public final class VulkanContext {
     private int retiredCleanupsRan;
     private int retiredCleanupFailures;
     private int retiredCleanupLogs;
+
+    /**
+     * A staging chunk's retirement, registered before its copies are recorded and
+     * stamped by the flush that binds those copies into a submission (contract UO-2).
+     * The stamp cannot be named at record time: which submission carries the copies
+     * is only decided when a flush consumes the pending batch - an early flush can
+     * spend the next sequence on another batch and leave these copies to a later
+     * submission - so the flush stamps every registered retirement with the sequence
+     * of the submission the copies ride (the Transfer Prelude shape) or are
+     * queue-ordered ahead of (the standalone shape): {@code currentSubmitSequence() + 1}
+     * at the flush, in both shapes.
+     */
+    public interface StagedRetirement {
+        /** Retires the chunk under {@code submitSequence}, the submission carrying its copies. */
+        void retireAt(long submitSequence);
+    }
+
+    private final java.util.ArrayList<StagedRetirement> pendingStagedRetirements =
+            new java.util.ArrayList<StagedRetirement>();
+    private int stagedRetirementsStamped;
+    private int stagedRetirementFailures;
+
+    /**
+     * Registers a staged chunk's retirement ahead of its copies being recorded; the
+     * flush that consumes the pending batch stamps it. Registering the same instance
+     * twice is a no-op. Render thread only, like the recordings it precedes.
+     */
+    public void facet$registerStagedRetirement(StagedRetirement retirement) {
+        if (retirement == null) {
+            throw new IllegalArgumentException("retirement must not be null");
+        }
+        for (int i = 0, n = this.pendingStagedRetirements.size(); i < n; i++) {
+            if (this.pendingStagedRetirements.get(i) == retirement) {
+                return;
+            }
+        }
+        this.pendingStagedRetirements.add(retirement);
+    }
+
+    /**
+     * Cancels a registration whose copies were never recorded (a refused upload):
+     * the chunk returns to its pool unused instead of retiring.
+     *
+     * @return whether the registration was still pending
+     */
+    public boolean facet$cancelStagedRetirement(StagedRetirement retirement) {
+        for (int i = 0, n = this.pendingStagedRetirements.size(); i < n; i++) {
+            if (this.pendingStagedRetirements.get(i) == retirement) {
+                this.pendingStagedRetirements.remove(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Stamps every registered staged retirement with the carrying submission's
+     * sequence. Called by both flush shapes once the pending batch is bound. A
+     * failing retirement is counted, never allowed to break the flush - the chunk
+     * then simply stays checked out, which is a leak, not a corruption.
+     */
+    private void facet$stampStagedRetirements() {
+        if (this.pendingStagedRetirements.isEmpty()) {
+            return;
+        }
+        long stamp = currentSubmitSequence() + 1L;
+        for (int i = 0, n = this.pendingStagedRetirements.size(); i < n; i++) {
+            try {
+                this.pendingStagedRetirements.get(i).retireAt(stamp);
+                this.stagedRetirementsStamped++;
+            } catch (RuntimeException | LinkageError failure) {
+                this.stagedRetirementFailures++;
+            }
+        }
+        this.pendingStagedRetirements.clear();
+    }
+
+    /** {@return how many staged retirements flushes stamped and how many failed}. */
+    public int[] facet$stagedRetirementCounts() {
+        return new int[] {this.stagedRetirementsStamped, this.stagedRetirementFailures};
+    }
 
     /** Submission sequence sources, so a deferred destroy can prove the recording that named it has completed. */
     private java.util.function.LongSupplier submitSequenceSource;
