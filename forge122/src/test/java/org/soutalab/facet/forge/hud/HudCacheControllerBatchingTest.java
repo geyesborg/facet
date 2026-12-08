@@ -123,6 +123,24 @@ class HudCacheControllerBatchingTest {
     }
 
     @Test
+    void allIsABracketMarkerNotALiveElement() {
+        // Item 18 (FIX0841-2026-12-08): ALL must not be classified Live - the
+        // Post(ALL) contract (isPostAllCached) is the only ALL decision, and
+        // Pre(ALL) is redirect-neutral even on a HIT frame (cancelling it would
+        // skip the whole overlay, Live elements included).
+        assertFalse(HudCacheController.isLiveElement(ElementType.ALL, java.util.Set.of()));
+        RecordingBridge bridge = new RecordingBridge();
+        bridge.canSkip = true;
+        bridge.rebuilding = true;
+        HudCacheController controller = new HudCacheController(bridge);
+        controller.setActiveForTest(true);
+        RenderGameOverlayEvent.Pre all = pre(ElementType.ALL);
+        controller.onOverlayPre(all);
+        assertFalse(all.isCanceled(), "Pre(ALL) must never be cancelled by the element gate");
+        assertTrue(bridge.transitions.isEmpty(), "Pre(ALL) must not touch the redirect");
+    }
+
+    @Test
     void postAllSkipAndCaptureFollowTheDefaultAndExclusionContract() {
         RecordingBridge bridge = new RecordingBridge();
         HudCacheController controller = new HudCacheController(bridge);
