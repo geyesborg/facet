@@ -166,7 +166,7 @@ class CompiledPackGraphEquivalenceTest {
     void transitionWalkReplaysTheCompiledPlan() throws IOException {
         String executor = read(EXECUTOR);
         String walk = methodBody(executor,
-                "private void transitionProgramInputs(VkCommandBuffer cmd, String programKey,\n");
+                "private void transitionProgramInputs(VkCommandBuffer cmd, String programKey,");
         assertTrue(walk.contains("transitionProgramInputsCompiled("),
                 "the walk consults the compiled plan under the probe");
         String compiled = methodBody(executor,
