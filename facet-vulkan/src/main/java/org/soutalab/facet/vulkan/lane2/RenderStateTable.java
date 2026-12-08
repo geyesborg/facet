@@ -1117,9 +1117,11 @@ public final class RenderStateTable {
      * is how that outcome - and, in parity mode, the seed the next excursion starts from -
      * reaches this table, at exactly the dispatcher's two boundary points and nowhere else.
      * Canonical sources, one per field group, matching {@link StateParityAudit}'s legacy walk:
-     * the mirror for the GlStateManager-carried state, the raster ledger for the blend
-     * equations, the funnel's immediate state for the lighting payload, shade model and texture
-     * tops, the fog owner for fog, the register for the bound texture and the modelview top.
+     * the register key for the key-carried fields (the one holder every route publishes), the
+     * raster ledger for the blend factors and equations, the funnel's immediate state for the
+     * depth function, the alpha pair, the lighting payload, shade model and texture tops, the
+     * mirror for the current colour, the texture-2D flag and the projection top, the fog owner
+     * for fog, the register for the bound texture and the modelview top.
      * Direct field writes, not the setters: an adoption is not a game state change, so it runs
      * no glyph flush; it does mark every group dirty, because from a consumer's seat the
      * table's values may all have moved.
@@ -1130,28 +1132,35 @@ public final class RenderStateTable {
         NativeRasterState raster = NativeRasterState.current();
         ImmediateFogState fog = ImmediateFogState.current();
 
-        this.blendEnabled = mirror.blendEnabled();
-        this.blendSrcRgb = mirror.blendSrcRgb();
-        this.blendDstRgb = mirror.blendDstRgb();
-        this.blendSrcAlpha = mirror.blendSrcAlpha();
-        this.blendDstAlpha = mirror.blendDstAlpha();
+        // Canonical sources, one per field group, matching StateParityAudit's legacy walk.
+        // The blend factors and equations live in the raster ledger: every route writes them
+        // there (the GSM route through the funnel, the raw route through the statics, an
+        // excursion through syncToRegister's write-back), while the mirror's own factor fields
+        // are a GSM-route-only copy the funnel never reads. The key-carried fields read from
+        // the register key, the one holder every route publishes (the mirror's publishKey on
+        // the GSM route, syncToRegister's whole-key publication at an excursion's exit). The
+        // depth function and the alpha pair live in the funnel's immediate state for the same
+        // reason: the excursion write-back lands them there, not in the mirror.
+        this.blendEnabled = mirror.register().key().blendEnabled();
+        this.blendSrcRgb = raster.blendSrcRgb();
+        this.blendDstRgb = raster.blendDstRgb();
+        this.blendSrcAlpha = raster.blendSrcAlpha();
+        this.blendDstAlpha = raster.blendDstAlpha();
         this.blendEquationRgb = raster.blendEquationRgb();
         this.blendEquationAlpha = raster.blendEquationAlpha();
-        // The mirror publishes its depth pair only through the register key (it has no
-        // field getters for them), so the key is the canonical read for those two.
         this.depthTestEnabled = mirror.register().key().depthTestEnabled();
         this.depthWriteEnabled = mirror.register().key().depthWriteEnabled();
-        this.depthFunc = mirror.depthFunc();
+        this.depthFunc = immediate.depthFunc();
         this.alphaTestEnabled = immediate.alphaTestEnabled();
-        this.alphaFunc = mirror.alphaFunc();
-        this.alphaRef = mirror.alphaRef();
-        this.colorWriteMask = mirror.colorWriteMask();
+        this.alphaFunc = immediate.alphaFunc();
+        this.alphaRef = immediate.alphaRef();
+        this.colorWriteMask = mirror.register().key().colorWriteMask();
         this.colorRed = mirror.colorRed();
         this.colorGreen = mirror.colorGreen();
         this.colorBlue = mirror.colorBlue();
         this.colorAlpha = mirror.colorAlpha();
         this.texture2dEnabled = mirror.texture2dEnabled();
-        this.activeTextureUnit = mirror.activeTextureUnit();
+        this.activeTextureUnit = mirror.register().key().activeTextureUnit();
         this.boundTextureIds[this.activeTextureUnit] = mirror.register().boundTextureId();
         this.shadeModel = glShadeModel(immediate.shadeModel());
         this.lightingEnabled = immediate.lightingEnabled();

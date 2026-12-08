@@ -196,6 +196,9 @@ class RenderStateTableInteropTest {
         this.mirror.setBlendEnabled(true);
         this.table.setBlendEnabled(true);
         this.mirror.setBlendFuncSeparate(0x0302, 0x0303, 1, 0);
+        // The GSM route's second landing for the factors: the backend path writes them
+        // through the funnel into the raster ledger, the household's factor holder.
+        immediate.blendFunc(0x0302, 0x0303, 1, 0);
         this.table.setBlendFuncSeparate(0x0302, 0x0303, 1, 0);
         raster.blendEquation(RenderStateTable.GL_FUNC_ADD, 0x800A);
         this.table.setBlendEquation(RenderStateTable.GL_FUNC_ADD, 0x800A);
@@ -204,10 +207,14 @@ class RenderStateTableInteropTest {
         this.mirror.setDepthWriteEnabled(false);
         this.table.setDepthWriteEnabled(false);
         this.mirror.setDepthFunc(514);
+        // The depth function's household holder is the funnel, not the mirror: the backend
+        // path and the excursion write-back both land it there.
+        immediate.depthFunc(514);
         this.table.setDepthFunc(514);
         immediate.alphaTestEnabled(true);
         this.table.setAlphaTestEnabled(true);
         this.mirror.setAlphaFunc(513, 0.25f);
+        immediate.alphaFunc(513, 0.25f);
         this.table.setAlphaFunc(513, 0.25f);
         this.mirror.setCullEnabled(true);
         this.mirror.setCullFace(Lane2StateMirror.GL_FRONT);
@@ -252,6 +259,26 @@ class RenderStateTableInteropTest {
         projection[5] = 0.25f;
         this.mirror.setProjectionMatrix(projection);
         this.table.setProjectionMatrix(projection);
+        // The texture tops, written non-identity on both owners and both units, so the hash
+        // comparison covers them with values no earlier test in this JVM can have left behind.
+        float[] textureTop = identity();
+        textureTop[12] = 9.0f;
+        NativeTextureBindings bindings = NativeTextureBindings.current();
+        int unitBefore = bindings.activeUnit();
+        try {
+            bindings.activeUnit(0);
+            immediate.setMatrix(Lane2ImmediateState.MATRIX_MODE_TEXTURE, textureTop);
+            bindings.activeUnit(1);
+            immediate.setMatrix(Lane2ImmediateState.MATRIX_MODE_TEXTURE, textureTop);
+        } finally {
+            bindings.activeUnit(unitBefore);
+        }
+        this.table.setMatrixMode(RenderStateTable.GL_TEXTURE);
+        this.table.setActiveTextureUnit(0);
+        this.table.setCurrentMatrix(textureTop);
+        this.table.setActiveTextureUnit(1);
+        this.table.setCurrentMatrix(textureTop);
+        this.table.setMatrixMode(RenderStateTable.GL_MODELVIEW);
         this.mirror.pushMatrix();
         this.table.pushMatrix();
         this.mirror.translate(3.0f, 4.0f, 5.0f);

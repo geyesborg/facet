@@ -14,12 +14,16 @@ import org.soutalab.facet.vulkan.NativeRasterState;
  * this class only produces the marker and the count).
  *
  * <p>The legacy walk's canonical sources are the same ones
- * {@link RenderStateTable#syncFromHousehold()} adopts from, one per field group: the mirror
- * for the GlStateManager-carried state, the raster ledger for the blend equations and the
- * cull pair, the funnel's immediate state for the alpha-test flag, the lighting payload, the
- * shade model and the texture tops, the fog owner for fog, and the register for the bound
- * texture, the modelview top and its depth. The mixing steps are the table's own, so the two
- * hashes are comparable by construction rather than by parallel reimplementation.
+ * {@link RenderStateTable#syncFromHousehold()} adopts from, one per field group, each chosen
+ * as the holder every route writes: the register key for the key-carried fields (blend
+ * enable, the depth pair, the colour write mask, the active unit - published by the mirror
+ * on the GlStateManager route and as a whole key by an excursion's exit), the raster ledger
+ * for the blend factors, the blend equations and the cull pair, the funnel's immediate state
+ * for the depth function, the alpha pair and flag, the lighting payload, the shade model and
+ * the texture tops, the mirror for the current colour, the texture-2D flag, the matrix mode
+ * and the projection top, the fog owner for fog, and the register for the bound texture, the
+ * modelview top and its depth. The mixing steps are the table's own, so the two hashes are
+ * comparable by construction rather than by parallel reimplementation.
  *
  * <p>Cost: one hash walk per draw, and only while the probe is on. With the probe off
  * {@link #checkDraw(String)} returns on its first test and nothing in the game calls the
@@ -29,6 +33,14 @@ public final class StateParityAudit {
 
     /** How many drift lines are printed before the audit goes quiet (the count keeps running). */
     private static final int PRINT_BUDGET = 16;
+
+    /**
+     * The register key's converter-owned bits (stencil bit 3, scissor bit 4, logic-op bit 5,
+     * polygon mode bits 8..9 - the mask the mirror's own publishKey preserves). The table's
+     * key projection leaves them at their defaults, so the legacy side's key enters the hash
+     * with them masked out.
+     */
+    private static final int CONVERTER_OWNED_BITS = 0x338;
 
     private static long driftCount;
     private static int printed;
@@ -87,29 +99,29 @@ public final class StateParityAudit {
         ImmediateFogState fog = ImmediateFogState.current();
 
         long h = 0xcbf29ce484222325L;
-        h = RenderStateTable.mix(h, mirror.blendEnabled() ? 1 : 0);
-        h = RenderStateTable.mix(h, mirror.blendSrcRgb());
-        h = RenderStateTable.mix(h, mirror.blendDstRgb());
-        h = RenderStateTable.mix(h, mirror.blendSrcAlpha());
-        h = RenderStateTable.mix(h, mirror.blendDstAlpha());
+        // The key-carried fields read from the register key: the mirror has no field getters
+        // for several of them, and the key is the one holder every route publishes.
+        h = RenderStateTable.mix(h, mirror.register().key().blendEnabled() ? 1 : 0);
+        h = RenderStateTable.mix(h, raster.blendSrcRgb());
+        h = RenderStateTable.mix(h, raster.blendDstRgb());
+        h = RenderStateTable.mix(h, raster.blendSrcAlpha());
+        h = RenderStateTable.mix(h, raster.blendDstAlpha());
         h = RenderStateTable.mix(h, raster.blendEquationRgb());
         h = RenderStateTable.mix(h, raster.blendEquationAlpha());
-        // The mirror publishes its depth pair only through the register key, so the key is
-        // the canonical read for those two (the same source syncFromHousehold adopts from).
         h = RenderStateTable.mix(h, mirror.register().key().depthTestEnabled() ? 1 : 0);
         h = RenderStateTable.mix(h, mirror.register().key().depthWriteEnabled() ? 1 : 0);
-        h = RenderStateTable.mix(h, mirror.depthFunc());
+        h = RenderStateTable.mix(h, immediate.depthFunc());
         h = RenderStateTable.mix(h, immediate.alphaTestEnabled() ? 1 : 0);
-        h = RenderStateTable.mix(h, mirror.alphaFunc());
-        h = RenderStateTable.mix(h, Float.floatToIntBits(mirror.alphaRef()));
+        h = RenderStateTable.mix(h, immediate.alphaFunc());
+        h = RenderStateTable.mix(h, Float.floatToIntBits(immediate.alphaRef()));
         h = RenderStateTable.mix(h, legacyCullMode(raster));
-        h = RenderStateTable.mix(h, mirror.colorWriteMask());
+        h = RenderStateTable.mix(h, mirror.register().key().colorWriteMask());
         h = RenderStateTable.mix(h, Float.floatToIntBits(mirror.colorRed()));
         h = RenderStateTable.mix(h, Float.floatToIntBits(mirror.colorGreen()));
         h = RenderStateTable.mix(h, Float.floatToIntBits(mirror.colorBlue()));
         h = RenderStateTable.mix(h, Float.floatToIntBits(mirror.colorAlpha()));
         h = RenderStateTable.mix(h, mirror.texture2dEnabled() ? 1 : 0);
-        h = RenderStateTable.mix(h, mirror.activeTextureUnit());
+        h = RenderStateTable.mix(h, mirror.register().key().activeTextureUnit());
         h = RenderStateTable.mix(h, mirror.register().boundTextureId());
         h = RenderStateTable.mix(h, RenderStateTable.glShadeModel(immediate.shadeModel()));
         h = RenderStateTable.mix(h, immediate.lightingEnabled() ? 1 : 0);
@@ -142,7 +154,7 @@ public final class StateParityAudit {
         h = mixFloats(h, SCRATCH);
         h = mixFloats(h, immediate.textureMatrix(0));
         h = mixFloats(h, immediate.textureMatrix(1));
-        h = RenderStateTable.mix(h, legacyKey(mirror, raster).value());
+        h = RenderStateTable.mix(h, mirror.register().key().value() & ~CONVERTER_OWNED_BITS);
         return h;
     }
 
@@ -165,20 +177,4 @@ public final class StateParityAudit {
         };
     }
 
-    /**
-     * The legacy side's key projection over the fields the table owns, in the table's
-     * encoding. The register key itself also carries the converter-owned bits, which the
-     * table's projection leaves at their defaults, so the comparison is built from the
-     * field sources rather than read off the register key.
-     */
-    private static RenderStateKey legacyKey(Lane2StateMirror mirror, NativeRasterState raster) {
-        return RenderStateKey.builder()
-                .blendEnabled(mirror.blendEnabled())
-                .depthTestEnabled(mirror.register().key().depthTestEnabled())
-                .depthWriteEnabled(mirror.register().key().depthWriteEnabled())
-                .cullMode(legacyCullMode(raster))
-                .colorWriteMask(mirror.colorWriteMask())
-                .activeTextureUnit(mirror.activeTextureUnit())
-                .build();
-    }
 }
