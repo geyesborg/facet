@@ -6478,8 +6478,18 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // still absent): a window boundary is not a position inside the pass. So the clear
         // is deferred instead: it rides the NEXT main group as a pre-clear, recorded in-pass
         // immediately before that group's draws - the mirror of the post-clear carry, on
-        // the other side of the group. The 0.0 plane clear is exempt because its consumers
-        // are the mask draws of the same bracket, whose route the depth-plane machinery owns.
+        // the other side of the group.
+        // Item 20-\u7d992 (leg run-jm0777e, q-facet-v040-0777): the 0.0 plane clear used to be
+        // exempt here on the premise that the depth-plane machinery owns its route to the
+        // mask bracket. The bracket census disproved the premise: JourneyMap's 0.0 clears are
+        // refused noGroup into the latch (~1400 a run), and the latch's apply seat
+        // (GllessFrameTarget.applyGameClears) clears the frame target at its next acquire -
+        // never the chain-pair window the bracket groups draw into, whose depth load is the
+        // frame's 1.0 (pending applied0=0, deferred0=0, in-pass applied0=11 a run; the
+        // bracket plane reads back uniformly 1.0 after the bracket draws). Nobody owns the
+        // 0.0 route, so it takes the same deferral: the next main group after the clear is
+        // the mask group itself, and the pre-clear lands in its pass immediately before its
+        // draws, in the guest's own order.
         if (facet$depthClearForcesOrderingFlush(
                 facet$isDepthOnlyClear(FramebufferClearState.effectiveClearMask(mask))
                         && FramebufferBindings.current().drawIsMain(),
@@ -6818,13 +6828,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * frame (the deferral onto the next main group) instead of taking the latch}.
      * <p>
      * The latch defers the clear to the next pass begin, which silently reorders it behind
-     * every draw recorded in between; a nonzero-depth reset exists precisely to order the
-     * draws after it (the first-person hand's depth clear, item 29 (a)), so it keeps its
-     * position. The 0.0 plane clear is exempt: it opens a mask bracket whose consumers are
-     * recorded under the depth-plane machinery's own ordering, not the guest's.
+     * every draw recorded in between; a depth reset exists precisely to order the draws
+     * after it (the first-person hand's depth clear, item 29 (a)), so it keeps its position.
+     * The 0.0 plane clear (item 20-\u7d992) keeps its position for the same reason: its
+     * consumers are the mask, tile and grid draws of the bracket it opens, and the latch's
+     * apply seat names a different target than the window those draws flush into (leg
+     * run-jm0777e: the bracket plane read back uniformly 1.0, the latch never applied at
+     * 0.0), so on the latch the clear is not reordered but lost.
      */
     static boolean facet$depthClearForcesOrderingFlush(boolean depthOnlyMain, double depth) {
-        return depthOnlyMain && depth != 0.0D;
+        return depthOnlyMain;
     }
 
     /** The depth-only main clear deferred onto the next main group (item 29 (a)), or null. */
