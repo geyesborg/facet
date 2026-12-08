@@ -2069,6 +2069,9 @@ public final class VulkanGlTexture {
             if (this.appliedMipSerials != null) {
                 java.util.Arrays.fill(this.appliedMipSerials, Long.MIN_VALUE);
             }
+            if (this.appliedMipContentHashes != null) {
+                java.util.Arrays.fill(this.appliedMipContentHashes, Long.MIN_VALUE);
+            }
             int ownLevels = applyCapturedMipLevels(glTextureId, level.width, level.height);
             if (ownLevels > 0) {
                 setSamplerReach(ownLevels);
@@ -2125,6 +2128,58 @@ public final class VulkanGlTexture {
      */
     void markFullContentArrived() {
         this.fullContentArrived = true;
+    }
+
+    /**
+     * {@return the level-0 content fold this image was built from, or Long.MIN_VALUE when that fold is
+     * not known}. The registry's adoption check compares it against a re-created texture's filed fold:
+     * equality (with every mip level's fold also equal, see {@link #facet$appliedMipContentFold}) means
+     * the re-filed bytes are the bytes this image already holds.
+     */
+    long facet$backlogContentFold() {
+        return this.lastBacklogHashValid ? this.lastBacklogHash : Long.MIN_VALUE;
+    }
+
+    /** {@return the filed content hash of the mip level this image applied, or Long.MIN_VALUE}. */
+    long facet$appliedMipContentFold(int level) {
+        if (this.appliedMipContentHashes == null || level < 0
+                || level >= this.appliedMipContentHashes.length) {
+            return Long.MIN_VALUE;
+        }
+        return this.appliedMipContentHashes[level];
+    }
+
+    /** {@return how many mip levels this image was created with}. */
+    int facet$mipLevels() {
+        return this.mipLevels;
+    }
+
+    /** {@return whether this image's sampler was built for nearest filtering}. */
+    boolean facet$nearestFilter() {
+        return this.nearestFilter;
+    }
+
+    /**
+     * Re-points this image's supply bookkeeping at a new GL name whose filed content the registry's
+     * adoption check has just proved identical to the content this image already holds (item 17: a
+     * resource reload deletes the atlas's GL name and re-files the same sprites under a new one, so the
+     * mirror is retired and rebuilt from scratch even though not one byte changed). The serials are read
+     * from the new name's capture records, so the head-of-method serial gate in
+     * {@link #uploadFromGlTexture} answers "already supplied" for the new name, later writes under it
+     * (higher serials) still apply through the normal paths, and the mip application stays serial-gated
+     * per level exactly as a completed drain would have left it.
+     */
+    void facet$adoptSerialsFor(int glTextureId) {
+        TextureCaptureStore store = VulkanTextureRegistry.captureStore();
+        this.lastUploadSerial = store.textureUploadSerial(glTextureId, 0);
+        this.lastAppliedPatchSerial = this.lastUploadSerial;
+        this.backlogLevelSerial = Long.MIN_VALUE;
+        if (this.appliedMipSerials != null) {
+            for (int lvl = 1; lvl < this.appliedMipSerials.length; lvl++) {
+                this.appliedMipSerials[lvl] = store.textureUploadSerial(glTextureId, lvl);
+            }
+        }
+        this.encodeLabel = glTextureId;
     }
 
     /**
@@ -2711,6 +2766,16 @@ public final class VulkanGlTexture {
     private long backlogLevelSerial = Long.MIN_VALUE;
     /** Per-level write serials already copied into this image; index = mip level. */
     private long[] appliedMipSerials;
+    /**
+     * The filed content hash of each mip level at the moment this image applied it, beside
+     * {@link #appliedMipSerials}: the serial says the level was supplied, this says what with. It is the
+     * per-level half of the identity a retired mirror carries into the registry's adoption check (a
+     * re-created texture whose filed hashes all match a retired image's applied hashes holds the same
+     * bytes, so the image itself can be re-registered instead of re-supplied). Long.MIN_VALUE means the
+     * level's applied content is not named - never applied, or filed without a hash - and no adoption may
+     * claim that level.
+     */
+    private long[] appliedMipContentHashes;
 
     /** Bounded, so a per-tile upload cannot flood the log. */
     private static int coverageLogs;
@@ -4641,6 +4706,10 @@ public final class VulkanGlTexture {
             this.appliedMipSerials = new long[32];
             java.util.Arrays.fill(this.appliedMipSerials, Long.MIN_VALUE);
         }
+        if (this.appliedMipContentHashes == null) {
+            this.appliedMipContentHashes = new long[32];
+            java.util.Arrays.fill(this.appliedMipContentHashes, Long.MIN_VALUE);
+        }
         int deepest = 0;
         boolean contiguous = true;
         // Bounded by the image's own levels too: a captured chain deeper than the mirror has no level to go into.
@@ -4664,6 +4733,8 @@ public final class VulkanGlTexture {
                 }
                 copyToImage(mipSurface, mipExtent[0], mipExtent[1], lvl, 0, 0);
                 this.appliedMipSerials[lvl] = mipSerial;
+                this.appliedMipContentHashes[lvl] = VulkanTextureRegistry.captureStore()
+                        .textureFiledContentHash(glTextureId, lvl);
             }
             if (contiguous) {
                 deepest = lvl;
