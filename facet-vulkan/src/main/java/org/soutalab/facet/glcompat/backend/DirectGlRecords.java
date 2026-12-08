@@ -191,6 +191,14 @@ final class DirectGlRecords {
         /** Reusable per-draw guest sampler texture names, sized to {@link #samplerUnits} (prodwave26 candidate 7a). */
         int[] samplerGuestNamesScratch;
         /**
+         * The declared input types by location of {@link #declaredTypesCompiled}, built once
+         * per compilation: the map is a pure function of the compiled program's attribute
+         * table, so a relink (which replaces {@code compiled}) rebuilds it and every draw in
+         * between reuses it. Read-only for consumers (they only {@code get}).
+         */
+        java.util.Map<Integer, String> declaredTypes;
+        DirectGlShaderCompiler.CompiledProgram declaredTypesCompiled;
+        /**
          * Per-sampler GL binding targets (GL_TEXTURE_1D/2D/3D), computed once at link
          * from the compiled sampler table; 0 for a sampler with no sampled-image
          * target of its own (cube and friends). The draw path resolves each sampler's

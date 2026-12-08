@@ -44,6 +44,13 @@ final class DirectGlStateTracker {
 
     private final DirectGlRuntime shell;
 
+    // Excursion-exit matrix scratch for syncToRegister: every consumer of these
+    // arrays copies out of them (the register's MemorySegment copy, the mirror's
+    // and the immediate state's arraycopy), so one pair per tracker replaces a
+    // fresh pair per excursion exit.
+    private final float[] excursionModelView = new float[16];
+    private final float[] excursionProjection = new float[16];
+
     final Set<Integer> enabledCaps = new HashSet<>();
     final Map<Integer, Set<Integer>> enabledCapsIndexed = new HashMap<>();
     int blendSrcRgb = 1, blendDstRgb = 0, blendSrcAlpha = 1, blendDstAlpha = 0; // GL_ONE, GL_ZERO
@@ -283,7 +290,7 @@ final class DirectGlStateTracker {
         register.setActiveProgramId(this.shell.programStore.guestProgram);
         Integer bound = this.shell.resourceStore.boundTextures.get(DirectGlStateTracker.textureKey(this.shell.resourceStore.activeTextureUnit, GL_TEXTURE_2D));
         register.setBoundTextureId(bound == null ? 0 : bound);
-        float[] matrix = new float[16];
+        float[] matrix = this.excursionModelView;
         GLSMMatrices.getModelViewMatrix().get(matrix);
         register.setCurrentMatrix(matrix);
         // The matrix write-back, when the register is the mirror's own: an
@@ -296,7 +303,7 @@ final class DirectGlStateTracker {
         // must not note a mutation, or every excursion exit would bump the
         // projection version the replay path's tuple guard reads.
         if (register == mirror.register()) {
-            float[] projection = new float[16];
+            float[] projection = this.excursionProjection;
             GLSMMatrices.getProjectionMatrix().get(projection);
             mirror.setProjectionMatrix(projection);
             Lane2ImmediateState immediate = mirror.immediate();
@@ -343,18 +350,27 @@ final class DirectGlStateTracker {
             case 0x1B00 -> RenderStateKey.POLYGON_POINT;
             default -> RenderStateKey.POLYGON_FILL;
         };
-        return RenderStateKey.builder()
-                .blendEnabled(this.enabledCaps.contains(GL_BLEND))
-                .depthTestEnabled(this.enabledCaps.contains(GL_DEPTH_TEST))
-                .depthWriteEnabled(this.depthMask)
-                .stencilTestEnabled(this.enabledCaps.contains(GL_STENCIL_TEST))
-                .scissorTestEnabled(this.enabledCaps.contains(GL_SCISSOR_TEST))
-                .logicOpEnabled(this.enabledCaps.contains(GL_COLOR_LOGIC_OP))
-                .cullMode(cull)
-                .polygonMode(polygon)
-                .colorWriteMask(mask)
-                .activeTextureUnit(this.shell.resourceStore.activeTextureUnit)
-                .build();
+        // The key assembled directly in RenderStateKey's documented bit layout
+        // (bit 0 blend, 1 depth test, 2 depth write, 3 stencil, 4 scissor, 5 logic
+        // op, 6..7 cull, 8..9 polygon, 10..13 colour mask, 14..17 texture unit):
+        // the builder's defaults are all overridden by the explicit fields here, so
+        // the packed value is the builder's exact output without its two
+        // allocations. The unit range check is the builder setter's own.
+        int unit = this.shell.resourceStore.activeTextureUnit;
+        if (unit < 0 || unit > 15) {
+            throw new IllegalArgumentException("activeTextureUnit must be 0..15");
+        }
+        int value = (this.enabledCaps.contains(GL_BLEND) ? 1 : 0)
+                | (this.enabledCaps.contains(GL_DEPTH_TEST) ? 1 : 0) << 1
+                | (this.depthMask ? 1 : 0) << 2
+                | (this.enabledCaps.contains(GL_STENCIL_TEST) ? 1 : 0) << 3
+                | (this.enabledCaps.contains(GL_SCISSOR_TEST) ? 1 : 0) << 4
+                | (this.enabledCaps.contains(GL_COLOR_LOGIC_OP) ? 1 : 0) << 5
+                | cull << 6
+                | polygon << 8
+                | mask << 10
+                | unit << 14;
+        return new RenderStateKey(value);
     }
 
     void invalidatePushedExtendedState() {

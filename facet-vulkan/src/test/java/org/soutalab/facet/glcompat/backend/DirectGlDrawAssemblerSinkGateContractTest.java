@@ -185,7 +185,7 @@ final class DirectGlDrawAssemblerSinkGateContractTest {
                 "the gate reads each attribute's shadow readiness instead");
         assertTrue(source.contains("ensureBufferInSink(attribs.get(0).buffer())"),
                 "the canonical branch syncs the one buffer its span binds");
-        assertTrue(source.contains("ensureBufferInSink(currentVertexArray().elementBuffer)"),
+        assertTrue(source.contains("ensureBufferInSink(vao.elementBuffer)"),
                 "the canonical indexed path still syncs the element buffer at its own seat");
     }
 

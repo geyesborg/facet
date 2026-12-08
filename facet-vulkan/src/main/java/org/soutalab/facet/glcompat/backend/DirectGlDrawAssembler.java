@@ -576,14 +576,20 @@ final class DirectGlDrawAssembler {
         if (program == null || program.compiled == null) {
             return attribs;
         }
-        java.util.Set<Integer> fed = new java.util.HashSet<>();
+        // The fed locations as a bitmask: the only lookups are the declared locations
+        // below, which are bounded by genericAttribs.length (16), so a mask over the
+        // attrib indices is the HashSet's exact membership answer for every query made.
+        int fedMask = 0;
         for (ResolvedAttrib attrib : attribs) {
-            fed.add(attrib.index());
+            int index = attrib.index();
+            if (index >= 0 && index < Integer.SIZE) {
+                fedMask |= 1 << index;
+            }
         }
         java.util.List<ResolvedAttrib> merged = null;
         for (var attribute : program.compiled.attributes()) {
             int location = attribute.location();
-            if (location < 0 || location >= this.genericAttribs.length || fed.contains(location)) {
+            if (location < 0 || location >= this.genericAttribs.length || (fedMask & (1 << location)) != 0) {
                 continue;
             }
             int components = declaredComponentsOf(attribute.type());
@@ -602,15 +608,25 @@ final class DirectGlDrawAssembler {
         return merged;
     }
 
-    /** The declared input types of the draw's program, by location. */
+    /**
+     * The declared input types of the draw's program, by location. The table is a pure
+     * function of the compiled program, so it is built once per compilation and cached on
+     * the program record (keyed by the compiled instance a relink replaces); consumers
+     * only read it.
+     */
     private static java.util.Map<Integer, String> declaredTypesOf(DirectGlRecords.Program program) {
         if (program == null || program.compiled == null) {
             return java.util.Map.of();
+        }
+        if (program.declaredTypesCompiled == program.compiled) {
+            return program.declaredTypes;
         }
         java.util.Map<Integer, String> out = new java.util.HashMap<>();
         for (var attribute : program.compiled.attributes()) {
             out.put(attribute.location(), attribute.type());
         }
+        program.declaredTypes = out;
+        program.declaredTypesCompiled = program.compiled;
         return out;
     }
 
@@ -1446,11 +1462,12 @@ final class DirectGlDrawAssembler {
                 // No record pre-check here: ensureBufferInSink itself materialises the
                 // record for a mirror-only buffer (glprobe seat A), so a null record is
                 // not yet a verdict - the ensure call is the verdict.
-                if (!this.shell.resourceStore.ensureBufferInSink(currentVertexArray().elementBuffer)) {
+                DirectGlRecords.VertexArray vao = currentVertexArray();
+                if (!this.shell.resourceStore.ensureBufferInSink(vao.elementBuffer)) {
                     noteDrop(DirectGlDropCensus.Reason.ELEMENT_BUFFER_UNREADY);
                     return;
                 }
-                DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(currentVertexArray().elementBuffer);
+                DirectGlRecords.Buffer element = this.shell.resourceStore.buffers.get(vao.elementBuffer);
                 indexSpan = new IndexSpan(element.sinkId, indexOffset, count,
                         indexType == GL_UNSIGNED_INT ? IndexSpan.IndexType.UINT32
                                 : IndexSpan.IndexType.UINT16);
