@@ -1,6 +1,5 @@
 package org.soutalab.facet.vulkan;
 
-import org.soutalab.facet.core.DebugProps;
 import org.soutalab.facet.vulkan.lane2.Lane2StateMirror;
 import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 
@@ -31,9 +30,11 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
  * path and queueing path), which carry the group's resolved texture beside the funnel's
  * unit-0 and unit-1 names at close time.
  * <p>
- * Switches: {@code -Dfacet.debug.guiTexTrace=true} (default off),
- * {@code -Dfacet.debug.guiTexTraceSkip=<n>} windows skipped before the first dump
- * (default 2), {@code -Dfacet.debug.guiTexTraceWindows=<n>} windows dumped (default 2).
+ * Switches are probes tokens inside {@code -Dfacet.debug.probes} (the direct-property
+ * ceiling contract keeps new diagnostic flags on the probes channel):
+ * {@code facet.debug.guiTexTrace=true} (default off),
+ * {@code facet.debug.guiTexTraceSkip=<n>} windows skipped before the first dump
+ * (default 2), {@code facet.debug.guiTexTraceWindows=<n>} windows dumped (default 2).
  * At most {@value #MAX_EVENTS} events are kept per window; an overflow is counted on the
  * dump's closing line, never silent. While disabled, the only cost at every seat is one
  * read of the static-final {@link #ENABLED}.
@@ -41,13 +42,16 @@ import org.soutalab.facet.vulkan.lane2.RenderStateTable;
 public final class GuiTexTrace {
 
     /** The gate: one static-final boolean read per seat while off. */
-    public static final boolean ENABLED = DebugProps.bool("facet.debug.guiTexTrace");
+    public static final boolean ENABLED =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.debug.guiTexTrace");
 
     /** Windows allowed to pass before the first dump (the loading transient is not the HUD's steady state). */
-    private static final int SKIP_WINDOWS = intProp("facet.debug.guiTexTraceSkip", 2);
+    private static final int SKIP_WINDOWS =
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.guiTexTraceSkip", 2);
 
     /** Windows dumped in full; the GUI sequence is frame-invariant, so a settled pair is the whole sample. */
-    private static final int MAX_WINDOWS = intProp("facet.debug.guiTexTraceWindows", 2);
+    private static final int MAX_WINDOWS =
+            org.soutalab.facet.core.FacetDebugFlags.probeInt("facet.debug.guiTexTraceWindows", 2);
 
     /** Most events kept per window; overflow is counted on the closing line. */
     private static final int MAX_EVENTS = 8192;
@@ -63,18 +67,6 @@ public final class GuiTexTrace {
     private static final java.util.ArrayList<String> EVENTS = new java.util.ArrayList<>(1024);
 
     private GuiTexTrace() {
-    }
-
-    private static int intProp(String name, int defaultValue) {
-        String raw = System.getProperty(name);
-        if (raw == null) {
-            return defaultValue;
-        }
-        try {
-            return Math.max(0, Integer.parseInt(raw.trim()));
-        } catch (NumberFormatException ignored) {
-            return defaultValue;
-        }
     }
 
     // -- the window ---------------------------------------------------------------------------
