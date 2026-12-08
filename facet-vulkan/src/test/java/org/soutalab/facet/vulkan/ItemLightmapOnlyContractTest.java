@@ -39,9 +39,12 @@ class ItemLightmapOnlyContractTest {
     @Test
     void keyBitIsAnAcceptPathFlagTheHashNeverSets() {
         assertEquals(1L << 59, Lane2ImmediateRecorder.ITEM_LIGHTMAP_KEY_BIT);
-        assertTrue((Lane2ImmediateRecorder.TOPOLOGY_KEY_BITS
+        assertTrue((Lane2ImmediateRecorder.KEY_FLAG_BITS
                 & Lane2ImmediateRecorder.ITEM_LIGHTMAP_KEY_BIT) != 0,
                 "the folds must preserve the flag, so it belongs to the flag mask");
+        assertEquals(0L, Lane2ImmediateRecorder.TOPOLOGY_KEY_BITS
+                & Lane2ImmediateRecorder.ITEM_LIGHTMAP_KEY_BIT,
+                "the topology mask stays the topology pair alone");
         int[] state = new int[16];
         state[8] = 0;
         assertEquals(0L, Lane2ImmediateRecorder.facet$stateKey(4, state)

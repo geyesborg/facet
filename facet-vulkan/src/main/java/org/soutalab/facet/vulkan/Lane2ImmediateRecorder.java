@@ -284,7 +284,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * <p>
      * The default class (ordinal 0) is the identity - the key's value does not change, so every cache that
      * compares keys (the pipeline caches, {@code prepareCache}'s entry key) hits exactly as before (rule R6).
-     * A non-default class folds below {@link #TOPOLOGY_KEY_BITS}: the bits are saved, the fold runs with them clear,
+     * A non-default class folds below {@link #KEY_FLAG_BITS}: the bits are saved, the fold runs with them clear,
      * and they are restored afterwards, so the fold can neither set a topology flag on a batch that lacks it nor
      * clear one a batch carries - the measured failure the line bit exists to prevent.
      */
@@ -292,8 +292,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (classOrdinal == 0) {
             return stateKey;
         }
-        long flag = stateKey & TOPOLOGY_KEY_BITS;
-        long mixed = ((stateKey & ~TOPOLOGY_KEY_BITS) * 31L + classOrdinal) & ~TOPOLOGY_KEY_BITS;
+        long flag = stateKey & KEY_FLAG_BITS;
+        long mixed = ((stateKey & ~KEY_FLAG_BITS) * 31L + classOrdinal) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -312,8 +312,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         if (colorCount <= 1) {
             return pipelineKey;
         }
-        long flag = pipelineKey & TOPOLOGY_KEY_BITS;
-        long mixed = ((pipelineKey & ~TOPOLOGY_KEY_BITS) * 31L + colorCount) & ~TOPOLOGY_KEY_BITS;
+        long flag = pipelineKey & KEY_FLAG_BITS;
+        long mixed = ((pipelineKey & ~KEY_FLAG_BITS) * 31L + colorCount) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -14026,13 +14026,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
 
 
     /**
-     * The key bits the accept path stamps and the prepare path reads - the topology flags and
-     * the ITEM lightmap flag, as one mask. Every fold of the key (the state hash itself, the
-     * pipeline key, the colour-count key, the branch key) clears these bits before it runs and
-     * restores them after, so a fold can neither set a flag on a batch that lacks it nor clear
-     * one a batch carries.
+     * The topology bits the accept path stamps and the prepare path reads, as one mask. Every
+     * fold of the key (the state hash itself, the pipeline key, the colour-count key, the
+     * branch key) clears the flag bits ({@link #KEY_FLAG_BITS}) before it runs and restores
+     * them after, so a fold can neither set a topology flag on a batch that lacks it nor
+     * clear one a batch carries.
      */
-    static final long TOPOLOGY_KEY_BITS = LINE_KEY_BIT | POINT_KEY_BIT | ITEM_LIGHTMAP_KEY_BIT;
+    static final long TOPOLOGY_KEY_BITS = LINE_KEY_BIT | POINT_KEY_BIT;
+
+
+    /**
+     * Every accept-path flag bit, as one mask: the topology bits and the ITEM lightmap bit.
+     * The key folds (the state hash, the class fold, the pipeline key, the branch key) clear
+     * these bits before they run and restore them after, so a fold can neither set a flag on
+     * a batch that lacks it nor clear one a batch carries. {@link #TOPOLOGY_KEY_BITS} stays
+     * the topology pair alone: the topology readers mean exactly those two.
+     */
+    static final long KEY_FLAG_BITS = TOPOLOGY_KEY_BITS | ITEM_LIGHTMAP_KEY_BIT;
 
 
     /**
@@ -14056,7 +14066,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         for (int value : state) {
             key = (key * 31) + value;
         }
-        return key & ~TOPOLOGY_KEY_BITS;
+        return key & ~KEY_FLAG_BITS;
     }
 
 
@@ -14263,8 +14273,8 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         long branch = format == VulkanImmediateFormats.PARTICLE
                 ? key * 31L + (((long) VK_BLEND_FACTOR_SRC_ALPHA) << 20) + VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA
                 : key;
-        long flag = branch & TOPOLOGY_KEY_BITS;
-        long mixed = ((branch & ~TOPOLOGY_KEY_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~TOPOLOGY_KEY_BITS;
+        long flag = branch & KEY_FLAG_BITS;
+        long mixed = ((branch & ~KEY_FLAG_BITS) * 31L + facet$immediateTargetMix(targetKey)) & ~KEY_FLAG_BITS;
         return mixed | flag;
     }
 
@@ -14387,7 +14397,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     long facet$immediateStandardKey(int format, long key, int[] state) {
         boolean lit = VulkanImmediateFormats.carriesNormal(format) && state.length > 8 && state[8] != 0;
         long standard = facet$stateKey(format, facet$immediateStandardState(1, true, false, false, lit));
-        return standard | (key & TOPOLOGY_KEY_BITS);
+        return standard | (key & KEY_FLAG_BITS);
     }
 
 
