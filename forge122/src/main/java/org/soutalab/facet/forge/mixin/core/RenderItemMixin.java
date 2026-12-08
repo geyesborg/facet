@@ -119,6 +119,13 @@ public abstract class RenderItemMixin {
                     return size() > ITEM_MESH_CACHE_CAP;
                 }
             };
+    /**
+     * Reusable lookup probe for the tinted path: set to the draw's (model, color) before the
+     * map lookups so a hit allocates no key at all. It is never stored in a map - insertions
+     * allocate their own key through {@link #facet$storedItemMeshKey}. Render-thread confined,
+     * like the caches it probes.
+     */
+    private final ItemMeshKey facet$itemMeshProbe = new ItemMeshKey(null, 0);
     /** Probe failures per key, for demotion; bounded with the rest. */
     private final Map<ItemMeshKey, Integer> facet$probeFailures =
             new java.util.LinkedHashMap<ItemMeshKey, Integer>(64, 0.75f, true) {
@@ -190,7 +197,7 @@ public abstract class RenderItemMixin {
                 this.facet$untintedItemMeshes.remove(model);
             }
         }
-        ItemMeshKey key = new ItemMeshKey(model, color);
+        ItemMeshKey key = this.facet$itemMeshProbe.facet$set(model, color);
         Plan plan = this.facet$itemMeshes.get(key);
         if (plan != null) {
             if (facet$probe(model, plan)) {
@@ -207,9 +214,9 @@ public abstract class RenderItemMixin {
             int count = failures == null ? 1 : failures.intValue() + 1;
             if (count >= ITEM_MESH_INVALIDATIONS) {
                 this.facet$probeFailures.remove(key);
-                this.facet$uncacheableMeshes.put(key, Boolean.TRUE);
+                this.facet$uncacheableMeshes.put(facet$storedItemMeshKey(model, color), Boolean.TRUE);
             } else {
-                this.facet$probeFailures.put(key, Integer.valueOf(count));
+                this.facet$probeFailures.put(facet$storedItemMeshKey(model, color), Integer.valueOf(count));
             }
         }
         if (this.facet$uncacheableMeshes.containsKey(key)) {
@@ -221,7 +228,7 @@ public abstract class RenderItemMixin {
             if (!this.facet$planWasEmpty) {
                 // A reason that is a property of the model (a light-carrying format, a stack-tinted quad) stays
                 // uncacheable, because it will be the same reason next frame.
-                this.facet$uncacheableMeshes.put(key, Boolean.TRUE);
+                this.facet$uncacheableMeshes.put(facet$storedItemMeshKey(model, color), Boolean.TRUE);
             }
             return;
         }
@@ -231,7 +238,7 @@ public abstract class RenderItemMixin {
             }
             this.facet$untintedItemMeshes.put(model, plan);
         }
-        this.facet$itemMeshes.put(key, plan);
+        this.facet$itemMeshes.put(facet$storedItemMeshKey(model, color), plan);
         this.facet$itemMeshMisses++;
         if (this.facet$itemMeshMisses == 1 || this.facet$itemMeshMisses % 200 == 0
                 || this.facet$itemMeshInvalidations > 0) {
@@ -580,13 +587,26 @@ public abstract class RenderItemMixin {
      * matches the emit path's own comparison - two model instances emitting identical bytes stay separate, which is
      * safe if slightly redundant.
      */
+    /** The key instance a map insertion stores; lookups go through the reusable probe instead. */
+    private ItemMeshKey facet$storedItemMeshKey(IBakedModel model, int color) {
+        return new ItemMeshKey(model, color);
+    }
+
     private static final class ItemMeshKey {
-        private final IBakedModel model;
-        private final int color;
+        // Non-final only so the single reusable probe instance can be re-set per draw; keys
+        // actually stored in the maps are never mutated after insertion.
+        private IBakedModel model;
+        private int color;
 
         ItemMeshKey(IBakedModel model, int color) {
             this.model = model;
             this.color = color;
+        }
+
+        ItemMeshKey facet$set(IBakedModel model, int color) {
+            this.model = model;
+            this.color = color;
+            return this;
         }
 
         @Override
