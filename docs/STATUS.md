@@ -3768,3 +3768,21 @@ glyph advance/spacing unverified; (3) labels are left-aligned at bar edge
 logo, splash.properties parsing. Panorama not started: vanilla renderSkybox
 is FBO-heavy (256x256 offscreen + 7 blur passes + fullscreen sample quad);
 port needs offscreen pipeline or a no-blur approximation.
+
+### Java splash — layout corrected (2026-12-07 late evening)
+
+Matthew supplied a vanilla reference screenshot: the mojang logo is huge and
+centered (512x512 virtual quad), drawn UNDER the bars; the forge hammer/anvil
+strip sits bottom-right. Layout now matches Forge SplashProgress numerically
+(extracted the 1.12.x source): memory bar at virtual y=20, max THREE progress
+bars (first/penultimate/last — never more), text at 2x scale, glyph advance
+scan identical to vanilla FontRenderer.readFontTexture, glyph quads cropped
+to advance-1 columns, bars 400x20 at 55px spacing, 1:1 pixels centered on
+(320,240). Implemented since: mojang logo textured rect emitted FIRST in the
+batch and drawn before the bars pass (z-order: mojang, bars, text, forge
+logo); forge logo strip frame-animated ((angle/5)%frames, angle++ per frame).
+Still missing: splash.properties parsing (defaults hardcoded — rotate=false
+is vanilla default so no rotation), the pre-window black seconds. Ops note:
+relaunch.ps1 (kill javaw + correct Prism path + answer low-memory dialog)
+in build/ — the Roaming PrismLauncher path is WRONG, correct is
+AppData/Local/Programs/PrismLauncher/prismlauncher.exe.

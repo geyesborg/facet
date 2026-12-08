@@ -61,6 +61,9 @@ public final class JavaSplash {
     private static MemorySegment logoTexture = MemorySegment.NULL;
     private static MemorySegment logoView = MemorySegment.NULL;
     private static MemorySegment logoGroup = MemorySegment.NULL;
+    private static MemorySegment mojangTexture = MemorySegment.NULL;
+    private static MemorySegment mojangView = MemorySegment.NULL;
+    private static MemorySegment mojangGroup = MemorySegment.NULL;
     private static int logoW;
     private static int logoFrames = 1;
     private static int angle;
@@ -145,6 +148,9 @@ public final class JavaSplash {
         if (logoGroup.equals(MemorySegment.NULL) && !logoView.equals(MemorySegment.NULL)) {
             logoGroup = texRects.bindGroupFor(0x70000002, logoView);
         }
+        if (mojangGroup.equals(MemorySegment.NULL) && !mojangView.equals(MemorySegment.NULL)) {
+            mojangGroup = texRects.bindGroupFor(0x70000003, mojangView);
+        }
         probe.ensureSurfaceConfigured(width, height);
         try (Arena frameArena = Arena.ofConfined();
                 GpuSurfaceFrame frame = GpuSurfaceFrame.acquire(probe.probeSurface(), frameArena)) {
@@ -188,16 +194,25 @@ public final class JavaSplash {
                 emit(width, height);
                 angle++;
                 long offsets = rects.upload(width, height);
-                rects.draw(pass, offsets, 0, rects.rectCount());
+                long texOffsets = 0;
+                int total = 0;
                 if (texRects != null && texRects.rectCount() > 0) {
-                    long texOffsets = texRects.upload(width, height);
-                    int total = texRects.rectCount();
-                    int fontCount = Math.min(logoSplit, total);
-                    if (fontCount > 0 && !fontGroup.equals(MemorySegment.NULL)) {
-                        texRects.draw(pass, texOffsets, fontGroup, 0, fontCount);
+                    texOffsets = texRects.upload(width, height);
+                    total = texRects.rectCount();
+                }
+                // Z-order: mojang logo under everything, then the bars, then
+                // the text over the bars, the forge logo topmost.
+                if (total > 0 && mojangCount > 0 && !mojangGroup.equals(MemorySegment.NULL)) {
+                    texRects.draw(pass, texOffsets, mojangGroup, 0, mojangCount);
+                }
+                rects.draw(pass, offsets, 0, rects.rectCount());
+                if (total > 0) {
+                    int fontEnd = Math.min(logoSplit, total);
+                    if (fontEnd > mojangCount && !fontGroup.equals(MemorySegment.NULL)) {
+                        texRects.draw(pass, texOffsets, fontGroup, mojangCount, fontEnd - mojangCount);
                     }
-                    if (total > fontCount && !logoGroup.equals(MemorySegment.NULL)) {
-                        texRects.draw(pass, texOffsets, logoGroup, fontCount, total - fontCount);
+                    if (total > fontEnd && !logoGroup.equals(MemorySegment.NULL)) {
+                        texRects.draw(pass, texOffsets, logoGroup, fontEnd, total - fontEnd);
                     }
                 }
 
@@ -238,6 +253,18 @@ public final class JavaSplash {
         float cx = width / 2.0F - 320.0F;
         float cy = height / 2.0F - 240.0F;
         float barX = cx + 320.0F - BAR_WIDTH / 2.0F;
+
+        // The mojang logo first — it sits under the bars and text, a 512x512
+        // virtual quad centred on the window exactly like vanilla.
+        if (texRects != null && !mojangView.equals(MemorySegment.NULL)) {
+            int white = pack(0xFFFFFF);
+            texRects.rect(cx + 320.0F - 256.0F, cy + 240.0F - 256.0F,
+                    cx + 320.0F + 256.0F, cy + 240.0F + 256.0F,
+                    0, 0, 1, 1, white, 1, 0, 0, 1, 0, 0);
+            mojangCount = 1;
+        } else {
+            mojangCount = 0;
+        }
 
         // Memory bar at virtual y=20 (near the top), matching vanilla.
         Runtime runtime = Runtime.getRuntime();
@@ -289,6 +316,7 @@ public final class JavaSplash {
     }
 
     private static int logoSplit;
+    private static int mojangCount;
 
     private static float emitBar(String[] bar, float barX, float barY, long inner) {
         int step = Integer.parseInt(bar[2]);
@@ -365,6 +393,22 @@ public final class JavaSplash {
             System.err.println("[rustvulkan] java splash font unavailable: " + t);
         }
         loadForgeLogo(probe);
+        // The centered mojang logo — vanilla draws it as a 512x512 virtual
+        // quad tinted with the background colour (white: unmodulated).
+        try (java.io.InputStream in = JavaSplash.class.getClassLoader()
+                .getResourceAsStream("assets/minecraft/textures/gui/title/mojang.png")) {
+            if (in != null) {
+                java.awt.image.BufferedImage image = javax.imageio.ImageIO.read(in);
+                int w = image.getWidth();
+                int h = image.getHeight();
+                int[] argb = image.getRGB(0, 0, w, h, null, 0, w);
+                MemorySegment[] uploaded = uploadTexture(probe, argb, w, h);
+                mojangTexture = uploaded[0];
+                mojangView = uploaded[1];
+            }
+        } catch (Throwable t) {
+            System.err.println("[rustvulkan] java splash mojang logo unavailable: " + t);
+        }
     }
 
     /** The animated forge logo strip (the hammer-and-anvil) from the classpath,
