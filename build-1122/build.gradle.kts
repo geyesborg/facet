@@ -23,7 +23,7 @@ allprojects {
 // version tracks the release it is working towards, and an explicit release build still passes
 // -Pfacet_release_version, exactly as 0.0.1-alpha did.
 version = providers.gradleProperty("facet_release_version")
-    .orElse("0.2.2").get()
+    .orElse("0.4.0").get()
 extra["facet_repository_root"] = rootProject.file("..").canonicalFile
 
 // Evidence ties a validation run to an exact artifact. Without this, every rebuild embeds a new timestamp and
