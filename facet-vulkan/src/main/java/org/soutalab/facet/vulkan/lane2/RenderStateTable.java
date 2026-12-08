@@ -123,10 +123,17 @@ public final class RenderStateTable {
     private float colorAlpha = 1.0f;
 
     // -- texture --------------------------------------------------------------------
-    // The mirror keeps one texture-2D flag for the household; GL keeps the enable per unit, but
-    // the only consumer distinction the household ever made is the active unit's, so the table
-    // keeps the mirror's single flag and per-unit bindings.
-    private boolean texture2dEnabled = true;
+    // GL keeps the texture-2D enable per unit, and the table does too: the reduction to one
+    // flag was measured wrong (FF-FINAL-JAR section 12). The game's lightmap pair
+    // (EntityRenderer.enableLightmap/disableLightmap) toggles the enable on unit 1 and
+    // restores unit 0 as the active unit, so a single flag ends every frame reading
+    // "disabled" although unit 0's texturing was never switched off - and the immediate
+    // path, which reads the base sampler's flag to decide the white-texture substitution,
+    // then drew the whole HUD (crosshair, hotbar) with the white stand-in while the world,
+    // whose draws interleave with unit-0 enables, stayed correct. The mirror still keeps
+    // one flag for the household; it is adopted into, and published from, unit 0's slot,
+    // the base sampler the household's consumers read.
+    private final boolean[] texture2dEnabled = new boolean[TEXTURE_UNITS];
     private int activeTextureUnit;
     private final int[] boundTextureIds = new int[TEXTURE_UNITS];
 
@@ -203,6 +210,7 @@ public final class RenderStateTable {
     private final float[] scratchOut = new float[MATRIX_FLOATS];
 
     public RenderStateTable() {
+        java.util.Arrays.fill(this.texture2dEnabled, true);
         writeIdentity(this.modelviewStack, 0);
         writeIdentity(this.projectionStack, 0);
         writeIdentity(this.textureStack0, 0);
@@ -511,13 +519,18 @@ public final class RenderStateTable {
 
     // -- texture ---------------------------------------------------------------------------------
 
+    /**
+     * {@code GlStateManager.enableTexture2D/disableTexture2D}: as in GL, the change lands
+     * on the <em>active</em> unit's flag - the lightmap pair's toggles belong to unit 1 and
+     * must not reach the base sampler's flag (section 12 of the final-form record).
+     */
     public void setTexture2dEnabled(boolean enabled) {
-        if (this.texture2dEnabled == enabled) {
+        if (this.texture2dEnabled[this.activeTextureUnit] == enabled) {
             return;
         }
         flushBeforeChange();
-        boolean oldValue = this.texture2dEnabled;
-        this.texture2dEnabled = enabled;
+        boolean oldValue = this.texture2dEnabled[this.activeTextureUnit];
+        this.texture2dEnabled[this.activeTextureUnit] = enabled;
         markDirty(DIRTY_TEXTURE);
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED) {
             org.soutalab.facet.vulkan.GuiTexTrace.tex2dSet(enabled);
@@ -525,8 +538,14 @@ public final class RenderStateTable {
         }
     }
 
+    /** {@return whether texturing is enabled on unit 0}, the base sampler's flag. */
     public boolean texture2dEnabled() {
-        return this.texture2dEnabled;
+        return this.texture2dEnabled[0];
+    }
+
+    /** {@return whether texturing is enabled on {@code unit}}. */
+    public boolean texture2dEnabled(int unit) {
+        return this.texture2dEnabled[unit];
     }
 
     public void setActiveTextureUnit(int unit) {
@@ -1193,7 +1212,7 @@ public final class RenderStateTable {
         this.colorGreen = 1.0f;
         this.colorBlue = 1.0f;
         this.colorAlpha = 1.0f;
-        this.texture2dEnabled = true;
+        java.util.Arrays.fill(this.texture2dEnabled, true);
         this.activeTextureUnit = 0;
         java.util.Arrays.fill(this.boundTextureIds, 0);
         this.shadeModel = GL_SMOOTH;
@@ -1285,11 +1304,13 @@ public final class RenderStateTable {
         this.colorBlue = mirror.colorBlue();
         this.colorAlpha = mirror.colorAlpha();
         if (org.soutalab.facet.vulkan.GuiTexTrace.ENABLED
-                && this.texture2dEnabled != mirror.texture2dEnabled()) {
+                && this.texture2dEnabled[0] != mirror.texture2dEnabled()) {
             org.soutalab.facet.vulkan.GuiTexTrace.tex2dTransition(
-                    "household-adoption", this.texture2dEnabled, mirror.texture2dEnabled());
+                    "household-adoption", this.texture2dEnabled[0], mirror.texture2dEnabled());
         }
-        this.texture2dEnabled = mirror.texture2dEnabled();
+        // The mirror's one flag describes the base sampler: it is adopted into unit 0's
+        // slot, and the other units' flags are the game's own per-unit state.
+        this.texture2dEnabled[0] = mirror.texture2dEnabled();
         int registerTextureUnit = mirror.register().key().activeTextureUnit();
         if (SINGLE_TABLE) {
             // The active unit is game-owned state in single-table mode: the GlStateManager
@@ -1394,7 +1415,7 @@ public final class RenderStateTable {
             bindings.bindTexture2d(this.boundTextureIds[unit]);
         }
         bindings.activeUnit(this.activeTextureUnit);
-        bindings.enabled2d(this.texture2dEnabled);
+        bindings.enabled2d(this.texture2dEnabled());
         // The matrices the household keeps outside the funnel: the register's modelview
         // top and the mirror's projection top. The texture tops and the matrix mode live
         // only in the funnel, whose reads delegate here, so they need no adoption.
@@ -1437,7 +1458,7 @@ public final class RenderStateTable {
         h = mix(h, Float.floatToIntBits(this.colorGreen));
         h = mix(h, Float.floatToIntBits(this.colorBlue));
         h = mix(h, Float.floatToIntBits(this.colorAlpha));
-        h = mix(h, this.texture2dEnabled ? 1 : 0);
+        h = mix(h, this.texture2dEnabled() ? 1 : 0);
         h = mix(h, this.activeTextureUnit);
         h = mix(h, boundTextureId());
         h = mix(h, this.shadeModel);

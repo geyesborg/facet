@@ -1347,10 +1347,11 @@ public final class Lane2ImmediateState {
 
     /** {@return whether {@code TEXTURE_2D} is enabled on {@code unit}}. */
     public boolean texture2dEnabled(int unit) {
-        // The table keeps the mirror's single flag (Step 2's accepted reduction: the only
-        // consumer distinction the household ever made is the active unit's), so under the
-        // delegation every unit answers that flag.
-        return this.table != null ? this.table.texture2dEnabled() : this.textures.enabled2d(unit);
+        // The table keeps the enable per unit, as GL does (it kept one flag until the
+        // final-form HUD defect measured the reduction wrong: the lightmap pair toggles
+        // unit 1, and the single flag then answered "disabled" for unit 0's consumers,
+        // the GUI among them - FF-FINAL-JAR section 12).
+        return this.table != null ? this.table.texture2dEnabled(unit) : this.textures.enabled2d(unit);
     }
 
     /** Enables or disables {@code TEXTURE_2D} on the <em>active</em> unit, as {@code GlStateManager} does. */
