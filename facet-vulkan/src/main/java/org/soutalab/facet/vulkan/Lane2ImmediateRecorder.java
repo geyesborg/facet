@@ -6405,7 +6405,23 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     }
 
     public void flushBeforeClear(int mask) {
-        if (this.immediateWindowBusy) return; // bridge GL state restore must not recursively flush
+        // Hand-bracket clear attribution (q-facet-v040-0773, item 29a): the renderHand bracket is
+        // already delimited by FramePassTimings ("hand" section, EntityRendererMixin on
+        // func_78476_b), so a clear issued inside it can be named individually here - this seat is
+        // the universal one, reached by both clear entrances (the GlStateManager.clear mixin and
+        // the raw glClear hint). The note records the raw and effective masks, the live drawIsMain
+        // and draw framebuffer, and the route this call took, so one leg separates the three seats
+        // the depth-only census (q-facet-v040-0769) could not: a contaminated effective mask, a
+        // drawIsMain that names another image, or a hand clear that never reaches this seat at all
+        // (no FACET_HAND_CLEAR line while hand draws exist). The census is the positive control:
+        // handClearsSeen must be about one per rendered frame in a first-person scene.
+        boolean handBracket = FramePassTimings.handSectionActive();
+        if (this.immediateWindowBusy) {
+            if (handBracket) {
+                facet$noteHandBracketClear(mask, "busy", "none");
+            }
+            return; // bridge GL state restore must not recursively flush
+        }
         if (mask == 0) {
             this.clearOrderFlushesZeroMask++;
         }
@@ -6415,24 +6431,54 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             // dominant clear is ModularUI's stencil reset (mask 0x400, `Stencil#reset`), which arrives between GUI
             // widgets and used to submit the GUI batch it cannot touch - one window per widget.
             this.clearOrderNoTargetMask++;
+            if (handBracket) {
+                facet$noteHandBracketClear(mask, "no-owned-attachment", "none");
+            }
             this.immediateStatistics.noteClearOrderFlushes();
             return;
         }
+        long noMaskBefore = this.mainClearRefusedNoMask;
+        long busyBefore = this.mainClearRefusedBusy;
+        long foreignBefore = this.mainClearRefusedForeign;
+        long scissorBefore = this.mainClearRefusedScissor;
+        long noTargetBefore = this.mainClearRefusedNoTarget;
+        long rawWritesBefore = this.mainClearRefusedRawWrites;
+        long noGroupBefore = this.mainClearRefusedNoGroup;
+        int reservedBefore = facet$carriedReservationMask();
+        boolean carriedDup = reservedBefore != 0
+                && reservedBefore == FramebufferClearState.effectiveClearMask(mask);
         if (facet$carryMainClearInQueue(mask)) {
             // The clear rides the queue instead of opening a window for it: the pending groups and the clear are
             // recorded in one pass, in GL's own order (draws, then the clear that erases them). See
             // {@link #facet$carryMainClearInQueue}.
+            if (handBracket) {
+                facet$noteHandBracketClear(mask, carriedDup ? "carried-dup" : "carried", "none");
+            }
             this.immediateStatistics.noteClearOrderFlushes();
             return;
         }
+        String refusal = facet$handClearRefusalReason(
+                this.mainClearRefusedNoMask - noMaskBefore,
+                this.mainClearRefusedBusy - busyBefore,
+                this.mainClearRefusedForeign - foreignBefore,
+                this.mainClearRefusedScissor - scissorBefore,
+                this.mainClearRefusedNoTarget - noTargetBefore,
+                this.mainClearRefusedRawWrites - rawWritesBefore,
+                this.mainClearRefusedNoGroup - noGroupBefore);
         if (!facet$clearNeedsOrderingFlush()) {
             this.clearOrderSkipped++;
+            if (handBracket) {
+                facet$noteHandBracketClear(mask, "latch", refusal);
+            }
             this.immediateStatistics.noteClearOrderFlushes();
             return;
         }
         // The clear-order flush is an ordering flush, not a draw boundary (the window census' stamp).
         this.pendingWindowTrigger = FramePassTimings.WINDOW_TRIGGER_ORDER;
         facet$flushPendingForGlDrawCause(GlDrawWindowCensus.CAUSE_CLEAR_ORDER);
+        if (handBracket) {
+            facet$noteHandBracketClear(mask, "ordering-flush", refusal);
+        }
         this.immediateStatistics.noteClearOrderFlushes();
     }
 
@@ -6668,6 +6714,117 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             System.out.println("[Facet] FACET_DEPTH_CLEAR_ROUTE route=" + route + " depth=" + depth);
         }
     }
+
+    /*
+     * Hand-bracket clear attribution (q-facet-v040-0773, item 29a successor to the depth-only
+     * census above). The depth-only census keys on (effective mask == 0x100 && drawIsMain), so a
+     * hand clear whose effective mask picked up or lost a bit, or whose draw binding was not main,
+     * is invisible to it - exactly the three candidate seats for the held gun sinking into a wall
+     * at 0.45 m (leg729). These counters and the bounded FACET_HAND_CLEAR prints key on the
+     * renderHand bracket instead (FramePassTimings' hand section), and record the raw mask, the
+     * effective mask, drawIsMain, the draw framebuffer name, the live depth-write state and the
+     * route, per clear. handClearsSeen is the positive control: in a first-person scene it must
+     * advance about once a frame; zero while hand draws are presented means the hand clear takes
+     * an entrance that never reaches flushBeforeClear.
+     */
+
+    /** Clears of any mask issued inside the renderHand bracket. */
+    long handClearsSeen;
+    /** Hand-bracket clears carried by the queue (including the duplicate-issue reservation hit). */
+    long handClearsCarried;
+    long handClearsCarriedDup;
+    /** Hand-bracket clears not carried: they fall to the pending latch at the next pass begin. */
+    long handClearsLatch;
+    /** Hand-bracket clears not carried and ordered by a window of their own. */
+    long handClearsOrderingFlush;
+    /** Hand-bracket clears refused because a window was being recorded. */
+    long handClearsBusy;
+    /** Hand-bracket clears naming neither colour nor depth. */
+    long handClearsNoOwnedAttachment;
+    /** Refusal reasons among the not-carried hand-bracket clears. */
+    long handClearsRefusedNoGroup;
+    long handClearsRefusedForeign;
+    long handClearsRefusedOther;
+    /** Individual {@code FACET_HAND_CLEAR} lines already printed; the census is the unbounded record. */
+    long handClearPrints;
+
+    /** How many individual {@code FACET_HAND_CLEAR} lines print before only the census remains. */
+    static final int HAND_CLEAR_PRINT_LIMIT = 32;
+
+    /**
+     * {@return the refusal reason a carry decision recorded, from the per-reason counter deltas}.
+     * <p>
+     * One carry call increments at most one refusal counter (each guard returns after its own
+     * increment), so the first positive delta names the guard that stopped it; all-zero deltas
+     * mean the carry fell through without a counted refusal (the queue scan found no main group
+     * after the predicate had passed, or a stale reservation was dropped and the re-decision
+     * refused silently).
+     */
+    static String facet$handClearRefusalReason(long noMaskDelta, long busyDelta, long foreignDelta,
+            long scissorDelta, long noTargetDelta, long rawWritesDelta, long noGroupDelta) {
+        if (noGroupDelta > 0) return "noGroup";
+        if (foreignDelta > 0) return "foreign";
+        if (noMaskDelta > 0) return "noMask";
+        if (busyDelta > 0) return "busy";
+        if (scissorDelta > 0) return "scissor";
+        if (noTargetDelta > 0) return "noTarget";
+        if (rawWritesDelta > 0) return "rawWrites";
+        return "none";
+    }
+
+    /** Records one hand-bracket clear's route, printing the first few individually. */
+    void facet$noteHandBracketClear(int mask, String route, String refusalReason) {
+        this.handClearsSeen++;
+        switch (route) {
+            case "carried" -> this.handClearsCarried++;
+            case "carried-dup" -> {
+                this.handClearsCarried++;
+                this.handClearsCarriedDup++;
+            }
+            case "latch" -> this.handClearsLatch++;
+            case "ordering-flush" -> this.handClearsOrderingFlush++;
+            case "busy" -> this.handClearsBusy++;
+            case "no-owned-attachment" -> this.handClearsNoOwnedAttachment++;
+            default -> {
+                return;
+            }
+        }
+        if ("latch".equals(route) || "ordering-flush".equals(route)) {
+            switch (refusalReason) {
+                case "noGroup" -> this.handClearsRefusedNoGroup++;
+                case "foreign" -> this.handClearsRefusedForeign++;
+                case "none" -> {
+                }
+                default -> this.handClearsRefusedOther++;
+            }
+        }
+        if (this.handClearPrints < HAND_CLEAR_PRINT_LIMIT) {
+            this.handClearPrints++;
+            System.out.println("[Facet] FACET_HAND_CLEAR rawMask=0x"
+                    + Integer.toHexString(mask)
+                    + " effectiveMask=0x" + Integer.toHexString(FramebufferClearState.effectiveClearMask(mask))
+                    + " drawIsMain=" + FramebufferBindings.current().drawIsMain()
+                    + " drawFbo=" + FramebufferBindings.current().drawFramebuffer()
+                    + " depthWrite=" + facet$depthWritesLive()
+                    + " depth=" + FramebufferClearState.current().depth()
+                    + " route=" + route + " refusal=" + refusalReason);
+        }
+    }
+
+    /** {@return the hand-bracket clear census, so a leg separates the hand clear's seat}. */
+    String handClearSummary() {
+        return "seen=" + this.handClearsSeen
+                + " carried=" + this.handClearsCarried
+                + " carriedDup=" + this.handClearsCarriedDup
+                + " latch=" + this.handClearsLatch
+                + " orderingFlush=" + this.handClearsOrderingFlush
+                + " busy=" + this.handClearsBusy
+                + " noOwned=" + this.handClearsNoOwnedAttachment
+                + " refusedNoGroup=" + this.handClearsRefusedNoGroup
+                + " refusedForeign=" + this.handClearsRefusedForeign
+                + " refusedOther=" + this.handClearsRefusedOther;
+    }
+
 
     /** {@return the depth-only main clear route census, so a leg separates the plane clear's route}. */
     String depthOnlyMainClearSummary() {
