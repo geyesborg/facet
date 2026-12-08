@@ -162,6 +162,17 @@ public final class TerrainSectionStore {
     private int[] freeSlots = new int[INITIAL_SLOT_CAP];
     private int freeTop;
 
+    /**
+     * Redesign PR-4 probe ({@code -Dfacet.debug.probes=facet.terrain.logicalRegions=true},
+     * default off): slots are handed out by the {@link RegionSlotAllocator} in per-region
+     * 256-slot blocks over the same stable slot table, instead of the flat free stack.
+     * Read once at class load, like the other redesign probes; while off, none of the
+     * region state below is touched and the table behaves exactly as before.
+     */
+    public static final boolean LOGICAL_REGIONS =
+            org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.terrain.logicalRegions");
+    private final RegionSlotAllocator regionSlots = new RegionSlotAllocator();
+
     private int[] activeSlots = new int[INITIAL_SLOT_CAP];
     private int[] slotToActiveIdx = new int[INITIAL_SLOT_CAP];
     private int activeCount;
@@ -570,6 +581,17 @@ public final class TerrainSectionStore {
                                  float[] midTexCoords, int[] midBlock, int[] preparedFaceCounts,
                                  LightWriter lightWriter, LayerWriter writer, long timelineValue) {
         long key = sectionKey(sectionX, sectionY, sectionZ);
+        if (LOGICAL_REGIONS && !sections.containsKey(key)
+                && !regionSlots.canAccommodate(sectionX, sectionY, sectionZ)) {
+            // PR-4: the region span is capped at the descriptor table's capacity; a
+            // section that cannot be seated is refused before any slab range is
+            // taken, under the same cannot-fit contract as a full slab region (the
+            // previous residency - here, absence - is left untouched).
+            throw new IllegalStateException("terrain region slot span exhausted for section ("
+                    + sectionX + ", " + sectionY + ", " + sectionZ + "): "
+                    + RegionSlotAllocator.MAX_BLOCKS + " blocks of "
+                    + RegionSlotAllocator.BLOCK_SLOTS + " slots are all live");
+        }
         int axisCount = axisCounts[0] + axisCounts[1] + axisCounts[2];
         int generalCount = generalCounts[0] + generalCounts[1] + generalCounts[2];
         int quadTotal = axisCount + generalCount;
@@ -1035,6 +1057,10 @@ public final class TerrainSectionStore {
         public int[] translucentSlots;
         public int translucentCount;
         public int slotHighWater;
+        /** PR-4 region directory (all zero while the logical-regions probe is off). */
+        public int regionLiveBlocks;
+        public int regionPooledBlocks;
+        public int regionOverflowSections;
     }
 
     private final SlotView reusableSlotView = new SlotView();
@@ -1055,6 +1081,9 @@ public final class TerrainSectionStore {
         v.translucentSlots = translucentSlots;
         v.translucentCount = translucentCount;
         v.slotHighWater = slotHighWater;
+        v.regionLiveBlocks = LOGICAL_REGIONS ? regionSlots.liveBlockCount() : 0;
+        v.regionPooledBlocks = LOGICAL_REGIONS ? regionSlots.pooledBlockCount() : 0;
+        v.regionOverflowSections = LOGICAL_REGIONS ? regionSlots.overflowCount() : 0;
         return v;
     }
 
@@ -1064,6 +1093,36 @@ public final class TerrainSectionStore {
 
     public synchronized int slotHighWater() {
         return slotHighWater;
+    }
+
+    /** PR-4 A/B readings: live region blocks (0 while the probe is off). */
+    public synchronized int regionLiveBlocks() {
+        return regionSlots.liveBlockCount();
+    }
+
+    /** PR-4 A/B readings: released blocks held for whole-block reuse. */
+    public synchronized int regionPooledBlocks() {
+        return regionSlots.pooledBlockCount();
+    }
+
+    /** PR-4 A/B readings: sections seated in the inert overflow block. */
+    public synchronized int regionOverflowSections() {
+        return regionSlots.overflowCount();
+    }
+
+    /**
+     * PR-4 A/B readings: slots inside the span that hold no live section - pooled
+     * whole blocks plus the unfilled tails of live blocks. This is the region
+     * form's span inflation, stated next to {@link #slotHighWater()} and the live
+     * section count so an A/B leg can read the span/live ratio directly.
+     */
+    public synchronized int regionHoleSlots() {
+        return slotHighWater - activeCount;
+    }
+
+    /** Writes the GPU region table (see {@link RegionSlotAllocator#writeRecords}). */
+    public synchronized void writeRegionRecords(MemorySegment out) {
+        regionSlots.writeRecords(out);
     }
 
     public synchronized int maxAxisLayerQuads() {
@@ -1195,6 +1254,18 @@ public final class TerrainSectionStore {
         int slot;
         if (previous != null) {
             slot = previous.slot;
+        } else if (LOGICAL_REGIONS) {
+            // PR-4: the section's region block seats it (batched per-region
+            // allocation); the span follows the allocator, compacting on block
+            // release instead of only ever growing.
+            SectionDesc placed = resident.desc;
+            slot = regionSlots.acquire(placed.sectionX(), placed.sectionY(), placed.sectionZ());
+            if (slot < 0) {
+                throw new IllegalStateException(
+                        "region slot allocation failed after the capacity pre-check");
+            }
+            slotHighWater = regionSlots.span();
+            ensureSlotCapacity(slotHighWater);
         } else if (freeTop > 0) {
             slot = freeSlots[--freeTop];
         } else {
@@ -1267,7 +1338,17 @@ public final class TerrainSectionStore {
             slotToTranslucentIdx[lastSlot] = tIdx;
             slotToTranslucentIdx[slot] = -1;
         }
-        if (activeCount == 0) {
+        if (LOGICAL_REGIONS) {
+            // PR-4: the seat returns to its region block; a block whose last
+            // section left is released whole and the span compacts from the top.
+            regionSlots.release(slot);
+            if (activeCount == 0) {
+                regionSlots.clear();
+                slotHighWater = 0;
+            } else {
+                slotHighWater = regionSlots.span();
+            }
+        } else if (activeCount == 0) {
             slotHighWater = 0;
             freeTop = 0;
         } else {
