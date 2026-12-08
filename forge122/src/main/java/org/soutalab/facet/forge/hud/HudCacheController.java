@@ -144,8 +144,12 @@ public final class HudCacheController {
     private long lastRefreshNanos;
 
     static boolean isLiveElement(RenderGameOverlayEvent.ElementType type, Set<String> userExclusions) {
+        // ALL is deliberately absent: it is the frame bracket marker, not a drawable
+        // element. Post(ALL) listeners (Xaero et al.) are governed solely by the
+        // Post(ALL) contract (isPostAllCached + user exclusions); classifying ALL as
+        // Live here made the element table contradict that contract and forced the
+        // redirect back to main at the ALL boundary (item 18, FIX0841-2026-12-08).
         switch (type) {
-            case ALL:
             case CROSSHAIRS:
             case VIGNETTE:
             case HELMET:
@@ -187,7 +191,11 @@ public final class HudCacheController {
      * switching and no GPU draw at all on cached frames.
      */
     public boolean shouldSkipPostAll() {
-        return this.active && isPostAllCached() && this.bridge.canSkipCachedElements();
+        boolean skip = this.active && isPostAllCached() && this.bridge.canSkipCachedElements();
+        if (skip) {
+            HudCacheRuntime.notePostAllSkipped();
+        }
+        return skip;
     }
 
     /**
@@ -200,7 +208,11 @@ public final class HudCacheController {
         if (!this.active) {
             return;
         }
-        this.bridge.setRedirectToBackFace(isPostAllCached() && this.bridge.rebuilding());
+        boolean capture = isPostAllCached() && this.bridge.rebuilding();
+        if (capture) {
+            HudCacheRuntime.notePostAllCaptured();
+        }
+        this.bridge.setRedirectToBackFace(capture);
     }
 
     /**
@@ -213,6 +225,13 @@ public final class HudCacheController {
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public void onOverlayPre(RenderGameOverlayEvent.Pre event) {
         if (!this.active) {
+            return;
+        }
+        if (event.getType() == RenderGameOverlayEvent.ElementType.ALL) {
+            // Bracket marker, not an element: never cancels (Forge's pre(ALL)
+            // gate would skip the whole overlay, Live elements included) and
+            // never forces the redirect to main. The Post(ALL) contract below
+            // (shouldSkipPostAll / beforePostAll) owns the ALL decision.
             return;
         }
         if (isLiveElement(event.getType(), LIVE_BY_NAME)) {
