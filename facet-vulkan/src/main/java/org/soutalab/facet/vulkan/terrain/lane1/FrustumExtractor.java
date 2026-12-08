@@ -30,6 +30,14 @@ public final class FrustumExtractor {
     private FrustumExtractor() {
     }
 
+    /** Per-thread matrix scratch for {@link #extract}: the product and the
+     * determinant test are computed and consumed inside the call, so reused
+     * instances yield identical values without the per-frame allocations. */
+    private static final ThreadLocal<Matrix4f[]> MATRIX_SCRATCH =
+            ThreadLocal.withInitial(() -> new Matrix4f[]{new Matrix4f(), new Matrix4f(), new Matrix4f()});
+    private static final ThreadLocal<Matrix4d> DETERMINANT_SCRATCH =
+            ThreadLocal.withInitial(Matrix4d::new);
+
     /**
      * Combines column-major projection and model-view matrices, each with 16 floats.
      * The model-view must operate on positions relative to {@code origin}. Retain its
@@ -41,12 +49,13 @@ public final class FrustumExtractor {
                                DepthConvention depthConvention) {
         Objects.requireNonNull(origin, "origin");
         Objects.requireNonNull(depthConvention, "depthConvention");
-        Matrix4f proj = matrix(projection);
-        Matrix4f view = matrix(modelView);
-        Matrix4f combined = proj.mul(view, new Matrix4f());
+        Matrix4f[] scratch = MATRIX_SCRATCH.get();
+        Matrix4f proj = matrix(projection, scratch[0]);
+        Matrix4f view = matrix(modelView, scratch[1]);
+        Matrix4f combined = proj.mul(view, scratch[2]);
         float[] viewProj = combined.get(new float[16]);
         FrustumPlanes planes = FrustumPlanes.permissive();
-        Matrix4d determinantInput = new Matrix4d();
+        Matrix4d determinantInput = DETERMINANT_SCRATCH.get();
         if (usable(proj, determinantInput) && usable(view, determinantInput)
                 && usable(combined, determinantInput)) {
             float[] coefficients = new float[FrustumPlanes.FLOAT_COUNT];
@@ -71,12 +80,12 @@ public final class FrustumExtractor {
         return matrix.isFinite() && determinantInput.set(matrix).determinant() != 0.0;
     }
 
-    private static Matrix4f matrix(float[] values) {
+    private static Matrix4f matrix(float[] values, Matrix4f dest) {
         if (values.length != 16) {
             throw new IllegalArgumentException("a view matrix has exactly 16 coefficients");
         }
         // Use scalar setters for heap arrays, matching the backend's JOML input path.
-        return new Matrix4f().set(
+        return dest.set(
                 values[0], values[1], values[2], values[3],
                 values[4], values[5], values[6], values[7],
                 values[8], values[9], values[10], values[11],

@@ -112,11 +112,42 @@ final class PackGpuVertexRepack implements AutoCloseable {
                        long oldBytes, long newBytes, long needBytes, long allocNanos) {
     }
 
-    record DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
-                            int entityId, int attrHash,
-                            List<PackVertexRepack.Attribute> attributes,
-                            float[] constColor, float[] constTex, float[] constLightmap,
-                            byte[] bytes, boolean owned) {
+    /**
+     * Dedup lookup key. A plain class (not a record) so the per-draw lookup can
+     * run through one reusable probe instance ({@link #set} + lookups only);
+     * only a genuine miss materializes a fresh key for retention in the pending
+     * table, following the {@code PackRepackCache} probe-key precedent. Keys
+     * that sit in a map are never mutated after insertion - the probe is a
+     * separate instance that is never inserted.
+     */
+    static final class DedupKey {
+        private int fastHash;
+        private int byteLength;
+        private int formatId;
+        private int drawMode;
+        private int entityId;
+        private int attrHash;
+        private List<PackVertexRepack.Attribute> attributes;
+        private float[] constColor;
+        private float[] constTex;
+        private float[] constLightmap;
+        private byte[] bytes;
+        private boolean owned;
+
+        /** Probe-only constructor; every field is filled by {@link #set} before use. */
+        private DedupKey() {
+        }
+
+        DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
+                 int entityId, int attrHash,
+                 List<PackVertexRepack.Attribute> attributes,
+                 float[] constColor, float[] constTex, float[] constLightmap,
+                 byte[] bytes, boolean owned) {
+            set(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
+                    attributes, constColor, constTex, constLightmap, bytes);
+            this.owned = owned;
+        }
+
         DedupKey(int fastHash, int byteLength, int formatId, int drawMode,
                  int entityId, int attrHash,
                  List<PackVertexRepack.Attribute> attributes,
@@ -125,6 +156,39 @@ final class PackGpuVertexRepack implements AutoCloseable {
             this(fastHash, byteLength, formatId, drawMode, entityId, attrHash,
                     attributes, constColor, constTex, constLightmap, bytes, false);
         }
+
+        /** Refills this instance as a lookup probe; the referenced arrays are borrowed, never retained. */
+        void set(int fastHash, int byteLength, int formatId, int drawMode,
+                 int entityId, int attrHash,
+                 List<PackVertexRepack.Attribute> attributes,
+                 float[] constColor, float[] constTex, float[] constLightmap,
+                 byte[] bytes) {
+            this.fastHash = fastHash;
+            this.byteLength = byteLength;
+            this.formatId = formatId;
+            this.drawMode = drawMode;
+            this.entityId = entityId;
+            this.attrHash = attrHash;
+            this.attributes = attributes;
+            this.constColor = constColor;
+            this.constTex = constTex;
+            this.constLightmap = constLightmap;
+            this.bytes = bytes;
+            this.owned = false;
+        }
+
+        int fastHash() { return fastHash; }
+        int byteLength() { return byteLength; }
+        int formatId() { return formatId; }
+        int drawMode() { return drawMode; }
+        int entityId() { return entityId; }
+        int attrHash() { return attrHash; }
+        List<PackVertexRepack.Attribute> attributes() { return attributes; }
+        float[] constColor() { return constColor; }
+        float[] constTex() { return constTex; }
+        float[] constLightmap() { return constLightmap; }
+        byte[] bytes() { return bytes; }
+        boolean owned() { return owned; }
 
         @Override
         public int hashCode() {
@@ -341,6 +405,8 @@ final class PackGpuVertexRepack implements AutoCloseable {
 
     private final Long2ObjectOpenHashMap<PreparedDraw> preparedShadow = new Long2ObjectOpenHashMap<>(64);
     private final Map<DedupKey, PreparedDraw> frameDedup = new HashMap<>(64);
+    /** Reusable lookup probe for {@link #classifyDraw}; never inserted into any table. */
+    private final DedupKey dedupProbe = new DedupKey();
     private final Object2IntOpenHashMap<DedupKey> pendingByKey = new Object2IntOpenHashMap<>(64);
     {
         pendingByKey.defaultReturnValue(-1);
@@ -801,7 +867,12 @@ final class PackGpuVertexRepack implements AutoCloseable {
         }
         int fastHash = computeFastHash(bytes, payload.formatId(), payload.drawMode(),
                 payload.entityId(), cc, ct, cl, attrHash);
-        DedupKey key = new DedupKey(fastHash, bytes.length, payload.formatId(),
+        // Lookup through the reusable probe: the intra-frame-dup, pending-dup
+        // and cross-frame-hit branches below only read through the key, so the
+        // per-draw DedupKey allocation is paid only on a genuine miss, where
+        // the key is materialized for the pending table.
+        DedupKey key = dedupProbe;
+        key.set(fastHash, bytes.length, payload.formatId(),
                 payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
 
         PreparedDraw existing = frameDedup.get(key);
@@ -846,7 +917,11 @@ final class PackGpuVertexRepack implements AutoCloseable {
         pj.shadow = shadow;
         pj.payload = payload;
         pj.attrs = attrs;
-        pj.key = key;
+        // Genuine miss: materialize a real key - the probe is reused by the
+        // next draw and must never sit in the pending/dedup tables.
+        pj.key = new DedupKey(fastHash, bytes.length, payload.formatId(),
+                payload.drawMode(), payload.entityId(), attrHash, attrs, cc, ct, cl, bytes);
+        key = pj.key;
         pj.expanded = expanded;
         pj.outStrideBytes = outStrideBytes;
         pj.rawOffset = pendingNeedRaw;
