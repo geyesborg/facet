@@ -851,7 +851,11 @@ public final class ShaderPackRuntime {
             }
         }
         if (recordingBegun) {
-            org.soutalab.facet.vulkan.FramePassTimings.begin("packFinish");
+            // prodwave18b (PRODWAVE17 A3): this inner pair brackets recordFrame itself.
+            // It used to reuse "packFinish", but FramePassTimings is depth-based, so the
+            // inner begin/end recorded nothing and the record body had no name of its own.
+            // "packExec" is already in the INSIDE table; the outer pair keeps "packFinish".
+            org.soutalab.facet.vulkan.FramePassTimings.begin("packExec");
             long packRecordStartNanos = org.soutalab.facet.vulkan.FrameBudgetTimings.enabled()
                     ? System.nanoTime() : 0L;
             try {
@@ -861,7 +865,7 @@ public final class ShaderPackRuntime {
                     org.soutalab.facet.vulkan.FrameBudgetTimings.addPackRecord(
                             System.nanoTime() - packRecordStartNanos);
                 }
-                org.soutalab.facet.vulkan.FramePassTimings.end("packFinish");
+                org.soutalab.facet.vulkan.FramePassTimings.end("packExec");
                 if (sink != null) {
                     sink.endPackRecording();
                 }

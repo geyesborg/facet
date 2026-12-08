@@ -332,7 +332,11 @@ public final class FrameBudgetTimings {
 
     /** Bucket member names for {@link #otherSplit}, in the printed order after {@code outside}. */
     private static final String[][] OTHER_BUCKETS = {
-            {"terrain"},
+            // prodwave18b (PRODWAVE17 A1): the old single member "terrain" named a bracket
+            // no code ever opens, so this bucket printed 0.0 forever and worldRest silently
+            // absorbed the terrain record time. The bucket now sums the five terrain
+            // brackets VulkanBackendAdapter actually opens per layer pass.
+            {"terrainRefresh", "terrainPrep", "terrainBegin", "terrainRecord", "terrainEnd"},
             {"setupTerrain"},
             {"entities"},
             {"particles", "particlesLit"},
@@ -410,7 +414,10 @@ public final class FrameBudgetTimings {
      * destroy-progress tail) and {@code wpWorldBorder}.
      */
     private static final String[] WORLD_PASS_MEMBERS = {
-            "terrain", "setupTerrain", "entities", "particles", "particlesLit", "sky", "flush",
+            // "terrain" (never opened, always 0) replaced by the five real terrain brackets,
+            // matching OTHER_BUCKETS above (prodwave18b, PRODWAVE17 A1).
+            "terrainRefresh", "terrainPrep", "terrainBegin", "terrainRecord", "terrainEnd",
+            "setupTerrain", "entities", "particles", "particlesLit", "sky", "flush",
             "clouds", "hand", "weather", "wpCamera", "wpChunks", "wpRenderLast",
             "wpDestroyProgress", "wpWorldBorder",
             // q-facet-v040-0541: wpFog (setupFog whole) and wpAdapter (the backend's
