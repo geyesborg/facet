@@ -193,9 +193,15 @@ public final class PackLane2Windows implements PackFrameEnvironment.Lane2Windows
 
     // Reusable L1-cached CPU staging for the 352-byte PackDrawData record (C-12):
     // avoids double-writing mapped HOST_VISIBLE GPU memory and eliminates per-draw
-    // WindowDraw / MemorySegment.asSlice allocations.
-    private final byte[] drawRecordScratchBytes = new byte[PackDrawData.STRIDE_BYTES];
-    private final MemorySegment drawRecordScratch = MemorySegment.ofArray(drawRecordScratchBytes);
+    // WindowDraw / MemorySegment.asSlice allocations. The backing store is an
+    // int[] so the heap segment carries 4-byte alignment: patchUniforms patches
+    // the record through aligned JAVA_INT / JAVA_FLOAT accesses, which the FFM
+    // rejects on a byte[] segment (alignment 1) whatever the offset. The template
+    // copy in and the commit copy out are byte-wise, so the staged bytes are
+    // identical either way.
+    private final int[] drawRecordScratchWords =
+            new int[PackDrawData.STRIDE_BYTES / Integer.BYTES];
+    private final MemorySegment drawRecordScratch = MemorySegment.ofArray(drawRecordScratchWords);
 
     // Reusable L1-cached CPU staging for CPU vertex repack (C-12): PackVertexRepack writes
     // attribute-by-attribute with strided offsets, which causes write-combining churn when
