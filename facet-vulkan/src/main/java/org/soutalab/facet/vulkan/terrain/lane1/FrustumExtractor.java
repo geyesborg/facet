@@ -2,6 +2,7 @@ package org.soutalab.facet.vulkan.terrain.lane1;
 
 import org.joml.Matrix4d;
 import org.joml.Matrix4f;
+import org.joml.Matrix4fc;
 import org.soutalab.facet.core.frame.CameraPose;
 import org.soutalab.facet.core.frame.FrustumPlanes;
 
@@ -37,6 +38,12 @@ public final class FrustumExtractor {
             ThreadLocal.withInitial(() -> new Matrix4f[]{new Matrix4f(), new Matrix4f(), new Matrix4f()});
     private static final ThreadLocal<Matrix4d> DETERMINANT_SCRATCH =
             ThreadLocal.withInitial(Matrix4d::new);
+    /** Per-thread array scratch for the JOML {@link #extract} form: the view-projection
+     * dump and the plane coefficients are consumed inside the call (the {@link View}
+     * constructor and {@link FrustumPlanes#of} both copy), so reused arrays yield
+     * identical values without the per-frame allocations. */
+    private static final ThreadLocal<float[][]> ARRAY_SCRATCH =
+            ThreadLocal.withInitial(() -> new float[][]{new float[16], new float[FrustumPlanes.FLOAT_COUNT]});
 
     /**
      * Combines column-major projection and model-view matrices, each with 16 floats.
@@ -93,7 +100,42 @@ public final class FrustumExtractor {
         return new View(origin, viewProj, planes);
     }
 
-    private static boolean usable(Matrix4f matrix, Matrix4d determinantInput) {
+    /**
+     * JOML form of {@link #extract(CameraPose, float[], float[], DepthConvention)} for
+     * callers that already hold the two matrices as scratch: neither matrix is mutated
+     * or retained, and the result is identical to converting both to column-major
+     * {@code float[16]} arrays and calling the array form.
+     */
+    public static View extract(CameraPose origin, Matrix4fc projection, Matrix4fc modelView,
+                               DepthConvention depthConvention) {
+        Objects.requireNonNull(origin, "origin");
+        Objects.requireNonNull(projection, "projection");
+        Objects.requireNonNull(modelView, "modelView");
+        Objects.requireNonNull(depthConvention, "depthConvention");
+        Matrix4f combined = projection.mul(modelView, MATRIX_SCRATCH.get()[2]);
+        float[][] arrays = ARRAY_SCRATCH.get();
+        float[] viewProj = combined.get(arrays[0]);
+        FrustumPlanes planes = FrustumPlanes.permissive();
+        Matrix4d determinantInput = DETERMINANT_SCRATCH.get();
+        if (usable(projection, determinantInput) && usable(modelView, determinantInput)
+                && usable(combined, determinantInput)) {
+            float[] coefficients = arrays[1];
+            writePlane(viewProj, coefficients, FrustumPlanes.LEFT, 3, 0, 1);
+            writePlane(viewProj, coefficients, FrustumPlanes.RIGHT, 3, 0, -1);
+            writePlane(viewProj, coefficients, FrustumPlanes.BOTTOM, 3, 1, 1);
+            writePlane(viewProj, coefficients, FrustumPlanes.TOP, 3, 1, -1);
+            if (depthConvention == DepthConvention.VULKAN_ZERO_TO_ONE) {
+                writePlane(viewProj, coefficients, FrustumPlanes.NEAR, 2, 2, 0);
+            } else {
+                writePlane(viewProj, coefficients, FrustumPlanes.NEAR, 3, 2, 1);
+            }
+            writePlane(viewProj, coefficients, FrustumPlanes.FAR, 3, 2, -1);
+            planes = FrustumPlanes.of(coefficients);
+        }
+        return new View(origin, viewProj, planes);
+    }
+
+    private static boolean usable(Matrix4fc matrix, Matrix4d determinantInput) {
         // Use double for the determinant so a finite scale does not overflow or
         // underflow during the singularity test.
         return matrix.isFinite() && determinantInput.set(matrix).determinant() != 0.0;
