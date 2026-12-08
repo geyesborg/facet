@@ -188,6 +188,7 @@ public final class Lane2CaptureLedger {
             long captured,
             Map<InputKind, Long> capturedByKind,
             Map<String, Long> capturedByProgram,
+            Map<SkySubStage, Long> capturedBySkySubStage,
             long drawnMain,
             long drawnShadow,
             Map<SkipReason, Long> skippedMain,
@@ -423,12 +424,20 @@ public final class Lane2CaptureLedger {
     public Counters counters() {
         EnumMap<InputKind, Long> byKind = new EnumMap<>(InputKind.class);
         Map<String, Long> byProgram = new java.util.LinkedHashMap<>();
+        EnumMap<SkySubStage, Long> bySkySubStage = new EnumMap<>(SkySubStage.class);
         long shadowOnlyCount = 0L;
         long eligible = 0L;
         for (Input input : inputs) {
             byKind.merge(input.kind(), 1L, Long::sum);
             String program = input.programName();
             byProgram.merge(program == null ? "unclassified" : program, 1L, Long::sum);
+            if (input.kind() == InputKind.SKY) {
+                // The sky sub-stage breakdown (q-facet-v040-0853): byProgram alone
+                // cannot separate the dome (NONE) from the sun quad (SUN) inside
+                // gbuffers_skytextured's population, and the sun's renderStage
+                // supply is exactly what a sky leg has to verify per input.
+                bySkySubStage.merge(input.skySubStage(), 1L, Long::sum);
+            }
             if (input.shadowOnly()) {
                 shadowOnlyCount++;
             }
@@ -448,6 +457,7 @@ public final class Lane2CaptureLedger {
         }
         return new Counters(inputs.size(), java.util.Collections.unmodifiableMap(byKind),
                 java.util.Collections.unmodifiableMap(byProgram),
+                java.util.Collections.unmodifiableMap(bySkySubStage),
                 drawnMain, drawnShadow,
                 Map.copyOf(skippedMainMap), Map.copyOf(skippedShadowMap),
                 duplicateConsume, consumeBeforeSeal, unmatchedConsume, captureAfterSeal,
