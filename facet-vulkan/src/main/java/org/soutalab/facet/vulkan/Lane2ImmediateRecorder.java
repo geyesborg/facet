@@ -6882,6 +6882,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
      * resets the plane to 1.0 ({@code FACET_JM_WINDOW}); and a bracket group that is drawn
      * prints the window and depth image it drew into ({@code FACET_JM_DRAW}). All prints are
      * bounded; the census in {@link #jmBracketSummary()} is the unbounded record.
+     * <p>
+     * The gen-4 extension (same queue item, the bisection the gen-3 leg's wait named): the
+     * candidates above all separated clean and the seat moved below the recorded state, so
+     * {@code FACET_JM_DRAW} now also prints the prepared pipeline's effective depth state
+     * ({@link #facet$jmEffectiveDepth}) and the census counts the draws where it disagrees with
+     * the recorded state ({@link #facet$jmDepthMismatch}), while {@code FACET_JM_DEPTH} reads
+     * the bracket frame's depth image back at the frame boundary and writes it as a PNG beside
+     * the frame dumps. Together they bisect the two remaining shapes: the mask's depth was
+     * never written into the plane, or the grid's draw never tests against it.
      */
 
     /** Frame the current JM bracket belongs to; -1 before the first 0.0 depth-plane clear. */
@@ -6907,6 +6916,12 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     /** Windows begun in bracket frames, and how many of them reset the depth plane at begin. */
     long jmBracketWindows;
     long jmBracketWindowsDepthReset;
+    /** Bracket draws whose prepared pipeline's effective depth state disagrees with the recorded state. */
+    long jmEffDepthMismatches;
+    /** Bracket-frame depth dumps written at frame boundaries (bounded by {@link #JM_DEPTH_DUMP_LIMIT}). */
+    long jmDepthDumps;
+    /** How many bracket depth dumps one run writes before only the census remains. */
+    static final int JM_DEPTH_DUMP_LIMIT = 2;
     /** Windows begun since this recorder started; the window a JM draw line names. */
     long jmWindowSeq;
     /** The depth-reset flags of the window currently being recorded, for the draw lines. */
@@ -6979,8 +6994,59 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         }
     }
 
-    /** Prints the window and depth image one bracket group was actually drawn into. */
-    void facet$noteJmGroupDraw(ImmediateGroup group, boolean drew) {
+    /**
+     * {@return the effective depth state of the pipeline a bracket group was drawn with}, as
+     * {depthTest, depthWrite, vkCompareOp}, or null when the pipeline's family does not publish
+     * it. The gen-3 bracket leg (LEG0777) showed the recorded state of JourneyMap's layer draws
+     * in the confinement's correct shape while the pixels disagreed, so the question moved one
+     * layer down: what the prepared pipeline - the object the draw actually binds - was built
+     * with. The three records families the minimap's formats use publish exactly these three
+     * facts; a family that does not publish them answers null, which the print renders as -1
+     * and the mismatch predicate treats as "not judged", never as agreement.
+     */
+    static int[] facet$jmEffectiveDepth(Object pipeline) {
+        if (pipeline instanceof VulkanImmediateColourRecordsPipeline colour) {
+            return new int[] {colour.facet$depthTests() ? 1 : 0, colour.facet$depthWrites() ? 1 : 0,
+                    colour.facet$depthCompareOp()};
+        }
+        if (pipeline instanceof VulkanImmediateTextureRecordsPipeline texture) {
+            return new int[] {texture.facet$depthTests() ? 1 : 0, texture.facet$depthWrites() ? 1 : 0,
+                    texture.facet$depthCompareOp()};
+        }
+        if (pipeline instanceof VulkanImmediateItemRecordsPipeline item) {
+            return new int[] {item.facet$depthTests() ? 1 : 0, item.facet$depthWrites() ? 1 : 0,
+                    item.facet$depthCompareOp()};
+        }
+        return null;
+    }
+
+    /**
+     * {@return whether an effective depth state disagrees with a group's recorded state}: the
+     * test and write flags must match, and when the test is on the recorded GL func must map -
+     * through {@link #facet$vkCompareOp} - to the pipeline's Vulkan compare op. A null effective
+     * state is not a disagreement: the family did not publish it, so there is nothing to judge.
+     */
+    static boolean facet$jmDepthMismatch(int[] state, int[] effective) {
+        if (state == null || state.length < 15 || effective == null) {
+            return false;
+        }
+        if ((state[3] != 0) != (effective[0] != 0) || (state[4] != 0) != (effective[1] != 0)) {
+            return true;
+        }
+        return state[3] != 0 && facet$vkCompareOp(state[7]) != effective[2];
+    }
+
+    /**
+     * Prints the window and depth image one bracket group was actually drawn into, with the
+     * prepared pipeline's effective depth state and the alpha selector the push path last wrote
+     * ({@code aSel}: this group's own selector on the push path, the previous group's on a path
+     * that does not push - read it beside {@code pipe}, which names the family that drew).
+     */
+    void facet$noteJmGroupDraw(ImmediateGroup group, boolean drew, PreparedImmediate prepared) {
+        int[] effective = prepared == null ? null : facet$jmEffectiveDepth(prepared.pipeline);
+        if (facet$jmDepthMismatch(group.state, effective)) {
+            this.jmEffDepthMismatches++;
+        }
         if (this.jmDrawPrints >= JM_DRAW_PRINT_LIMIT) {
             return;
         }
@@ -6990,7 +7056,13 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " depthImg=0x" + Long.toHexString(this.passAttachedDepthImage)
                 + " colorImg=0x" + Long.toHexString(this.passAttachedColorImage)
                 + " discardDepth=" + this.jmWindowDiscardDepth
-                + " clearTarget=" + this.jmWindowClearTarget + " drew=" + drew);
+                + " clearTarget=" + this.jmWindowClearTarget + " drew=" + drew
+                + " pipe=" + (prepared == null || prepared.pipeline == null ? "none"
+                        : prepared.pipeline.getClass().getSimpleName())
+                + " effDTest=" + (effective == null ? -1 : effective[0])
+                + " effDWrite=" + (effective == null ? -1 : effective[1])
+                + " effDFunc=" + (effective == null ? -1 : effective[2])
+                + " aSel=" + this.lastAlphaSelector);
     }
 
     /** {@return the JM bracket census, so a leg separates the grid seat without the bounded prints}. */
@@ -6999,7 +7071,9 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 + " depthTestOff=" + this.jmDepthTestOffGroups
                 + " depthAlways=" + this.jmDepthAlwaysGroups
                 + " windows=" + this.jmBracketWindows
-                + " windowsDepthReset=" + this.jmBracketWindowsDepthReset;
+                + " windowsDepthReset=" + this.jmBracketWindowsDepthReset
+                + " effDepthMismatch=" + this.jmEffDepthMismatches
+                + " depthDumps=" + this.jmDepthDumps;
     }
 
 
@@ -9526,6 +9600,55 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
             }
         }
         this.skyDrawsThisFrame = 0;
+        // The JM bracket's depth readback (q-facet-v040-0777, the gen-4 bisection): the frame
+        // depth image as the frame that just ended left it, read at this same boundary the sky
+        // probe reads the colour image at - before the next frame's clear can touch it. The
+        // bracket leg (LEG0777) separated everything above the pipeline: the grid group records
+        // and effectively carries LEQUAL, the mask records an alpha discard, yet the grid draws
+        // outside the circle and the tiles confine to the mask's rectangle, not its circle. What
+        // remains is the plane itself: whether the mask's depth is in the image the grid tests
+        // against. Bounded to the first bracket frames and gated on the frame-dump directory
+        // like the rest of the dump family, so a normal run pays nothing.
+        if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
+                && this.jmBracketFrame >= 0L && this.frame.frameId >= this.jmBracketFrame
+                && this.frameTarget != null && this.frameTarget.depthImage() != 0L
+                && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
+            this.jmDepthDumps++;
+            long depthImage = this.frameTarget.depthImage();
+            float[] depth = this.owner.facet$readDepthRectangle(depthImage, 0, 0,
+                    this.targetWidth, this.targetHeight);
+            float min = Float.NaN;
+            float max = Float.NaN;
+            long atZero = -1L;
+            long atOne = -1L;
+            if (depth != null && depth.length > 0) {
+                min = Float.MAX_VALUE;
+                max = -Float.MAX_VALUE;
+                atZero = 0L;
+                atOne = 0L;
+                for (float value : depth) {
+                    min = Math.min(min, value);
+                    max = Math.max(max, value);
+                    if (value <= 0.0005f) {
+                        atZero++;
+                    }
+                    if (value >= 0.9995f) {
+                        atOne++;
+                    }
+                }
+            }
+            java.nio.file.Path depthPath = java.nio.file.Paths.get(FRAME_DUMP_DIR,
+                    "jm-depth-frame-" + this.frame.frameId + ".png");
+            boolean written = this.owner.facet$dumpDepthPng(depthImage, this.targetWidth,
+                    this.targetHeight, depthPath);
+            System.out.println("[Facet] FACET_JM_DEPTH frame=" + this.frame.frameId
+                    + " bracket=" + this.jmBracketFrame
+                    + " depthImg=0x" + Long.toHexString(depthImage)
+                    + " min=" + min + " max=" + max
+                    + " atZero=" + atZero + " atOne=" + atOne
+                    + " samples=" + (depth == null ? 0 : depth.length)
+                    + " png=" + written + " file=" + depthPath.getFileName());
+        }
         // The counter's one advance, owned by the coordinator: the snapshot
         // boundary falls inside the seated pack frame, and the advance
         // re-stamps the seat family to the id the pass' return will read.
@@ -23397,7 +23520,7 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 this.immediateStatistics.noteImmediateGroupsFlushed();
                 this.frameDrawn++;
                 if (group.jmSeq > 0) {
-                    facet$noteJmGroupDraw(group, groupDrew);
+                    facet$noteJmGroupDraw(group, groupDrew, prepared);
                 }
                 if ((DRAW_SITE_ENABLED || ENQ_ALL_GROUPS) && (ENQ_FORMAT < 0 || ENQ_FORMAT == group.formatId)
                         && (DRAW_SITE_FORMAT < 0 || DRAW_SITE_FORMAT == group.formatId)

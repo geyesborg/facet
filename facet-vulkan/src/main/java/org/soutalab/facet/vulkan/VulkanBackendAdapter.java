@@ -1795,6 +1795,16 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         return this.copyReadSide.facet$readImageRectangle(image, x, y, width, height, restingLayout);
     }
 
+    /** The JM bracket depth dump's read: the frame depth image's rectangle at a frame boundary. */
+    float[] facet$readDepthRectangle(long image, int x, int y, int width, int height) {
+        return this.copyReadSide.facet$readDepthRectangle(image, x, y, width, height);
+    }
+
+    /** The JM bracket depth dump's write: a depth image as a grayscale PNG. */
+    boolean facet$dumpDepthPng(long image, int width, int height, java.nio.file.Path path) {
+        return this.copyReadSide.facet$dumpDepthPng(image, width, height, path);
+    }
+
     public boolean facet$presentedImageDumpWritten() {
         return this.copyReadSide.facet$presentedImageDumpWritten();
     }

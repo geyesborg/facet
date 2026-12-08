@@ -51,4 +51,50 @@ class JmBracketContractTest {
         assertFalse(Lane2ImmediateRecorder.facet$jmMaskLike(new int[7]));
         assertFalse(Lane2ImmediateRecorder.facet$jmMaskLike(null));
     }
+
+    /** A decoded state with the given depth test/write/func slots (3, 4, 7). */
+    private static int[] depthState(int depthTest, int depthWrite, int depthFunc) {
+        int[] state = new int[16];
+        state[3] = depthTest;
+        state[4] = depthWrite;
+        state[7] = depthFunc;
+        return state;
+    }
+
+    /** The grid's recorded shape against its own effective shape: LEQUAL on both sides agrees. */
+    @Test
+    void noMismatchWhenEffectiveMatchesRecorded() {
+        // VK_COMPARE_OP_LESS_OR_EQUAL = 3, the image of GL LEQUAL (515) under facet$vkCompareOp.
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 0, 515),
+                new int[] {1, 0, 3}));
+        // The mask's recorded shape: test on with ALWAYS (519 -> VK ALWAYS = 7), writing depth.
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 1, 519),
+                new int[] {1, 1, 7}));
+        // A test-off group agrees with a test-off pipeline whatever the func slots say.
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(0, 0, 515),
+                new int[] {0, 0, 3}));
+    }
+
+    /** Each term of the comparison can disagree on its own, and each is a mismatch. */
+    @Test
+    void mismatchWhenAnyTermDisagrees() {
+        // Recorded testing, effectively not testing: the grid escapes by construction.
+        assertTrue(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 0, 515),
+                new int[] {0, 0, 3}));
+        // Recorded LEQUAL, effectively ALWAYS: the plane is never consulted.
+        assertTrue(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 0, 515),
+                new int[] {1, 0, 7}));
+        // Recorded writing, effectively not writing: the mask leaves nothing behind.
+        assertTrue(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 1, 519),
+                new int[] {1, 0, 7}));
+    }
+
+    /** An unpublished effective state is not judged: null and short inputs answer false. */
+    @Test
+    void noMismatchWhenEffectiveUnpublished() {
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(depthState(1, 0, 515), null));
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(null, new int[] {1, 0, 3}));
+        assertFalse(Lane2ImmediateRecorder.facet$jmDepthMismatch(new int[7],
+                new int[] {1, 0, 3}));
+    }
 }
