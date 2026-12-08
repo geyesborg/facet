@@ -220,6 +220,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
             int logoOffset, java.awt.image.BufferedImage logo, java.awt.image.BufferedImage forge,
             java.awt.image.BufferedImage font, String[] titles, String[] messages, int[] steps, int[] totals,
             int angle) {
+        // The extent the ensure below follows is SDL's stored size, which only moves when its event
+        // queue is pumped - and nothing pumps it during the FML load (item 5's post-#737 remainder).
+        FacetWindow.sdlPumpEvents();
         if (!this.windowBackend || this.frameCoordinator.gpuStalled || !ensureSwapchain()) return null;
         return this.loadingSurface.present(this.context, this.funnel.swapchain, width, height, colors, showMemory,
                 rotate, logoOffset, logo, forge, font, titles, messages, steps, totals, angle);
@@ -228,6 +231,9 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
     public int[] presentCustomLoadingProgress(int width, int height,
             java.util.function.BiFunction<Integer, Integer, java.awt.image.BufferedImage> renderer,
             boolean progressStarted) {
+        // Same pump as the Forge splash entry above: the CLS splash's extent following starves the
+        // same way without it.
+        FacetWindow.sdlPumpEvents();
         if (!this.windowBackend || this.frameCoordinator.gpuStalled || !ensureSwapchain()) return null;
         return this.loadingSurface.presentCustom(this.context, this.funnel.swapchain, width, height,
                 renderer, progressStarted);
