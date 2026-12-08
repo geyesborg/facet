@@ -2888,9 +2888,17 @@ public final class DirectGlCaptureEntry implements FunctionProvider {
      * execution; COMPILE_AND_EXECUTE executes, and the write stands.
      */
     public static void bindTextureRoute(int target, int texture) {
-        NativeTextureBindings.current().noteBoundTexture(target, texture);
         DirectGlDispatcher.enterLane3();
         try {
+            // The Native record is written inside the excursion, not before it: in
+            // single-table mode the entry adoption (RenderStateTable.syncToHousehold)
+            // republishes the table's per-unit names over the Native ledger, so a bind
+            // noted before entry was overwritten by the table's older name before the
+            // excursion body ran - and the upload/param paths then read the stale name
+            // this route exists to publish. The raw caller's bind is the newest fact;
+            // noting it after the adoption also leaves the adoption's glyph flush
+            // reading the previous material's name, which is the name it belongs to.
+            NativeTextureBindings.current().noteBoundTexture(target, texture);
             GLSMTextures.glBindTexture(target, texture);
             if (DisplayListManager.getRecordMode() != DisplayListManager.RecordMode.COMPILE) {
                 DirectGlExecutor.EXECUTOR.bindTexture(target, texture);
