@@ -117,6 +117,28 @@ class Lane1SetupInstrumentsContractTest {
     }
 
     @Test
+    void passSplitWindowCarriesTheSetupTickSplit() throws IOException {
+        // q-0819: the pass split's own ring window files each frame's tick flag, and the
+        // FACET_FRAME_PASS_SPLIT_TICK line splits the whole setupTerrain family (parent,
+        // both levels) plus the per-frame stAsync+stEvents sum by that flag - the seat-#3
+        // criterion (0.6 ms on tick frames) is otherwise unjudgeable on the split's basis.
+        String timings = read(TIMINGS);
+        assertTrue(timings.contains("tickFrameRing[slot] = tickSinceLastFrame"),
+                "endFrame files the tick flag into the pass-split ring");
+        assertTrue(timings.contains("FACET_FRAME_PASS_SPLIT_TICK"),
+                "the report cadence prints the tick-split line beside the pass split");
+        assertTrue(timings.contains("\"stAsyncPlusEvents\""),
+                "the combined stAsync+stEvents sum is reported per frame");
+        for (String name : new String[]{"setupTerrain", "stGraph", "stEvents", "stAsync",
+                "stPrepare", "stUpload", "stUpdate", "stVisible", "stReclaim",
+                "stLightFingerprint", "stBuildIssue", "stToRaw", "stSlabAlloc", "stSlabWrite",
+                "stSortedPut"}) {
+            assertTrue(timings.contains("\"" + name + "\""),
+                    name + " is in the setup tick-split family");
+        }
+    }
+
+    @Test
     void setupStatisticsLineAndTintAccumulationExist() throws IOException {
         String driver = read(DRIVER);
         assertTrue(driver.contains("FACET_LANE1_SETUP_STATS"),
