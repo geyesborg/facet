@@ -41,8 +41,28 @@ layout(location = 1) out vec4 v_Color;
 layout(location = 2) flat out int v_Texture;
 layout(location = 3) flat out vec4 v_Combine;
 layout(location = 4) flat out float v_AlphaRef;
-layout(location = 5) out float v_FogDistance;
+layout(location = 5) out float v_FogFactor;
 layout(location = 6) flat out int v_AlphaFunction;
+
+float evaluateFogFactor(vec3 eyePos) {
+    int selector = int(runState.fogParams.w + 0.5);
+    int mode = selector & 7;
+    if (mode == 0) {
+        return 0.0;
+    }
+    float dist = (selector >> 3) == 2 ? abs(eyePos.z) : length(eyePos);
+    float visibility;
+    if (mode == 1) {
+        float scaled = dist * runState.fogParams.x;
+        visibility = clamp(exp(-(scaled * scaled)), 0.0, 1.0);
+    } else if (mode == 2) {
+        visibility = clamp(exp(-dist * runState.fogParams.x), 0.0, 1.0);
+    } else {
+        float span = max(runState.fogParams.z - runState.fogParams.y, 0.000001);
+        visibility = clamp((runState.fogParams.z - dist) / span, 0.0, 1.0);
+    }
+    return (1.0 - visibility) * runState.fogColor.a;
+}
 
 void main() {
     Instance r = instances[gl_InstanceIndex];
@@ -77,7 +97,6 @@ void main() {
     v_Texture = r.indices.x;
     v_AlphaRef = r.texB.w;
     vec4 eye = r.modelView * vec4(a_Position, 1.0);
-    int selector = int(runState.fogParams.w + 0.5);
-    v_FogDistance = (selector & 7) == 0 ? 0.0 : (selector >> 3) == 2 ? abs(eye.z) : length(eye.xyz);
+    v_FogFactor = evaluateFogFactor(eye.xyz);
     gl_Position = runState.projection * eye;
 }

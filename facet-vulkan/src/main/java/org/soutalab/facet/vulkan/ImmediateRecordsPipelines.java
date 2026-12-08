@@ -201,11 +201,12 @@ final class ImmediateRecordsPipelines {
             // bracket, and it reaches this factory through the same key the cache folded.
             boolean itemLightmapOnly = !itemLit
                     && (key & Lane2ImmediateRecorder.ITEM_LIGHTMAP_KEY_BIT) != 0;
+            boolean itemNoDiscard = state.length > 14 && (state[14] == 0 || state[14] == 0x0207);
             return VulkanImmediateItemRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     Lane2ImmediateRecorder.facet$blendState(state),
                     state[3] != 0, state[4] != 0, state[5],
                     Lane2ImmediateRecorder.facet$vkCompareOp(state[7]), itemLit, itemLightmapOnly,
-                    recordsLayout, targetColors);
+                    recordsLayout, targetColors, itemNoDiscard);
         }
         if (format == VulkanImmediateFormats.BLOCK) {
             return VulkanImmediateBlockRecordsPipeline.create(b.context, colorFormat, depthFormat,
@@ -255,16 +256,16 @@ final class ImmediateRecordsPipelines {
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     state[8] != 0)
                     : format == VulkanImmediateFormats.POSITION
-                    ? VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    ? VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     false, true, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
                     : format == VulkanImmediateFormats.POSITION_TEX
-                    ? VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    ? VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     true, false, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207))
-                    : VulkanImmediateTextureRecordsPipeline.createWithNoDiscard(b.context, colorFormat, depthFormat,
+                    : VulkanImmediateTextureRecordsPipeline.create(b.context, colorFormat, depthFormat,
                     colorBlend, state[3] != 0, state[4] != 0, state[5], compareOp, recordsLayout, targetColors,
                     false, false, false, 0, 0,
                     state.length > 14 && (state[14] == 0 || state[14] == 0x0207));

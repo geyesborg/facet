@@ -15,6 +15,7 @@ class ModelInstanceFogAbiTest {
     @Test void compiledStagesMatchTheNativePoseRecordAndRunConstants() {
         inspect(SpirvShaders.MODEL_INSTANCE_VERTEX, true);
         inspect(SpirvShaders.MODEL_INSTANCE_FRAGMENT, false);
+        inspect(SpirvShaders.MODEL_INSTANCE_OPAQUE_FRAGMENT, false);
     }
 
     private static void inspect(String shader, boolean hasRecords) {
