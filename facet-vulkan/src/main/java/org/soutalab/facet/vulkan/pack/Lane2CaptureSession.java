@@ -68,7 +68,7 @@ public final class Lane2CaptureSession {
 
     private long frameId;
     private final Lane2CaptureLedger ledger = new Lane2CaptureLedger(256);
-    private final List<Payload> payloads = new ArrayList<>();
+    private final List<Payload> payloads = new ArrayList<>(256);
     private long shadowGatheredBlockEntities;
     private long shadowBlockEntityCastersDrawn;
     private long shadowSweepFrustumHits;
@@ -99,6 +99,27 @@ public final class Lane2CaptureSession {
      */
     public void restampFrameId(long frameId) {
         this.frameId = frameId;
+    }
+
+    /**
+     * Resets this session for reuse on a new frame, clearing its ledger, payload list, and
+     * per-frame shadow sweep counters while retaining backing array capacities.
+     */
+    public void reset(long frameId) {
+        this.frameId = frameId;
+        this.ledger.reset();
+        this.payloads.clear();
+        this.shadowGatheredBlockEntities = 0L;
+        this.shadowBlockEntityCastersDrawn = 0L;
+        this.shadowSweepFrustumHits = 0L;
+        this.shadowSweepMainDriven = 0L;
+        this.shadowSweepDriven = 0L;
+        this.shadowSweepFailures = 0L;
+        this.shadowEntitySweepFrustumHits = 0L;
+        this.shadowEntitySweepMainDriven = 0L;
+        this.shadowEntitySweepDriven = 0L;
+        this.shadowEntitySweepFailures = 0L;
+        this.shadowSupplySweepActive = false;
     }
 
     public Lane2CaptureLedger ledger() {

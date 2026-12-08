@@ -142,6 +142,86 @@ public final class TerrainCullStage {
                 lightDirX, lightDirY, lightDirZ, shadowDistance, desc);
     }
 
+    /** Doubles per plane in a {@link #shadowPlaneSweep} table: a, b, c, d, sweep reach. */
+    static final int PLANE_SWEEP_STRIDE = 5;
+
+    /**
+     * Hoists the per-section-invariant part of {@link #canCastIntoView} out of a section loop:
+     * each main-frustum plane's (a, b, c, d) coefficients and its light-sweep reach
+     * ({@code shadowDistance * max(0, a*dirX + b*dirY + c*dirZ)}), computed once per
+     * frustum/light pair instead of once per section. Returns null without a main frustum
+     * (every section is then kept by the view test, as in {@link #canCastIntoView}).
+     */
+    static double[] shadowPlaneSweep(FrustumPlanes mainFrustum,
+                                     double dirX, double dirY, double dirZ,
+                                     float shadowDistance, double[] reuse) {
+        if (mainFrustum == null) {
+            return null;
+        }
+        double[] out = reuse != null && reuse.length >= FrustumPlanes.PLANE_COUNT * PLANE_SWEEP_STRIDE
+                ? reuse : new double[FrustumPlanes.PLANE_COUNT * PLANE_SWEEP_STRIDE];
+        double sweep = Math.max(0.0f, shadowDistance);
+        for (int plane = 0; plane < FrustumPlanes.PLANE_COUNT; plane++) {
+            float a = mainFrustum.coefficient(plane, 0);
+            float b = mainFrustum.coefficient(plane, 1);
+            float c = mainFrustum.coefficient(plane, 2);
+            float d = mainFrustum.coefficient(plane, 3);
+            double reach = a * dirX + b * dirY + c * dirZ;
+            int base = plane * PLANE_SWEEP_STRIDE;
+            out[base] = a;
+            out[base + 1] = b;
+            out[base + 2] = c;
+            out[base + 3] = d;
+            out[base + 4] = reach > 0.0 ? sweep * reach : 0.0;
+        }
+        return out;
+    }
+
+    /**
+     * Loop-hoisted overload of {@link #shadowSectionVisible} taking the main frustum's
+     * {@link #shadowPlaneSweep} table in place of the frustum, light direction and distance.
+     * Bit-identical to the unhoisted predicate: the same float plane evaluation and the
+     * same double sweep addition, only computed once per plane instead of per section.
+     */
+    static boolean shadowSectionVisible(
+            org.soutalab.facet.core.shader.ShadowCulling culling,
+            FrustumPlanes shadowFrustum, CameraPose shadowPose,
+            double[] mainPlaneSweep, CameraPose mainPose, SectionDesc desc) {
+        org.soutalab.facet.core.shader.ShadowCulling effective =
+                culling != null ? culling : org.soutalab.facet.core.shader.ShadowCulling.DEFAULTS;
+        if (effective.hasSafeZone()
+                && withinDistanceOfPose(mainPose, effective.safeZoneRadius(), desc)) {
+            return true;
+        }
+        if (!sectionVisible(shadowFrustum, shadowPose, desc)) {
+            return false;
+        }
+        if (mainPlaneSweep == null || mainPose == null) {
+            return true;
+        }
+        double minX = desc.sectionX() * 16.0 - mainPose.x();
+        double minY = desc.sectionY() * 16.0 - mainPose.y();
+        double minZ = desc.sectionZ() * 16.0 - mainPose.z();
+        double maxX = minX + 16.0;
+        double maxY = minY + 16.0;
+        double maxZ = minZ + 16.0;
+        for (int base = 0; base < FrustumPlanes.PLANE_COUNT * PLANE_SWEEP_STRIDE;
+                base += PLANE_SWEEP_STRIDE) {
+            double a = mainPlaneSweep[base];
+            double b = mainPlaneSweep[base + 1];
+            double c = mainPlaneSweep[base + 2];
+            double px = a >= 0.0 ? maxX : minX;
+            double py = b >= 0.0 ? maxY : minY;
+            double pz = c >= 0.0 ? maxZ : minZ;
+            double largest = (float) (a * px + b * py + c * pz + mainPlaneSweep[base + 3]);
+            largest += mainPlaneSweep[base + 4];
+            if (largest < 0.0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** Whether the section's AABB comes within {@code distance} of the pose's position. */
     private static boolean withinDistanceOfPose(CameraPose pose, float distance, SectionDesc desc) {
         if (pose == null || distance <= 0.0f) {

@@ -566,6 +566,8 @@ public final class VulkanGlTexture {
 
     /** Layout handshakes recorded and skipped for shared images, so a run says whether the caller's calls arrived. */
     private static long foreignLayoutTransitions;
+    /** Monotonic epoch incremented on every foreign layout recording, commit, abandon, declare, or release (prodscan18). */
+    private static volatile long foreignLayoutEpoch;
     private static long foreignLayoutSkips;
     /**
      * Skips answered from the shared fact alone, without reading the ledger.
@@ -715,6 +717,7 @@ public final class VulkanGlTexture {
                 // transitions are dropped and the layouts stay where the last accepted submission left them.
                 foreignLayoutDroppedTransitions += previous.pending.size();
                 foreignLayoutAbandons++;
+                foreignLayoutEpoch++;
                 // The dropped barriers leave no pending transition behind, so the images they named may trust the
                 // shared fact again (see ForeignLayoutState.openPending).
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
@@ -773,6 +776,9 @@ public final class VulkanGlTexture {
                 applied++;
             }
             foreignLayoutCommits++;
+            if (applied > 0) {
+                foreignLayoutEpoch++;
+            }
             if (applied > 0 && (sharedLayoutLogs < SHARED_LAYOUT_LOGS
                     || foreignLayoutCommits % SHARED_LAYOUT_PERIODIC == 0)) {
                 sharedLayoutLogs++;
@@ -806,6 +812,7 @@ public final class VulkanGlTexture {
             foreignLayoutAbandons++;
             if (!recording.pending.isEmpty()) {
                 foreignLayoutDroppedTransitions += recording.pending.size();
+                foreignLayoutEpoch++;
                 // The dropped barriers never execute, so the images they named have no pending transition left: the
                 // fast path in transitionForeignLayout may trust `confirmed` for them again.
                 for (it.unimi.dsi.fastutil.longs.Long2ObjectMap.Entry<int[]> entry
@@ -846,6 +853,7 @@ public final class VulkanGlTexture {
                     }
                 }
                 FOREIGN_STATES.put(key, state);
+                foreignLayoutEpoch++;
             } else if (state.confirmed != declaredLayout) {
                 foreignLayoutDeclaredMismatches++;
                 if (foreignLayoutDeclaredMismatches <= 4) {
@@ -871,6 +879,7 @@ public final class VulkanGlTexture {
             state.wrappers--;
             if (state.wrappers <= 0) {
                 FOREIGN_STATES.remove(state.image);
+                foreignLayoutEpoch++;
             }
         }
     }
@@ -1018,6 +1027,7 @@ public final class VulkanGlTexture {
                     state.confirmed = to;
                 }
             }
+            foreignLayoutEpoch++;
             return recording.unbound;
         }
     }
@@ -1451,6 +1461,16 @@ public final class VulkanGlTexture {
      */
     static long foreignLayoutTransitionCount() {
         return foreignLayoutTransitions;
+    }
+
+    /**
+     * {@return a monotonic epoch that advances on every foreign layout mutation} (recorded
+     * transition, external owner layout note, recording commit/abandon, or foreign image
+     * declare/release), used by {@link PresentSwapchain#facet$transitionPublishedFrameTextures}
+     * to skip redundant sampling-side published-name walks within the same command buffer.
+     */
+    static long foreignLayoutEpoch() {
+        return foreignLayoutEpoch;
     }
 
     /**
