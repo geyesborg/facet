@@ -47,18 +47,37 @@ public final class FrustumExtractor {
      */
     public static View extract(CameraPose origin, float[] projection, float[] modelView,
                                DepthConvention depthConvention) {
+        return extract(origin, projection, modelView, depthConvention,
+                new float[16], new float[FrustumPlanes.FLOAT_COUNT]);
+    }
+
+    /**
+     * As {@link #extract(CameraPose, float[], float[], DepthConvention)}, with the two
+     * intermediate arrays supplied by the caller (DS-PRODWAVE19-OUT candidate 8, caller side):
+     * a per-frame caller reuses its own {@code viewProjScratch} (16 floats) and
+     * {@code coefficientsScratch} ({@link FrustumPlanes#FLOAT_COUNT} floats) instead of paying
+     * both allocations every frame. The arrays are read and written only inside this call -
+     * the returned {@link View} and {@link FrustumPlanes} copy what they keep - so reuse
+     * across frames cannot alias retained state.
+     */
+    public static View extract(CameraPose origin, float[] projection, float[] modelView,
+                               DepthConvention depthConvention,
+                               float[] viewProjScratch, float[] coefficientsScratch) {
         Objects.requireNonNull(origin, "origin");
         Objects.requireNonNull(depthConvention, "depthConvention");
+        if (viewProjScratch.length != 16 || coefficientsScratch.length != FrustumPlanes.FLOAT_COUNT) {
+            throw new IllegalArgumentException("scratch must be 16 / " + FrustumPlanes.FLOAT_COUNT + " floats");
+        }
         Matrix4f[] scratch = MATRIX_SCRATCH.get();
         Matrix4f proj = matrix(projection, scratch[0]);
         Matrix4f view = matrix(modelView, scratch[1]);
         Matrix4f combined = proj.mul(view, scratch[2]);
-        float[] viewProj = combined.get(new float[16]);
+        float[] viewProj = combined.get(viewProjScratch);
         FrustumPlanes planes = FrustumPlanes.permissive();
         Matrix4d determinantInput = DETERMINANT_SCRATCH.get();
         if (usable(proj, determinantInput) && usable(view, determinantInput)
                 && usable(combined, determinantInput)) {
-            float[] coefficients = new float[FrustumPlanes.FLOAT_COUNT];
+            float[] coefficients = coefficientsScratch;
             writePlane(viewProj, coefficients, FrustumPlanes.LEFT, 3, 0, 1);
             writePlane(viewProj, coefficients, FrustumPlanes.RIGHT, 3, 0, -1);
             writePlane(viewProj, coefficients, FrustumPlanes.BOTTOM, 3, 1, 1);
