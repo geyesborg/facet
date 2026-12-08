@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.BlockBufferDesc;
 import org.soutalab.facet.core.glcompat.DirectGlVulkanSink.TextureDim;
 import org.soutalab.facet.vulkan.NativeGeometryBuffer;
 
@@ -185,6 +186,10 @@ final class DirectGlRecords {
         int[] samplerUnits = new int[0];
         /** Reusable per-draw/dispatch resolved texture handle buffer, sized to {@link #samplerUnits}. */
         long[] samplerTexturesScratch;
+        /** Reusable per-draw resolved block buffer buffer, sized to the compiled block table (prodwave26 candidate 5). */
+        BlockBufferDesc[] blockBuffersScratch;
+        /** Reusable per-draw guest sampler texture names, sized to {@link #samplerUnits} (prodwave26 candidate 7a). */
+        int[] samplerGuestNamesScratch;
         /**
          * Per-sampler GL binding targets (GL_TEXTURE_1D/2D/3D), computed once at link
          * from the compiled sampler table; 0 for a sampler with no sampled-image

@@ -250,7 +250,9 @@ final class DirectGlExecutorTest {
 
                 @Override
                 public void setProgramBlockBuffers(long programHandle, BlockBufferDesc[] buffers) {
-                    blockBufferPushes.add(buffers);
+                    // Clone: the executor reuses its per-program scratch array across
+                    // draws (prodwave26 candidate 5), as the real sink's clone does.
+                    blockBufferPushes.add(buffers.clone());
                 }
             };
         }
