@@ -557,6 +557,19 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
     static final boolean SKY_NO_DEPTH = org.soutalab.facet.core.FacetDebugFlags.probeBool("facet.vulkan.skyNoDepth");
 
     /**
+     * {@code -Dfacet.debug.modelLightFrame=N}: the Lane 2 twin of ModelReplay's
+     * FACET_MODEL_LIGHT (item 29 (b), q-facet-v040-0840). The model instrument
+     * covers only the display-list replay path; a hand renderer that draws
+     * through the immediate capture (the GVCR2 family) never reaches it, so
+     * its groups' lightmap decision - lit bit, lightmap-only flag, the
+     * coordinate pair the group actually carries, and the light-map unit's
+     * enable state at group open - was unreadable. Armed by the same flag,
+     * capped like the model one.
+     */
+    static final long ITEM_LIGHT_DEBUG_FRAME = org.soutalab.facet.core.FacetDebugFlags.probeLong("facet.debug.modelLightFrame", 0L).longValue();
+    private static int itemLightLines;
+
+    /**
      * {@code -Dfacet.debug.lineNoDepth=true}: draws the selection outline's strip with the depth test off.
      * <p>
      * The strip this renderer receives is byte-identical to vanilla's (the line-stream dump read all 48 batches of a
@@ -11934,6 +11947,16 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
                 // for the same reason and one more: this is the only moment at which `worldPassActive` still describes
                 // the pass the batch was offered in (see currentGroupLightmapCoords).
                 this.currentGroupLightmapCoords = this.owner.facet$lightmapForGroup();
+                if (ITEM_LIGHT_DEBUG_FRAME > 0 && formatId == VulkanImmediateFormats.ITEM
+                        && this.frame.frameId >= ITEM_LIGHT_DEBUG_FRAME && itemLightLines++ < 80) {
+                    System.out.println("[Facet] FACET_ITEM_LIGHT frame=" + this.frame.frameId
+                            + " lit=" + (state.length > 8 ? state[8] : -1)
+                            + " lightmapOnly=" + ((stateKey & ITEM_LIGHTMAP_KEY_BIT) != 0)
+                            + " unitEnabled=" + this.lightmapUnitEnabled
+                            + " coords=" + (this.currentGroupLightmapCoords == null ? "null"
+                                    : java.util.Arrays.toString(this.currentGroupLightmapCoords))
+                            + " texture=" + boundTexture);
+                }
                 // Translucency is a state rather than a layout, so the per-format counters cannot see it. This pair can, and it
                 // has to be counted here rather than where the flag is read for pipeline selection: at flush time the state
                 // belongs to the group being flushed and blending is on for the whole family, which made the first version of
