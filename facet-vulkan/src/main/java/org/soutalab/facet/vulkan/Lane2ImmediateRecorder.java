@@ -9673,10 +9673,15 @@ public final class Lane2ImmediateRecorder implements org.soutalab.facet.vulkan.h
         // like the rest of the dump family, so a normal run pays nothing.
         if (FRAME_DUMP_DIR != null && this.jmDepthDumps < JM_DEPTH_DUMP_LIMIT
                 && this.jmBracketFrame >= 0L && this.frame.frameId >= this.jmBracketFrame
-                && this.frameTarget != null && this.frameTarget.depthImage() != 0L
+                && this.passAttachedDepthImage != 0L
                 && this.targetWidth > 0 && this.targetHeight > 0 && this.owner != null) {
             this.jmDepthDumps++;
-            long depthImage = this.frameTarget.depthImage();
+            // The image the bracket groups drew into is the pass-attached depth image the
+            // FACET_JM_DRAW lines name, not the frame target's: the gen-5 leg's dump read the
+            // frame target (a different identity, all-1.0 at the boundary) and answered nothing
+            // about the mask. The pass field still holds the last window's attachment here,
+            // before the next frame's first window replaces it.
+            long depthImage = this.passAttachedDepthImage;
             float[] depth = this.owner.facet$readDepthRectangle(depthImage, 0, 0,
                     this.targetWidth, this.targetHeight);
             float min = Float.NaN;
