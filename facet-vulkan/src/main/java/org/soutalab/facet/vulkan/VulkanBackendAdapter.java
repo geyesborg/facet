@@ -1037,9 +1037,24 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
         boolean fogEnabled = this.funnel.fog.enabled();
         // R-105 census: the value this latch read, once per prepared frame, beside the mixin's feed counts.
         this.funnel.fog.noteLatchRead(fogEnabled);
+        // Item 2-継 (q-facet-v040-0822): when LOD is enabled, Lane 1 and Lane 4 must
+        // share one fog curve. Lane 4 already stretches the captured curve out to
+        // the LOD far edge (LodFogCurve, Lane4LodFrontend), so at the near/LOD
+        // boundary the near side sat at fog factor 1.0 while the LOD side restarted
+        // near 0 - the boundary itself became the visible artifact the user
+        // reported ("the fog sits at the LOD boundary so I can't tell them apart;
+        // change the fog when LOD is on"). Feeding Lane 1 the same extended tuple
+        // makes the whole scene one continuous curve, exactly the fog a vanilla
+        // render distance equal to the LOD distance would produce. With LOD
+        // disabled the captured tuple passes through untouched.
+        org.soutalab.facet.vulkan.terrain.lane4.LodFogCurve.Effective terrainFog =
+                terrainFogForFrame(this.lane4Enabled, this.lane4LodDistanceChunks,
+                        this.lane4NearRenderDistanceChunks, terrainFogMode(fogEnabled),
+                        this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
+                        this.funnel.fog.getFogDensity());
         frontend.prepareFrame(frameView, lights,
-                this.funnel.fog.getFogColor(), this.funnel.fog.getFogStart(), this.funnel.fog.getFogEnd(),
-                this.funnel.fog.getFogDensity(), terrainFogMode(fogEnabled), this.frameCoordinator.frameId);
+                this.funnel.fog.getFogColor(), terrainFog.start(), terrainFog.end(),
+                terrainFog.density(), terrainFog.mode(), this.frameCoordinator.frameId);
         frontend.collectCompleted(
                 this.frameCoordinator.scheduler == null ? 0L : this.frameCoordinator.scheduler.completedSubmitSequence());
         if (this.lane4 != null) {
@@ -1065,6 +1080,28 @@ public final class VulkanBackendAdapter implements VulkanRenderer {
                     x, y, z, radius, red, green, blue, intensity));
         }
         return slot + 1;
+    }
+
+    /**
+     * The fog tuple Lane 1 (near terrain) is fed for one frame (item 2-継,
+     * q-facet-v040-0822). With LOD disabled this is the captured tuple verbatim.
+     * With LOD enabled it is the {@link org.soutalab.facet.vulkan.terrain.lane4.LodFogCurve}
+     * extension to the same far edge Lane 4 uses
+     * ({@code max(nearRD*16 + 64, lodDistance*16)}, mirroring Lane4LodFrontend),
+     * so near and LOD fragments at the same distance take the same fog factor
+     * and the near/LOD boundary carries no fog step.
+     */
+    static org.soutalab.facet.vulkan.terrain.lane4.LodFogCurve.Effective terrainFogForFrame(
+            boolean lodEnabled, int lodDistanceChunks, int nearRenderDistanceChunks,
+            int fogMode, float fogStart, float fogEnd, float fogDensity) {
+        if (!lodEnabled) {
+            return new org.soutalab.facet.vulkan.terrain.lane4.LodFogCurve.Effective(
+                    fogMode, fogStart, fogEnd, fogDensity);
+        }
+        float farEnd = Math.max(nearRenderDistanceChunks * 16.0f + 64.0f,
+                lodDistanceChunks * 16.0f);
+        return org.soutalab.facet.vulkan.terrain.lane4.LodFogCurve.extend(
+                fogMode, fogStart, fogEnd, fogDensity, farEnd);
     }
 
     private int terrainFogMode(boolean fogEnabled) {
