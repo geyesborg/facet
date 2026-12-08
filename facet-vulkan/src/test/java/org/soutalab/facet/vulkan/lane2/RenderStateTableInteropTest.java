@@ -22,8 +22,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  * alternately against the household the single {@link RenderStateTable} now shares, must agree
  * on every read either route can make - the converter's {@code glGet*} answers at the Lane 3
  * boundary, the matrix stacks, the per-unit texture stacks (SM-1), and the before-change glyph
- * flush order (SM-2). The last test is the parity audit's own contract: a dual-write sequence
- * over every field group leaves the legacy hash and the table hash identical.
+ * flush order (SM-2). The parity audit's own dual-write contract has its own home in
+ * {@link RenderStateTableDualWriteParityTest}, which runs in a JVM pinned to the parity
+ * configuration: the contract presupposes two stores, and the cutover leaves one.
  */
 class RenderStateTableInteropTest {
 
@@ -162,45 +163,41 @@ class RenderStateTableInteropTest {
         this.mirror.popMatrix();
         this.table.popMatrix();
 
-        // The texture stacks: unit 1's stack is written, unit 0's on neither. Which
-        // store a funnel texture op lands on depends on the cutover: the legacy funnel
-        // keeps its own per-unit stacks (selected by the bindings ledger's unit),
-        // while under the single-table cutover the funnel delegates, so its ops land
-        // on the table's stack for the table's active unit - the unit the
-        // GlStateManager route last selected. Write unit 1 in the shape each mode
-        // gives it: through both owners where they are separate stores, through the
-        // funnel alone (aimed by the table's unit) where they are one.
+        // The texture stacks: unit 1's stack is written on both routes, unit 0's on neither.
+        // The unit is selected through the funnel, the one seat both modes route by: the
+        // legacy funnel keeps its own per-unit stacks, aimed by the bindings ledger's unit,
+        // while under the single-table cutover the funnel delegates, so its selection sets
+        // the table's unit and its writes land on the table's stack for that unit. The
+        // table route then writes the same unit directly, as before.
         Lane2ImmediateState immediate = this.mirror.immediate();
-        NativeTextureBindings bindings = NativeTextureBindings.current();
-        int unitBefore = bindings.activeUnit();
+        int unitBefore = immediate.activeTextureUnit();
         try {
-            bindings.activeUnit(1);
-            if (RenderStateTable.SINGLE_TABLE) {
-                this.table.setActiveTextureUnit(1);
-                immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
-                immediate.translate(7.0, 0.0, 0.0);
-            } else {
-                immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
-                immediate.translate(7.0, 0.0, 0.0);
-                this.table.setActiveTextureUnit(1);
-                this.table.setMatrixMode(RenderStateTable.GL_TEXTURE);
-                this.table.translate(7.0f, 0.0f, 0.0f);
-            }
+            immediate.activeTextureUnit(1);
+            immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
+            immediate.translate(7.0, 0.0, 0.0);
+            this.table.setActiveTextureUnit(1);
+            this.table.setMatrixMode(RenderStateTable.GL_TEXTURE);
+            this.table.translate(7.0f, 0.0f, 0.0f);
             float[] tableUnit1 = new float[16];
             float[] tableUnit0 = new float[16];
             this.table.textureMatrix(1, tableUnit1);
             this.table.textureMatrix(0, tableUnit0);
             assertArrayEquals(immediate.textureMatrix(1), tableUnit1, 0.0f,
                     "unit 1's texture top matches across the funnel and the table (SM-1)");
-            assertEquals(7.0f, tableUnit1[12], 0.0f);
+            // What the two writes compose to is the mode's own shape, and the composition
+            // is the assertion: two stores each hold their own route's single translate
+            // (7.0), while the cutover's one store holds both routes' writes composed
+            // (14.0) - a funnel write lost on its way to the table would read 7.0 there.
+            assertEquals(RenderStateTable.SINGLE_TABLE ? 14.0f : 7.0f, tableUnit1[12], 0.0f,
+                    "unit 1's top carries the funnel write and the table write, composed as the mode composes them");
             assertEquals(1.0f, tableUnit0[0], 0.0f);
             assertEquals(0.0f, tableUnit0[12], 0.0f, "unit 0's stack was not written");
         } finally {
-            bindings.activeUnit(1);
+            immediate.activeTextureUnit(1);
             immediate.matrixModeGl(RenderStateTable.GL_TEXTURE);
             immediate.loadIdentity();
             immediate.matrixModeGl(RenderStateTable.GL_MODELVIEW);
-            bindings.activeUnit(unitBefore);
+            immediate.activeTextureUnit(unitBefore);
         }
     }
 
