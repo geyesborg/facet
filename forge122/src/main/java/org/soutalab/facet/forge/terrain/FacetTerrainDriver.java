@@ -1475,21 +1475,8 @@ public final class FacetTerrainDriver {
                 long k = residentIt.nextLong();
                 if (!present.contains(k)) {
                     removedByVanish++;
-                    if (backend != null) {
-                        backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
-                    }
                     residentIt.remove();
-                    animatedTextures.removeSection(k);
-                    sweepKeysDirty = true;
-                    lightFingerprints.remove(k);
-                    unmarkDirty(k);
-                    CompletableFuture<MeshBuffers> stale = pending.remove(k);
-                    if (stale != null) {
-                        pendingSinceMillis.remove(k);
-                        pendingBuildGenerations.remove(k);
-                        pendingRawFingerprints.remove(k);
-                        discardPendingBuild(stale);
-                    }
+                    removeResidentSectionData(k, backend);
                     // The scanner reads a 3x3x3 neighbourhood, so the vanished section
                     // was part of its neighbours' meshes: faces a neighbour culled
                     // against it stay culled - a hollow shell at the seam - unless the
@@ -1531,6 +1518,32 @@ public final class FacetTerrainDriver {
             if (purgedGhosts > 0) {
                 setupStats.noteDirtyPurged(purgedGhosts);
             }
+        }
+    }
+
+    /**
+     * Removes everything a resident section owns outside the {@link #resident} set
+     * itself: the backend store entry, the animated-texture registration, the light
+     * fingerprint, the queue entry and any in-flight build (discarded through the
+     * same path a world switch uses). The caller removes the key from
+     * {@link #resident} - the diff's vanish loop does it through its iterator, the
+     * event path through the set - so the two vanish shapes share this one body and
+     * cannot drift apart.
+     */
+    void removeResidentSectionData(long k, FacetBackend backend) {
+        if (backend != null) {
+            backend.facet$lane1RemoveSection(keyX(k), keyY(k), keyZ(k));
+        }
+        animatedTextures.removeSection(k);
+        sweepKeysDirty = true;
+        lightFingerprints.remove(k);
+        unmarkDirty(k);
+        CompletableFuture<MeshBuffers> stale = pending.remove(k);
+        if (stale != null) {
+            pendingSinceMillis.remove(k);
+            pendingBuildGenerations.remove(k);
+            pendingRawFingerprints.remove(k);
+            discardPendingBuild(stale);
         }
     }
 
